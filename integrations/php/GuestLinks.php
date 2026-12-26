@@ -393,7 +393,7 @@ final class GuestLinks
             . ($isRoot
                 ? 'mi.directory_hash = :path_hash'
                 : "mi.relative_path LIKE :path_prefix ESCAPE '\\\\'"
-                    . " AND mi.relative_path LIKE :path_exact COLLATE utf8mb4_bin ESCAPE '\\\\'")
+                    . " AND mi.relative_path COLLATE utf8mb4_bin LIKE :path_exact ESCAPE '\\\\'")
             . " AND mi.deleted_at IS NULL AND mi.catalog_status = 'ready'
                     AND mi.media_kind IN ('audio', 'video')"
             . ($onlyItem !== null ? ' AND mi.id = :only_item' : '');

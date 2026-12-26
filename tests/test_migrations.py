@@ -125,6 +125,16 @@ def test_an_upgrade_keeps_what_people_have(scratch: _Scratch, tmp_path: Path) ->
     assert scratch.run("SELECT id, name FROM user_collections") == [{"id": playlist, "name": "Na drogę"}]
 
 
+def test_no_expiry_date_moves_by_itself(scratch: _Scratch) -> None:
+    """MariaDB before 10.10 dates a column whose default is not written out, again with every change of its row."""
+    apply_migrations(scratch.config, MIGRATIONS)
+    moving = scratch.run(
+        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = %s"
+        " AND column_name LIKE 'expires%%' AND extra LIKE '%%on update%%'", (scratch.config.name,)
+    )
+    assert moving == []
+
+
 def test_a_released_migration_never_changes() -> None:
     released = dict(reversed(line.split("  ")) for line in RELEASED.read_text(encoding="utf-8").splitlines())
     present = {

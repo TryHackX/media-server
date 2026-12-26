@@ -20,6 +20,7 @@ Najwyżej kilkanaście linii na wydanie: co zauważy użytkownik i co trzeba zro
 - Nocny przebieg czeka na bazę, gdy komputer dopiero wstał.
 
 **Panel i strona**
+- Na MariaDB 10.5–10.9 otwierają się foldery i wyszukiwarka, a link dla gościa nie wygasa po pierwszym użyciu. Linki utworzone tam wcześniej zrób od nowa.
 - „Zapisz” w sekcji Bezpieczeństwo nie kasuje już klucza publicznego ochrony przed robotami. **Po aktualizacji sprawdź tę sekcję:** jeśli klucz zniknął wcześniej, wpisz go jeszcze raz.
 - Link do strony logowania nie przeniesie już po zalogowaniu na obcą stronę.
 - Na Debianie powstają miniatury filmów i okładki utworów.

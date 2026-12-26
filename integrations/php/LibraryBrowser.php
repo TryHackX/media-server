@@ -2408,7 +2408,7 @@ final class LibraryBrowser
     private static function subtreeSql(string $alias = 'mi', string $suffix = ''): string
     {
         return "({$alias}.relative_path LIKE :path_prefix{$suffix} ESCAPE '\\\\'"
-            . " AND {$alias}.relative_path LIKE :path_exact{$suffix} COLLATE utf8mb4_bin ESCAPE '\\\\')";
+            . " AND {$alias}.relative_path COLLATE utf8mb4_bin LIKE :path_exact{$suffix} ESCAPE '\\\\')";
     }
 
     private static function bindSubtree(PDOStatement $statement, string $relativePath, string $suffix = ''): void

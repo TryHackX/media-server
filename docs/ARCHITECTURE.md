@@ -375,7 +375,7 @@ most). Wyłączenie konta (`disabled_at`) nadal niczego nie kasuje i jego oceny 
 
 ## Wspólna baza
 
-Migracje `001`–`053` (stan 11.11.2026, 39 tabel). Pierwsze, `001`–`019`, obejmują użytkowników, sesje,
+Migracje `001`–`054` (39 tabel). Pierwsze, `001`–`019`, obejmują użytkowników, sesje,
 źródła, elementy mediów, hierarchię folderów, oceny, statystyki odtwarzania, kolekcje (ręczne
 i inteligentne, z opisem i kolejnością), nadpisania metadanych i okładek, ustawienia aplikacji,
 tokeny aktywacyjne, próby logowania, grupy uprawnień, rejestr pobrań, audit log oraz indeks
