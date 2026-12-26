@@ -274,12 +274,13 @@ def test_an_older_package_is_refused_with_both_numbers(scratch: _Scratch, tmp_pa
 
 
 def test_a_password_with_polish_letters_signs_in(scratch: _Scratch) -> None:
-    user = database.lock_name(scratch.config, "account")[-20:]
+    host = scratch.run("SELECT SUBSTRING_INDEX(USER(), '@', -1) AS host")[0]["host"]
+    user = f"'{database.lock_name(scratch.config, 'account')[-20:]}'@'{host}'"
     password = "zażółć-Hasło1"
-    scratch.run(f"DROP USER IF EXISTS '{user}'@'localhost'")
-    scratch.run(f"CREATE USER '{user}'@'localhost' IDENTIFIED BY '{password}'")
+    scratch.run(f"DROP USER IF EXISTS {user}")
+    scratch.run(f"CREATE USER {user} IDENTIFIED BY '{password}'")
     try:
-        scratch.run(f"GRANT SELECT ON `{scratch.config.name}`.* TO '{user}'@'localhost'")
-        check_database(replace(scratch.config, user=user, password=password))
+        scratch.run(f"GRANT SELECT ON `{scratch.config.name}`.* TO {user}")
+        check_database(replace(scratch.config, user=user.split("'")[1], password=password))
     finally:
-        scratch.run(f"DROP USER '{user}'@'localhost'")
+        scratch.run(f"DROP USER {user}")
