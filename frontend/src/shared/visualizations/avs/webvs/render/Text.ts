@@ -5,17 +5,19 @@
  * The preset's text is a list of words (";" separated in AVS); one is shown at
  * a time and the next one comes every `normSpeed` frames, or on a beat for
  * `onBeatSpeed` frames. Blank frames between words, a random word, a random
- * place, an outline or a shadow as AVS offered them. The word is drawn with
- * the browser's canvas into a texture and blended onto the frame where it has
- * ink, as AVS did with GDI.
+ * place, an outline or a shadow as AVS offered them; the track's title and
+ * times and the preset's registers where the text has markers for them
+ * (textMarkers.ts). The word is drawn with the browser's canvas into a texture
+ * and blended onto the frame where it has ink, as AVS did with GDI.
  */
+import { avsFrame } from "../avsWindow";
+import { cRand } from "../avsRandom";
 import Component from "../Component";
 import { parseColorNorm, WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { blendGlsl, simpleBlend } from "../avsSupport";
+import { fillMarkers } from "./textMarkers";
 
-/** AVS fonts are sized in pixels of a window about this tall. */
-const REFERENCE_HEIGHT = 360;
 const WEIGHTS = {
     DONTCARE: 400, THIN: 100, EXTRALIGHT: 200, LIGHT: 300, REGULAR: 400,
     MEDIUM: 500, SEMIBOLD: 600, BOLD: 700, EXTRABOLD: 800, BLACK: 900,
@@ -77,9 +79,6 @@ export default class Text extends Component {
             `,
             swapFrame: true,
         });
-        this.listenTo(this.main, "resize", () => {
-            this.drawn = null;
-        });
     }
 
     public draw() {
@@ -93,18 +92,17 @@ export default class Text extends Component {
         const advance = (!onBeat && this.frames >= normSpeed) || (onBeat && beat && !this.beatFrames);
         if (advance) {
             if (!(opts.insertBlanks && !(this.oddEven % 2))) {
-                this.word = opts.randomWord ? Math.floor(Math.random() * words.length) : (this.word + 1) % words.length;
+                this.word = opts.randomWord ? cRand() % words.length : (this.word + 1) % words.length;
             }
             this.oddEven = (this.oddEven + 1) % 2;
         }
         if (onBeat && beat && !this.beatFrames) {
             this.beatFrames = onBeatSpeed;
         }
-        const text = opts.insertBlanks && !this.oddEven ? "" : words[this.word];
+        const text = opts.insertBlanks && !this.oddEven ? "" : this.filled(words[this.word]);
         if ((!onBeat && this.frames >= normSpeed) || (onBeat && beat && this.beatFrames === onBeatSpeed)) {
             this.frames = 0;
             this.place = opts.randomPosition ? this.randomPlace(text) : this.fixedPlace();
-            this.drawn = null;
         }
         if (!(onBeat && !this.beatFrames) && text) {
             this.render(text);
@@ -128,15 +126,25 @@ export default class Text extends Component {
         }
     }
 
-    private scale(): number {
-        const gl = this.main.getRctx().getGl();
-        return gl.drawingBufferHeight / REFERENCE_HEIGHT;
+    private filled(word: string): string {
+        if (!word.includes("$(")) {
+            return word;
+        }
+        const track = this.main.getTrack();
+        const playback = this.main.getPlayback();
+        const registers = this.main.getRegisterBank();
+        return fillMarkers(word, {
+            duration: playback ? playback.duration : 0,
+            position: playback ? playback.position : 0,
+            register: (index) => Number(registers[`reg${String(index).padStart(2, "0")}`]) || 0,
+            title: track ? [track.artist, track.title].filter(Boolean).join(" - ") : "",
+        });
     }
 
     private font(): string {
         const opts = this.opts;
         const height = Math.abs(Number(opts.fontHeight) || 0) || 24;
-        const size = Math.max(6, Math.round(height * this.scale()));
+        const size = Math.max(6, Math.round(height * avsFrame(this.main).scale));
         const weight = WEIGHTS[String(opts.weight || "").toUpperCase()] || 400;
         const family = String(opts.fontName || "").replace(/["\\]/g, "").trim() || "Arial";
         return `${opts.italic ? "italic " : ""}${weight} ${size}px "${family}", sans-serif`;
@@ -161,8 +169,8 @@ export default class Text extends Component {
         return {
             align: "left",
             baseline: "top",
-            x: metrics.width < width ? Math.floor(Math.random() * room(metrics.width, width)) : 0,
-            y: textHeight < height ? Math.floor(Math.random() * room(textHeight, height)) : 0,
+            x: metrics.width < width ? cRand() % room(metrics.width, width) : 0,
+            y: textHeight < height ? cRand() % room(textHeight, height) : 0,
         };
     }
 
@@ -189,18 +197,37 @@ export default class Text extends Component {
         // The shift is a signed percentage of the window, cut to whole pixels as r_text.cpp does.
         const x = (this.place.align === "left" ? 0 : this.place.align === "right" ? width : width / 2) + Math.trunc((this.place.x * width) / 100);
         const y = (this.place.baseline === "top" ? 0 : this.place.baseline === "bottom" ? height : height / 2) + Math.trunc((this.place.y * height) / 100);
-        const edge = Math.max(1, Math.round((Number(opts.outlineShadowSize) || 1) * this.scale()));
+        const { scale } = avsFrame(this.main);
+        const edge = Math.max(1, Math.round((Number(opts.outlineShadowSize) || 1) * scale));
+        // Underline and strikeout go with every copy of the word, as GDI's fonts carried them.
+        const metrics = opts.underline || opts.strikeOut ? context.measureText(text) : null;
+        const thick = Math.max(1, Math.round((Math.abs(Number(opts.fontHeight) || 0) || 24) * scale / 14));
+        const write = (px: number, py: number) => {
+            context.fillText(text, px, py);
+            if (!metrics) {
+                return;
+            }
+            const left = px - (metrics.actualBoundingBoxLeft || 0);
+            const base = py - (metrics.alphabeticBaseline || 0);
+            const length = (metrics.actualBoundingBoxLeft || 0) + (metrics.actualBoundingBoxRight || metrics.width);
+            if (opts.underline) {
+                context.fillRect(left, base + thick, length, thick);
+            }
+            if (opts.strikeOut) {
+                context.fillRect(left, base - thick * 4, length, thick);
+            }
+        };
         if (opts.outline) {
             context.fillStyle = css(opts.outlineColor);
             for (const [dx, dy] of [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]]) {
-                context.fillText(text, x + dx * edge, y + dy * edge);
+                write(x + dx * edge, y + dy * edge);
             }
         } else if (opts.shadow) {
             context.fillStyle = css(opts.outlineColor);
-            context.fillText(text, x + edge, y + edge);
+            write(x + edge, y + edge);
         }
         context.fillStyle = css(opts.color);
-        context.fillText(text, x, y);
+        write(x, y);
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
     }

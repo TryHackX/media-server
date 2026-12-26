@@ -146,6 +146,10 @@ ui_password() {
     return 0
 }
 
+menu_tags() {
+    while [[ $# -ge 2 ]]; do printf '%s ' "$1"; shift 2; done
+}
+
 ui_menu() {
     # ui_menu TITLE TEXT DEFAULT TAG ITEM [TAG ITEM...] - the chosen TAG in UI_VALUE.
     local title="$1" text="$2" default="$3" reply index count
@@ -165,6 +169,8 @@ ui_menu() {
     ui_need_person
     ui_plain_header "$title" "$text"
     local tags=() position=1 mark
+    # A default that is not on the list is no answer: the first entry then, as whiptail does.
+    if [[ " $(menu_tags "$@") " != *" $default "* ]]; then default="$1"; fi
     while [[ $# -ge 2 ]]; do
         tags+=("$1")
         mark=" "
@@ -180,6 +186,7 @@ ui_menu() {
             UI_VALUE="$default"
             return 0
         fi
+        if [[ "$reply" == "0" ]]; then return 1; fi
         if [[ "$reply" =~ ^[0-9]+$ ]] && ((reply >= 1 && reply <= count)); then
             index=$((reply - 1))
             UI_VALUE="${tags[$index]}"

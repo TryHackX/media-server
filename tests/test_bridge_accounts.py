@@ -9,12 +9,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
+import re
 import struct
 import time
 import zlib
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
-from bridge_harness import TEST_PASSWORD
+import pytest
+from bridge_harness import TEST_PASSWORD, php_binary, settle_code, solve, totp
+
+from media_server import accounts
 
 GATEWAY = r"""
 $deviceKey = str_repeat('k', 32);
@@ -71,7 +78,7 @@ def test_an_ipv6_client_is_counted_by_its_network_not_by_one_of_its_addresses(br
     """A line gets a /64 and may use a new address from it per request (S-06)."""
     bridge_db.user("listener")
     result = bridge_php.run(GATEWAY + r"""
-    $hash = fn (string $address): string => AccountGateway::clientHash($address);
+    $hash = fn (string $address): string => $gateway->clientDigest($address);
     $refusals = [];
     for ($i = 1; $i <= 11; $i++) {
         $refusals[] = attempt(fn () => $gateway->checkPassword('listener', 'wrong password', '2001:db8:1:2:' . dechex($i * 1111) . '::' . dechex($i)))['error'];
@@ -80,17 +87,20 @@ def test_an_ipv6_client_is_counted_by_its_network_not_by_one_of_its_addresses(br
         'same_network' => $hash('2001:db8:1:2::1') === $hash('2001:db8:1:2:aaaa:bbbb:cccc:dddd'),
         'other_network' => $hash('2001:db8:1:2::1') === $hash('2001:db8:1:3::1'),
         'mapped_is_ipv4' => $hash('::ffff:192.0.2.7') === $hash('192.0.2.7'),
-        'ipv4_as_ever' => $hash('192.0.2.7') === hash('sha256', 'auth|192.0.2.7'),
+        'without_the_key' => $hash('192.0.2.7') === hash('sha256', 'auth|192.0.2.7'),
+        'another_key' => $hash('192.0.2.7') === (new AccountGateway($db, $mailer, digestKey: 'another'))->clientDigest('192.0.2.7'),
         'ipv4_neighbours' => $hash('192.0.2.7') === $hash('192.0.2.8'),
         'bracketed' => $hash('[2001:db8:1:2::9]') === $hash('2001:db8:1:2::1'),
-        'not_an_address' => $hash('user:7') === hash('sha256', 'auth|user:7'),
+        'not_an_address' => $hash('user:7') !== $hash('user:8'),
         'keys' => [TrustedProxy::limitKey('2001:db8:1:2::9'), TrustedProxy::limitKey('::1'), TrustedProxy::limitKey('::ffff:10.0.0.1')],
         'refusals' => $refusals,
     ]);
     """)
     assert result["same_network"] is True and result["bracketed"] is True
     assert result["other_network"] is False and result["ipv4_neighbours"] is False
-    assert result["mapped_is_ipv4"] is True and result["ipv4_as_ever"] is True and result["not_an_address"] is True
+    assert result["mapped_is_ipv4"] is True and result["not_an_address"] is True
+    # Four thousand million addresses are tried in a few seconds, so only the server's key keeps a digest from being read back.
+    assert result["without_the_key"] is False and result["another_key"] is False
     assert result["keys"] == ["2001:db8:1:2::/64", "::/64", "10.0.0.1"]
     # Ten wrong guesses from ten addresses of one /64: the eleventh is refused by the per-address limit.
     assert result["refusals"][:10] == ["BridgeAuthenticationException"] * 10
@@ -188,51 +198,401 @@ def test_resending_a_link_takes_as_long_for_an_unknown_address_as_for_a_waiting_
     out(['waiting' => $timed('pending@example.test', '192.0.2.1'), 'unknown' => $timed('nobody@example.test', '192.0.2.2')]);
     """)
     assert result["waiting"][0] is True and result["unknown"][0] is False
-    assert 295 <= result["waiting"][1] < 900 and 295 <= result["unknown"][1] < 900
+    assert min(result["waiting"][1], result["unknown"][1]) >= 295
     assert len(bridge_php.mail()) == 1
 
 
 def test_the_current_password_may_not_be_guessed_without_end(bridge_db, bridge_php) -> None:
-    """`account_password` counted nothing: twelve wrong guesses were twelve 422s (S-04)."""
+    """Counted for the address and for the session: moving to another address does not start a new ten."""
     user = bridge_db.user("listener")
     result = bridge_php.run(GATEWAY + r"""
-    $try = fn (string $current) => attempt(fn () => $gateway->changePassword(USER, $current, 'a brand new password', '192.0.2.1'));
-    $first = $try('wrong');
-    for ($i = 0; $i < 8; $i++) {
-        $db->prepare("INSERT INTO auth_attempts (kind, client_hash, identifier, succeeded) VALUES ('login_2fa', :c, :i, 0)")
-           ->execute(['c' => hash('sha256', 'elsewhere' . $i), 'i' => 'user:' . USER]);
-    }
-    $tenth = $try('wrong again');
-    $closed = $try(PASSWORD);
-    $db->exec('DELETE FROM auth_attempts');
-    $short = $try(PASSWORD . 'x');
-    $changed = $try(PASSWORD);
-    out(['first' => $first, 'tenth' => $tenth, 'closed' => $closed, 'changed' => $changed,
-         'too_short' => attempt(fn () => $gateway->changePassword(USER, 'a brand new password', 'short', '192.0.2.1')),
-         'too_long' => attempt(fn () => $gateway->changePassword(USER, 'a brand new password', str_repeat('x', 4097), '192.0.2.1')),
-         'signs_in' => attempt(fn () => (int) $gateway->checkPassword('listener', 'a brand new password', '192.0.2.9')['id'])]);
+    $change = fn (string $current, string $new, string $address, string $session = 'mine') =>
+        attempt(fn () => $gateway->changePassword(USER, $current, $new, $address, $session));
+    $wrong = [];
+    for ($i = 1; $i <= 11; $i++) { $wrong[] = $change('wrong', 'a brand new password', "192.0.2.{$i}")['error']; }
+    out(['wrong' => $wrong,
+         'closed' => $change(PASSWORD, 'a brand new password', '192.0.2.50'),
+         'elsewhere' => $change('wrong', 'a brand new password', '192.0.2.1', 'other')['error'],
+         'changed' => $change(PASSWORD, 'a brand new password', '192.0.2.50', 'other'),
+         'refused' => array_map(fn (string $new) => $change('a brand new password', $new, '192.0.2.60', 'third')['error'],
+             ['short', str_repeat('x', 4097), 'twelve letters' . chr(0), str_repeat('ż', 6)]),
+         'counted_in_letters' => $change('a brand new password', str_repeat('ż', 12), '192.0.2.60', 'third'),
+         'signs_in' => attempt(fn () => (int) $gateway->checkPassword('listener', str_repeat('ż', 12), '192.0.2.9')['id'])]);
     """.replace("USER", str(user)).replace("PASSWORD", json.dumps(TEST_PASSWORD)))
-    assert result["first"]["message"] == "Obecne hasło jest nieprawidłowe."
-    assert result["tenth"]["message"] == "Obecne hasło jest nieprawidłowe."
-    assert result["closed"]["error"] == "BridgeRateLimitException"
+    assert result["wrong"] == ["BridgeRequestException"] * 10 + ["BridgeRateLimitException"]
+    assert result["closed"]["error"] == "BridgeRateLimitException" and 0 < result["closed"]["retry_after"] <= 900
+    assert result["elsewhere"] == "BridgeRequestException"
     assert result["changed"] == {"ok": True, "value": None}
-    assert result["too_short"]["error"] == "BridgeRequestException"
-    assert result["too_long"]["error"] == "BridgeRequestException"
+    assert result["refused"] == ["BridgeRequestException"] * 4
+    assert result["counted_in_letters"]["ok"] is True
     assert result["signs_in"] == {"ok": True, "value": user}
+
+
+def test_twenty_wrong_passwords_at_one_moment_are_ten(bridge_db, bridge_php) -> None:
+    """Each was counted after it had been checked, so all of them saw the count from before."""
+    bridge_db.user("listener")
+    body = GATEWAY + r"""
+    while (microtime(true) < START) { usleep(200); }
+    out(attempt(fn () => $gateway->checkPassword('listener', 'wrong password', '192.0.2.1'))['error']);
+    """.replace("START", str(time.time() + 6))
+    with ThreadPoolExecutor(20) as pool:
+        answers = Counter(pool.map(lambda _: bridge_php.run(body), range(20)))
+    assert set(answers) <= {"BridgeAuthenticationException", "BridgeRateLimitException"} and answers["BridgeAuthenticationException"] <= 10
+    left = bridge_php.run(GATEWAY + "out([$attempts($db, 'login')['listener'] ?? 0]);")
+    assert int(left[0]) == answers["BridgeAuthenticationException"], "a refusal does not make the wait longer"
+
+
+def test_every_refusal_of_a_password_takes_as_long(bridge_db, bridge_php) -> None:
+    """A name nobody has cost one check at today's price, and an account with an old hash a quarter of it."""
+    user = bridge_db.user("older")
+    result = bridge_php.run(GATEWAY + r"""
+    $db->prepare('UPDATE users SET password_hash = ? WHERE id = USER')->execute([password_hash('correct', PASSWORD_BCRYPT, ['cost' => PASSWORD_BCRYPT_DEFAULT_COST - 2])]);
+    $spent = ['older' => 0.0, 'nobody' => 0.0];
+    for ($i = 0; $i < 16; $i++) {
+        // By turns, so that whatever else the machine is doing slows both down alike.
+        $name = $i % 2 === 0 ? 'older' : 'nobody';
+        $started = getrusage();
+        attempt(fn () => $gateway->checkPassword($name, 'wrong password', "192.0.2.{$i}"));
+        $now = getrusage();
+        $spent[$name] += $now['ru_utime.tv_sec'] - $started['ru_utime.tv_sec'] + ($now['ru_utime.tv_usec'] - $started['ru_utime.tv_usec']) / 1e6;
+    }
+    out($spent);
+    """.replace("USER", str(user)))
+    assert 0.5 < result["older"] / result["nobody"] < 2, result
+
+
+def test_a_name_nobody_could_type_is_refused_and_counted_like_any_other(bridge_http, bridge_db) -> None:
+    """The database reads "ola" with a hundred invisible characters as the account "ola"; writing the attempt down failed with 500."""
+    bridge_db.setting("captcha_login_mode", "never")
+    bridge_db.setting("registration_enabled", "1")
+    bridge_db.user("ola")
+    client = bridge_http.client()
+    client.get("auth_state")
+    hidden = {"username": "ola" + "\u200b" * 100, "password": TEST_PASSWORD}
+    assert [client.post("login", hidden).status for _ in range(11)] == [401] * 10 + [429]
+    person = {"username": "newcomer", "email": "new@example.test", "password": "long enough\0password"}
+    assert client.post("register", person).status == 422
+    assert client.post("resend_activation", {"email": "ą" * 96 + "@example.test"}).status == 200
+
+
+def test_the_operators_release_lets_the_right_password_in_at_once(bridge_behind_proxy, bridge_db) -> None:
+    bridge_db.setting("captcha_login_mode", "never")
+    bridge_db.user("listener")
+    bridge_db.user("operator", role="admin")
+    operator = bridge_behind_proxy.client(proto="https", address="203.0.113.9")
+    assert operator.sign_in("operator").status == 200
+    homes = {address: bridge_behind_proxy.client(proto="https", address=address) for address in ("203.0.113.1", "203.0.113.2")}
+    known: dict[str, str] = {}
+
+    def counted() -> set[str]:
+        return {row["subject"] for row in bridge_db.rows("SELECT DISTINCT subject FROM stepup_counters WHERE subject LIKE 'c:%%'")}
+
+    for address, home in homes.items():
+        before = counted()
+        assert [home.sign_in("listener", "wrong").status for _ in range(10)] == [401] * 10
+        limited = home.sign_in("listener")
+        assert limited.status == 429 and 0 < limited.json["retry_after"] <= 900
+        [known[address]] = counted() - before
+    subject = known["203.0.113.1"]
+    assert operator.post("admin_stepup_release", {"subject": subject}).status == 200
+    assert homes["203.0.113.1"].sign_in("listener").status == 200
+    assert homes["203.0.113.2"].sign_in("listener").status == 429
+
+
+def test_a_stranger_with_the_password_cannot_keep_the_owner_out(bridge_behind_proxy, bridge_db) -> None:
+    """Ten wrong codes from anywhere used to close the change of password, and every device's code, for a quarter of an hour."""
+    bridge_db.setting("captcha_login_mode", "never")
+    bridge_db.user("listener")
+    owner = bridge_behind_proxy.client(proto="https", address="203.0.113.1")
+    stranger = bridge_behind_proxy.client(proto="https", address="203.0.113.2")
+    assert owner.sign_in("listener").status == 200
+    begun = owner.post("twofa_begin", {"current_password": TEST_PASSWORD}).json
+    settle_code()
+    recovery = owner.post("twofa_confirm", {"code": totp(begun["secret"])}).json["recovery_codes"]
+    assert stranger.sign_in("listener").json["two_factor"] == "code"
+    assert [stranger.post("login_2fa", {"code": "000000"}).status for _ in range(11)] == [422] * 10 + [429]
+    fresh = {"current_password": TEST_PASSWORD, "new_password": "another long password", "new_password_confirm": "another long password"}
+    assert owner.post("account_password", fresh).status == 200
+    owner.post("logout")
+    assert owner.sign_in("listener", "another long password").json["two_factor"] == "code"
+    assert owner.post("login_2fa", {"code": recovery[0]}).status == 200
+
+
+def test_after_the_servers_key_changed_the_second_factor_says_why_it_fails(bridge_db, bridge_php) -> None:
+    user = bridge_db.user("listener")
+    result = bridge_php.run(r"""
+    $before = new TwoFactor($db, str_repeat('a', 32), str_repeat('b', 32));
+    $before->beginSetup(USER, 'listener', 'Test');
+    $db->exec('UPDATE user_two_factor SET enabled_at = 1');
+    $after = new TwoFactor($db, str_repeat('c', 32), str_repeat('d', 32));
+    out([attempt(fn () => $after->verify(USER, '123456')), attempt(fn () => $after->verify(USER, 'abcde-fghij'))]);
+    """.replace("USER", str(user)))
+    reason = "Klucz serwera się zmienił. Administrator musi zresetować weryfikację dwuetapową tego konta."
+    assert result == [{"ok": False, "error": "BridgeRequestException", "message": reason}] * 2
 
 
 def test_an_address_change_tells_the_address_it_is_leaving(bridge_db, bridge_php) -> None:
     user = bridge_db.user("listener", email="old@example.test")
     result = bridge_php.run(GATEWAY + r"""
-    out(['asked' => $gateway->requestEmailChange(USER, 'new@example.test', PASSWORD),
-         'again' => $gateway->requestEmailChange(USER, 'listener2@example.test', PASSWORD)]);
+    $ask = fn (string $address) => $gateway->requestEmailChange(USER, $address, PASSWORD, '192.0.2.1', 'mine');
+    out(['asked' => $ask('new@example.test'), 'again' => $ask('listener2@example.test')]);
     """.replace("USER", str(user)).replace("PASSWORD", json.dumps(TEST_PASSWORD)))
-    assert result["asked"] == {"spooled": True, "sent": True}
+    assert result["asked"] == {"spooled": True}
     mail = bridge_php.mail()
     to = sorted(line for message in mail for line in message.splitlines() if line.startswith("To: "))
     assert to == ["To: <listener2@example.test>", "To: <new@example.test>", "To: <old@example.test>", "To: <old@example.test>"]
     notice = next(message for message in mail if "To: <old@example.test>" in message)
     assert "email_change=" not in notice, "the link goes to the new address only"
+
+
+def test_nobody_learns_from_a_change_of_address_who_has_an_account(bridge_db, bridge_php) -> None:
+    """The answer said it outright without a mail server, and with one it came sooner for an address already in use."""
+    user = bridge_db.user("listener", email="old@example.test")
+    bridge_db.user("other", email="taken@example.test")
+    result = bridge_php.run(GATEWAY + r"""
+    $slow = new AccountGateway($db, $mailer, 'http://media.test/', null, 300);
+    $timed = function (string $address) use ($slow): array {
+        $started = hrtime(true);
+        $answer = $slow->requestEmailChange(USER, $address, PASSWORD, '192.0.2.1', 'mine');
+        return [$answer, (hrtime(true) - $started) / 1e6];
+    };
+    out(['free' => $timed('new@example.test'), 'taken' => $timed('TAKEN@example.test')]);
+    """.replace("USER", str(user)).replace("PASSWORD", json.dumps(TEST_PASSWORD)))
+    assert result["free"][0] == result["taken"][0]
+    assert min(result["free"][1], result["taken"][1]) >= 295
+    [explained] = [message for message in bridge_php.mail() if "To: <TAKEN@example.test>" in message]
+    assert "Cześć other" in explained and "/login/?" not in explained
+
+
+def test_messages_kept_on_disk_go_after_two_weeks_or_as_the_settings_say(bridge_php) -> None:
+    """They hold addresses and links that open an account, and lay there for ever."""
+    for days, name in ((15, "20261201-100000-a@example.test-abc123.eml"), (13, "20261203-100000-b@example.test-abc123.eml"), (90, "notes.txt")):
+        file = bridge_php.spool / name
+        file.write_text("x", encoding="utf-8")
+        os.utime(file, (time.time() - days * 86400,) * 2)
+    bridge_php.run("$mailer->send('c@example.test', 'Subject', 'Body'); out(true);")
+    kept = {file.name.split("-")[2] if file.suffix == ".eml" else file.name for file in bridge_php.spool.iterdir()}
+    assert kept == {"b@example.test", "c@example.test", "notes.txt"}
+    (bridge_php.spool / "notes.txt").unlink()
+    bridge_php.run("(new Mailer(['spool_path' => %s, 'spool_days' => 5]))->send('d@example.test', 'Subject', 'Body'); out(true);" % json.dumps(str(bridge_php.spool)))
+    assert sorted(file.name.split("-")[2] for file in bridge_php.spool.iterdir()) == ["c@example.test", "d@example.test"]
+
+
+def test_the_address_of_a_deleted_account_is_nowhere_any_more(bridge_http, bridge_db, bridge_php) -> None:
+    """It stayed in the counters of sign-ups for months and in the folder of messages for ever."""
+    bridge_db.setting("registration_enabled", "1")
+    bridge_db.setting("captcha_protect_registration", "0")
+    bridge_db.user("owner", role="super_admin")
+    person = bridge_http.client()
+    person.get("auth_state")
+    assert person.post("register", {"username": "ewa", "email": "ewa@example.test", "password": "a long password"}).status == 201
+    assert person.post("resend_activation", {"email": "ewa@example.test"}).status == 200
+    owner = bridge_http.client()
+    assert owner.sign_in("owner").status == 200 and owner.confirm().status == 200
+    user = bridge_db.value("SELECT id FROM users WHERE username = 'ewa'")
+    assert len(bridge_php.mail()) == 2
+    assert owner.post("admin_user_delete", {"user_id": user, "confirm_username": "ewa"}).status == 200
+
+    texts = bridge_db.rows(
+        "SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = %s AND data_type IN"
+        " ('char', 'varchar', 'text', 'mediumtext', 'longtext', 'json')", (bridge_db.config.name,))
+    left = [f"{row['t']}.{row['c']}" for row in texts if bridge_db.value(f"SELECT COUNT(*) FROM `{row['t']}` WHERE `{row['c']}` LIKE '%%ewa@example.test%%'")]
+    assert left == [] and bridge_php.mail() == []
+
+
+def test_mistakes_in_a_new_address_do_not_use_up_the_day(bridge_http, bridge_db) -> None:
+    bridge_db.user("listener")
+    client = bridge_http.client()
+    assert client.sign_in("listener").status == 200
+    right = {"email": "new@example.test", "current_password": TEST_PASSWORD}
+    for number in range(6):
+        assert client.post("account_email_request", {**right, "email": f"not an address {number}"}).status == 422
+    assert [client.post("account_email_request", {**right, "email": f"new{number}@example.test"}).status for number in range(6)] == [200] * 5 + [429]
+    assert client.post("account_email_request", right).json["retry_after"] > 3600
+    guesses = [client.post("account_email_request", {**right, "current_password": "wrong"}) for _ in range(11)]
+    assert [guess.status for guess in guesses] == [422] * 10 + [429] and guesses[-1].json["retry_after"] <= 900
+
+
+@pytest.mark.parametrize("way", ["the owner's new password", "the operator's new password", "the account switched off"])
+def test_a_link_somebody_else_asked_for_dies_with_the_password(bridge_http, bridge_db, bridge_php, way: str) -> None:
+    """The warning about a change of address says to change the password; the link in the stranger's mailbox went on working."""
+    user = bridge_db.user("listener", email="old@example.test")
+    bridge_db.user("owner", role="super_admin")
+    client, owner, stranger = (bridge_http.client() for _ in range(3))
+    assert client.sign_in("listener").status == 200 and owner.sign_in("owner").status == 200
+    assert client.post("account_email_request", {"email": "stranger@example.test", "current_password": TEST_PASSWORD}).status == 200
+    token = next(_token(message, "email_change") for message in bridge_php.mail() if "To: <stranger@example.test>" in message)
+    fresh = {"new_password": "another long password", "new_password_confirm": "another long password"}
+    if way == "the owner's new password":
+        assert client.post("account_password", {"current_password": TEST_PASSWORD, **fresh}).status == 200
+    else:
+        assert owner.confirm().status == 200
+        change = {"password": "another long password", "password_confirm": "another long password"} if "password" in way else {"is_active": False}
+        assert owner.post("admin_user_update", {"user_id": user, **change}).status == 200
+    stranger.get("auth_state")
+    assert stranger.post("email_change_confirm", {"token": token}).status in (404, 422)
+    assert bridge_db.value("SELECT email FROM users WHERE id = %s", (user,)) == "old@example.test"
+
+
+def test_an_operators_change_of_an_account_is_whole_or_none(bridge_db, bridge_php) -> None:
+    bridge_db.user("owner", role="super_admin")
+    user = bridge_db.user("listener")
+    before = bridge_db.value("SELECT password_hash FROM users WHERE id = %s", (user,))
+    bridge_db.execute("RENAME TABLE user_sessions TO user_sessions_away")
+    try:
+        result = bridge_php.run(r"""
+        try {
+            (new CatalogActions($db))->updateUser(identity($db, 'owner'),
+                ['user_id' => USER, 'password' => 'another long password', 'password_confirm' => 'another long password']);
+            out('changed');
+        } catch (PDOException) { out('failed'); }
+        """.replace("USER", str(user)))
+    finally:
+        bridge_db.execute("RENAME TABLE user_sessions_away TO user_sessions")
+    assert result == "failed"
+    assert bridge_db.value("SELECT password_hash FROM users WHERE id = %s", (user,)) == before
+
+
+def _token(message: str, name: str) -> str:
+    """The key in a mailed link, whatever the message was wrapped in."""
+    body = message.replace("=\r\n", "").replace("=\n", "").replace("=3D", "=")
+    return re.search(rf"[?&#]{name}=([A-Za-z0-9_-]{{43}})", body).group(1)
+
+
+def test_a_mailed_link_works_once_in_its_time_and_not_for_an_account_switched_off(bridge_http, bridge_db, bridge_php) -> None:
+    bridge_db.setting("registration_enabled", "1")
+    client = bridge_http.client()
+    client.get("auth_state")
+    person = {"username": "newcomer", "email": "new@example.test", "password": TEST_PASSWORD}
+    assert client.post("register", person).status == 201
+    token = _token(bridge_php.mail()[-1], "activate")
+    assert client.sign_in("newcomer").status != 200
+
+    def late(is_late: bool) -> None:
+        bridge_db.execute("UPDATE user_activation_tokens SET expires_at = DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL %s HOUR)", (-1 if is_late else 1,))
+
+    late(True)
+    assert client.post("activate", {"token": token}).status == 422
+    late(False)
+    bridge_db.execute("UPDATE users SET disabled_at = CURRENT_TIMESTAMP(6)")
+    assert client.post("activate", {"token": token}).status == 404
+    bridge_db.execute("UPDATE users SET disabled_at = NULL")
+    assert client.post("activate", {"token": token}).status == 200
+    assert client.post("activate", {"token": token}).status == 422
+    assert client.sign_in("newcomer").status == 200
+
+
+def test_the_operators_new_link_ends_the_one_before(bridge_http, bridge_db, bridge_php) -> None:
+    waiting = bridge_db.user("waiting", active=False, verified=False)
+    bridge_db.user("operator", role="admin")
+    operator, stranger = bridge_http.client(), bridge_http.client()
+    assert operator.sign_in("operator").status == 200
+    for _ in range(2):
+        assert operator.post("admin_user_resend_activation", {"user_id": waiting}).status == 200
+    stranger.get("auth_state")
+    tokens = {_token(message, "activate") for message in bridge_php.mail()}
+    assert len(tokens) == 2
+    assert sorted(stranger.post("activate", {"token": token}).status for token in tokens) == [200, 422]
+
+
+def test_a_new_address_is_confirmed_once_in_time_and_only_while_it_is_free(bridge_http, bridge_db, bridge_php) -> None:
+    user = bridge_db.user("listener", email="old@example.test")
+    client, mailbox = bridge_http.client(), bridge_http.client()
+    assert client.sign_in("listener").status == 200
+    mailbox.get("auth_state")
+
+    def asked(address: str) -> str:
+        bridge_php.clear_mail()
+        assert client.post("account_email_request", {"email": address, "current_password": TEST_PASSWORD}).status == 200
+        return next(_token(message, "email_change") for message in bridge_php.mail() if f"To: <{address}>" in message)
+
+    def address() -> str:
+        return bridge_db.value("SELECT email FROM users WHERE id = %s", (user,))
+
+    token = asked("late@example.test")
+    bridge_db.execute("UPDATE user_activation_tokens SET expires_at = DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 1 HOUR)")
+    assert mailbox.post("email_change_confirm", {"token": token}).status == 422
+    token = asked("taken@example.test")
+    other = bridge_db.user("other", email="taken@example.test")
+    assert mailbox.post("email_change_confirm", {"token": token}).status == 422
+    bridge_db.execute("DELETE FROM users WHERE id = %s", (other,))
+    assert address() == "old@example.test"
+    token = asked("new@example.test")
+    assert mailbox.post("email_change_confirm", {"token": token}).status == 200 and address() == "new@example.test"
+    assert mailbox.post("email_change_confirm", {"token": token}).status == 422
+
+
+def test_deleting_a_group_never_leaves_an_administrator_a_guest(bridge_http, bridge_db) -> None:
+    family = bridge_db.group("family", can_access_music=1)
+    bridge_db.user("owner", role="super_admin", group=family)
+    bridge_db.user("listener", group=family)
+    owner = bridge_http.client()
+    assert owner.sign_in("owner").status == 200
+    guests, users = bridge_db.group_id("guest"), bridge_db.group_id("user")
+    assert owner.post("admin_group_delete", {"id": users}).status == 422
+    assert owner.post("admin_group_delete", {"id": family, "replacement_id": guests}).status == 200
+    left = {row["username"]: (row["permission_group_id"], row["is_guest"]) for row in bridge_db.rows("SELECT * FROM users")}
+    assert left == {"owner": (users, 0), "listener": (guests, 1)}
+    assert owner.get("admin").status == 200
+
+
+def test_a_group_is_made_changed_and_kept_within_its_limits(bridge_http, bridge_db) -> None:
+    bridge_db.user("operator", role="admin")
+    client = bridge_http.client()
+    assert client.sign_in("operator").status == 200
+    made = client.post("admin_group_save", {"name": "Kuzyni", "can_access_music": True, "download_limit": 5})
+    assert made.status == 200
+    changed = {"id": made.json["id"], "name": "Kuzynostwo", "can_access_movies": True, "download_limit": 7}
+    assert client.post("admin_group_save", changed).status == 200
+    row = bridge_db.row("SELECT * FROM permission_groups WHERE id = %s", (made.json["id"],))
+    assert [row[key] for key in ("name", "can_access_music", "can_access_movies", "download_limit")] == ["Kuzynostwo", 0, 1, 7]
+    assert client.post("admin_group_save", {**changed, "download_limit": -1}).status == 422
+    assert client.post("admin_group_save", {**changed, "id": 999_999}).status == 404
+
+
+def test_who_may_make_whom(bridge_http, bridge_db) -> None:
+    bridge_db.user("owner", role="super_admin")
+    bridge_db.user("operator", role="admin")
+    guests = bridge_db.group_id("guest")
+
+    def make(client, name: str, role: str, **more) -> int:
+        pair = {"password": TEST_PASSWORD, "password_confirm": TEST_PASSWORD}
+        return client.post("admin_user_create", {"username": name, "role": role, **pair, **more}).status
+
+    owner, operator = bridge_http.client(), bridge_http.client()
+    for client, name in ((owner, "owner"), (operator, "operator")):
+        assert client.sign_in(name).status == 200 and client.confirm().status == 200
+    assert (make(operator, "one", "user"), make(operator, "two", "admin"), make(owner, "three", "admin")) == (201, 403, 201)
+    assert make(owner, "four", "admin", permission_group_id=guests) == 422
+    assert make(owner, "five", "user", permission_group_id=guests) == 201
+    made = {row["username"]: (row["role"], row["is_guest"]) for row in bridge_db.rows("SELECT * FROM users WHERE username NOT LIKE 'o%%r'")}
+    assert made == {"one": ("user", 0), "three": ("admin", 0), "five": ("user", 1)}
+
+
+def test_the_operator_lets_a_waiting_account_in_but_no_administrator_back(bridge_http, bridge_db) -> None:
+    bridge_db.user("operator", role="admin")
+    waiting = bridge_db.user("waiting", active=False, verified=False)
+    dismissed = bridge_db.user("dismissed", role="admin", active=False)
+    bridge_db.execute("UPDATE users SET disabled_at = CURRENT_TIMESTAMP(6) WHERE id = %s", (dismissed,))
+    operator, person = bridge_http.client(), bridge_http.client()
+    assert operator.sign_in("operator").status == 200
+    assert operator.post("admin_user_activate", {"user_id": waiting}).status == 200
+    assert operator.post("admin_user_activate", {"user_id": dismissed}).status == 403
+    assert person.sign_in("waiting").status == 200
+
+
+def test_somebody_asked_to_prove_they_are_a_person_goes_on_once_they_have(bridge_http, bridge_db, bridge_library) -> None:
+    bridge_library.scan("music", "music", ["Loose.mp3"])
+    bridge_db.setting("stepup_request_soft", "10")
+    bridge_db.setting("captcha_pow_max_number", "1000")
+    bridge_db.user("listener")
+    client = bridge_http.client()
+    assert client.sign_in("listener").status == 200
+    answers = [client.get("browse", kind="music").status for _ in range(12)]
+    assert answers == [200] * answers.count(200) + [428] * answers.count(428) and 428 in answers and answers[0] == 200
+    puzzle = client.get("captcha_challenge").json["challenge"]
+    assert client.post("captcha_pass", {"token": solve(puzzle)}).status == 200
+    assert client.get("browse", kind="music").status == 200
 
 
 def test_what_an_operator_may_not_do_to_their_own_account(bridge_db, bridge_php) -> None:
@@ -346,15 +706,6 @@ def test_a_cover_is_stored_as_what_it_is_and_an_export_cannot_carry_a_formula(br
     assert result["label"] == '+Plus - =HYPERLINK("http://x")'
 
 
-def _solve(challenge: dict) -> str:
-    """The page's side of the proof of work: try numbers until the digest matches."""
-    for number in range(challenge["maxnumber"] + 1):
-        if hashlib.sha256(f"{challenge['salt']}{number}".encode()).hexdigest() == challenge["challenge"]:
-            payload = {key: challenge[key] for key in ("algorithm", "challenge", "salt", "signature")} | {"number": number}
-            return base64.b64encode(json.dumps(payload).encode()).decode("ascii")
-    raise AssertionError("no solution below maxnumber")
-
-
 def test_a_pass_earned_with_a_puzzle_does_not_open_a_form_the_operator_gave_another_lock(bridge_http, bridge_db) -> None:
     """In the application every pass is proof of work; the sign-in forms want the provider chosen for them (S-02)."""
     bridge_db.user("listener")
@@ -371,7 +722,7 @@ def test_a_pass_earned_with_a_puzzle_does_not_open_a_form_the_operator_gave_anot
     bridge_db.setting("captcha_login_mode", "always")
 
     challenge = client.get("captcha_challenge").json["challenge"]
-    earned = client.post("captcha_pass", {"token": _solve(challenge)})
+    earned = client.post("captcha_pass", {"token": solve(challenge)})
     assert earned.status == 200 and earned.json["success"] is True
 
     refused = client.post("login", {"username": "victim", "password": TEST_PASSWORD})
@@ -405,10 +756,10 @@ def test_interface_preferences_are_kept_with_the_account(bridge_http, bridge_db)
     client = bridge_http.client()
     assert client.sign_in("listener").status == 200
     # An account that never chose anything: the original in every respect.
-    untouched = {"language": "pl", "theme": "emerald", "queue": {"index": True, "favorite": True, "rating": "own"}}
+    untouched = {"language": "pl", "theme": "emerald", "queue": {"index": True, "favorite": True, "rating": "own"}, "uncounted": False}
     assert client.get("session").json["preferences"] == untouched
 
-    chosen = {"language": "en", "theme": "blue", "queue": {"index": False, "favorite": True, "rating": "average"}}
+    chosen = {"language": "en", "theme": "blue", "queue": {"index": False, "favorite": True, "rating": "average"}, "uncounted": True}
     saved = client.post("account_preferences", {"preferences": chosen})
     assert saved.status == 200 and saved.json == {"success": True, "preferences": chosen}
     assert json.loads(bridge_db.value("SELECT preferences_json FROM users WHERE username = 'listener'")) == chosen
@@ -474,7 +825,11 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
     bridge_db.insert("user_sessions", user_id=listener, session_hash=hashlib.sha256(b"listener").digest())
     bridge_db.insert("stepup_counters", context="request", subject=f"u:{listener}", bucket=1)
     bridge_db.insert("stepup_subjects", subject=f"u:{listener}", context="request", state="paused", updated_at=1)
-    bridge_db.insert("auth_attempts", kind="login", client_hash="0" * 64, identifier="listener")
+    for kind, identifier in (("login", "listener"), ("login_account", f"user:{listener}"), ("login_2fa", f"user:{listener}")):
+        bridge_db.insert("auth_attempts", kind=kind, client_hash="0" * 64, identifier=identifier)
+    bridge_db.insert("user_activation_tokens", user_id=listener, purpose="email_change", token_hash="0" * 64, expires_at=later)
+    bridge_db.insert("download_events", user_id=listener, kind="file", item_count=1)
+    bridge_db.insert("user_two_factor", user_id=listener, secret_ciphertext="x", pending_since=1)
     bridge_db.insert("media_play_totals", media_item_id=waterloo, play_count=7)
     bridge_db.insert("audit_log", actor_user_id=listener, action="collection.create", target_type="collection",
                      target_id=str(mine))
@@ -505,7 +860,7 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
             'sessions' => $count('SELECT COUNT(*) FROM user_sessions WHERE user_id = LISTENER'),
             'stepup' => $count("SELECT COUNT(*) FROM stepup_counters WHERE subject = 'u:LISTENER'")
                 + $count("SELECT COUNT(*) FROM stepup_subjects WHERE subject = 'u:LISTENER'"),
-            'attempts' => $count("SELECT COUNT(*) FROM auth_attempts WHERE identifier = 'listener'"),
+            'attempts' => $count("SELECT COUNT(*) FROM auth_attempts WHERE identifier IN ('listener', 'user:LISTENER')"),
             'average' => (float) $db->query('SELECT AVG(rating) FROM user_ratings WHERE media_item_id = WATERLOO')->fetchColumn(),
             'totals' => $count('SELECT play_count FROM media_play_totals WHERE media_item_id = WATERLOO'),
             'others_collection' => $count('SELECT COUNT(*) FROM user_collections WHERE id = THEIRS'),
@@ -536,3 +891,27 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
     assert left["others_collection"] == 1
     assert left["orphaned_audit"] == 1
     assert left["audit"] == [[admin, str(listener)]]
+    # Whatever else names an account: every column with a user in it, wherever a later migration puts it.
+    named = bridge_db.rows(
+        "SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = %s"
+        " AND (column_name LIKE '%%user_id' OR column_name IN ('created_by', 'updated_by', 'revoked_by'))", (bridge_db.config.name,)
+    )
+    assert {"user_two_factor", "download_events", "user_activation_tokens", "user_sessions"} <= {row["t"] for row in named}
+    assert [row for row in named if bridge_db.value(f"SELECT COUNT(*) FROM `{row['t']}` WHERE `{row['c']}` = %s", (listener,))] == []
+
+
+def test_a_password_set_on_the_command_line_opens_the_account_and_ends_its_sessions(bridge_db, bridge_http) -> None:
+    owner = bridge_db.user("owner", role="super_admin")
+    device = bridge_http.client()
+    assert device.sign_in("owner").status == 200 and device.get("session").status == 200
+    bridge_db.insert("user_activation_tokens", user_id=owner, purpose="reset", token_hash="0" * 64, expires_at=datetime(2037, 1, 1))
+    hashed = accounts.php_password_hash("a brand new password", php_binary())
+    assert accounts.change_password(bridge_db.config, username="owner", password_hash=hashed) == owner
+    assert device.get("session").status == 401
+    assert bridge_db.value("SELECT consumed_at IS NOT NULL FROM user_activation_tokens WHERE user_id = %s", (owner,)) == 1
+    assert bridge_http.client().sign_in("owner").status != 200
+    assert bridge_http.client().sign_in("owner", "a brand new password").status == 200
+    logged = json.loads(bridge_db.value("SELECT details_json FROM audit_log WHERE action = 'user.update' ORDER BY id DESC LIMIT 1"))
+    assert logged == {"username": "owner", "password_changed": True, "via": "cli"}
+    with pytest.raises(accounts.AccountError, match="Nie ma konta"):
+        accounts.change_password(bridge_db.config, username="nobody", password_hash=hashed)

@@ -35,7 +35,7 @@ def _open(site: Site, viewer: Viewer, folder: str, kind: str) -> None:
         "out($links->issue(identity($db, 'gospodarz'), ['target_kind' => 'directory', 'target_id' => %d, 'days' => 1], %s)['token']);"
         % (site.database.directory_id(folder, kind), json.dumps(site.url))
     )
-    viewer.page.goto(f"{site.url}/guest/?token={link}")
+    viewer.page.goto(f"{site.url}/guest/#{link}")
     viewer.page.wait_for_selector(".guest-item")
 
 
@@ -53,6 +53,28 @@ def _media(viewer: Viewer) -> dict[str, Any]:
         same: media === window.__first
       };
     }""", MEDIA)
+
+
+def test_the_key_of_a_link_is_never_part_of_an_address_the_server_sees(shared: None, site: Site, viewer: Viewer) -> None:
+    """In the query it stood in the log of every web server on the way, good for ninety days; links made that way still open."""
+    asked: list[str] = []
+    viewer.page.on("request", lambda request: asked.append(request.url))
+    _open(site, viewer, "Trzy krótkie", "music")
+    key = viewer.page.url.partition("#")[2]
+    assert len(key) == 32 and not [url for url in asked if key in url.partition("#")[0]]
+    viewer.page.goto(f"{site.url}/guest/?token={key}")
+    viewer.page.wait_for_selector(".guest-item")
+    assert viewer.page.url == f"{site.url}/guest/#{key}"
+
+
+def test_a_guest_hears_a_recording_their_browser_does_not_know(shared: None, site: Site, viewer: Viewer) -> None:
+    folder = site.media / "music" / "Dla gościa obce"
+    folder.mkdir(parents=True, exist_ok=True)
+    subprocess.run([ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=duration=5", "-metadata", "title=Obcy", str(folder / "1.wma")], check=True)
+    _open(site, viewer, "Dla gościa obce", "music")
+    _press(viewer, "Obcy")
+    viewer.wait_until(lambda: _media(viewer)["running"] and _media(viewer)["time"] > 1, "gość nie słyszy nagrania")
+    assert _media(viewer)["said"] == ""
 
 
 def test_an_album_goes_on_by_itself_in_one_player(shared: None, site: Site, viewer: Viewer) -> None:
@@ -83,3 +105,21 @@ def test_a_file_no_browser_plays_is_named_and_the_next_one_plays(shared: None, s
     viewer.wait_until(lambda: "nie pokazuje obrazu tego filmu" in _media(viewer)["said"], "brak komunikatu")
     _press(viewer, "Film")
     viewer.wait_until(lambda: _media(viewer)["running"] and _media(viewer)["said"] == "", "następny film nie ruszył")
+
+
+@pytest.mark.parametrize("viewer", [{"locale": "de-DE"}], indirect=True)
+def test_a_visitor_from_abroad_reads_english_and_a_link_for_listening_offers_no_downloads(shared: None, site: Site, viewer: Viewer) -> None:
+    """Everything but the English browser's got Polish, the refusals Polish always, and a link that allows no download said "no limit" (M05-40, M05-N31)."""
+    _open(site, viewer, "Trzy krótkie", "music")
+    page = viewer.page
+    assert (page.title(), page.locator("html").get_attribute("lang")) == ("Trzy krótkie · TryHackX Media", "en")
+    assert "No downloads" in page.locator(".guest-header").inner_text()
+    buttons = page.locator(".guest-item").first.get_by_role("button")
+    assert buttons.all_inner_texts() == ["Play"]
+    page.context.set_offline(True)
+    buttons.first.click()
+    viewer.wait_until(lambda: _media(viewer)["said"].startswith("No connection to the server."), "brak komunikatu o połączeniu")
+    page.context.set_offline(False)
+    site.database.execute("UPDATE guest_links SET revoked_at = CURRENT_TIMESTAMP(6)")
+    buttons.first.click()
+    viewer.wait_until(lambda: _media(viewer)["said"] == "This link has expired or does not exist.", "brak odmowy po angielsku")

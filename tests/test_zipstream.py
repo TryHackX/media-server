@@ -53,16 +53,17 @@ def test_single_large_entry_forces_zip64_without_buffering(
         assert opened.read("duży/plik.bin") == b"0123456789"
 
 
-def test_a_file_dated_before_1970_does_not_abort_the_archive(tmp_path: Path) -> None:
-    # Windows cannot convert a time before 1970 at all; the clamp to 1980 used to
-    # come after the conversion, so one such file broke the download mid-way.
+@pytest.mark.parametrize(("seconds", "year"), [(-2_000_000_000, 1980), (5_000_000_000, 2107), (40_000_000_000, 2107)])
+def test_a_file_with_an_impossible_date_does_not_abort_the_archive(tmp_path: Path, seconds: int, year: int) -> None:
+    # Windows cannot convert a time before 1970 at all, and ZIP has no year past 2107:
+    # one such file broke the download mid-way.
     old = tmp_path / "old.txt"
     old.write_bytes(b"old")
-    entry = ResolvedItem(path=old, archive_name="old.txt", size=3, mtime_ns=-2_000_000_000_000_000_000)
+    entry = ResolvedItem(path=old, archive_name="old.txt", size=3, mtime_ns=seconds * 1_000_000_000)
 
     archive = b"".join(zip_chunks((entry,)))
 
     with zipfile.ZipFile(io.BytesIO(archive)) as opened:
         info = opened.getinfo("old.txt")
-        assert info.date_time[0] == 1980
+        assert info.date_time[0] == year
         assert opened.read("old.txt") == b"old"

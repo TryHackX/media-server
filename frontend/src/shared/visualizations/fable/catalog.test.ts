@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
 
-import { english } from "../../i18n-en.ts";
+import pages from "../../i18n-en/pages.ts";
+import english from "../../i18n-en/visualizers.ts";
 import { provideDictionary, setLanguage, t } from "../../i18n.ts";
 import { INTERNAL_ORDER } from "../internal-plugin.ts";
 import { FABLE, fablePreset, fablePresetGroups, fablePresetId, fablePresetIds, presetMismatch } from "./catalog.ts";
 
-provideDictionary("en", english);
+provideDictionary("en", { ...pages, ...english });
 
 test("the list is ten visualizations with four presets each, every id plain and unique", () => {
   assert.equal(FABLE.length, 10);

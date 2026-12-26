@@ -6,7 +6,8 @@ import CodeInstance from "../expr/CodeInstance";
 import compileExpr, { ICompileResult } from "../expr/compileExpr";
 import { EelPort } from "../../eel-wasm-backend";
 import IMain from "../IMain";
-import { AVS_MAX_COLORS, avsChannel, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE } from "../avsDraw";
+import { AVS_MAX_COLORS, avsChannel, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, plotDot } from "../avsDraw";
+import { avsFrame } from "../avsWindow";
 import { cpuFrameRun } from "../cpuFrameRun";
 import { Channels, Color, parseColorNorm, Source } from "../utils";
 
@@ -205,16 +206,13 @@ export default class SuperScope extends Component {
      * Without per-point code nothing is drawn; init runs once, when it compiled.
      */
     private drawScope(code: ISSCodeInstance, color: Color, runInit: boolean, run) {
-        const gl = this.main.getRctx().getGl();
-        const w = gl.drawingBufferWidth;
-        const h = gl.drawingBufferHeight;
+        const { w, h, scale } = avsFrame(this.main);
         const line = avsLineMode(this.main);
         const set = this.main.avsRenderMode;
         const beat = this.main.getAnalyser().isBeat();
         // AVS sets w and h every frame before the code: code that assigns them (`W=3.14*2` in
         // an init) has them back the next frame.
-        (code as any).w = w;
-        (code as any).h = h;
+        code.updateDimVars(this.main);
         code.b = beat ? 1 : 0;
         code.red = color[0];
         code.green = color[1];
@@ -258,7 +256,7 @@ export default class SuperScope extends Component {
             const c = Number(value);
             return c >= 1 ? 255 : c > 0 ? Math.trunc(c * 255) : 0;
         };
-        const scale = this.main.avsScale || 1;
+        const dot = Math.max(1, Math.round(scale));
         const plotter = avsPlotter(this.main);
         plotter.begin(w, h);
         let candraw = false;
@@ -282,11 +280,11 @@ export default class SuperScope extends Component {
                 const thisColor = makeint(port.get(P_BLUE)) | (makeint(port.get(P_GREEN)) << 8) | (makeint(port.get(P_RED)) << 16);
                 if (Number(port.get(P_DRAWMODE)) < 0.00001) {
                     if (y >= 0 && y < h && x >= 0 && x < w) {
-                        plotter.plot(x + y * w, thisColor);
+                        plotDot(plotter, x, y, w, h, dot, thisColor);
                     }
                 } else if (candraw && (thisColor || line.mode !== BLEND_ADDITIVE)) {
-                    const width = Math.trunc(Number(port.get(P_LINESIZE)) + 0.5) || 0;
-                    avsLine(plotter, lx, ly, x, y, w, h, thisColor, scale === 1 ? width : Math.round(width * scale));
+                    const width = Math.max(1, Math.min(255, Math.trunc(Number(port.get(P_LINESIZE)) + 0.5) || 0));
+                    avsLine(plotter, lx, ly, x, y, w, h, thisColor, Math.round(width * scale));
                 }
             }
             candraw = true;
@@ -374,7 +372,7 @@ export default class SuperScope extends Component {
 
     private handleResize() {
         each(this.code, (code) => {
-            code.updateDimVars(this.main.getRctx().getGl());
+            code.updateDimVars(this.main);
         });
     }
 }

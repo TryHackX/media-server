@@ -10,7 +10,8 @@
  * r_simple.cpp and r_oscring.cpp now, in Classic.ts.)
  */
 import { fromBase64Config } from "../ape/config";
-import { avsVisdata } from "../avsDraw";
+import { avsLineMode, avsPlotter, avsVisdata, plotDenseDot } from "../avsDraw";
+import { avsFrame } from "../avsWindow";
 import { cRand } from "../avsRandom";
 import Component from "../Component";
 import { avsBlend, BlendMode, parseColorNorm, WebGLVarType } from "../utils";
@@ -85,11 +86,10 @@ export class Starfield extends Component {
 
     public draw() {
         const opts = this.opts;
-        const gl = this.main.getRctx().getGl();
-        // AVS's window was about 512×384; the field runs at that size.
-        const scale = Math.max(1, gl.drawingBufferHeight / 384);
-        const width = Math.max(16, Math.round(gl.drawingBufferWidth / scale));
-        const height = Math.max(16, Math.round(gl.drawingBufferHeight / scale));
+        // The field runs at the size of AVS's window.
+        const { avsW, avsH, scale } = avsFrame(this.main);
+        const width = Math.max(16, avsW);
+        const height = Math.max(16, avsH);
         if (width !== this.width || height !== this.height) {
             this.width = width;
             this.height = height;
@@ -228,8 +228,8 @@ function fyrewurxEnabled(config): boolean {
  * with a velocity pulled down by gravity, so peaks roll away over the plane.
  * A dot keeps the colour of the height it was born with, in 64 steps between
  * five colours; the plane turns by rotationSpeed / 5 degrees a frame and is
- * tilted by `angle`. Dots are single pixels drawn with the line blend mode
- * (Set Render Mode), far rows first.
+ * tilted by `angle`. Dots are single pixels of AVS's window, drawn one after
+ * another with the line blend mode (Set Render Mode), far rows first.
  */
 const PLANE = 64;
 
@@ -237,19 +237,14 @@ export class DotPlane extends Component {
     public static componentName: string = "DotPlane";
     public static componentTag: string = "render";
 
-    private program: ShaderProgram;
-    private points: Buffer;
-    private colors: Buffer;
     private heights: Float32Array;
     private speeds: Float32Array;
     private dotColors: Int32Array;
+    /** 0xRRGGBB for each of the 64 heights a dot can be born with. */
     private colorTable: Int32Array;
     private rotation: number;
 
     public init() {
-        const rctx = this.main.getRctx();
-        this.points = new Buffer(rctx);
-        this.colors = new Buffer(rctx);
         this.heights = new Float32Array(PLANE * PLANE);
         this.speeds = new Float32Array(PLANE * PLANE);
         this.dotColors = new Int32Array(PLANE * PLANE);
@@ -258,52 +253,21 @@ export class DotPlane extends Component {
         // initcolortab(): 16 steps from each colour to the next, in 16.16 fixed point.
         const keys = ["colorTop", "colorHigh", "colorMid", "colorLow", "colorBottom"];
         const colors = keys.map((key) => parseColorNorm(this.opts[key] || "#000000").map((c) => Math.round(c * 255)));
-        this.colorTable = new Int32Array(PLANE * 3);
+        this.colorTable = new Int32Array(PLANE);
         for (let t = 0; t < 4; t++) {
             for (let c = 0; c < 3; c++) {
                 let value = colors[t][c] << 16;
                 const delta = Math.trunc(((colors[t + 1][c] - colors[t][c]) << 16) / 16);
                 for (let x = 0; x < 16; x++) {
-                    this.colorTable[(t * 16 + x) * 3 + c] = value >> 16;
+                    this.colorTable[t * 16 + x] |= (value >> 16) << (16 - c * 8);
                     value += delta;
                 }
             }
         }
-        this.program = new ShaderProgram(rctx, {
-            bindings: {
-                attribs: {
-                    colors: { name: "a_color", size: 3 },
-                    points: { name: "a_position" },
-                },
-            },
-            copyOnSwap: true,
-            dynamicBlend: true,
-            drawHook: (values, gl) => {
-                gl.drawArrays(gl.POINTS, 0, values.count);
-            },
-            fragmentShader: `
-                varying vec3 v_color;
-                void main() {
-                    setFragColor(vec4(v_color, 1.0));
-                }
-            `,
-            vertexShader: `
-                attribute vec2 a_position;
-                attribute vec3 a_color;
-                varying vec3 v_color;
-                void main() {
-                    gl_PointSize = 1.0;
-                    setPosition(a_position);
-                    v_color = a_color;
-                }
-            `,
-        });
     }
 
     public draw() {
-        const gl = this.main.getRctx().getGl();
-        const width = gl.drawingBufferWidth;
-        const height = gl.drawingBufferHeight;
+        const { w: width, h: height, scale } = avsFrame(this.main);
         const f32 = Math.fround;
         const heights = this.heights;
         const speeds = this.speeds;
@@ -374,9 +338,9 @@ export class DotPlane extends Component {
         if (adjust2 < adjust) {
             adjust = adjust2;
         }
-        const points = new Float32Array(PLANE * PLANE * 2);
-        const colors = new Float32Array(PLANE * PLANE * 3);
-        let count = 0;
+        const line = avsLineMode(this.main);
+        const plotter = avsPlotter(this.main);
+        plotter.begin(width, height);
         const r = this.rotation;
         for (let fo = 0; fo < PLANE; fo++) {
             const f = (r < 90 || r > 270) ? PLANE - fo - 1 : fo;
@@ -400,13 +364,7 @@ export class DotPlane extends Component {
                 const ix = Math.trunc(x * z) + Math.trunc(width / 2);
                 const iy = Math.trunc(y * z) + Math.trunc(height / 2);
                 if (iy >= 0 && iy < height && ix >= 0 && ix < width) {
-                    points[count * 2] = ((ix + 0.5) / width) * 2 - 1;
-                    points[count * 2 + 1] = 1 - ((iy + 0.5) / height) * 2;
-                    const entry = dotColors[at] * 3;
-                    colors[count * 3] = this.colorTable[entry] / 255;
-                    colors[count * 3 + 1] = this.colorTable[entry + 1] / 255;
-                    colors[count * 3 + 2] = this.colorTable[entry + 2] / 255;
-                    count++;
+                    plotDenseDot(plotter, ix, iy, width, scale, this.colorTable[dotColors[at]]);
                 }
                 w = f32(w + dw);
                 at += da;
@@ -419,20 +377,6 @@ export class DotPlane extends Component {
         if (this.rotation < 0) {
             this.rotation = f32(this.rotation + 360);
         }
-        if (!count) {
-            return;
-        }
-        this.points.setData(points.subarray(0, count * 2));
-        this.colors.setData(colors.subarray(0, count * 3));
-        const lineBlend = this.main.avsRenderMode ? this.main.avsRenderMode.blend : "REPLACE";
-        this.program.run(this.parent.getTSM(), { colors: this.colors, count, points: this.points },
-            BlendMode[avsBlend(lineBlend)] ?? BlendMode.REPLACE);
-    }
-
-    public destroy() {
-        super.destroy();
-        this.program.destroy();
-        this.points.destroy();
-        this.colors.destroy();
+        plotter.flush(this.parent.getTSM(), line.mode, line.adjust);
     }
 }

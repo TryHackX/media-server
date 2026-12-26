@@ -1,7 +1,5 @@
 @layer pages {
-  /* The short menu behind a card's "⋯" (shared/action-menu.ts). It stands on
-     <body>, beside the button that opened it, and comes and goes with a fade and
-     a few pixels of travel from that button's side. */
+  /* The short menu behind a card's "⋯" (shared/action-menu.ts). */
   .action-menu {
     --dialog-exit: 110ms;
     position: fixed;
@@ -89,9 +87,18 @@
     transition: background var(--duration-fast) var(--ease-standard);
   }
 
+  .action-menu__entries {
+    display: grid;
+    gap: inherit;
+  }
+
   .action-menu__item:is(:hover, :focus-visible) {
     background: var(--color-surface-hover);
-    outline: 0;
+  }
+
+  .action-menu__item:focus-visible {
+    outline: 0.125rem solid var(--color-focus);
+    outline-offset: -0.125rem;
   }
 
   .action-menu__item .icon {

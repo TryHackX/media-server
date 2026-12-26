@@ -8,7 +8,7 @@ import type { ExternalOptions, ExternalVisualizer } from "./types";
 
 /** butterchurn with its drawing left out: the staged loading is the patched engine's own (butterchurn-patches.mjs). */
 const helpers = engineHelpers() as unknown as { stagedLoad(renderer: object, preset: object, blend: number): Promise<boolean>; stageTick(renderer: object): void };
-let engines: { gl: { state: { lost: boolean } }; canvas: FakeCanvas; shown: string[] }[] = [];
+let engines: { gl: { state: { lost: boolean } }; canvas: FakeCanvas; shown: string[]; frames: number }[] = [];
 let wasm = true;
 stub("butterchurn", {
   default: {
@@ -16,7 +16,8 @@ stub("butterchurn", {
       const canvas = new FakeCanvas();
       const gl = canvas.getContext("webgl2");
       const shown: string[] = [];
-      engines.push({ gl, canvas, shown });
+      const engine = { gl, canvas, shown, frames: 0 };
+      engines.push(engine);
       const renderer = {
         frameNum: 0, time: 0, preset: null as Record<string, any> | null,
         loadPreset(preset: Record<string, any>) {
@@ -38,6 +39,7 @@ stub("butterchurn", {
           await helpers.stagedLoad(renderer, structuredClone(preset), blend);
         },
         render() {
+          engine.frames += 1;
           if (renderer.preset?.md?.badFrame) throw new Error("the preset's equations throw");
           helpers.stageTick(renderer);
         }
@@ -245,4 +247,16 @@ test("a pack's preset that cannot be had at the start leaves one of butterchurn'
   packs();
   await play(milkdrop, 12_000, 50);
   assert.equal(milkdrop.current(), "A:P5");
+});
+
+test("a faster screen does not play the presets faster", async () => {
+  for (const rate of [60, 75, 144]) {
+    const milkdrop = await open();
+    await play(milkdrop, 500, 1000 / rate);
+    const before = engines.at(-1)!.frames;
+    await play(milkdrop, 2000, 1000 / rate);
+    const drawn = (engines.at(-1)!.frames - before) / 2;
+    assert.ok(Math.abs(drawn - 60) <= 2, `${rate} Hz: ${drawn}`);
+    milkdrop.destroy();
+  }
 });

@@ -5,6 +5,8 @@
  * in a worker (movementWorker.ts) where it can, on the page where it must.
  */
 import { cRand } from "../avsRandom";
+import { workLeft } from "../../eel";
+import { compileAtOnce, EelPort } from "../../eel-wasm-backend";
 import compileExpr from "../expr/compileExpr";
 
 export const CUSTOM = 32767;
@@ -79,9 +81,21 @@ interface ITable {
 
 /**
  * The transformation table, as r_trans.cpp builds it for a w × h frame.
- * `code` is the custom code (or null); `rect` its coordinate system.
+ * `code` is the custom code (or null); `rect` its coordinate system; `sw` and `sh` the size it is
+ * told (avsWindow.ts movedFrame). Its loops run for every pixel,
+ * so they have more work to spend than a frame's, as much as the counter holds (one of the 15,202
+ * presets takes half of that at 1280 × 720); null when it is not enough.
  */
-export function buildMovementTable(effect: number, w: number, h: number, options, main): ITable {
+export function buildMovementTable(effect: number, w: number, h: number, options, main): ITable | null {
+    const frame = workLeft.value;
+    workLeft.value = 2 ** 31 - 1;
+    const table = movementTable(effect, w, h, options, main);
+    const endless = workLeft.value === 0;
+    workLeft.value = frame;
+    return endless ? null : table;
+}
+
+function movementTable(effect: number, w: number, h: number, options, main): ITable {
     const { code, rect, subpixel: wantSubpixel, wrap } = options;
     const entries = new Int32Array(w * h);
     const subpixel = Boolean(wantSubpixel) && w * h < (1 << 22)
@@ -199,8 +213,8 @@ export function buildMovementTable(effect: number, w: number, h: number, options
         for (const name of ["d", "r", "x", "y"]) {
             instance[name] = 0;
         }
-        instance.sw = w;
-        instance.sh = h;
+        instance.sw = options.sw;
+        instance.sh = options.sh;
         const maxD = Math.sqrt(w * w + h * h) / 2.0;
         const inverseMaxD = 1.0 / maxD;
         const halfW = Math.trunc(w / 2);
@@ -208,25 +222,31 @@ export function buildMovementTable(effect: number, w: number, h: number, options
         const xScale = 1.0 / halfW;
         const yScale = 1.0 / halfH;
         let p = 0;
+        const port = new EelPort("perPixel", ["x", "y", "d", "r"]);
+        compileAtOnce(instance);
         for (let y = 0; y < h; y++) {
             for (let x = 0; x < w; x++) {
                 const xd = x - halfW;
                 const yd = y - halfH;
-                instance.x = xd * xScale;
-                instance.y = yd * yScale;
-                instance.d = Math.sqrt(xd * xd + yd * yd) * inverseMaxD;
-                instance.r = Math.atan2(yd, xd) + Math.PI * 0.5;
-                instance.perPixel();
+                if (p < 2) {
+                    // The first pixel's run makes the module, the second finds it.
+                    port.bind(instance);
+                }
+                port.set(0, xd * xScale);
+                port.set(1, yd * yScale);
+                port.set(2, Math.sqrt(xd * xd + yd * yd) * inverseMaxD);
+                port.set(3, Math.atan2(yd, xd) + Math.PI * 0.5);
+                port.run();
                 let tmp1;
                 let tmp2;
                 if (!isRect) {
-                    const d = Number(instance.d) * maxD;
-                    const r = Number(instance.r) - Math.PI / 2.0;
+                    const d = Number(port.get(2)) * maxD;
+                    const r = Number(port.get(3)) - Math.PI / 2.0;
                     tmp1 = halfH + Math.sin(r) * d;
                     tmp2 = halfW + Math.cos(r) * d;
                 } else {
-                    tmp1 = (Number(instance.y) + 1.0) * halfH;
-                    tmp2 = (Number(instance.x) + 1.0) * halfW;
+                    tmp1 = (Number(port.get(1)) + 1.0) * halfH;
+                    tmp2 = (Number(port.get(0)) + 1.0) * halfW;
                 }
                 entries[p++] = pack(tmp1, tmp2, 0.5);
             }

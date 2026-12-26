@@ -1,8 +1,10 @@
 import "./stage.css";
 
 import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
+import { AdaptiveScale } from "../adaptive";
+import { calmMode } from "../calm";
+import { trackCover } from "../track";
 import { fablePreset, presetMismatch, type FableEntry } from "./catalog";
-import { AdaptiveScale } from "./core/adaptive";
 import { AudioAnalysis, FFT_SIZE, MAX_DECIBELS, MIN_DECIBELS, SMOOTHING } from "./core/audio";
 import { compiling, Kit, type Program, type Target } from "./core/kit";
 import { Post } from "./core/post";
@@ -24,7 +26,7 @@ export { pictureOverlay } from "./overlay";
  * The music comes from an AnalyserNode of the host's own behind the player's (fftSize 2048,
  * smoothing 0.5, -90…-10 dB — core/audio.ts says why), read at 44.1/48 kHz on a faster device
  * as audio-rate.ts explains. The picture some presets work on is the track's cover, looked up
- * as VoltViz looks it up, or the listener's own image or video; with neither, the painting
+ * as VoltViz looks it up (../track.ts), or the listener's own image or video; with neither, the painting
  * core/source.ts draws. The working resolution follows the frame time (core/adaptive.ts).
  */
 
@@ -48,19 +50,6 @@ void main() { fragColor = vec4(mix(texture(uOld, vUv).rgb, texture(uNew, vUv).rg
  * dealt, the panel closed and opened), until "back to the cover".
  */
 let picked: { url: string; video: boolean } | null = null;
-
-/**
- * The cover of the track playing. The player does not hand its track to visualizers, so it is
- * read where it is: the Media Session's artwork, else the picture in the player's dock
- * (voltviz/index.ts reads the same two places).
- */
-function trackCover(): string | null {
-  const session = "mediaSession" in navigator ? navigator.mediaSession.metadata : null;
-  const artwork = session?.artwork.find((entry) => entry.src)?.src;
-  if (artwork) return artwork;
-  const image = document.querySelector<HTMLImageElement>(".audio-dock__artwork.has-image .audio-dock__artwork-image");
-  return image?.currentSrc || image?.src || null;
-}
 
 function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -109,6 +98,8 @@ export interface FableHost {
   takeMissed(): string[];
   /** The graphics card was taken away: nothing more can be drawn, and that is no preset's failure. */
   lost(): boolean;
+  /** No frame until the next `render`: the listener's video rests. */
+  pause(): void;
   /** Everything shown or prepared is let go; the canvas and its context stay for the next one. */
   clear(): void;
   destroy(): void;
@@ -127,9 +118,14 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
   const source = new Source(gl);
   source.reseed(Math.random());
   const analysis = new AudioAnalysis();
-  const adaptive = new AdaptiveScale(window.matchMedia("(pointer: coarse)").matches ? 1000 / 30 : 1000 / 60);
-  // Whoever asks the system for less motion gets every preset in its flash-safe mode.
-  const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  /** Each visualization's size; on a phone or a tablet it starts smaller and grows where there is room. */
+  const sizes = new Map<string, AdaptiveScale>();
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  const sizeOf = ({ entry }: Slot): AdaptiveScale => {
+    let size = sizes.get(entry.id);
+    if (!size) sizes.set(entry.id, size = touch ? new AdaptiveScale(1000 / 30, 0.35, 0.6) : new AdaptiveScale());
+    return size;
+  };
 
   const factor = rateFactor(analyser.context.sampleRate);
   const node = analyser.context.createAnalyser();
@@ -160,6 +156,8 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
   let cover: string | null | undefined;
   let coverAt = -COVER_POLL_MS;
   let loads = 0;
+  /** A file the listener picked is on its way: the track's cover waits. */
+  let choosing = 0;
 
   const dropVideo = (): void => {
     if (!video) return;
@@ -169,8 +167,8 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
     video = null;
   };
 
-  /** A picture or a video into the source; false when the browser cannot show it. */
-  const load = async (url: string, isVideo: boolean): Promise<boolean> => {
+  /** A picture or a video into the source, unless something newer came meanwhile. */
+  const load = async (url: string, isVideo: boolean): Promise<"shown" | "unreadable" | "overtaken"> => {
     const turn = ++loads;
     try {
       if (isVideo) {
@@ -184,33 +182,33 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
           element.addEventListener("error", () => reject(new Error("unreadable")), { once: true });
           element.src = url;
         }), LOAD_TIMEOUT_MS);
-        if (turn !== loads || destroyed) return false;
+        if (turn !== loads || destroyed) return "overtaken";
         dropVideo();
         video = element;
         source.setVideo(element);
         void element.play().catch(() => undefined);
+        return "shown";
       } else {
         const image = new Image();
         image.crossOrigin = "anonymous";
         image.decoding = "async";
         image.src = url;
         await within(image.decode(), LOAD_TIMEOUT_MS);
-        if (turn !== loads || destroyed) return false;
+        if (turn !== loads || destroyed) return "overtaken";
         dropVideo();
-        source.setImage(image);
+        return source.setImage(image) ? "shown" : "unreadable";
       }
-      return source.kind !== "none";
     } catch {
-      return false;
+      return turn !== loads || destroyed ? "overtaken" : "unreadable";
     }
   };
 
   /** Once a second, while a preset that works on a picture is shown: the cover as it is now. */
   const followCover = (time: number): void => {
-    if (picked || time - coverAt < COVER_POLL_MS) return;
+    if (picked || choosing || time - coverAt < COVER_POLL_MS) return;
     coverAt = time;
     const url = trackCover();
-    if (url === cover) return;
+    if (url === undefined || url === cover) return;
     cover = url;
     if (!url) {
       loads += 1;
@@ -218,9 +216,9 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
       source.clear();
       return;
     }
-    void load(url, false).then((ok) => {
+    void load(url, false).then((result) => {
       // A cover that cannot be read (another origin without CORS, a broken file): the painting.
-      if (!ok && cover === url && !picked && !destroyed) source.clear();
+      if (result === "unreadable" && cover === url && !picked && !destroyed) source.clear();
     });
   };
 
@@ -229,11 +227,13 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
     async choose(file: File): Promise<boolean> {
       const url = URL.createObjectURL(file);
       const isVideo = file.type.startsWith("video/");
-      if (!(await load(url, isVideo))) {
+      choosing += 1;
+      const result = await load(url, isVideo).finally(() => { choosing -= 1; });
+      if (result !== "shown") {
         URL.revokeObjectURL(url);
         // What was shown before stands; the cover is looked up again in case this displaced it.
         cover = undefined;
-        return false;
+        return result === "overtaken";
       }
       if (picked) URL.revokeObjectURL(picked.url);
       picked = { url, video: isVideo };
@@ -251,8 +251,8 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
   };
   if (picked) {
     const mine = picked;
-    void load(mine.url, mine.video).then((ok) => {
-      if (!ok && picked === mine) picture.clear();
+    void load(mine.url, mine.video).then((result) => {
+      if (result === "unreadable" && picked === mine) picture.clear();
     });
   }
 
@@ -288,14 +288,17 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
     current.fadeAt = 0;
     incoming = null;
     settledAt = time;
+    gpuMs = null;
   };
 
-  const paint = (slot: Slot, dt: number, scale: number, out: Target | null): boolean => {
+  const paint = (slot: Slot, dt: number, out: Target | null): boolean => {
     if (!slot.instance) return false;
     if (!slot.frames) slot.began = analysis.features.time;
+    const calm = calmMode();
+    slot.post.calm = calm;
     try {
       slot.instance.render({
-        time: analysis.features.time - slot.began, dt, width: canvas.width, height: canvas.height, scale,
+        time: analysis.features.time - slot.began, dt, width: canvas.width, height: canvas.height, scale: sizeOf(slot).scale,
         audio: analysis, out, gentle: slot.entry.gentle || calm
       });
     } catch (error) {
@@ -404,7 +407,7 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
       const fading = incoming !== null && incoming.fadeAt > 0;
       // The frame time during a fade is two presets' and says nothing of either.
       const steady = !fading && time - settledAt > 500;
-      const scale = steady ? adaptive.update(delta, gpuMs) : adaptive.scale;
+      if (steady) sizeOf(current).update(delta, gpuMs);
       gpuMs = null;
       if (steady) kit.timeBegin();
       let drawn: boolean;
@@ -412,8 +415,8 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
         older = kit.fit(older, pixelWidth, pixelHeight, "rgba8");
         newer = kit.fit(newer, pixelWidth, pixelHeight, "rgba8");
         const coming = incoming;
-        const under = paint(current, dt, scale, older);
-        const over = paint(coming, dt, scale, newer);
+        const under = paint(current, dt, older);
+        const over = paint(coming, dt, newer);
         if (under && over) {
           const level = Math.min(1, (time - coming.fadeAt) / fadeMs);
           kit.draw(mix, null, { uOld: older, uNew: newer, uLevel: level * level * (3 - 2 * level) });
@@ -422,17 +425,22 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
         } else if (over) {
           // The one under it failed: the new one alone.
           settle(time);
-          drawn = paint(coming, dt, scale, null);
-        } else drawn = under && current !== null && paint(current, dt, scale, null);
-      } else drawn = paint(current, dt, scale, null);
-      if (steady) void kit.timeEnd().then((ms) => { if (ms !== null) gpuMs = ms; });
+          drawn = paint(coming, dt, null);
+        } else drawn = under && current !== null && paint(current, dt, null);
+      } else drawn = paint(current, dt, null);
+      const timed = current;
+      if (steady) void kit.timeEnd().then((ms) => { if (ms !== null && timed === current) gpuMs = ms; });
       return drawn;
+    },
+    pause(): void {
+      video?.pause();
     },
     clear(): void {
       for (const slot of [current, incoming]) if (slot) discard(slot);
       current = null;
       incoming = null;
       previous = 0;
+      video?.pause();
     },
     destroy(): void {
       if (destroyed) return;

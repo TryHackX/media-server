@@ -89,7 +89,7 @@ def default_log_dir(config_path: Path) -> Path:
     if configured:
         selected = Path(configured).expanduser()
         if not selected.is_absolute():
-            raise ValueError("MEDIA_SERVER_LOG_DIR must be an absolute path")
+            raise ValueError("MEDIA_SERVER_LOG_DIR musi być pełną ścieżką")
         return selected.resolve()
     return (config_path.parent.parent / "logs").resolve()
 
@@ -138,6 +138,8 @@ class RuntimeMetrics:
     transfers_cancelled: int = 0
     transfers_failed: int = 0
     transfers_active: int = 0
+    # Covers and stills: many, small, and no sign of anybody watching.
+    thumbnails_sent: int = 0
     bytes_streamed: int = 0
 
     def record_request(self, status: int) -> None:
@@ -151,9 +153,12 @@ class RuntimeMetrics:
         self.transfers_started += 1
         self.transfers_active += 1
 
-    def finish_transfer(self, outcome: str, bytes_streamed: int) -> None:
+    def add_bytes(self, count: int) -> None:
+        """As they go out: a film counted when it ended put two hours into the minute somebody closed it."""
+        self.bytes_streamed += count
+
+    def finish_transfer(self, outcome: str) -> None:
         self.transfers_active = max(0, self.transfers_active - 1)
-        self.bytes_streamed += max(0, bytes_streamed)
         if outcome == "completed":
             self.transfers_completed += 1
         elif outcome == "cancelled":
@@ -173,6 +178,7 @@ class RuntimeMetrics:
             "transfers_cancelled": self.transfers_cancelled,
             "transfers_failed": self.transfers_failed,
             "transfers_active": self.transfers_active,
+            "thumbnails_sent": self.thumbnails_sent,
             "max_concurrent_transfers": max_concurrent_transfers,
             "bytes_streamed": self.bytes_streamed,
         }

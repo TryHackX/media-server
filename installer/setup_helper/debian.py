@@ -7,13 +7,13 @@ what the Apache sites say, which firewall rules stand between the internet and
 the home network, the SQL that creates the accounts, what the state file
 remembers. The script asks, runs what it is told and reports.
 
-The four shapes are the ones of ``docs/PUBLIC-EXPOSURE.md`` under the names the
-shared Apache generator already uses (``apacheconf.MODES``):
+The four ways of access (``docs/PUBLIC-EXPOSURE.md``) have the names the shared
+Apache generator uses (``apacheconf.MODES``), and a letter for the menu:
 
 =========  ======  ==========================================================
-``direct``   S     this machine is the public server: own domain, own TLS
-``vps``      P     a home server; a public VPS in front of it (shape A)
-``lan``      D     the home network only, plain HTTP
+``direct``   S     own domain: this machine is the public server, own TLS
+``vps``      P     through a VPS: a home server, a public VPS in front of it
+``lan``      D     home network: plain HTTP
 ``local``    C     this computer only
 =========  ======  ==========================================================
 
@@ -39,17 +39,20 @@ from pathlib import Path
 from typing import Any
 
 from . import tomledit
-from .answers import Problem, check_folder_path, nesting_problems, problem
+from .answers import SYSTEM_ACCOUNTS, Problem, check_folder_path, nesting_problems, problem
 from .apacheconf import (
+    LOG_CONDITION,
     MODES,
     ORIGIN_SERVER_NAME,
+    UNLOGGED,
     ApacheConfError,
     access_lines,
     normalise_addresses,
     normalise_host_name,
     required_modules,
 )
-from .vpsbundle import SCRIPT_MARKER, SITE_NAME
+from .texts import say
+from .vpsbundle import SCRIPT_MARKER, SITE_NAME, home_reach
 
 # -- the layout: the same paths scripts/release-debian.sh and deploy/systemd/* spell ------------
 
@@ -188,6 +191,8 @@ def apache_modules(mode: str, *, php_fpm: str = "") -> list[str]:
     """
     _need_mode(mode)
     names = [name.removesuffix("_module") for name in required_modules(mode)]
+    # Compression of the site's own files; Debian has both on, unless somebody switched them off.
+    names += ["deflate", "filter"]
     if php_fpm_version(php_fpm):
         names += [name for name in ("proxy_fcgi", "setenvif") if name not in names]
     return names
@@ -195,7 +200,7 @@ def apache_modules(mode: str, *, php_fpm: str = "") -> list[str]:
 
 def _need_mode(mode: str) -> None:
     if mode not in MODES:
-        raise ApacheConfError(f"Nieznany tryb dostępu: {mode}")
+        raise ApacheConfError(say("Nieznany tryb dostępu: {mode}", mode=mode))
 
 
 def migrate_user(user: str) -> str:
@@ -223,16 +228,16 @@ class SiteConf:
 
 
 _DESCRIBED = {
-    "local": "C — tylko ten komputer (localhost, HTTP)",
-    "lan": "D — sieć domowa, HTTP bez szyfrowania",
-    "direct": "S — samodzielny serwer publiczny (własna domena, HTTPS)",
-    "vps": "P — serwer domowy za publicznym VPS-em; HTTPS tylko dla adresów VPS",
+    "local": "Tylko ten komputer (localhost, HTTP)",
+    "lan": "Sieć domowa, HTTP bez szyfrowania",
+    "direct": "Własna domena, HTTPS",
+    "vps": "Przez VPS, HTTPS tylko dla adresów VPS",
 }
 
 
 def _path(value: str) -> str:
     if not value.startswith("/") or any(ch in value for ch in '"\n\r') or "${" in value:
-        raise ApacheConfError(f"Ścieżki nie da się zapisać w konfiguracji Apache: {value!r}")
+        raise ApacheConfError(say("Ścieżki nie da się zapisać w konfiguracji Apache: {value!r}", value=value))
     return value
 
 
@@ -265,41 +270,41 @@ def _with_access(lines: Sequence[str], marker: str, access: Sequence[str], expec
         else:
             result.append(line)
     if found != expected:
-        raise ApacheConfError(f"Przykład {what} ma {found} reguł „{marker}”, oczekiwano {expected}")
+        raise ApacheConfError(say("Przykład {what} ma {found} reguł „{marker}”, oczekiwano {expected}", what=what, found=found, marker=marker, expected=expected))
     return result
 
 
 def application_lines(next_example: str, transfer_example: str, conf: SiteConf) -> list[str]:
     """The body of the host that serves the application: both examples, with this shape's access rules."""
     if not 1 <= conf.service_port <= 65535:
-        raise ApacheConfError("Port usługi musi mieścić się w zakresie 1..65535")
+        raise ApacheConfError(say("Port usługi musi mieścić się w zakresie 1..65535"))
     access = access_lines(conf.mode, conf.vps_addresses, conf.allow_lan)
 
     # Two places open the application in the first example: the built frontend and
     # the bridge script. A third would be a route this module does not know how to close.
     bridge = _with_access(_directive_lines(next_example), "Require all granted", access, 2, "media-next.conf")
     if not any(line.startswith('Alias "/media-next-api" ') for line in bridge):
-        raise ApacheConfError("Przykład media-next.conf nie zawiera aliasu mostu (/media-next-api)")
+        raise ApacheConfError(say("Przykład media-next.conf nie zawiera aliasu mostu (/media-next-api)"))
     if not any(line.startswith("SetEnv TRYHACKX_BRIDGE_CONFIG ") for line in bridge):
-        raise ApacheConfError("Przykład media-next.conf nie przekazuje mostowi ścieżki konfiguracji")
+        raise ApacheConfError(say("Przykład media-next.conf nie przekazuje mostowi ścieżki konfiguracji"))
 
     # The transfer example ships closed (`Require local`) with the open variant in a
     # comment; the comment is gone by now, and the one live rule becomes the shape's.
     transfer = _directive_lines(transfer_example)
     if any(line.strip() == "Require all granted" for line in transfer):
-        raise ApacheConfError("Przykład media-transfer.conf ma już otwartą regułę — instalator nie wie, którą zamknąć")
+        raise ApacheConfError(say("Przykład media-transfer.conf ma już otwartą regułę — instalator nie wie, którą zamknąć"))
     transfer = _with_access(transfer, "Require local", access, 1, "media-transfer.conf")
     upstream = "http://127.0.0.1:8765/"
     text = "\n".join(transfer)
     if text.count(upstream) != 2:
-        raise ApacheConfError("Przykład media-transfer.conf nie ma dwóch linii trasy transferu na porcie 8765")
+        raise ApacheConfError(say("Przykład media-transfer.conf nie ma dwóch linii trasy transferu na porcie 8765"))
     transfer = text.replace(upstream, f"http://127.0.0.1:{conf.service_port}/").split("\n")
     opened = next((i for i, line in enumerate(transfer) if line.startswith("<Location /media-transfer/>")), None)
     closed = next((i for i, line in enumerate(transfer) if line.startswith('<LocationMatch "^/media-transfer/(health|')), None)
     if opened is None or closed is None or closed < opened:
         # Location sections merge in file order and a later Require replaces an earlier
         # one: the block that closes health and the job routes must come last.
-        raise ApacheConfError("Przykład media-transfer.conf: blok zamykający trasy wewnętrzne musi stać po otwierającym")
+        raise ApacheConfError(say("Przykład media-transfer.conf: blok zamykający trasy wewnętrzne musi stać po otwierającym"))
     return [*bridge, "", *transfer]
 
 
@@ -319,7 +324,8 @@ def _header(conf: SiteConf, what: str) -> list[str]:
 def _logs() -> list[str]:
     return [
         f"    ErrorLog ${{APACHE_LOG_DIR}}/{SITE_NAME}-error.log",
-        f"    CustomLog ${{APACHE_LOG_DIR}}/{SITE_NAME}-access.log combined",
+        *(f"    {line}" for line in UNLOGGED),
+        f"    CustomLog ${{APACHE_LOG_DIR}}/{SITE_NAME}-access.log combined {LOG_CONDITION}",
     ]
 
 
@@ -354,7 +360,7 @@ def render_sites(next_example: str, transfer_example: str, conf: SiteConf) -> di
             document_root,
             "",
             "    # Zwykłe HTTP z tego komputera jest dozwolone zawsze; z sieci domowej tylko",
-            "    # przy `[session] require_https = false` w prywatnej konfiguracji (kształt D).",
+            "    # przy `[session] require_https = false` w prywatnej konfiguracji.",
             '    SetEnv TRYHACKX_BRIDGE_ALLOW_HTTP_LOCAL "1"',
             "",
             *body,
@@ -366,7 +372,7 @@ def render_sites(next_example: str, transfer_example: str, conf: SiteConf) -> di
         return sites
 
     if not conf.certificate_file or not conf.certificate_key_file:
-        raise ApacheConfError("Tryb z HTTPS wymaga pliku certyfikatu i pliku klucza")
+        raise ApacheConfError(say("Tryb z HTTPS wymaga pliku certyfikatu i pliku klucza"))
     certificate = _path(conf.certificate_file)
     key = _path(conf.certificate_key_file)
     tls = [
@@ -461,7 +467,7 @@ def certificate_config(common_name: str, alt_name: str | None = None) -> str:
     their order in the file).
     """
     if not re.fullmatch(r"[A-Za-z0-9.-]{1,64}", common_name):
-        raise ApacheConfError(f"Nazwy „{common_name}” nie da się wpisać do certyfikatu")
+        raise ApacheConfError(say("Nazwy „{common_name}” nie da się wpisać do certyfikatu", common_name=common_name))
     lines = [
         "[req]",
         "distinguished_name = dn",
@@ -684,7 +690,7 @@ def firewall_rules(
     elif mode == "vps":
         addresses = normalise_addresses(vps_addresses)
         if not addresses:
-            raise ApacheConfError("Tryb przez VPS wymaga co najmniej jednego adresu VPS")
+            raise ApacheConfError(say("Tryb przez VPS wymaga co najmniej jednego adresu VPS"))
         rules += [["allow", "proto", "tcp", "from", address, "to", "any", "port", "443"] for address in addresses]
         if allow_lan and not trusted_lan:
             rules += [["allow", "proto", "tcp", "from", subnet, "to", "any", "port", "443"] for subnet in subnets]
@@ -731,17 +737,30 @@ _SQL_NAME = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 def _sql_text(value: str) -> str:
     if any(ord(ch) < 0x20 for ch in value):
-        raise ValueError("Hasło bazy zawiera znak sterujący")
+        raise ValueError(say("Hasło bazy zawiera znak sterujący"))
     return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def _sql_names(*names: str) -> None:
     for name in names:
         if _SQL_NAME.fullmatch(name) is None:
-            raise ValueError(f"Nazwy „{name}” nie da się użyć w bazie (litery, cyfry i podkreślenie)")
+            raise ValueError(say("Nazwy „{name}” nie da się użyć w bazie (litery, cyfry i podkreślenie)", name=name))
 
 
-def database_sql(*, name: str, user: str, password: str, ddl_user: str, ddl_password: str) -> str:
+ORIGINS = ("localhost", "127.0.0.1")
+_DATA_RIGHTS, _SCHEMA_RIGHTS = "SELECT, INSERT, UPDATE, DELETE", "ALL PRIVILEGES"
+
+
+def grant_name(name: str, *, literal: bool = False) -> str:
+    """The database's name the way a GRANT has to spell it.
+
+    There ``_`` stands for any character, so ``media_server`` let the accounts into
+    ``media-server`` too. MySQL with ``partial_revokes`` (``literal``) reads names letter by letter.
+    """
+    return name if literal else name.replace("_", r"\_")
+
+
+def database_sql(*, name: str, user: str, password: str, ddl_user: str, ddl_password: str, literal: bool = False) -> str:
     """Create the one database and its two accounts; safe to run again.
 
     Two accounts on purpose. The application's holds data rights only, so a hole
@@ -752,27 +771,37 @@ def database_sql(*, name: str, user: str, password: str, ddl_user: str, ddl_pass
     """
     _sql_names(name, user, ddl_user)
     if not password or not ddl_password:
-        raise ValueError("Konto bazy bez hasła nie zostanie utworzone")
+        raise ValueError(say("Konto bazy bez hasła nie zostanie utworzone"))
     lines = [f"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"]
-    for account, secret, rights in (
-        (user, password, "SELECT, INSERT, UPDATE, DELETE"),
-        (ddl_user, ddl_password, "ALL PRIVILEGES"),
-    ):
-        for origin in ("localhost", "127.0.0.1"):
+    for account, secret, rights in ((user, password, _DATA_RIGHTS), (ddl_user, ddl_password, _SCHEMA_RIGHTS)):
+        if account in SYSTEM_ACCOUNTS:
+            continue
+        for origin in ORIGINS:
             lines += [
                 f"CREATE USER IF NOT EXISTS '{account}'@'{origin}' IDENTIFIED BY {_sql_text(secret)};",
                 f"ALTER USER '{account}'@'{origin}' IDENTIFIED BY {_sql_text(secret)};",
-                f"GRANT {rights} ON `{name}`.* TO '{account}'@'{origin}';",
+                f"GRANT {rights} ON `{grant_name(name, literal=literal)}`.* TO '{account}'@'{origin}';",
             ]
     lines.append("FLUSH PRIVILEGES;")
     return "\n".join(lines) + "\n"
 
 
-def drop_sql(*, name: str, user: str, ddl_user: str) -> str:
+def rights_sql(*, name: str, user: str, ddl_user: str, back: bool = False) -> str:
+    """The rights an older installer wrote under the plain name, moved to the exact one (``back``: returned)."""
+    _sql_names(name, user, ddl_user)
+    old, new = (grant_name(name), name) if back else (name, grant_name(name))
+    pairs = [(rights, account, origin) for account, rights in ((user, _DATA_RIGHTS), (ddl_user, _SCHEMA_RIGHTS)) for origin in ORIGINS]
+    lines = [f"GRANT {rights} ON `{new}`.* TO '{account}'@'{origin}';" for rights, account, origin in pairs]
+    lines += [f"REVOKE {rights} ON `{old}`.* FROM '{account}'@'{origin}';" for rights, account, origin in pairs]
+    return "\n".join(lines) + "\n"
+
+
+def drop_sql(*, name: str, user: str, ddl_user: str, keep_user: bool = False) -> str:
+    """``keep_user``: the data account was there before the installation, so it stays."""
     _sql_names(name, user, ddl_user)
     lines = [f"DROP DATABASE IF EXISTS `{name}`;"]
-    for account in (user, ddl_user):
-        for origin in ("localhost", "127.0.0.1"):
+    for account in (*(() if keep_user or user in SYSTEM_ACCOUNTS else (user,)), ddl_user):
+        for origin in ORIGINS:
             lines.append(f"DROP USER IF EXISTS '{account}'@'{origin}';")
     lines.append("FLUSH PRIVILEGES;")
     return "\n".join(lines) + "\n"
@@ -782,10 +811,10 @@ def _database_of(config_text: str, what: str) -> dict[str, Any]:
     try:
         data = tomllib.loads(config_text)
     except tomllib.TOMLDecodeError as exc:
-        raise tomledit.TomlEditError(f"{what} nie jest poprawnym TOML: {exc}") from exc
+        raise tomledit.TomlEditError(say("{what} nie jest poprawnym TOML: {exc}", what=what, exc=exc)) from exc
     database = data.get("database")
     if not isinstance(database, dict):
-        raise tomledit.TomlEditError(f"{what} nie ma sekcji [database]")
+        raise tomledit.TomlEditError(say("{what} nie ma sekcji [database]", what=what))
     return database
 
 
@@ -806,12 +835,12 @@ def migrate_config_text(
     given it). An existing file keeps its password, so re-running the installer
     does not touch the database server for nothing.
     """
-    database = _database_of(config_text, "Konfiguracja")
+    database = _database_of(config_text, say("Konfiguracja"))
     user = migrate_user(str(database.get("user", "media_server")))
     password = ""
     if previous_text is not None:
         try:
-            previous = _database_of(previous_text, "Konfiguracja migracji")
+            previous = _database_of(previous_text, say("Konfiguracja migracji"))
         except tomledit.TomlEditError:
             previous = {}
         if previous.get("user") == user and isinstance(previous.get("password"), str):
@@ -989,6 +1018,10 @@ def plan(answers: Mapping[str, Any], environment: Mapping[str, Any]) -> dict[str
             elif not client and [peer for peer in peers if not _inside(peer, subnets)]:
                 outside = [peer for peer in peers if not _inside(peer, subnets)]
                 warnings.append(problem("plan.ssh_peers", ", ".join(outside)))
+    # A tunnel between the two machines makes such an address right; most often it is the wrong one.
+    reach = home_reach(str(access["home_address"])) if mode == "vps" else ""
+    if reach:
+        warnings.append(problem("plan.home_cgnat" if reach == "cgnat" else "plan.home_private", access["home_address"]))
     if _flag(environment.get("docker")) and mode != "local" and (manage or ufw_active):
         warnings.append(problem("plan.docker"))
     # A rule the owner added themselves is not added again: ufw would only put our comment on it, and
@@ -1171,7 +1204,7 @@ def merge_state(previous: Mapping[str, Any] | None, update: Mapping[str, Any], *
     state["updated_at"] = now
     for forbidden in ("password", "transfer_key", "secret"):
         if _mentions(state, forbidden):
-            raise ValueError(f"Stan instalacji nie może zawierać pola „{forbidden}”")
+            raise ValueError(say("Stan instalacji nie może zawierać pola „{forbidden}”", forbidden=forbidden))
     return state
 
 

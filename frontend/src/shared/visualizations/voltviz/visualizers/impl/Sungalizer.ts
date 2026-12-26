@@ -459,14 +459,15 @@ const Sungalizer: VisualizerFactory = ({ container, dpr: initialDpr }) => {
         ctx.strokeRect(innerX + 3.5, y + 3.5, innerW - 6, titleH - 6);
         ctx.shadowColor = bright;
         ctx.shadowBlur = 6;
-        text('S U N G A L I Z E R', innerX + innerW / 2, y + titleH / 2 - 3, 12, bright, 'center', 'middle', true);
+        // Fork: both within their frame on a phone too (a letter is 0.6 of its size wide).
+        text('S U N G A L I Z E R', innerX + innerW / 2, y + titleH / 2 - 3, Math.min(12, (innerW - 12) / 19 / 0.6), bright, 'center', 'middle', true);
         ctx.shadowBlur = 0;
-        text('AUDIO ANALYZER MK-II', innerX + innerW / 2, y + titleH - 6, 6, dim, 'center');
+        text('AUDIO ANALYZER MK-II', innerX + innerW / 2, y + titleH - 6, Math.min(6, (innerW - 12) / 20 / 0.6), dim, 'center');
         y += titleH + gap;
 
         // Mode buttons + swatches
         const modeH = 18;
-        const modes = ['SPECTRUM', 'DEPTH', 'TRACE', 'SCOPE', 'QUAD'];
+        const modes = innerW < 180 ? ['SPEC', 'DPTH', 'TRC', 'SCP', 'QUAD'] : ['SPECTRUM', 'DEPTH', 'TRACE', 'SCOPE', 'QUAD'];
         const mw = (innerW - 4 * 3) / 5;
         modes.forEach((mode, i) => {
           const bx = innerX + i * (mw + 3);

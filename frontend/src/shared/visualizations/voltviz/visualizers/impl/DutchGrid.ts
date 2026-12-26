@@ -1,5 +1,6 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import type { ExtendedFeatureCollection, GeoProjection } from 'd3-geo';
+import { t } from '../../../../i18n';
 import type { VisualizerFactory } from '../runtime/types';
 
 interface Node {
@@ -394,18 +395,13 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
       ctx.font = '14px "JetBrains Mono", monospace';
 
       ctx.fillStyle = '#fb923c';
-      ctx.fillText(`CONSUMPTION:  ${consumptionMW.toString().padStart(5, ' ')} MW`, 35, 45);
+      ctx.fillText(`${`${t('ZUŻYCIE')}:`.padEnd(14)}${consumptionMW.toString().padStart(5, ' ')} MW`, 35, 45);
 
       ctx.fillStyle = '#4ade80';
-      ctx.fillText(`RETURN:       ${returnMW.toString().padStart(5, ' ')} MW`, 35, 75);
+      ctx.fillText(`${`${t('ZWROT')}:`.padEnd(14)}${returnMW.toString().padStart(5, ' ')} MW`, 35, 75);
 
       ctx.fillStyle = '#60a5fa';
-      ctx.fillText(`DISTRIBUTION: ${distributionMW.toString().padStart(5, ' ')} MW`, 35, 105);
-
-      // Title
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-      ctx.font = '12px "Inter", sans-serif';
-      ctx.fillText('This visualization is inspired by the work of Dutch grid operators.', 35, 150);
+      ctx.fillText(`${`${t('PRZESYŁ')}:`.padEnd(14)}${distributionMW.toString().padStart(5, ' ')} MW`, 35, 105);
     },
     dispose() {
       particles.length = 0;

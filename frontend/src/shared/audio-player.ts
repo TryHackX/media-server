@@ -1,6 +1,9 @@
+import { PlayCounter } from "./play-counter";
 import { ApiError, createFileTransfer, failureText, previewUrl, recordPlayback, updateRating } from "./api";
+import { convertedUrl, isForeign } from "./audio-kinds";
+import { formatRating } from "./format";
 import { t } from "./i18n";
-import { bindSystemControls, describeTrack, reportPlaybackPosition, reportPlaying } from "./media-session";
+import { SystemMedia } from "./media-session";
 import { can } from "./permissions";
 import { QUEUE_RENDER_LIMIT, type QueueDirection } from "./player/contracts";
 import { PlayerDock } from "./player/dock";
@@ -12,6 +15,7 @@ import { playSource, type QueueWindow } from "./queue-loaders";
 import { QueueSync } from "./queue-sync";
 import { randomId } from "./random-id";
 import { ratingPicker } from "./rating";
+import { PROGRESS_SECONDS } from "./saved-place";
 import { showToast } from "./toast";
 import {
   defaultUserPreferences,
@@ -27,10 +31,9 @@ type EditHandler = (item: MediaItem) => void;
 type CollectionHandler = (item: MediaItem) => void;
 
 /**
- * One visited track. The absolute position is what makes "previous" work after a
- * random jump: the jump replaces the whole loaded window, so the earlier track is
- * usually no longer in `queue` and can only be found again by its position in the
- * full listing.
+ * One visited track. The absolute position is what makes "previous" work after a random jump: the jump replaces
+ * the whole loaded window, so the earlier track is usually no longer in `queue` and can only be found again by its
+ * position in the full listing.
  */
 interface HistoryEntry {
   id: number;
@@ -41,16 +44,7 @@ interface HistoryEntry {
   item?: MediaItem;
 }
 
-/**
- * Where the queue came from, kept so a page reload can rebuild the loaders.
- *
- * Without it a restored session had a window of tracks but no way to fetch more,
- * so "random over the whole library" degenerated into random inside that window.
- *
- * One type, not two: this is also exactly what travels to the server and back
- * when a device stores its queue or hands it to another one. Two definitions of
- * the same five values would drift the first time one of them gained a field.
- */
+/** Where the queue came from, kept so a page reload can rebuild the loaders. */
 export type QueueSource = QueueSourceState;
 
 interface StoredPlayerState {
@@ -75,15 +69,7 @@ interface StoredPlayerState {
   savedAt?: number;
 }
 
-/**
- * The part of the state that changes while a track plays.
- *
- * Written every few seconds of playback instead of the whole snapshot, which
- * carries up to 400 tracks (~550 bytes each) and used to be serialised and
- * stored every 2.5 s — 90 to 220 KB a time, to move one number. The snapshot is
- * written when the queue or the track changes; `resumePoint` joins the two on
- * restore.
- */
+/** The part of the state that changes while a track plays. */
 interface StoredProgress {
   version: 1;
   mediaItemId: number;
@@ -118,16 +104,13 @@ function elementVolumeSettable(): boolean {
   }
 }
 
+/** What has a use for the space bar of its own when it holds the focus. */
+const ANSWERS_SPACE = "input, textarea, select, button, summary, a[href], video, audio"
+  + ["button", "slider", "menuitem", "tab", "option", "switch", "checkbox", "listbox"].map((role) => `, [role='${role}']`).join("");
+
 /**
- * The player: what is playing, what comes next, and what is remembered of it.
- *
- * One instance lives for the life of the tab (shared/shell.ts) and outlives
- * every page. It owns the audio element, the queue and its paging, the play
- * history, the saved state and the account's record of plays — and nothing that
- * is drawn. The three things that are drawn are its surfaces, each a file of its
- * own under shared/player/: the dock, the queue panel and the visualizer panel.
- * They are told what changed and report what was pressed
- * (shared/player/contracts.ts); this class is what they report to.
+ * The player: what is playing, what comes next, and what is remembered of it. One instance lives for the life of
+ * the tab (shared/shell.ts) and outlives every page.
  */
 export class AudioPlayer {
   private readonly audio = new Audio();
@@ -141,16 +124,27 @@ export class AudioPlayer {
    */
   private readonly queueSync: QueueSync | null;
   private readonly tabs: PlayerTabs;
+  private readonly system = new SystemMedia({
+    play: () => this.requestPlay(),
+    pause: () => this.pause(),
+    previous: () => this.goBack(),
+    next: () => this.advance("pressed"),
+    seekTo: (seconds, fast) => {
+      if (!this.streamReady() || !Number.isFinite(this.audio.duration)) return;
+      const target = Math.min(this.audio.duration, Math.max(0, seconds));
+      if (fast && typeof this.audio.fastSeek === "function") this.audio.fastSeek(target);
+      else this.audio.currentTime = target;
+      this.reportPosition();
+    }
+  });
   private queue: MediaItem[] = [];
   private index = -1;
   private activeItem: MediaItem | null = null;
   private activeAbsoluteIndex = -1;
   private queueOffset = 0;
   private queueTotal = 0;
-  private playbackStartedItemId = -1;
   private listeningItemId = -1;
-  private listenedSeconds = 0;
-  private playbackTick = 0;
+  private readonly plays: PlayCounter;
   private playbackHistory: HistoryEntry[] = [];
   /** Tracks rewound past, replayed in order before the next random pick. */
   private playbackFuture: HistoryEntry[] = [];
@@ -164,24 +158,20 @@ export class AudioPlayer {
   private pendingPages: Record<QueueDirection, Promise<number> | null> = { before: null, after: null };
   /** The shuffle the listener chose; `shuffle()` is what it means for the queue that plays. */
   private shuffleMode: ShuffleMode = "current";
-  /**
-   * Every track the current ordering has started, by id.
-   *
-   * Shuffle used to pick each next track at random from the whole list — with
-   * replacement. Over a favourites list of a few hundred songs that is the
-   * birthday problem: a repeat within the first twenty picks more often than
-   * not, while other songs never came up at all. The order is now walked as the
-   * permutation it is, and this set is what keeps one pass from dealing a song
-   * twice (the track picked to start the pass, a list that changed underneath).
-   */
+  /** Every track the current ordering has started, by id. */
   private shufflePlayed = new Set<number>();
   private repeat: RepeatMode = "off";
   private lastProgressSent = 0;
+  /** The place was sent and not saved, so the next pause sends it again, however near it is. */
+  private progressLost = false;
+  private prepared = -1;
+  /** Tracks this browser turned out not to play as they are. */
+  private readonly foreign = new Set<number>();
   private loadRevision = 0;
   /**
-   * Whether the listener wants sound, as opposed to whether the element makes
-   * any. The two part company while a track is on its way to the element, and
-   * when its stream dies: the element is silent, but nobody asked it to be.
+   * Whether the listener wants sound, as opposed to whether the element makes any. The two part company while a
+   * track is on its way to the element, and when its stream dies: the element is silent, but nobody asked it to
+   * be.
    */
   private desiredPlaying = false;
   /** The track the element plays from, or whose ticket is on its way (`ticketPending`); -1 when it has neither. */
@@ -202,12 +192,7 @@ export class AudioPlayer {
   private unplayableInARow = 0;
   /** When the current track last got a fresh ticket after failing. */
   private lastStreamRetry = { itemId: -1, at: 0 };
-  /**
-   * Volume and mute, once the visualizer has routed the audio through Web Audio: a gain after
-   * the analyser. Set on the element, they reached the analyser too, so every visualizer saw the
-   * music only as loud as the slider — at 30 % an AVS preset reading getspec() got a third of
-   * what Winamp, which took its data before the volume, handed it, and on mute nothing at all.
-   */
+  /** Volume and mute, once the visualizer has routed the audio through Web Audio: a gain after the analyser. */
   private volumeGain: GainNode | null = null;
   private volumeLevel = 0.8;
   private volumeMuted = false;
@@ -235,6 +220,7 @@ export class AudioPlayer {
       }
     });
     this.audio.preload = "metadata";
+    this.plays = new PlayCounter(session.settings.playback_threshold_percent);
     this.volumeLevel = storedLevel(localStorage.getItem("media-volume"), 0.8);
 
     const surfaces = (): HTMLElement[] => this.playerSurfaces();
@@ -249,17 +235,16 @@ export class AudioPlayer {
       setShuffle: (mode) => {
         this.shuffleMode = mode;
         this.showShuffle();
-        void this.redeal(true).catch(() => {
+        void this.redeal(true).catch((error: unknown) => {
           // The queue stayed as it was, and so does what is said about it.
           this.shuffleMode = this.queueSource?.shuffleMode ?? mode;
           this.showShuffle();
-          this.dock.flashStatus(t("Nie udało się zmienić losowania."));
+          this.dock.flashStatus(failureText(error, t("Nie udało się zmienić losowania.")));
         });
       },
       cycleRepeat: () => {
         this.repeat = cycleRepeat(this.repeat);
         this.dock.setRepeat(this.repeat);
-        // Part of the snapshot, which is no longer rewritten every few seconds.
         this.persistState();
       },
       setVolume: (level) => {
@@ -328,15 +313,7 @@ export class AudioPlayer {
     this.restoration = this.restoreState();
   }
 
-  /**
-   * What the queue rows show, resolved for the queue that is actually loaded.
-   *
-   * The account's choice is the base — it is your queue. A playlist may override
-   * either half of it, and then every listener sees what its author chose: the
-   * selection is the point of a playlist, and "these are the three I keep coming
-   * back to" is part of what is being said. `inherit`, the default, leaves that
-   * half to the account, so an untouched playlist looks exactly as it did.
-   */
+  /** What the queue rows show, resolved for the queue that is actually loaded. */
   private queueColumns(): QueueDisplay {
     const account = { ...defaultUserPreferences.queue, ...(this.session.preferences?.queue ?? {}) };
     const source = this.queueSource;
@@ -400,6 +377,12 @@ export class AudioPlayer {
     if (this.current()) this.requestPlay();
   }
 
+  /** The administrator saved other settings: the dock and the visualizers take theirs again. */
+  public settingsChanged(): void {
+    this.dock.settingsChanged();
+    this.visualizer.settingsChanged();
+  }
+
   /**
    * Show one visualizer whether or not the panel offers it — the administrator's
    * "preview" beside each one in the settings.
@@ -408,11 +391,7 @@ export class AudioPlayer {
     return this.visualizer.preview(id);
   }
 
-  /**
-   * ``position.resumeSeconds`` starts the first track where it was left, which is
-   * what the start page's "continue" shelf hands over. Later tracks in the queue
-   * begin at zero as usual.
-   */
+  /** Later tracks in the queue begin at zero as usual. */
   public async setQueue(
     items: MediaItem[],
     startId?: number,
@@ -435,10 +414,7 @@ export class AudioPlayer {
     this.queueGeneration += 1;
     this.playbackFuture = [];
     this.shufflePlayed = new Set();
-    // A new queue is not the old source any more. Callers that know where it
-    // came from say so right after (setQueueSource); one that does not used to
-    // inherit the previous playlist, and a reload rebuilt that list's loaders
-    // under a queue of different tracks.
+    // A new queue is not the old source any more.
     this.queueSource = null;
     this.dock.setSource(null);
     this.queuePanel.setNotice(null);
@@ -453,12 +429,9 @@ export class AudioPlayer {
     this.dock.show();
     this.queuePanel.render(true);
     this.persistState();
-    // The same track at the head of a new order — shuffle switched on or off, the
-    // list re-drawn around what is playing — keeps going where it is. Reloading
-    // it sent the song back to 0:00 on every press of shuffle, and a second press
-    // during that reload read the player as paused and left it that way. Only
-    // when no position was asked for: taking a queue over from another device
-    // names its own second, and that must win.
+    // The same track at the head of a new order — shuffle switched on or off, the list re-drawn around what is
+    // playing — keeps going where it is. Only when no position was asked for: taking a queue over from another
+    // device names its own second, and that must win.
     const lead = this.queue[this.index];
     if (lead && heldId === lead.id && position?.resumeSeconds === undefined) {
       this.activeItem = lead;
@@ -492,8 +465,7 @@ export class AudioPlayer {
     this.dock.setSource(source);
     this.showShuffle();
     this.persistState();
-    // The source also carries a playlist's display rules, so the rows have to
-    // repaint: without this, they keep the previous list's columns.
+    // The source also carries a playlist's display rules, so the rows have to repaint: without this, they keep the previous list's columns.
     this.queuePanel.render(false);
   }
 
@@ -529,14 +501,7 @@ export class AudioPlayer {
     return this.queuePanel.context;
   }
 
-  /**
-   * Apply a change made elsewhere (rating, favourite, edited tags) to every copy
-   * of the track the player holds, and repaint what shows it.
-   *
-   * The queue keeps its own objects, so without this a star given on a card or a
-   * tag edited in the dialog stayed invisible in the open queue until it was
-   * rebuilt from the server.
-   */
+  /** Apply a change made elsewhere (rating, favourite, edited tags) to every copy of the track the player holds, and repaint what shows it. */
   public applyItemUpdate(update: Partial<MediaItem> & { id: number }): void {
     const targets = [
       ...this.queue.filter((item) => item.id === update.id),
@@ -560,13 +525,13 @@ export class AudioPlayer {
     return this.index >= 0 ? this.queue[this.index] ?? this.activeItem : this.activeItem;
   }
 
-  /** The system's "now playing" (shared/media-session.ts), with the cover the dock shows. */
+  /** The system's "now playing", with the cover the dock shows. */
   private describeToSystem(item: MediaItem, revision = String(item.id)): void {
-    describeTrack(item, new URL(`${previewUrl(item.id)}&revision=${revision}`, window.location.href).href);
+    this.system.describe(item, new URL(`${previewUrl(item.id)}&revision=${revision}`, window.location.href).href);
   }
 
   private reportPosition(): void {
-    if (this.streamReady()) reportPlaybackPosition(this.audio);
+    if (this.streamReady()) this.system.setPosition(this.audio);
   }
 
   /** The shuffle mode, on the dock's button and on the queue panel's switch. */
@@ -576,12 +541,8 @@ export class AudioPlayer {
   }
 
   /**
-   * Play — from the button, the keyboard or the system's media keys.
-   *
-   * With the visualizer's audio graph awake: this runs inside the user's
-   * gesture, which is when Safari agrees to resume it. While the track is on its
-   * way to the element the wish is enough, and a track the element does not hold
-   * — its ticket failed, its stream died — is asked for again.
+   * Play — from the button, the keyboard or the system's media keys. With the visualizer's audio graph awake: this
+   * runs inside the user's gesture, which is when Safari agrees to resume it.
    */
   private requestPlay(): void {
     const item = this.current();
@@ -621,16 +582,12 @@ export class AudioPlayer {
   }
 
   /**
-   * Wake the visualizer's audio graph.
-   *
-   * Once the visualizer has routed the element through Web Audio, every sound
-   * passes through this context, and a context that is not running is silence
-   * while the dock says "playing". iOS leaves exactly that behind after an
-   * interruption — a call, Siri, another app's audio, the lock screen: the
-   * context goes "interrupted" or "suspended" and the element carries on. It was
-   * resumed once, when the visualizer first opened, and never again. Safari
-   * resumes only inside a user gesture or once the interruption is over, so this
-   * runs on both: every play press, every play event and every state change.
+   * Wake the visualizer's audio graph. Once the visualizer has routed the element through Web Audio, every sound
+   * passes through this context, and a context that is not running is silence while the dock says "playing". iOS
+   * leaves exactly that behind after an interruption — a call, Siri, another app's audio, the lock screen: the
+   * context goes "interrupted" or "suspended" and the element carries on. Safari resumes only inside a user
+   * gesture or once the interruption is over, so this runs on both: every play press, every play event and every
+   * state change.
    */
   private resumeAudioContext(): void {
     const context = this.audioContext;
@@ -651,11 +608,11 @@ export class AudioPlayer {
         if (this.playbackHistory.at(-1)?.id !== entry.id) this.playbackHistory.push(entry);
         if (this.playbackHistory.length > 200) this.playbackHistory.splice(0, this.playbackHistory.length - 200);
       }
-      this.playbackTick = performance.now();
+      this.plays.go();
     });
     this.audio.addEventListener("pause", () => {
       this.sounding = false;
-      this.playbackTick = 0;
+      this.plays.hold();
       // The element also stops at a track's end and over a stream that died.
       // Neither is a decision to stop listening, and nor is a change of track.
       if (this.audio.error === null && !this.changingTrack && !this.audio.ended) this.dropIntent();
@@ -667,7 +624,7 @@ export class AudioPlayer {
     this.audio.addEventListener("error", () => this.handleStreamError());
     this.audio.addEventListener("playing", () => {
       this.sounding = true;
-      this.playbackTick = performance.now();
+      this.plays.go();
       this.unplayableInARow = 0;
       this.resumeAudioContext();
       this.showBusy();
@@ -684,63 +641,37 @@ export class AudioPlayer {
     });
     this.audio.addEventListener("waiting", () => {
       this.sounding = false;
-      this.playbackTick = 0;
+      this.plays.hold();
       this.showBusy();
     });
-    this.audio.addEventListener("seeking", () => { this.playbackTick = 0; });
+    this.audio.addEventListener("seeking", () => this.plays.hold());
     this.audio.addEventListener("loadedmetadata", () => this.streamOpened());
     for (const name of ["loadedmetadata", "durationchange", "seeked", "ratechange"]) {
       this.audio.addEventListener(name, () => this.reportPosition());
     }
     this.audio.addEventListener("timeupdate", () => {
       if (!this.streamReady()) return;
-      this.captureListenedTime();
+      this.countPlay();
       this.dock.setProgress(this.audio.currentTime, this.audio.duration || 0);
-      this.saveProgress(20);
+      this.saveProgress(PROGRESS_SECONDS);
       if (performance.now() - this.stateWriteAt >= 2500) this.persistProgress();
     });
     this.audio.addEventListener("ended", () => {
       const item = this.current();
       if (item) {
-        this.captureListenedTime();
-        this.qualifyPlayback(item);
+        this.countPlay();
         this.listeningItemId = -1;
-        // In the background: writes are chained in order, so this "complete" still
-        // lands before the next track's "start" — but the next track no longer waits
-        // behind every earlier write. Over a slow link that was a gap between songs,
-        // and one hung request stopped the music altogether.
+        // In the background: writes are chained in order, so this "complete" still lands before the next track's
+        // "start" — but the next track no longer waits behind every earlier write.
         void this.record(item.id, "complete").catch(() => undefined);
       }
       this.advance("end");
     });
     document.addEventListener("keydown", (event) => {
-      // Escape closes the open panels first: it must work even while focus sits on
-      // the control that opened them (which the form-field guard below skips), and
-      // in fullscreen the first press only leaves fullscreen.
-      if (event.key === "Escape") {
-        const queueOpen = this.queuePanel.isOpen();
-        const visualizerOpen = this.visualizer.isOpen();
-        if (!queueOpen && !visualizerOpen) return;
-        if (document.fullscreenElement) {
-          void document.exitFullscreen().catch(() => undefined);
-          return;
-        }
-        event.preventDefault();
-        // The queue panel is modal and answers Escape itself (openModal); this is
-        // the visualizer's, and the queue's should a dialog above it have gone.
-        if (queueOpen) this.queuePanel.setOpen(false);
-        if (visualizerOpen) this.visualizer.setOpen(false);
-        return;
-      }
-      if (event.code !== "Space" || event.defaultPrevented) return;
-      // Space belongs to whatever has focus when that thing answers to it: a
-      // control, a link, a film with its own player, anything editable. It used
-      // to be checked against form fields and buttons only, so Space on a focused
-      // film paused the film and started the music behind it at the same time.
+      if (event.code !== "Space" || event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+      // Space belongs to whatever has focus when that thing answers to it: a control, a link, a film with its own player, anything editable.
       const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest(
-        "input, textarea, select, button, a[href], [role='button'], [role='slider'], [role='menuitem'], video, audio"
-      ))) return;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest(ANSWERS_SPACE))) return;
       // An open dialog owns the keyboard — the film viewer, the tag editor — except
       // the player's own surfaces, where Space toggling the music is exactly right.
       const modal = document.querySelector<HTMLElement>('[aria-modal="true"]:not([aria-hidden="true"])');
@@ -757,12 +688,6 @@ export class AudioPlayer {
       // save the other device reads to see where this one stopped.
       if (this.tabs.leads()) void this.queueSync?.flush(true);
     });
-    bindSystemControls(this.audio, {
-      play: () => this.requestPlay(),
-      pause: () => this.pause(),
-      previous: () => this.goBack(),
-      next: () => this.advance("pressed")
-    });
   }
 
   private record(itemId: number, event: "start" | "progress" | "complete", positionMs = 0): Promise<void> {
@@ -776,34 +701,16 @@ export class AudioPlayer {
   private saveProgress(step: number, leaving = false): void {
     const item = this.current();
     const position = this.audio.currentTime;
-    // While a track is being changed the element still stands at the second of the one before.
-    if (!item || !this.streamReady() || this.audio.ended || Math.abs(position - this.lastProgressSent) < step) return;
+    // While a track is on its way the element still stands at the second of the one before.
+    if (!item || !this.streamReady() || this.audio.ended || (Math.abs(position - this.lastProgressSent) < step && !(this.progressLost && step < PROGRESS_SECONDS))) return;
     this.lastProgressSent = position;
-    if (leaving) void recordPlayback(item.id, "progress", position * 1000, true).catch(() => undefined);
-    else void this.record(item.id, "progress", position * 1000);
+    void (leaving ? recordPlayback(item.id, "progress", position * 1000, true) : this.record(item.id, "progress", position * 1000))
+      .then(() => { this.progressLost = false; }, () => { this.progressLost = true; });
   }
 
-  private captureListenedTime(): void {
-    const now = performance.now();
-    if (this.playbackTick > 0 && !this.audio.paused && !this.audio.seeking && this.audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
-      this.listenedSeconds += Math.min(1, Math.max(0, (now - this.playbackTick) / 1000));
-      const item = this.current();
-      if (item) this.qualifyPlayback(item);
-    }
-    this.playbackTick = !this.audio.paused && !this.audio.seeking ? now : 0;
-  }
-
-  private qualifyPlayback(item: MediaItem): void {
-    if (this.playbackStartedItemId === item.id) return;
-    const itemDuration = Math.max(0, (item.duration_ms ?? 0) / 1000);
-    const duration = itemDuration > 0
-      ? itemDuration
-      : Number.isFinite(this.audio.duration) && this.audio.duration > 0 ? this.audio.duration : 0;
-    if (duration <= 0) return;
-    const percent = Math.max(1, Math.min(100, Number(this.session.settings.playback_threshold_percent) || 15));
-    if (this.listenedSeconds + 0.05 < duration * percent / 100) return;
-    this.playbackStartedItemId = item.id;
-    void this.record(item.id, "start", this.audio.currentTime * 1000);
+  private countPlay(): void {
+    const item = this.current();
+    if (item && this.plays.measure(this.audio, item)) void this.record(item.id, "start", this.audio.currentTime * 1000);
   }
 
   private async loadCurrent(autoplay: boolean, resumeSeconds = 0): Promise<void> {
@@ -821,12 +728,11 @@ export class AudioPlayer {
     this.audio.pause();
     if (this.listeningItemId !== item.id) {
       this.listeningItemId = item.id;
-      this.listenedSeconds = 0;
-      this.playbackStartedItemId = -1;
+      this.plays.restart();
     }
-    this.playbackTick = 0;
-    this.lastProgressSent = 0;
-    this.visualizer.announce([item.title, item.artist].filter(Boolean).join(" — "));
+    this.plays.hold();
+    this.lastProgressSent = resumeSeconds;
+    this.visualizer.announce({ title: item.title, artist: item.artist ?? "" });
     this.dock.showTrack(item, previewUrl(item.id) + "&revision=" + item.id);
     this.renderRating(item);
     this.queuePanel.markCurrent();
@@ -844,11 +750,9 @@ export class AudioPlayer {
   }
 
   /**
-   * Give the element the track's stream, to start from `position`; false when a
-   * newer request took over or the ticket did not come.
-   *
-   * Whether it plays is read when the element is ready, not when this began: a
-   * press of play or pause in between counts.
+   * Give the element the track's stream, to start from `position`; false when a newer request took over or the
+   * ticket did not come. Whether it plays is read when the element is ready, not when this began: a press of play
+   * or pause in between counts.
    */
   private async attachStream(item: MediaItem, position: number): Promise<boolean> {
     const revision = ++this.loadRevision;
@@ -879,9 +783,22 @@ export class AudioPlayer {
     this.ticketPending = false;
     // load() also drops a `pause` that has not been told yet.
     this.changingTrack = false;
-    this.audio.src = url;
+    this.audio.src = this.isForeign(item) ? convertedUrl(url) : url;
     this.audio.load();
     return true;
+  }
+
+  private isForeign(item: MediaItem): boolean {
+    return Number(this.session.settings.audio_cache_gb) > 0 && (this.foreign.has(item.id) || isForeign(this.audio, item));
+  }
+
+  /** Turning a track takes the server a few seconds, so the next one is asked for while this one plays. */
+  private async prepareNext(): Promise<void> {
+    const item = this.queue[this.index + 1];
+    if (!item || !this.isForeign(item) || this.prepared === item.id) return;
+    this.prepared = item.id;
+    const { url } = await createFileTransfer(item.id, true);
+    await fetch(convertedUrl(url), { method: "HEAD", credentials: "same-origin" });
   }
 
   /** The element knows the track it was given: to the second it is to start from, and on. */
@@ -894,16 +811,13 @@ export class AudioPlayer {
     }
     this.startAt = 0;
     if (this.desiredPlaying) this.startElement();
+    void this.prepareNext().catch(() => undefined);
   }
 
   /**
-   * The element gave up on the current track.
-   *
-   * Usually its ticket ran out in a long pause (it lives a quarter of an hour),
-   * and a fresh one carries on from the same second. The same failure right
-   * after that is a file this browser cannot play — or, when the element blames
-   * the network, a connection that has to come back first. The error code alone
-   * cannot tell an expired ticket from a bad file: both read "source not supported".
+   * The element gave up on the current track. Usually its ticket ran out in a long pause (it lives a quarter of an
+   * hour), and a fresh one carries on from the same second. The error code alone cannot tell an expired ticket
+   * from a bad file: both read "source not supported".
    */
   private handleStreamError(): void {
     const item = this.current();
@@ -920,6 +834,11 @@ export class AudioPlayer {
       this.startAt = position;
       this.streamItemId = -1;
       this.retryLater(item, true);
+      return;
+    }
+    if (!this.isForeign(item) && Number(this.session.settings.audio_cache_gb) > 0) {
+      this.foreign.add(item.id);
+      void this.attachStream(item, position);
       return;
     }
     this.passUnplayable(item);
@@ -966,13 +885,12 @@ export class AudioPlayer {
   }
 
   /**
-   * Move on: asked to, at the end of a track, or past one that will not play.
-   * The next part of the queue can fail to load; that must leave a message, not
-   * an unhandled rejection and a silent player.
+   * Move on: asked to, at the end of a track, or past one that will not play. The next part of the queue can fail
+   * to load; that must leave a message, not an unhandled rejection and a silent player.
    */
   private advance(reason: "pressed" | "end" | "unplayable"): void {
-    void this.next(reason).catch(() => {
-      const failure = t("Nie udało się wczytać następnego utworu.");
+    void this.next(reason).catch((error: unknown) => {
+      const failure = failureText(error, t("Nie udało się wczytać następnego utworu."));
       if (reason === "pressed") {
         this.dock.flashStatus(failure);
         return;
@@ -983,7 +901,7 @@ export class AudioPlayer {
   }
 
   private goBack(): void {
-    void this.previous().catch(() => this.dock.flashStatus(t("Nie udało się wczytać poprzedniego utworu.")));
+    void this.previous().catch((error: unknown) => this.dock.flashStatus(failureText(error, t("Nie udało się wczytać poprzedniego utworu."))));
   }
 
   /** The dock's sign that a track is on its way, once the wait is long enough to notice. */
@@ -1004,9 +922,8 @@ export class AudioPlayer {
   }
 
   /**
-   * The whole snapshot — the window of tracks, history, modes, source. Written
-   * when one of those changes (a new queue, a new track, a mode, a page of
-   * tracks), never on the clock; the clock writes `persistProgress`.
+   * The whole snapshot — the window of tracks, history, modes, source. Written when one of those changes (a new
+   * queue, a new track, a mode, a page of tracks), never on the clock; the clock writes `persistProgress`.
    */
   private persistState(): void {
     const item = this.current();
@@ -1029,8 +946,8 @@ export class AudioPlayer {
       playbackHistory: this.playbackHistory
         .slice(-200)
         .map(({ id, offset, generation }) => ({ id, offset, generation })),
-      playbackCounted: this.playbackStartedItemId === this.current()?.id,
-      listenedSeconds: this.listenedSeconds,
+      playbackCounted: this.plays.counted,
+      listenedSeconds: this.plays.seconds,
       context: this.queuePanel.context,
       ...(this.queueSource ? { source: this.queueSource } : {}),
       played: [...this.shufflePlayed].slice(-1000),
@@ -1043,10 +960,7 @@ export class AudioPlayer {
     this.pushQueueSync();
   }
 
-  /**
-   * Where the track is — a couple of hundred bytes, every few seconds of playback
-   * and on play and pause. The snapshot used to be rewritten for this.
-   */
+  /** Where the track is — a couple of hundred bytes, every few seconds of playback and on play and pause. */
   private persistProgress(): void {
     const item = this.current();
     if (!item || !this.tabs.leads()) return;
@@ -1055,8 +969,8 @@ export class AudioPlayer {
       mediaItemId: item.id,
       position: this.playbackPosition(),
       playing: this.desiredPlaying,
-      listenedSeconds: this.listenedSeconds,
-      playbackCounted: this.playbackStartedItemId === item.id,
+      listenedSeconds: this.plays.seconds,
+      playbackCounted: this.plays.counted,
       savedAt: Date.now()
     };
     try {
@@ -1081,13 +995,7 @@ export class AudioPlayer {
     });
   }
 
-  /**
-   * Another device took this queue over.
-   *
-   * "Hand playback over" has to mean the music stops here, otherwise it is
-   * copying, not handing. The queue says which device has it now — a player that
-   * pauses itself with no explanation looks broken.
-   */
+  /** Another device took this queue over. "Hand playback over" has to mean the music stops here, otherwise it is copying, not handing. */
   private yieldPlayback(toDevice: string): void {
     if (!this.desiredPlaying) return;
     this.pause();
@@ -1095,12 +1003,9 @@ export class AudioPlayer {
   }
 
   /**
-   * Continue here what another device was playing.
-   *
-   * The state is claimed from the server rather than read from the row on
-   * screen: the listing is a few seconds old, and what gets rebuilt should be
-   * what the other device had at the moment somebody pressed the button. False
-   * when it could not be done; the queue panel says so.
+   * Continue here what another device was playing. The state is claimed from the server rather than read from the
+   * row on screen: the listing is a few seconds old, and what gets rebuilt should be what the other device had at
+   * the moment somebody pressed the button.
    */
   private async takeOver(device: PlaybackQueueDevice): Promise<boolean> {
     const sync = this.queueSync;
@@ -1128,12 +1033,8 @@ export class AudioPlayer {
   }
 
   /**
-   * Put back what the last visit left: the queue, the modes, the second.
-   *
-   * Resolves as soon as the stored state is in place — which is all the shell
-   * waits for before it draws the page. The restored track's stream ticket is
-   * fetched after that, in the background; the first paint after F5 used to wait
-   * for it.
+   * Put back what the last visit left: the queue, the modes, the second. Resolves as soon as the stored state is
+   * in place — which is all the shell waits for before it draws the page.
    */
   private async restoreState(): Promise<void> {
     let state: StoredPlayerState | null = null;
@@ -1178,8 +1079,7 @@ export class AudioPlayer {
       progress && typeof progress === "object" ? progress : null,
       Date.now()
     );
-    this.playbackStartedItemId = point.counted ? this.listeningItemId : -1;
-    this.listenedSeconds = point.listenedSeconds;
+    this.plays.restart(point.listenedSeconds, point.counted);
     this.dock.show();
     this.showShuffle();
     this.dock.setRepeat(this.repeat);
@@ -1198,12 +1098,8 @@ export class AudioPlayer {
   }
 
   /**
-   * Play a track the listener already visited.
-   *
-   * With random playback the queue window is replaced on every jump, so a
-   * remembered track is usually absent from `queue`; its stored absolute position
-   * then reloads the window around it. Returns false when the track can no longer
-   * be reached, so the caller can fall back to plain queue movement.
+   * Play a track the listener already visited. Returns false when the track can no longer be reached, so the
+   * caller can fall back to plain queue movement.
    */
   private async goToHistoryEntry(entry: HistoryEntry): Promise<boolean> {
     const windowIndex = this.queue.findIndex((item) => item.id === entry.id);
@@ -1270,12 +1166,9 @@ export class AudioPlayer {
   }
 
   /**
-   * Move on: retrace a rewind, otherwise take the next track of the ordering.
-   *
-   * A shuffled queue is already a random permutation — the server deals it from
-   * the seed — so "next" walks it rather than jumping somewhere at random, and a
-   * pass plays every track once. Jumping was drawing with replacement: repeats
-   * early, and songs that never came up in a whole evening.
+   * Move on: retrace a rewind, otherwise take the next track of the ordering. A shuffled queue is already a random
+   * permutation — the server deals it from the seed — so "next" walks it rather than jumping somewhere at random,
+   * and a pass plays every track once.
    */
   private async next(reason: "pressed" | "end" | "unplayable"): Promise<void> {
     if (!this.queue.length) return;
@@ -1288,10 +1181,9 @@ export class AudioPlayer {
       if (await this.goToHistoryEntry(rewound)) return;
     }
     await this.recallWindow();
-    // Mixing the loaded window only means something when no ordering stands
-    // behind the queue — a hand-made list of tracks rather than a folder or a
-    // playlist the server shuffles.
-    // A track that cannot play is passed even while it is the one to repeat.
+    // Mixing the loaded window only means something when no ordering stands behind the queue — a hand-made list of
+    // tracks rather than a folder or a playlist the server shuffles. A track that cannot play is passed even while
+    // it is the one to repeat.
     const repeatBefore: RepeatMode = reason === "unplayable" && this.repeat !== "all" ? "off" : this.repeat;
     if (!repeatsTrack && this.shuffleWithinQueue && this.shuffle() !== "off" && !this.queueSource) {
       await this.nextWithinWindow(automatic, repeatBefore);
@@ -1340,8 +1232,7 @@ export class AudioPlayer {
   /** The same track from its beginning, counted as a listening of its own. */
   private restartCurrent(): void {
     this.listeningItemId = this.current()?.id ?? -1;
-    this.listenedSeconds = 0;
-    this.playbackStartedItemId = -1;
+    this.plays.restart();
     this.lastProgressSent = 0;
     if (this.streamReady()) this.audio.currentTime = 0;
     this.requestPlay();
@@ -1365,13 +1256,9 @@ export class AudioPlayer {
   }
 
   /**
-   * The end of the list: begin the next pass from the list's real start.
-   *
-   * Wrapping used to go to index 0 of the loaded *window*. In a list longer than
-   * the window that is somewhere in the middle, so "repeat all" replayed the last
-   * few hundred tracks forever. A shuffled list also gets a fresh seed — the next
-   * pass is a new order, not the same one again. Returns false when the ordinary
-   * rule applies: stop, or wrap inside a list that is loaded whole.
+   * The end of the list: begin the next pass from the list's real start. A shuffled list also gets a fresh seed —
+   * the next pass is a new order, not the same one again. Returns false when the ordinary rule applies: stop, or
+   * wrap inside a list that is loaded whole.
    */
   private async startNextPass(automatic: boolean): Promise<boolean> {
     if (!this.queueSource) return false;
@@ -1465,7 +1352,6 @@ export class AudioPlayer {
         const trimmedBefore = this.trimQueueWindow(direction);
         if (currentId !== undefined) this.index = this.queue.findIndex((item) => item.id === currentId);
         this.queuePanel.pageLoaded(direction, added, trimmedBefore);
-        // The window the snapshot holds changed; the clock no longer writes it.
         if (added > 0) this.persistState();
         return added;
       } catch {
@@ -1485,7 +1371,7 @@ export class AudioPlayer {
     this.dock.setPlaying(this.desiredPlaying);
     // What moves with the music elsewhere (the bars on the playing row and card) follows this.
     document.documentElement.classList.toggle("is-audio-playing", playing);
-    reportPlaying(this.desiredPlaying);
+    this.system.setPlaying(this.desiredPlaying);
     this.reportPosition();
     this.showBusy();
     if (playing) this.visualizer.playbackStarted();
@@ -1494,7 +1380,7 @@ export class AudioPlayer {
   private renderRating(item: MediaItem, celebrate = false): void {
     const picker = ratingPicker({
       value: item.rating ?? 0,
-      summary: item.rating === null ? t("Oceń") : t("Twoja: {value}", { value: item.rating.toFixed(1) }),
+      summary: item.rating === null ? t("Oceń") : t("Twoja: {value}", { value: formatRating(item.rating) }),
       ariaLabel: t("Oceń utwór {title}", { title: item.title }),
       disabled: !this.can("can_rate"),
       onSelect: async (value) => {
@@ -1518,8 +1404,8 @@ export class AudioPlayer {
     try {
       const summary = await updateRating(item.id, { favorite: !item.favorite });
       this.applyItemUpdate({ id: item.id, favorite: summary.user_favorite });
-    } catch {
-      this.dock.flashStatus(t("Nie udało się zmienić ulubionych."));
+    } catch (error) {
+      this.dock.flashStatus(failureText(error, t("Nie udało się zmienić ulubionych.")));
     }
   }
 
@@ -1551,10 +1437,9 @@ export class AudioPlayer {
   }
 
   /**
-   * Volume and mute where they belong: on the element while it plays on its own, and once the
-   * visualizer has routed it through Web Audio on a gain after the analyser, the element left
-   * at full volume — the visualizers see the music as it is, as Winamp's saw it, whatever the
-   * slider says.
+   * Volume and mute where they belong: on the element while it plays on its own, and once the visualizer has
+   * routed it through Web Audio on a gain after the analyser, the element left at full volume — the visualizers
+   * see the music as it is, as Winamp's saw it, whatever the slider says.
    */
   private applyVolume(): void {
     if (this.volumeGain) {

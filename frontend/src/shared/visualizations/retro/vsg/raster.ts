@@ -41,6 +41,8 @@ export class Raster {
    * whichever end is given first.
    */
   line(x0: number, y0: number, x1: number, y1: number, color: number): void {
+    // A coordinate that is no number is never reached, and the loop below would not end.
+    if (!Number.isFinite(x0 + y0 + x1 + y1)) return;
     let ax = Math.round(x0);
     let ay = Math.round(y0);
     let bx = Math.round(x1);

@@ -12,6 +12,7 @@ from .database import connect_rows
 from .paths import PathAccessError, ResolvedItem, resolve_item
 from .security import GrantItem
 from .stereo import (
+    WEBVTT_VERSION,
     StereoTranscodeError,
     external_subtitle_path,
     extract_film_webvtt,
@@ -29,14 +30,14 @@ from .subtitle_pictures import (
 )
 
 # Bumping this discards the record and walks everything again, which is what
-# should happen if what "done" means ever changes. "Done" includes the picture
-# subtitles, so their render versions are part of it: a record written before
+# should happen if what "done" means ever changes. "Done" includes the words and
+# the picture subtitles, so their versions are part of it: a record written before
 # pictures were rendered at all would keep a normal pass away from them for
 # good. Version 3: transport and program streams render under a new key (their
 # cues were early), so a film recorded as done under the old one has to be walked
 # again. Re-walking costs one probe per film; tracks already converted are found
 # in the cache and left alone.
-_STATE_VERSION = f"3/{_PICTURE_RENDER_VERSION}/{_RESTAMPED_RENDER_VERSION}"
+_STATE_VERSION = f"3/{_PICTURE_RENDER_VERSION}/{_RESTAMPED_RENDER_VERSION}/{WEBVTT_VERSION}"
 
 # How often the record is written out. Often enough that a service restarted
 # mid-run loses seconds of work rather than minutes; rarely enough that the walk
@@ -100,7 +101,7 @@ def _failed(
 def _catalog_videos(config: AppConfig, root_slug: str | None, item_ids: list[int]) -> list[tuple[str, str]]:
     connection = connect_rows(config.database)
     try:
-        where = ["mi.media_kind = 'video'", "mi.deleted_at IS NULL", "mi.catalog_status = 'ready'"]
+        where = ["mi.media_kind = 'video'", "mi.deleted_at IS NULL", "mi.catalog_status = 'ready'", "mr.is_enabled = 1"]
         params: list[Any] = []
         if root_slug is not None:
             where.append("mr.slug = %s")
@@ -294,9 +295,11 @@ async def warm_subtitle_cache(
     that takes hours must never be the reason somebody's subtitles wait.
     """
     rows = await asyncio.to_thread(_catalog_videos, config, root_slug, item_ids)
-    # A refresh is a deliberate "do it all again", so it starts from an empty
-    # record; anything else picks up where the last run stopped.
-    done = {} if refresh else await asyncio.to_thread(_load_state, config)
+    done = await asyncio.to_thread(_load_state, config)
+    if refresh:
+        # Do these again; what is known of the other films stays.
+        for root, relative_path in rows:
+            done.pop(f"{root}/{relative_path}", None)
     status.update(
         total_files=len(rows), processed_files=0, generated_tracks=0, cached_tracks=0, errors=0,
         skipped_files=0, picture_tracks=0, empty_tracks=0, recent_failures=[],

@@ -1,8 +1,6 @@
 /**
- * The arithmetic of the star row (rating.ts), kept apart from the DOM so it is
- * tested without one. Ratings run from half a star to five, in halves.
- *
- * No imports on purpose, so `node --test` can load it as it is.
+ * The arithmetic of the star row (rating.ts), kept apart from the DOM so it is tested without one. Ratings run
+ * from half a star to five, in halves.
  */
 
 const MIN = 0.5;
@@ -12,13 +10,7 @@ function clamp(value: number): number {
   return Math.min(MAX, Math.max(MIN, Math.round(value * 2) / 2));
 }
 
-/**
- * The rating a press `x` pixels into a row `width` pixels wide stands for.
- *
- * The row is five stars of equal width, each two halves: the half under the
- * pointer is the value, so the left edge of the first star is already 0.5 —
- * there is no "zero" to press, clearing is a second press on the same value.
- */
+/** The rating a press `x` pixels into a row `width` pixels wide stands for. */
 export function ratingAt(x: number, width: number): number {
   if (!(width > 0) || !Number.isFinite(x)) return MIN;
   return clamp(Math.ceil((x / width) * 10) / 2);

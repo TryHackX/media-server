@@ -141,7 +141,8 @@ export function geissBox(host: GeissBoxHost): { element: HTMLElement; refresh():
     const asking = confirming === key;
     const button = el("button", {
       className: `button button--quiet geiss-presets__remove${asking ? " is-confirming" : ""}`,
-      attrs: { type: "button", "aria-label": asking ? labels.ask : labels.plain, title: asking ? t("Kliknij jeszcze raz, żeby usunąć") : t("Usuń") }
+      attrs: { type: "button", "aria-label": asking ? labels.ask : labels.plain, title: asking ? t("Kliknij jeszcze raz, żeby usunąć") : t("Usuń") },
+      dataset: { key: `remove-${key}` }
     }, asking ? el("span", { text: t("Usunąć?") }) : icon("trash")) as HTMLButtonElement;
     button.addEventListener("click", () => {
       window.clearTimeout(confirmTimer);
@@ -152,6 +153,7 @@ export function geissBox(host: GeissBoxHost): { element: HTMLElement; refresh():
           refresh();
         }, CONFIRM_MS);
         refresh();
+        say(labels.ask);
         return;
       }
       confirming = null;
@@ -184,9 +186,10 @@ export function geissBox(host: GeissBoxHost): { element: HTMLElement; refresh():
       const load = el("button", {
         className: "button button--secondary geiss-presets__load",
         text: shown === number ? t("Na ekranie") : t("Wczytaj"),
-        attrs: { type: "button", "aria-label": t("Wczytaj preset {slot}", { slot: name }), disabled: shown === number }
+        attrs: { type: "button", "aria-label": t("Wczytaj preset {slot}", { slot: name }), "aria-disabled": shown === number ? "true" : null },
+        dataset: { key: `load-${number}` }
       });
-      load.addEventListener("click", () => host.load(number));
+      load.addEventListener("click", () => { if (shown !== number) host.load(number); });
       const remove = removeButton(`preset-${number}`, { ask: t("Na pewno usunąć preset {slot}?", { slot: name }), plain: t("Usuń preset {slot}", { slot: name }) }, () => {
         host.remove(number);
         say(t("Usunięto preset {slot}.", { slot: name }));
@@ -215,7 +218,8 @@ export function geissBox(host: GeissBoxHost): { element: HTMLElement; refresh():
       const show = el("button", {
         className: "button button--secondary geiss-presets__load geiss-messages__show",
         text: t("Pokaż"),
-        attrs: { type: "button", "aria-label": t("Pokaż napis {slot}", { slot: name }) }
+        attrs: { type: "button", "aria-label": t("Pokaż napis {slot}", { slot: name }) },
+        dataset: { key: `show-${number}` }
       });
       show.addEventListener("click", () => {
         host.showMessage(number);
@@ -244,6 +248,20 @@ export function geissBox(host: GeissBoxHost): { element: HTMLElement; refresh():
   };
 
   const refresh = (): void => {
+    const held = card.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    const row = held?.closest("li") ?? null;
+    const place = row ? Array.from(row.parentElement!.children).indexOf(row) : -1;
+    draw();
+    if (!held || held.isConnected) return;
+    // The lists are made again; the keyboard goes on from the same button, or from the row that took its place.
+    const rows = tab === "presets" ? list : messageList;
+    const heir = card.querySelector<HTMLElement>(`[data-key="${held.dataset.key ?? ""}"]`)
+      ?? rows.children[Math.min(place, rows.childElementCount - 1)]?.querySelector<HTMLElement>(".geiss-presets__remove:last-child")
+      ?? (tab === "presets" ? slot : messageSlot);
+    heir.focus({ preventScroll: true });
+  };
+
+  const draw = (): void => {
     const onPresets = tab === "presets";
     presetsTab.setAttribute("aria-selected", String(onPresets));
     messagesTab.setAttribute("aria-selected", String(!onPresets));

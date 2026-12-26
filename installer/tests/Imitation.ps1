@@ -46,7 +46,11 @@ function New-TestState {
     $state.Env.Wamp.InstallDir = $wampRoot
     $state.Env.Wamp.AliasDir = Join-Path $wampRoot 'alias'
     $state.Env.Python = @{ Found = $true; Ok = $true; Exe = $Python; Version = '3.x' }
-    foreach ($root in $state.Roots) { if (-not $root.Id) { $root.Id = 'nagrania_z_wakacji' } }
+    foreach ($root in $state.Roots) {
+        if (-not $root.Id) { $root.Id = 'nagrania_z_wakacji' }
+        $root.Path = Join-Path $Work ('libraries\' + $root.Id)
+        New-Item -ItemType Directory -Path $root.Path -Force | Out-Null
+    }
     Set-SetupSampleAccess $state $Mode
     if ($Mode -eq 'direct') { $state.Access.SelfSigned = $true; $paths = Get-SetupPaths $state; $state.Access.CertificateFile = $paths.SelfCert; $state.Access.KeyFile = $paths.SelfKey }
     if ($Mode -eq 'vps') { $state.Access.AllowLan = $true }

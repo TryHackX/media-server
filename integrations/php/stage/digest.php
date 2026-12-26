@@ -17,6 +17,7 @@ declare(strict_types=1);
  */
 
 use TryHackX\Media\Integration\BridgeConfigLoader;
+use TryHackX\Media\Integration\Database;
 use TryHackX\Media\Integration\LibraryDigest;
 use TryHackX\Media\Integration\Mailer;
 
@@ -27,6 +28,7 @@ if (PHP_SAPI !== 'cli') {
 
 require_once __DIR__ . '/../BridgeException.php';
 require_once __DIR__ . '/../BridgeConfigLoader.php';
+require_once __DIR__ . '/../Database.php';
 require_once __DIR__ . '/../PermissionGroups.php';
 require_once __DIR__ . '/../Mailer.php';
 require_once __DIR__ . '/../LibraryDigest.php';
@@ -42,11 +44,10 @@ if ($configPath === '') {
 }
 
 $config = BridgeConfigLoader::load($configPath);
-$database = new PDO(
+$database = Database::open(
     (string) $config['database']['dsn'],
     (string) $config['database']['user'],
-    (string) $config['database']['password'],
-    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false]
+    (string) $config['database']['password']
 );
 
 $digest = new LibraryDigest(
@@ -63,7 +64,7 @@ printf(
     $result['failed'],
     $result['skipped'],
     $result['empty'],
-    $result['spooled'] ? ' — tryb spool (logs/mail)' : ''
+    $result['spooled'] ? ' — wiadomości zapisane w ' . $config['mail']['spool_path'] : ''
 );
 // A run in which a message could not be sent is a failed run: the timer's unit
 // (and whoever reads its status) must see it. It used to print three numbers,

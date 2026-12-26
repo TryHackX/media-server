@@ -208,6 +208,7 @@ def test_the_indexing_tab_has_a_small_answer_of_its_own(bridge_http, bridge_db, 
     assert [(scan["slug"], scan["status"], scan["discovered_count"]) for scan in indexing["scans"]] == [
         ("music", "completed", 3),
     ]
+    assert [scan["notes"] for scan in indexing["scans"]] == [[]] and "error_text" not in indexing["scans"][0]
     assert indexing["metadata"] == {"queued": 0, "running": 0, "failed": 0, "done": 0}
     # The same four keys, in the same shapes, as in the whole overview it stands in for.
     overview = operator.get("admin").json["admin"]

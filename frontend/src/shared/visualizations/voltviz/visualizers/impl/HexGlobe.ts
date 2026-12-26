@@ -120,7 +120,7 @@ function scaleToDetail(scale: number): number {
   return Math.round(12 + (Math.max(0.5, Math.min(3.0, scale)) - 0.5) * 8);
 }
 
-type CloudEntry = { mesh: THREE.Mesh; nx: number; ny: number; nz: number };
+type CloudEntry = { id: number; nx: number; ny: number; nz: number };
 
 const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, settings }) => {
   // --- Three.js Setup ---
@@ -267,9 +267,7 @@ const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, sett
     const cells = buildCells(detail);
     const seaGeos: THREE.BufferGeometry[] = [];
     const terrainGeos: THREE.BufferGeometry[] = [];
-    const cloudMats: THREE.Material[] = [];
-    const cloudGeos: THREE.BufferGeometry[] = [];
-    const clouds: CloudEntry[] = [];
+    const cloudGeos: { geometry: THREE.BufferGeometry; center: THREE.Vector3 }[] = [];
     const tmp = new THREE.Vector3(1, 1, 1);
 
     for (const { center, verts2d } of cells) {
@@ -297,20 +295,26 @@ const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, sett
         terrainGeos.push(makeGeo(RADIUS, ht));
       }
 
-      // Clouds: individual meshes for per-hex visibility toggling
-      const cmat = new THREE.MeshStandardMaterial({
-        color: '#ffffff', metalness: 0.9, roughness: 0.8,
-        emissive: '#5f9aff', emissiveIntensity: 0.2
-      });
-      cloudMats.push(cmat);
-      const cgeo = makeGeo(CLOUD_RADIUS, CLOUD_H);
-      cloudGeos.push(cgeo);
-      const cmesh = new THREE.Mesh(cgeo, cmat);
-      cmesh.visible = false;
-      cmesh.castShadow = true;
-      group.add(cmesh);
-      clouds.push({ mesh: cmesh, nx: center.x, ny: center.y, nz: center.z });
+      cloudGeos.push({ geometry: makeGeo(CLOUD_RADIUS, CLOUD_H), center });
     }
+
+    // Clouds: one mesh whose hexes come and go. Fork: upstream made each of the 2892 a mesh and a material of its own.
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff', metalness: 0.9, roughness: 0.8,
+      emissive: '#5f9aff', emissiveIntensity: 0.2
+    });
+    const vertices = cloudGeos.reduce((sum, { geometry }) => sum + geometry.attributes.position.count, 0);
+    const cloudMesh = new THREE.BatchedMesh(cloudGeos.length, vertices, 0, cloudMat);
+    cloudMesh.castShadow = true;
+    cloudMesh.perObjectFrustumCulled = false;
+    cloudMesh.sortObjects = false;
+    const clouds: CloudEntry[] = cloudGeos.map(({ geometry, center }) => {
+      const id = cloudMesh.addInstance(cloudMesh.addGeometry(geometry));
+      cloudMesh.setVisibleAt(id, false);
+      geometry.dispose();
+      return { id, nx: center.x, ny: center.y, nz: center.z };
+    });
+    group.add(cloudMesh);
 
     // Sea: single merged mesh with animated shader
     const seaMerged = mergeGeometries(seaGeos);
@@ -333,17 +337,20 @@ const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, sett
     return {
       detail,
       clouds,
+      cloudMesh,
       dispose() {
         group.clear();
         seaMerged.dispose();
         terrainMerged?.dispose();
-        cloudGeos.forEach(g => g.dispose());
-        cloudMats.forEach(m => m.dispose());
+        cloudMesh.dispose();
+        cloudMat.dispose();
       },
     };
   };
 
   let globe = buildGlobe(scaleToDetail(settings.scale));
+  let cloudTurn = 0;
+  let third = 0;
 
   return {
     resize(width, height, pr) {
@@ -354,7 +361,7 @@ const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, sett
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
     },
-    frame({ audio, settings: s, time }) {
+    frame({ audio, settings: s, time, dt }) {
       // Scale slider → icosahedron detail: rebuild only the globe geometry
       const detail = scaleToDetail(s.scale);
       if (detail !== globe.detail) {
@@ -380,7 +387,7 @@ const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, sett
       const t = elapsed * s.speed;
 
       // Rotate globe – bass drives rotation intensity
-      group.rotation.y += 0.15 * s.speed * (1 / 60) * (1 + bass * 2.0);
+      group.rotation.y += 0.15 * s.speed * dt * (1 + bass * 2.0);
 
       // Sea wave uniforms – mids drive wave amplitude
       if (seaUniforms) {
@@ -396,13 +403,16 @@ const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, sett
 
       // Cloud animation – mids/highs intensify movement & spread
       const midHighEnergy = (mids + highs) * 0.5;
-      const cloudSpeed = (0.04 + midHighEnergy * 0.2) * s.speed;
-      const cosD = Math.cos(t * cloudSpeed), sinD = Math.sin(t * (0.03 + midHighEnergy * 0.12));
+      // Fork: one angle, added up. Upstream multiplied the time since the start by the loudness, and the clouds jumped more the longer it ran.
+      cloudTurn += dt * s.speed * (0.04 + midHighEnergy * 0.2) * s.speed;
+      const cosD = Math.cos(cloudTurn), sinD = Math.sin(cloudTurn);
       const thresholdShift = midHighEnergy * 0.25;
-      globe.clouds.forEach(({ mesh, nx, ny, nz }) => {
+      third = (third + 1) % 3;
+      for (let i = third; i < globe.clouds.length; i += 3) {
+        const { id, nx, ny, nz } = globe.clouds[i];
         const rx = nx * cosD - nz * sinD, rz = nx * sinD + nz * cosD;
-        mesh.visible = fbm(rx * 2.4, ny * 2.4, rz * 2.4, 4) > CLOUD_THRESHOLD - thresholdShift;
-      });
+        globe.cloudMesh.setVisibleAt(id, fbm(rx * 2.4, ny * 2.4, rz * 2.4, 4) > CLOUD_THRESHOLD - thresholdShift);
+      }
 
       composer.render();
     },

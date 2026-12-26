@@ -10,9 +10,7 @@
     border: 0;
   }
 
-  /* `minmax(0, 1fr)`, not the implicit `auto`: an auto column grows to the
-     widest thing it holds, so one row that refuses to wrap (a scrollable tab
-     strip, a long file name) pushed the whole page wider than the phone. */
+  /* `minmax(0, 1fr)`, not the implicit `auto`: an auto column grows to the widest thing it holds. */
   .stack {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -34,9 +32,7 @@
     display: none !important;
   }
 
-  /* `hidden` hides, whatever display a component gives the element: a `.field`
-     is a grid, and the reCAPTCHA v3 score field stood in the security tab with
-     the provider switched off. */
+  /* `hidden` hides, whatever display a component gives the element. */
   [hidden]:not([hidden="until-found"]) {
     display: none !important;
   }

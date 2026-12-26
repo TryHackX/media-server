@@ -3,18 +3,22 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from media_server.catalog import (
     CatalogError,
+    DiscoveredDirectory,
     DiscoveredFile,
     ExistingItem,
+    SkippedEntry,
     _ensure_safe_missing,
     classify_item,
     discover_catalog,
 )
+from media_server.metadata import TAG_SCHEMA
 from media_server.probe import PROBE_SCHEMA
 
 
@@ -149,7 +153,7 @@ def test_discovery_never_follows_windows_junction(tmp_path: Path) -> None:
         (ExistingItem(1, 10, 20, "error", False), False, "unchanged"),
         (ExistingItem(1, 10, 20, "error", False), True, "updated"),
         (ExistingItem(1, 10, 20, "ready", False, metadata_schema=0), True, "updated"),
-        (ExistingItem(1, 10, 20, "ready", False, metadata_schema=2), True, "unchanged"),
+        (ExistingItem(1, 10, 20, "ready", False, metadata_schema=TAG_SCHEMA), True, "unchanged"),
     ],
 )
 def test_classification(
@@ -191,18 +195,38 @@ def test_missing_guard_allows_small_delta_and_explicit_override() -> None:
     _ensure_safe_missing(1000, 999, allow_mass_missing=True)
 
 
-def test_system_folders_at_a_mount_root_are_not_walked(tmp_path: Path) -> None:
-    # `lost+found` on an ext4 mount point cannot be read by the service account,
-    # and used to fail every scan of a library configured at that mount point.
-    for name in ("lost+found", "System Volume Information", "$RECYCLE.BIN"):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "stray.mp3").write_bytes(b"x")
-    (tmp_path / "Album").mkdir()
-    (tmp_path / "Album" / "song.mp3").write_bytes(b"x")
+def test_bins_thumbnails_and_system_folders_are_not_part_of_a_library(tmp_path: Path) -> None:
+    """A deleted film came back from the bin of a Linux desktop, and a folder of Windows ended every scan of a drive."""
+    for name in ("lost+found", "System Volume Information", "$RECYCLE.BIN", ".Trash-1000", ".Trashes", "#recycle", "@eaDir", ".snapshots",
+                 "WindowsApps", "found.000", "Recovery", ".hack", "Album"):
+        (tmp_path / name / "files").mkdir(parents=True)
+        (tmp_path / name / "files" / "song.mp3").write_bytes(b"x")
+    (tmp_path / "Album" / "._song.mp3").write_bytes(b"x")
 
     found = [entry.relative_path for entry in discover_media("music", tmp_path, "music")]
 
-    assert found == ["Album/song.mp3"]
+    assert found == [".hack/files/song.mp3", "Album/files/song.mp3", "Recovery/files/song.mp3"]
+
+
+def test_a_library_is_walked_in_the_order_of_names(tmp_path: Path) -> None:
+    """The first numbers in a new catalogue follow the album: the second record used to come before the first."""
+    for path in ("Album/CD2/01.mp3", "Album/CD1/02.mp3", "Album/CD1/01.mp3", "Album/00.mp3", "Abba/01.mp3"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_bytes(b"x")
+    assert [item.relative_path for item in discover_media("music", tmp_path, "music")] == [
+        "Abba/01.mp3", "Album/00.mp3", "Album/CD1/01.mp3", "Album/CD1/02.mp3", "Album/CD2/01.mp3"
+    ]
+
+
+@pytest.mark.parametrize("year_in_seconds", [-86400 * 365, 40_000_000_000])
+def test_a_file_from_before_1970_or_the_far_future_has_a_date_the_database_can_hold(tmp_path: Path, year_in_seconds: int) -> None:
+    (tmp_path / "old.mp3").write_bytes(b"x")
+    try:
+        os.utime(tmp_path / "old.mp3", (year_in_seconds, year_in_seconds))
+    except OSError:
+        pytest.skip("This file system holds no such date")
+    [item] = discover_media("music", tmp_path, "music")
+    assert 0 <= item.mtime_ns < 2**63
 
 
 def test_a_name_the_database_cannot_store_is_skipped_not_fatal(
@@ -231,24 +255,83 @@ def test_a_name_the_database_cannot_store_is_skipped_not_fatal(
     assert len(skipped) == 1 and "bad.mp3" in skipped[0].where
 
 
-def test_a_folder_refused_for_permission_still_ends_the_scan(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Skipping it would mark everything under it missing at the end of the run —
-    # an unreadable disk would quietly empty part of the library.
+def refuse(monkeypatch: pytest.MonkeyPatch, folder: str) -> None:
     from media_server import catalog
 
-    (tmp_path / "Locked").mkdir()
     real_scandir = os.scandir
 
     def refusing_scandir(path: object) -> object:
-        if str(path).endswith("Locked"):
+        if str(path).endswith(folder):
             raise PermissionError(13, "Permission denied", str(path))
         return real_scandir(path)  # type: ignore[arg-type]
 
     monkeypatch.setattr(catalog.os, "scandir", refusing_scandir)
+
+
+def test_a_folder_nobody_may_open_is_named_and_the_rest_is_scanned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for path in ("Album/song.mp3", "Locked/song.mp3"):
+        (tmp_path / path).parent.mkdir()
+        (tmp_path / path).write_bytes(b"x")
+    refuse(monkeypatch, "Locked")
+    entries = list(discover_catalog("music", tmp_path, "music"))
+    assert [entry.relative_path for entry in entries if isinstance(entry, DiscoveredFile)] == ["Album/song.mp3"]
+    assert [entry.unread for entry in entries if isinstance(entry, SkippedEntry)] == ["Locked"]
+    refuse(monkeypatch, tmp_path.name)
     with pytest.raises(CatalogError):
-        list(catalog.discover_catalog("music", tmp_path, "music"))
+        list(discover_catalog("music", tmp_path, "music"))
+
+
+def _walk(root: Path, during: Callable[[], None]) -> list[SkippedEntry]:
+    """Walks the library, with something happening right after its first folder was listed."""
+    skipped = []
+    for number, entry in enumerate(discover_catalog("music", root, "music")):
+        if number == 0:
+            during()
+        if isinstance(entry, SkippedEntry):
+            skipped.append(entry)
+    return skipped
+
+
+def test_a_disk_that_went_away_during_the_scan_ends_it(tmp_path: Path) -> None:
+    root = tmp_path / "music"
+    (root / "Album").mkdir(parents=True)
+    (root / "Album" / "song.mp3").write_bytes(b"x")
+
+    def swap() -> None:
+        root.rename(tmp_path / "elsewhere")
+        root.mkdir()
+
+    with pytest.raises(CatalogError, match="był przez chwilę niedostępny"):
+        _walk(root, swap)
+
+
+def test_a_folder_that_was_away_for_a_moment_is_not_a_deleted_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from media_server import catalog
+
+    root = tmp_path / "music"
+    (root / "Album").mkdir(parents=True)
+    [deleted] = _walk(root, lambda: (root / "Album").rmdir())
+    assert deleted.unread is None
+    (root / "Album").mkdir()
+    real_scandir = os.scandir
+
+    def blinking(path: object) -> object:
+        if str(path).endswith("Album"):
+            raise FileNotFoundError(2, "gone", str(path))
+        return real_scandir(path)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(catalog.os, "scandir", blinking)
+    [away] = _walk(root, lambda: None)
+    assert away.unread == "Album"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows takes a backslash for a folder")
+def test_a_backslash_in_a_name_is_part_of_the_name(tmp_path: Path) -> None:
+    (tmp_path / "AC\\DC" / "Live").mkdir(parents=True)
+    (tmp_path / "AC\\DC" / "Live" / "song.mp3").write_bytes(b"x")
+    folders = {entry.relative_path: entry for entry in discover_catalog("music", tmp_path, "music") if isinstance(entry, DiscoveredDirectory)}
+    assert folders["AC\\DC/Live"].parent_path_hash == folders["AC\\DC"].path_hash
+    assert folders["AC\\DC"].parent_path_hash == folders[""].path_hash and folders["AC\\DC"].depth == 1
 
 
 class _RecordingCursor:

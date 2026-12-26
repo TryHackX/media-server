@@ -1,551 +1,326 @@
-# Instalacja na Windows + WAMP
+# Instalacja na Windows
 
-## Instalacja kreatorem (zalecana)
+Serwer działa w WampServerze: Apache pokazuje stronę i oddaje pliki, a obok pracuje własna usługa.
+Zwykle wystarczy **kreator**. Na końcu są te same kroki jako polecenia, dla kogoś, kto woli zrobić
+to sam.
 
-Od wersji z 12.11.2026 instalację od zera robi **kreator**: okno, które sprawdza komputer, pyta
-o kilka rzeczy, pokazuje listę wszystkich zmian i dopiero po zatwierdzeniu je wprowadza. Reszta
-tego dokumentu („Instalacja ręczna”) opisuje te same kroki wykonywane poleceniami — dla kogoś,
-kto chce wiedzieć, co kreator robi, albo woli zrobić to sam.
-
-**Czego kreator nie robi:** nie instaluje WampServera (prowadzi do strony pobierania i sprawdza
-ponownie), nie konfiguruje routera, DNS ani VPS (daje do tego gotową instrukcję i pliki) i nie
-zdobywa certyfikatu Let's Encrypt.
+## Instalacja kreatorem
 
 ### Zanim zaczniesz
 
-1. **WampServer 64-bit** (Apache 2.4, PHP 8.1+, MySQL 8.0.19+ albo MariaDB 10.5.2+) razem z pakietami
-   Visual C++, których wymaga — uruchomiony przynajmniej raz, z zieloną ikoną.
-2. **Python 3.11–3.14** (64-bit) i — dla miniatur, danych o filmach, napisów obrazkowych i trybu
-   zgodnego — **FFmpeg**. Jeśli ich nie ma, kreator pokaże przycisk „Zainstaluj (winget)”,
-   odnośnik do oficjalnej strony albo pozwoli wskazać istniejący `ffmpeg.exe`.
-3. **Program — jedna z dwóch dróg** (wynik ten sam):
-   - **Paczka wydania** `TryHackX-Media-Server-<wersja>-windows.zip` (strona *Releases* na
-     GitHubie), rozpakowana w całości — przed rozpakowaniem: Właściwości pliku ZIP → „Odblokuj”,
-     inaczej Windows zapyta o zgodę przy pierwszym uruchomieniu. Zawiera gotowy front: bez gita,
-     bez budowania, bez Node.js. Uruchamiasz `Zainstaluj.cmd` z rozpakowanego folderu.
-   - **Klon z GitHuba.** Kreator sam zbuduje front przed instalacją (`npm ci`, `npm run build`;
-     kilka minut, pakiety z npm) — za każdym razem, także przy aktualizacji, więc po `git pull`
-     instaluje się front pobranego kodu. Potrzebny jest **Node.js** 20.19+ albo 22.12+ (LTS);
-     gdy go nie ma, strona wymagań pokaże „Zainstaluj (winget)” (`OpenJS.NodeJS.LTS`). W PowerShellu,
-     w folderze, w którym ma leżeć klon (np. `C:\`):
+1. **WampServer 64-bit** (Apache 2.4, PHP 8.1 lub nowszy, MySQL 8.0.19 albo MariaDB 10.5.2 lub
+   nowsze) razem z pakietami Visual C++, o które prosi. Uruchom go raz: ikona ma być zielona.
+2. **Python 3.11 do 3.14** i **FFmpeg** mogą poczekać: gdy ich nie ma, kreator pokaże przycisk
+   „Zainstaluj (winget)”, link do strony albo pozwoli wskazać `ffmpeg.exe`.
+3. **Program**, jedną z dwóch dróg:
+   - **Paczka wydania** `TryHackX-Media-Server-<wersja>-windows.zip` ze strony *Releases*. Przed
+     rozpakowaniem otwórz właściwości pliku i zaznacz „Odblokuj”. Strona jest już zbudowana.
+   - **Klon z GitHuba.** Kreator zbuduje stronę sam, przy każdej instalacji i aktualizacji. Potrzebny
+     jest Node.js (20.19 albo 22.12 lub nowszy), który kreator też zaproponuje. Własne paczki
+     (presety, tekstury, Font Awesome Pro) połóż wcześniej w `frontend\vendor`, jak opisuje
+     `FRONTEND.md`.
 
-     ```powershell
-     winget install --id Git.Git -e
-     git clone https://github.com/TryHackX/media-server.git
-     .\media-server\Zainstaluj.cmd
-     ```
+Bez gita zainstaluj go najpierw, a potem **otwórz nowe okno PowerShella**, bo stare go nie widzi:
 
-     - pierwsze polecenie tylko wtedy, gdy nie ma gita;
-     - własne paczki (presety, tekstury, shadery, ikony Font Awesome Pro) kładzie się
-       w `media-server\frontend\vendor` przed uruchomieniem kreatora. Układ folderu opisuje
-       `FRONTEND.md`, rozdział „Własne paczki”. Bez nich powstaje front publiczny;
-     - strona wymagań wymieni paczki z nazwy, a pierwszy krok instalacji to „Zbudowanie
-       interfejsu”; do instalacji trafia gotowy front — folder `frontend\` (źródła, paczki,
-       `node_modules`) zostaje w klonie.
+```powershell
+winget install --id Git.Git -e
+```
 
-     Aktualizacja z klona: `git -C media-server pull`, potem `Zainstaluj.cmd` z klona →
-     **Aktualizacja**.
+W folderze, w którym ma leżeć klon:
+
+```powershell
+git clone https://github.com/TryHackX/media-server.git
+.\media-server\Zainstaluj.cmd
+```
 
 ### Uruchomienie
 
-Dwuklik **`Zainstaluj.cmd`** w rozpakowanym folderze. Kreator poprosi o uprawnienia
-administratora (UAC): zmienia konfigurację Apache, zaporę i Harmonogram zadań. Polityka
-wykonywania skryptów PowerShell jest pomijana wyłącznie dla tego jednego procesu.
-
-**Konto, które zatwierdza UAC, staje się właścicielem instalacji.** Na nim działają oba zadania
-w Harmonogramie i tylko ono (obok SYSTEM i administratorów) czyta prywatną konfigurację. Jeśli
-na co dzień pracujesz na koncie bez praw administratora i w oknie UAC wpisujesz inne — foldery
-z mediami muszą być czytelne dla tego drugiego.
+Kliknij dwa razy **`Zainstaluj.cmd`** i zatwierdź pytanie o uprawnienia administratora. **Konto, które
+je zatwierdza, staje się właścicielem instalacji:** na nim działają zadania w Harmonogramie i tylko
+ono, SYSTEM oraz administratorzy czytają prywatną konfigurację. Musi też widzieć foldery z mediami.
 
 | Polecenie | Co robi |
 |---|---|
-| `Zainstaluj.cmd` | kreator: instalacja albo — gdy serwer już jest — zmiana ustawień |
-| `Zainstaluj.cmd -Language en` | to samo po angielsku (język można też przełączyć na pierwszej stronie) |
-| `Zainstaluj.cmd -DryRun` | **tryb próbny**: cała ścieżka, ale każda zmiana jest tylko opisana w dzienniku; bez UAC |
-| `Zainstaluj.cmd -DryRun -AnswerFile installer\examples\answers-vps.json` | tryb próbny bez okna: odpowiedzi z pliku JSON, zapis przebiegu na ekranie |
-| `Zainstaluj.cmd -Preview -ScreenshotDir C:\zrzuty` | rysuje wszystkie strony z przykładowymi danymi do plików PNG; niczego nie czyta ani nie zmienia (`-Scale 1.5` — układ dla 150 %) |
-
-Plik odpowiedzi działa **wyłącznie** z `-DryRun`: hasło w pliku nie jest sposobem na instalację.
+| `Zainstaluj.cmd` | instalacja, a gdy serwer już jest: zmiana ustawień |
+| `Install.cmd` | to samo po angielsku |
+| `Zainstaluj.cmd -DryRun` | próba: cała droga, ale każda zmiana jest tylko opisana |
+| `Zainstaluj.cmd -DryRun -AnswerFile installer\examples\answers-vps.json` | próba bez okna, z odpowiedziami z pliku |
 
 ### Strony kreatora
 
-| Strona | O co pyta / co pokazuje |
+| Strona | O co pyta |
 |---|---|
-| Powitanie | język; co się wydarzy |
-| Wymagania | system, WampServer, Apache (moduły), PHP (rozszerzenia), baza, Python, FFmpeg, interfejs (gotowy albo — w klonie — do zbudowania, z Node.js i paczkami z `frontend\vendor`), porty 80/443/8765, miejsce na dysku — każde ze stanem, wyjaśnieniem i akcją; „Sprawdź ponownie” |
-| Miejsce instalacji | nowy folder (domyślnie `C:\TryHackX\MediaServer`, pliki są kopiowane) albo praca z bieżącego folderu |
-| Baza danych | serwer (MySQL/MariaDB z WampServera), konto administratora z „Sprawdź połączenie”, nazwa bazy i konta aplikacji |
-| Foldery z mediami | lista folderów z rodzajem (Muzyka / Filmy / Mieszane); co najmniej jeden |
-| Dostęp | jeden z czterech trybów (niżej) i tylko to, czego ten tryb potrzebuje |
-| Administrator | nazwa, e-mail (opcjonalny), hasło dwa razy (co najmniej 12 znaków) |
-| Podsumowanie | **każda zmiana**, która zostanie wprowadzona; opcje do odznaczenia |
-| Wykonanie | kroki ze stanem, dziennik na żywo (hasła zastąpione gwiazdkami), „Zapisz dziennik…”, przy błędzie „Spróbuj ponownie” |
-| Gotowe | adresy (lokalny, w sieci domowej, publiczny), „Otwórz w przeglądarce”, folder z plikami dla VPS |
+| Powitanie | język |
+| Wymagania | nic: pokazuje, czego brakuje, i proponuje naprawę |
+| Miejsce instalacji | nowy folder (domyślnie `C:\TryHackX\MediaServer`) albo praca z tego |
+| Baza danych | serwer z WampServera, konto administratora, nazwa bazy i konta programu |
+| Foldery z mediami | co najmniej jeden: muzyka, filmy albo mieszany |
+| Dostęp | jeden z czterech sposobów, niżej |
+| Administrator | nazwa, e-mail (niekonieczny), hasło (co najmniej 12 znaków) |
+| Podsumowanie | **każda zmiana**, zanim się stanie, i opcje do odznaczenia |
+| Wykonanie | kroki i dziennik na żywo; po błędzie „Spróbuj ponownie” |
+| Gotowe | adresy serwera |
 
-Wymagania czytane są z kodu, nie z pamięci: moduły Apache to dyrektywy z
-`deploy/apache/media-next-stage-wamp.conf.example` (`alias`, `authz_core`, `authz_host`, `dir`,
-`env`, `headers`, `mime`, `proxy`, `proxy_http`, a dla dwóch trybów z HTTPS także `ssl`
-i `socache_shmcb`); rozszerzenia PHP to `pdo_mysql`, `openssl` i `mbstring` (bez `curl`,
-`SimpleXML` i `iconv` nie działa CAPTCHA zewnętrznych dostawców i import playlist — kreator
-ostrzega, ale nie blokuje). Moduł wyłączony w `httpd.conf` kreator włączy sam; brakującego
-rozszerzenia PHP nie — włącza się je z menu WampServera.
+### Cztery sposoby dostępu
 
-### Cztery tryby dostępu
+| Sposób | Kto wejdzie | Co ustawia kreator |
+|---|---|---|
+| **Tylko ten komputer** | ta maszyna, `http://localhost/` | Apache odpowiada tylko sobie |
+| **Sieć domowa** | urządzenia w domu, `http://192.168.x.x/` | port 80 dla sieci lokalnej; hasło idzie bez szyfrowania |
+| **Własna domena** | internet, wprost | porty 80 i 443, Twój certyfikat (na początek może być tymczasowy) |
+| **Przez VPS** | internet, a adres domowy zostaje ukryty | port 443 tylko dla VPS, własny certyfikat domu i folder `runtime\vps-bundle` z plikami i instrukcją dla VPS |
 
-To kształty C, D, B i A z `PUBLIC-EXPOSURE.md`, w kolejności od najprostszego.
+Pod `http://localhost/` jest odtąd ten serwer, więc strona startowa WampServera i projekty z `www`
+przestają się tam otwierać, dopóki go nie odinstalujesz. Routera, DNS ani VPS kreator nie ustawia,
+ale mówi, co wpisać. Co który sposób oznacza dla bezpieczeństwa, opisuje `PUBLIC-EXPOSURE.md`.
 
-| Tryb | Apache (`Require` w pliku kreatora) | Prywatna konfiguracja | Zapora Windows | Poza tym |
-|---|---|---|---|---|
-| **Tylko ten komputer** | `Require local` | bez `[app]`, `[proxy]`, `[session]` | kreator jej nie dotyka | — |
-| **Sieć domowa** (HTTP) | `Require local` + adresy prywatne | `[session] require_https = false` | TCP 80 tylko z `LocalSubnet` | ostrzeżenie: hasło leci tekstem; aplikacji nie da się zainstalować na telefonie (PWA wymaga HTTPS) |
-| **Własna domena, wprost** | `Require all granted`; host `*:443` z Twoim certyfikatem i HSTS, host `*:80` z przekierowaniem | `[app] base_url = "https://domena/"` | TCP 80 i 443 dla wszystkich | certyfikat: wskazane pliki PEM (np. z win-acme) albo tymczasowy, podpisany samodzielnie; router: porty 80 i 443 |
-| **Przez VPS** | `Require local` + adres(y) VPS (+ adresy prywatne na życzenie); host `*:443` z własnym certyfikatem domowym | `base_url` jak wyżej, `[proxy] trusted = "<adres VPS>"` | TCP 443 **tylko z adresu VPS** (+ `LocalSubnet` na życzenie); ogólne reguły „Apache HTTP Server” wyłączone | folder `runtime\vps-bundle` z dwoma hostami dla VPS, `origin.crt`, `maintenance.html`, instrukcją (także jako `.txt` do Notatnika) i `vps-setup.sh`, który robi na VPS-ie wszystkie kroki ze sprawdzeniem i cofaniem zmian; router: tylko port 443 |
+### Co kreator zmienia
 
-W każdym trybie `http://localhost/` otwiera aplikację na tym komputerze.
+- **Folder instalacji**: kopia programu, dostępna tylko dla administratorów, SYSTEM i Twojego konta,
+  bo leży w nim kod, który Apache wykonuje z uprawnieniami systemu.
+- **`config\config.local.toml`**: prywatna konfiguracja z losowym kluczem i hasłem bazy.
+- **Baza**: nowa baza i konto, które może w niej tylko czytać i zapisywać. Tabele zakłada konto
+  administratora bazy; jego hasło nie jest nigdzie zapisywane.
+- **WampServer**: własny plik w `alias\`, `DocumentRoot` hosta `localhost` w `httpd-vhosts.conf`,
+  brakujące moduły w `httpd.conf`, a przy dostępie z internetu ukrycie wersji Apache i PHP. Każdy plik ma
+  kopię w `backups\installer\`, a gdy `httpd -t` je odrzuci, wszystkie wracają.
+- **Zapora**: reguły w grupie „TryHackX Media Server”. Ogólne reguły „Apache HTTP Server”, które
+  wpuszczają każdego, wyłącza za Twoją zgodą; wracają po odinstalowaniu.
+- **Harmonogram zadań**: `TryHackX Media Transfer Stage` pilnuje usługi, a `TryHackX Media Maintenance`
+  co noc o 4:15 szuka nowych plików.
+- **Usługi WampServera** (opcja): start razem z Windows. Inaczej po restarcie komputera serwer milczy,
+  dopóki ktoś nie włączy WampServera.
 
-### Co kreator zmienia na komputerze
+Pierwsze indeksowanie rusza w tle zaraz po instalacji. Duża biblioteka może zająć godziny; postęp
+widać w `logs\maintenance.log` i w panelu, w dziale „Indeksowanie”.
 
-Wszystko poniżej widać na stronie „Podsumowanie”, zanim cokolwiek się stanie.
+### Zmiana ustawień, aktualizacja, odinstalowanie
 
-- **Folder instalacji** — kopia paczki (bez plików prywatnych), a przy nowym folderze także
-  uprawnienia: administratorzy, SYSTEM i konto instalujące (folder założony w `C:\` jest
-  domyślnie zapisywalny dla każdego zalogowanego, a leży w nim kod wykonywany przez Apache
-  z uprawnieniami systemu).
-- **Środowisko i konfiguracja** — `scripts\install.py`: `.venv` z locka z sumami kontrolnymi
-  (pobierane z internetu), `config\config.local.toml` z wylosowanym kluczem i hasłem bazy,
-  widoczny tylko dla konta instalującego, SYSTEM i administratorów.
-- **Baza** — `CREATE DATABASE`, konto aplikacji z samym DML (`SELECT, INSERT, UPDATE, DELETE`)
-  dla `localhost` i `127.0.0.1`, hasło losowe (nigdzie niepokazywane). Migracje wykonuje konto
-  administratora: `media-server migrate --as-user root --password-stdin`. Hasło administratora
-  idzie do klienta `mysql` przez prywatny plik opcji i standardowe wejście — nigdy w wierszu
-  poleceń — i nie jest nigdzie zapisywane.
-- **Foldery** — `media-server roots sync` zapisuje rodzaj każdego folderu **bez skanowania**
-  (niżej: „Pierwsze indeksowanie”).
-- **Konto administratora** — `account-create --password-stdin --php <php.exe z WampServera>`.
-- **WampServer** — trzy pliki, z każdego kopia w `backups\installer\<data>\`:
-  1. własny plik `alias\tryhackx-media-server.conf`, generowany z
-     `deploy/apache/media-next-stage-wamp.conf.example` (te same aliasy, nagłówki i zamknięte
-     trasy wewnętrzne; inne są tylko reguły dostępu, port usługi i — w trybach z HTTPS —
-     `Listen 443` z hostem `*:443`);
-  2. w `conf\extra\httpd-vhosts.conf` **jedna linia**: `DocumentRoot` hosta `localhost`
-     wskazuje `public\assets\build`; poprzednia wartość zostaje w linii `#TRYHACKX-PREVIOUS#`
-     i wraca przy odinstalowaniu. Skutek, o którym kreator mówi już na pierwszej stronie: pod
-     `http://localhost/` jest odtąd ten serwer — strona startowa WampServera i projekty z `www`
-     przestają się tam otwierać, dopóki serwer nie zostanie odinstalowany;
-  3. w `conf\httpd.conf` odkomentowane linie `LoadModule` brakujących modułów.
+Uruchom `Zainstaluj.cmd` jeszcze raz. Kreator pokaże stan serwera i działania:
 
-  W trybach publicznych (własna domena, VPS) dochodzi jeszcze „cisza”: `ServerTokens Prod` i
-  `ServerSignature Off` w `httpd.conf` oraz `expose_php = Off` w `php.ini` — Apache i PHP przestają
-  podawać swoje wersje w każdej odpowiedzi i na stronach błędów. Oba pliki mają kopię i wracają
-  razem z resztą, gdy `httpd -t` albo restart się nie powiedzie.
+- **Foldery z mediami.** „Zmień ścieżkę…” to ta sama biblioteka w nowym miejscu, z ocenami i historią.
+  Folder zdjęty z listy znika ze strony, a dodany ponownie wraca ze wszystkim. Z panelu w przeglądarce
+  folderów nie da się zmienić, żeby przejęte konto administratora nie wystawiło całego dysku.
+- **Sposób dostępu**, także wymiana certyfikatu domu.
+- **Dodaj administratora**: też wyjście, gdy ktoś zapomni hasła.
+- **Aktualizacja**: z nowej paczki albo z klona po `git pull`. Nowa wersja najpierw czyta obecne
+  ustawienia; gdy ich nie przyjmuje, kreator mówi, co poprawić, a serwer działa dalej. Przed zmianą bazy
+  powstaje jej kopia w `backups\database` (zostają trzy najnowsze). Do końca aktualizacji strona pokazuje
+  „Trwa aktualizacja serwera”.
+- **Napraw**: środowisko, zadania, uprawnienia, plik Apache i zapora od nowa.
+- **Odinstaluj**: cofa zmiany kreatora. O pamięć podręczną, konfigurację, kopie bazy i samą bazę pyta
+  osobno, a podsumowanie mówi, co zostaje. Filmów i muzyki nie dotyka nigdy.
 
-  Potem `httpd -t`. **Przy błędzie składni wszystkie trzy pliki wracają do poprzedniej postaci,
-  zanim cokolwiek zostanie przeładowane**; dopiero po poprawnym teście usługa Apache jest
-  uruchamiana ponownie. Gdyby nie wstała — pliki wracają i startuje poprzednia konfiguracja.
-- **Zapora** — reguły w grupie „TryHackX Media Server” (wyżej, w tabeli trybów). Reguła „z sieci
-  domowej” (`LocalSubnet`) działa tylko w profilu **prywatnym**: laptop w hotelowym Wi-Fi nie
-  wystawia serwera całej sali. Gdy Windows uważa domową sieć za publiczną, kreator to mówi —
-  wtedy w Ustawieniach → Sieć i Internet zmień profil połączenia na „Prywatna”.
-- **Harmonogram zadań** — `TryHackX Media Transfer Stage` (nadzorowany start usługi) i
-  `TryHackX Media Maintenance` (codziennie 4:15), rejestrowane tymi samymi skryptami co ręcznie;
-  zadanie okresowe dostaje `-PhpPath` (WampServer nie dodaje PHP do `PATH`, więc bez tego
-  przegląd nowości nigdy by nie wyszedł) i `-MetadataLimit 5000`.
-- **Usługi WampServera** (opcja) — Apache i baza startują razem z Windows. Domyślnie są
-  „ręczne”: po restarcie komputera serwer milczy, dopóki ktoś nie kliknie ikony WampServera.
-- **Stan instalacji** — `config\installer.local.json`: lista wszystkiego, co kreator ustawił
-  (bez sekretów). Po niej kreator poznaje instalację i wie, co cofnąć.
-
-### Pierwsze indeksowanie
-
-Rodzaj źródła zapisywał dotąd dopiero pierwszy skan, a zadanie okresowe pomija źródła bez
-rodzaju — na świeżej instalacji nic by się więc samo nie zaindeksowało, a skan dużej biblioteki
-na wolnym dysku trwa na tyle długo, że kreator nie może na niego czekać. Dlatego:
-
-1. `media-server roots sync --kind <id>=<rodzaj>` wpisuje do `media_roots` to samo, co wpisałby
-   skan — i nic więcej (żadnego pliku nie czyta);
-2. kreator uruchamia raz zadanie `TryHackX Media Maintenance` i kończy pracę; skan, kolejka
-   metadanych i gatunki filmów idą w tle, tym samym zadaniem i z tą samą blokadą nakładania,
-   co każdej nocy. Postęp: `logs\maintenance.log`.
-
-### Zmiana ustawień, aktualizacja, naprawa
-
-Uruchom `Zainstaluj.cmd` ponownie (z folderu instalacji albo z nowej paczki). Gdy serwer już
-jest, kreator pokazuje **stan instalacji** (`20-status.png`: usługa, zadania, Apache, tryb
-dostępu, wersja, foldery — a także ostrzeżenia: ogólna reguła zapory wpuszczająca każdego
-w trybie VPS lub sieci domowej, prywatna konfiguracja czytelna dla innych kont, `.venv`, którego
-Python nie startuje) i sześć działań. Kafelki obsługuje się też klawiaturą (Tab, Enter, spacja),
-a czytnik ekranu słyszy ich nazwy, wybory trybów i znaczenie znaczków stanu. Każde działanie
-najpierw pokazuje podsumowanie:
-
-- **Foldery z mediami** (`21-folders.png`) — dodanie, usunięcie, zmiana rodzaju, „Zmień
-  ścieżkę…” (biblioteka przeniesiona na inny dysk zachowuje identyfikator, a z nim oceny,
-  kolekcje i historię). Zmienia tylko tabele `[roots.*]` w `config.local.toml` — reszta pliku
-  zostaje co do znaku, a przed zapisem powstaje prywatna kopia
-  `config\config.backup-<data>.local.toml`. Folder zdjęty z listy jest w katalogu **wyłączany**,
-  nie kasowany. **Folderów nie da się zmienić z panelu w przeglądarce — celowo**: skradziona
-  sesja administratora nie może wystawić całego dysku.
-- **Sposób dostępu** (`22-access.png`) — nowy plik Apache, reguły zapory, wartości w konfiguracji
-  i paczka dla VPS; „Wygeneruj certyfikat od nowa” wymienia certyfikat domowy.
-- **Dodaj administratora** (`23-admin.png`) — także wyjście awaryjne po zapomnianym haśle.
-- **Aktualizacja** (`24-update.png`) — z nowej paczki albo z klona po `git pull` (wtedy najpierw,
-  przed zatrzymaniem usługi, zbudowanie frontu od nowa). Pobranie brakujących paczek Pythona,
-  zatrzymanie usługi i trwającego przebiegu okresowego, **pełna kopia bazy**
-  (`mysqldump` kontem administratora do `backups\database\<baza>-<data>-before-<wersja>.sql`,
-  folder dostępny tylko administratorom i SYSTEM; pole na stronie aktualizacji, domyślnie
-  zaznaczone), podmiana plików programu (konfiguracja, baza i pamięć podręczna zostają), usunięcie
-  plików, których nowa wersja już nie ma (według spisu `runtime\installer-files.txt` z poprzedniej
-  instalacji lub aktualizacji — plik, który dodał ktoś inny, nigdy na nim nie był, więc zostaje),
-  zależności, migracje kontem administratora, a dla instalacji zrobionej kreatorem także nowy plik
-  Apache z szablonu nowej wersji i zapis stanu; zadania w Harmonogramie są rejestrowane od nowa
-  (ręcznie zrobione zadanie okresowe zostaje, jak było), na końcu start. Uruchomiona z folderu
-  instalacji nie kopiuje plików. Od zatrzymania usługi do ostatniego kroku strona pokazuje „Trwa
-  aktualizacja serwera” (znacznik `config\installer.update.json`). Jak przywrócić kopię bazy:
-  `BACKUP.md`, „Przywrócenie kopii bazy”.
-- **Napraw** (`25-repair-summary.png`) — uprawnienia prywatnych plików (konfiguracja, jej kopie,
-  klucze), środowisko (`.venv`, w którym Python albo pip nie działa, powstaje od nowa), zadania, a dla
-  instalacji zrobionej kreatorem także uprawnienia folderu (jeśli kreator je zakładał), plik Apache,
-  reguły zapory i autostart usług WampServera.
-- **Odinstaluj** (`26-uninstall.png`, `27-uninstall-summary.png`) — zadania, plik w `alias\`,
-  przywrócenie `DocumentRoot`, reguły zapory (wyłączone wcześniej reguły ogólne wracają);
-  opcjonalnie dane serwera (`.venv`, `logs`, pamięć podręczna w `runtime`), prywatna
-  konfiguracja z kluczami, jej kopiami `config.backup-*` i starszymi kopiami kreatora
-  w `backups\installer` oraz — po wpisaniu nazwy bazy — baza i konto (gdy bazy nie założył ten
-  kreator, strona to mówi). **Pliki mediów nie są nigdy dotykane**; WampServer i włączone w nim
-  moduły zostają.
-
-Instalację zrobioną ręcznie (bez `installer.local.json`) kreator rozpoznaje po zadaniu
-w Harmonogramie i po pliku w `alias\` z linią `Define TRYHACKX_MEDIA_ROOT`; tryb dostępu
-odczytuje z konfiguracji. Niczego w niej nie zmienia, dopóki nie wybierzesz działania —
-a przy pierwszej zmianie dostępu zastępuje ręczny plik w `alias\` własnym (z kopią) i pyta
-o zgodę na wyłączenie istniejącego hosta `:443` w `httpd-vhosts.conf`.
+Instalację zrobioną poleceniami kreator też rozpozna i niczego w niej nie zmieni, dopóki nie wybierzesz
+działania.
 
 ### Gdy coś pójdzie nie tak
 
-- Dziennik każdego uruchomienia: `%TEMP%\tryhackx-media-setup-<data>.log` (hasła zastąpione
-  gwiazdkami). Na stronie „Wykonanie” jest „Zapisz dziennik…”.
-- Każdy krok można powtórzyć: „Spróbuj ponownie” zaczyna plan od początku, a kroki już wykonane
-  niczego nie psują.
-- Nieudana albo przerwana zmiana cofa swoje pliki: WampServera, `config.local.toml` i certyfikat.
-  To, co udało się wcześniej w tym samym oknie, zostaje. Certyfikat wymieniony na nowy leży obok
-  jako `previous-<data>-cert.pem` i `previous-<data>-key.pem`.
-- Aktualizacja przerwana przed podmianą plików uruchamia starą wersję z powrotem. Przerwana później
-  zostawia usługę zatrzymaną: kliknij „Spróbuj ponownie” albo uruchom kreator jeszcze raz z folderu
-  nowej wersji, a zaproponuje dokończenie. „Napraw” nie zmienia bazy, więc jej nie dokończy.
-- „Apache odrzucił nową konfigurację” — pliki WampServera wróciły do poprzedniej postaci;
-  komunikat cytuje `httpd -t`. Najczęściej to błąd, który był w `httpd.conf` już wcześniej.
-- Port 80 zajęty przez inny program (IIS, Skype, drugi serwer WWW) — kreator powie przez który
-  i jak go zwolnić. Zajęty port 443 przeszkadza tylko trybom z HTTPS (własna domena, VPS):
-  wymagania pokazują ostrzeżenie, a strona „Dostęp” zatrzymuje dopiero te dwa tryby.
-- Błąd, zanim okno kreatora się otworzy — okno komunikatu z treścią błędu, kopia w
-  `%TEMP%\tryhackx-media-setup-error-<data>.txt`.
-- Dysk sieciowy (`Z:\`) jako folder z mediami — odmowa: zadanie działające w tle go nie widzi.
+- **Dziennik** każdego uruchomienia: `%TEMP%\tryhackx-media-setup-<data>.log`, bez haseł.
+- **Instalacja stanęła w połowie:** uruchom `Zainstaluj.cmd` jeszcze raz z tej samej paczki, a kreator
+  zaproponuje dokończenie w tym samym folderze.
+- **Aktualizacja stanęła w połowie:** „Spróbuj ponownie” albo kreator jeszcze raz z folderu nowej
+  wersji. „Napraw” jej nie dokończy, bo nie zmienia bazy. Kopię bazy przywraca `BACKUP.md`.
+- **„Apache odrzucił nową konfigurację”:** pliki WampServera już wróciły. Komunikat cytuje `httpd -t`;
+  zwykle to błąd, który był w `httpd.conf` wcześniej.
+- **Port 80 zajęty:** kreator mówi, przez który program. Zajęty port 443 przeszkadza tylko własnej
+  domenie i VPS.
+- **Inne urządzenia się nie łączą:** „Anuluj” w dawnym pytaniu Windows o Apache założyło reguły, które go
+  blokują. Kreator pokazuje je na podsumowaniu i wyłącza za zgodą.
+- **Sieć domowa nie działa na laptopie:** reguła dotyczy sieci prywatnych. Gdy Windows uważa domową
+  sieć za publiczną, zmień jej profil w Ustawieniach.
+- **Dysk sieciowy:** litery takiej jak `Z:\` usługa w tle nie widzi. Folder `\\serwer\udział` zadziała
+  tylko wtedy, gdy otwiera się bez logowania; kreator to sprawdza.
+- **Usługa nie wstaje:** powód jest w `logs\supervisor.log`.
+- **Folder serwera skasowany ręcznie:** Apache może nie wstać. Uruchom kreator z dowolnej paczki,
+  a zaproponuje sprzątanie.
 
 ## Instalacja ręczna
 
-Poniżej te same kroki wykonywane poleceniami — ścieżka zaawansowana i dokumentacja tego, co
-kreator robi pod spodem.
+Te same kroki jako polecenia. Wklejaj je w **PowerShellu uruchomionym jako administrator**, w folderze
+programu, na przykład `C:\TryHackX\MediaServer` (nie w `C:\wamp64\www`). Zamiast `apache2.4.x`,
+`php8.x.y` i `mysql8.x.y` wpisz wersje, które masz w `C:\wamp64\bin`.
 
-## Wymagania
+### 1. Wymagania
 
-- Python 3.11–3.14, 64-bit (sprawdzone na 3.14); do nowszych nie ma jeszcze gotowych paczek;
-- Node.js zgodny z wymaganiami Vite tylko przy budowaniu frontendu ze źródeł;
-- PHP 8.1+ z OpenSSL dla mostu tokenów;
-- MySQL 8.0.19+ lub MariaDB 10.5.2+ (migracje używają `DROP CONSTRAINT` i `RENAME COLUMN`);
-- Apache 2.4 z `proxy`, `proxy_http` i `headers` dopiero przy integracji;
-- **FFmpeg** — Windows nie ma go z pudełka, a instalator go nie pobiera.
+WampServer, Python i FFmpeg jak wyżej, z klona także Node.js. W menu WampServera, w modułach Apache,
+włącz `proxy_module`, `proxy_http_module` i `headers_module`, a `deflate_module` i `filter_module`, żeby
+strona szła skompresowana.
 
-**Bez FFmpeg instalacja wygląda na udaną i po cichu traci połowę funkcji.**
-`media-server check` przechodzi, usługa wstaje i odpowiada, front się buduje —
-a nie ma czym zrobić miniatury, odczytać ścieżek wideo, wyrenderować napisów
-obrazkowych ani puścić trybu zgodnego. Zmierzone na czystej instalacji bez
-FFmpeg w `PATH`: przebieg okresowy raportuje `"claimed": 5, "failed": 5`.
-Wystarczy rozpakować build gdziekolwiek i wskazać go przy instalacji
-(`--ffmpeg-path`) albo dopisać do `PATH`; ścieżkę wewnątrz drzewa projektu
-(np. `runtime\ffmpeg-…\bin\ffmpeg.exe`) instalator zapisze względnie.
+Bez FFmpeg serwer działa, ale nie ma miniatur, czasu trwania filmów, napisów z pliku ani trybu
+zgodnego. Gdy nie ma go w `PATH`, w kroku 3 dopisz `--ffmpeg-path C:\...\ffmpeg.exe`.
 
-## Przygotowanie
+### 2. Baza i jej konto
 
-Uruchom PowerShell w katalogu projektu:
+W phpMyAdmin (`http://localhost/phpmyadmin`), na zakładce SQL, z własnym hasłem w obu liniach:
 
-```powershell
-$env:MEDIA_SERVER_DB_PASSWORD = 'silne-osobne-haslo'
-python scripts\install.py --dev --build-frontend --music-root 'E:\Muzyka' --movies-root 'E:\Filmy Video'
+```sql
+CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'media_server'@'localhost' IDENTIFIED BY 'silne-osobne-haslo';
+CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY 'silne-osobne-haslo';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `media\_server`.* TO 'media_server'@'localhost', 'media_server'@'127.0.0.1';
 ```
 
-Skrypt tworzy `.venv` i prywatny `config/config.local.toml`. Na Windows usuwa dziedziczone ACL
-i pozostawia pełny dostęp tylko bieżącemu kontu, SYSTEM oraz administratorom. Nie nadpisuje
-istniejącego pliku i nie zmienia WAMP. Zależności Pythona są instalowane z `requirements.lock`
-(lub `requirements-dev.lock` przy `--dev`) z weryfikacją hashy; `--no-lock` wraca do zakresów z
-`pyproject.toml` wyłącznie na platformach bez gotowych kół. Ponowne uruchomienie instalatora przy
-istniejącym configu (np. odtworzenie `.venv`) nie pyta już o hasło bazy ani katalogi mediów.
-Opcja `--build-frontend` wykonuje `npm ci` na podstawie lockfile i produkcyjny build. Można ją
-pominąć, gdy wydanie zawiera już gotowe zasoby statyczne; instalator nigdy nie instaluje Node
-automatycznie. Test konfiguracji:
+Ukośnik jest potrzebny tylko w `GRANT`: samo `_` znaczy tam dowolny znak, więc konto otwierałoby też
+bazę `media-server`.
+
+### 3. Środowisko i konfiguracja
 
 ```powershell
-.venv\Scripts\python.exe -m media_server --config config\config.local.toml check
+python scripts\install.py --music-root D:\Muzyka --movies-root D:\Filmy
 ```
 
-Ścieżki cache i dołączonego FFmpeg wewnątrz drzewa projektu instalator zapisuje względnie
-(`runtime/thumbnails`); Python i PHP rozwiązują je względem katalogu projektu, więc przeniesienie
-całego drzewa nie wymaga edycji configu. Katalogi mediów (`[roots.*]`) pozostają bezwzględne.
+Skrypt zapyta o hasło z kroku 2, utworzy `.venv` i prywatny `config\config.local.toml`. Z klona dodaj
+`--build-frontend`. Kto nie chce pytać Filmwebu o gatunki filmów, dodaje `--no-title-lookup`. Pliku, który
+już jest, skrypt nie nadpisuje.
 
-Bramka jakości (to samo, co CI): `python scripts\check.py` — ruff, pytest, `php -l`, `tsc`, build
-frontendu do katalogu tymczasowego, testy node i skan sekretów; `--fast` pomija wolne testy
-instalatorów, a `--audit` dodaje `pip-audit` oraz `npm audit`. Locki odświeża
-`python scripts\lock-deps.py` (wymaga `uv`).
-
-Uruchomienie procesu w terminalu:
+### 4. Tabele
 
 ```powershell
-scripts\start-windows.bat
+.venv\Scripts\media-server.exe migrate --as-user root
 ```
 
-`http://127.0.0.1:8765/health/ready` powinno zwrócić `ready`. Proces pozostaje na pierwszym
-planie, co jest właściwe dla testu oraz późniejszego opakowania przez usługę Windows.
+Zakłada je konto administratora bazy, bo konto programu nie może zmieniać tabel. W świeżym WampServerze
+`root` nie ma hasła: naciśnij Enter.
 
-Serwer można uruchomić i zatrzymać w tle:
+### 5. Pierwsze konto
 
 ```powershell
-scripts\start-stage-windows.bat
-scripts\stop-stage-windows.bat
+.venv\Scripts\media-server.exe account-create --username twoja-nazwa --php C:\wamp64\bin\php\php8.x.y\php.exe
 ```
 
-Skrypty czytają port z TOML i odmawiają zatrzymania obcego programu. Zadania z Harmonogramu
-używają tylko wtedy, gdy należy do tego samego folderu, więc dwie instalacje na jednym komputerze
-nie zatrzymują się nawzajem. Gdy zadania nie ma albo brakuje praw, żeby je uruchomić, usługa rusza
-bez niego i działa do wylogowania.
+Bez tego nikt się nie zaloguje, bo rejestracja jest na początku wyłączona.
 
-Gdy usługa nie wstaje, powód jest w `logs\supervisor.log`: każdy start i koniec z kodem, a po
-szybkiej awarii wynik sprawdzenia konfiguracji.
-
-Adres w Apache włącza się dopiero po zbudowaniu strony i sprawdzeniu, że serwer odpowiada:
+### 6. Plik dla Apache
 
 ```powershell
-Copy-Item deploy\apache\media-next-stage-wamp.conf.example C:\wamp64\alias\media-next-stage.conf
-C:\wamp64\bin\apache\apache2.4.65\bin\httpd.exe -t
-C:\wamp64\bin\apache\apache2.4.65\bin\httpd.exe -k restart -n wampapache64
+$text = [IO.File]::ReadAllText("$PWD\deploy\apache\media-next-stage-wamp.conf.example")
+$text = $text -replace '(?m)^Define TRYHACKX_MEDIA_ROOT .*$', "Define TRYHACKX_MEDIA_ROOT `"$("$PWD".Replace('\', '/'))`""
+$text = $text -replace 'Require all granted', 'Require local'
+[IO.File]::WriteAllText('C:\wamp64\alias\media-server.conf', $text)
 ```
 
-Ostatnie polecenie wymaga podniesionego PowerShell/UAC. Szablon korzysta z tego samego prywatnego
-`config.local.toml` dla PHP i Pythona, dopuszcza HTTP wyłącznie dla loopbacku i nie zmienia
-globalnych limitów PHP ani globalnego `Timeout` Apache. Ścieżka drzewa projektu występuje w nim
-tylko raz — w linii `Define TRYHACKX_MEDIA_ROOT`; dla innej lokalizacji zmień ją i zawsze wykonaj
-`httpd -t`. Strona logowania ma osobną politykę CSP dopuszczającą skrypty i ramki dostawców
-CAPTCHA (reCAPTCHA, hCaptcha, Turnstile); bez tego bloku włączenie CAPTCHA w panelu zablokowałoby
-logowanie. Po aktualizacji szablonu skopiuj go ponownie do `alias\` i przeładuj Apache.
+Trzecia linia zostawia serwer tylko dla tego komputera. Dla innych sposobów dostępu zobacz
+`PUBLIC-EXPOSURE.md`.
 
-## Wystawienie poza tę maszynę
+### 7. Strona główna
 
-Szablon z `alias\` jest **fragmentem**: daje aliasy, nagłówki i trasę transferu,
-ale nie mówi, pod jaką nazwą i na jakim porcie serwer odpowiada. Aplikacja stoi
-pod `/`, a to `DocumentRoot` hosta wirtualnego — w WAMP-ie
-`conf\extra\httpd-vhosts.conf`, wskazany na `public\assets\build`. Kompletny
-przykład z TLS, HSTS i przekierowaniem z portu 80 jest w
-`deploy/apache/media-vhost.conf.example`; wszystkie kształty wystawienia
-(za proxy, wprost, tylko LAN, tylko localhost) opisuje `PUBLIC-EXPOSURE.md`.
+W `C:\wamp64\bin\apache\apache2.4.x\conf\extra\httpd-vhosts.conf`, w hoście z `ServerName localhost`,
+zmień jedną linię, z ukośnikami `/`:
 
-Poza samą konfiguracją Apache domowa maszyna wymaga czterech rzeczy, których
-Linux w tym miejscu nie potrzebuje inaczej:
-
-- **reguła zapory** dla portów 80 i 443 (`New-NetFirewallRule`, wymaga UAC) —
-  domyślnie Windows wpuszcza tylko sieć prywatną, więc bez tego z internetu nie
-  wejdzie nic, a lokalnie wszystko wygląda dobrze;
-- **przekierowanie portów na routerze** i **DNS dynamiczny**, bo adres łącza
-  domowego zwykle się zmienia;
-- **certyfikat** — na Windowsie najprościej `win-acme`; port 80 też musi być
-  przekierowany, inaczej odnowienie nie ma jak dojść;
-- **przeładowanie usługi Apache z UAC**, tak samo jak wyżej.
-
-W sieci prywatnej bez TLS (telefon w domowym Wi-Fi, adres `192.168.x.x`) trzeba
-świadomie ustawić `[session] require_https = false` — kształt **D**
-w `PUBLIC-EXPOSURE.md`. Wyjątek `TRYHACKX_BRIDGE_ALLOW_HTTP_LOCAL` tego nie
-załatwia: dotyczy wyłącznie pętli zwrotnej, czyli tej jednej maszyny.
-
-### Ochrona przed botami na Windowsie
-
-Drabina kroku w górę, wyzwania (Turnstile, reCAPTCHA, hCaptcha, wbudowany
-proof-of-work) i weryfikacja dwuetapowa działają tak samo jak na Debianie — to
-kod mostu. Różnice dotyczą warstw przed PHP (pełny opis: `INSTALL-DEBIAN.md`,
-„Cloudflare, fail2ban i limity połączeń”):
-
-- **Cloudflare** — te same zasady, łącznie z zastrzeżeniem o filmach: transfery
-  nie mogą iść przez proxy Cloudflare, więc dziś nazwa strony zostaje „DNS only”.
-- **fail2ban** na Windowsie nie działa. Linie `tryhackx-auth event=…` trafiają
-  tu do `C:\wamp64\logs\php_error.log` (WAMP ustawia `error_log` w `php.ini`),
-  czyli bez adresu klienta — banowanie po logu wymagałoby osobnego narzędzia;
-  zostają blokady samej aplikacji (lista w panelu, z przyciskiem „Odblokuj”).
-- **`RequestReadTimeout` i limity żądań** — `deploy/apache/media-hardening.conf.example`
-  działa też w Apache z WAMP-a (`LoadModule reqtimeout_module` musi być włączony
-  w `httpd.conf`); blok `mpm_event_module` Windows pomija (Apache używa tam
-  `mpm_winnt`, liczbę wątków ustawia `ThreadsPerChild`). Przeładowanie z UAC.
-- **Co serwer mówi o sobie** — WAMP wysyła w każdej odpowiedzi
-  `Server: Apache/2.4.x (Win64) OpenSSL/… PHP/…`. W `httpd.conf` (globalnie, nie
-  w aliasie) `ServerTokens Prod` i `ServerSignature Off`, w `php.ini` używanym przez
-  Apache `expose_php = Off`; most zdejmuje `X-Powered-By` ze swoich odpowiedzi sam.
-- **Nagłówek `Cache-Control` mostu** — w bloku `/media-next-api` musi być warunkowy
-  (`Header always set Cache-Control "no-store" "expr=-z %{resp:Cache-Control}"`, jak
-  w przykładzie): bezwarunkowy dokłada drugi nagłówek do okładek i przekierowań
-  miniatur, a przeglądarka wtedy niczego nie trzyma.
-
-## Baza
-
-Utwórz jedną pustą bazę i dedykowanego użytkownika z samym DML (`GRANT SELECT, INSERT, UPDATE, DELETE`).
-Nie używaj konta `root` w aplikacji. Migracje wymagają DDL, więc wykonuje je konto administratora —
-wskazane dla tego jednego polecenia, bez zmiany konfiguracji:
-
-```powershell
-.venv\Scripts\python.exe -m media_server --config config\config.local.toml migrate --as-user root
+```apache
+DocumentRoot "C:/TryHackX/MediaServer/public/assets/build"
 ```
 
-Polecenie pyta o hasło bez echa (w świeżym WampServerze `root` nie ma hasła — sam Enter); do skryptu
-służy `--password-stdin` (pierwsza linia wejścia, może być pusta). Bez `--as-user` migracje idą kontem
-aplikacji, czyli działają tylko tam, gdzie dostało ono więcej niż DML.
-
-Przerwane polecenie uruchom jeszcze raz: zacznie od miejsca, w którym stanęło. Gdy zgłosi, że tabela
-jest zajęta, poczekaj, aż skończy się skan albo kopia bazy, i powtórz.
-
-Migracje twórz i uruchamiaj przeciw własnej bazie serwera; nie mieszaj ich z żadną inną bazą
-działającą na tej maszynie.
-
-## Pierwsze konto
-
-Świeża instalacja nie ma żadnego konta, a rejestracja jest **domyślnie wyłączona**
-(`registration_enabled = '0'`) — serwer przychodzi zamknięty. Pod adresem stoi więc strona
-logowania, do której nikt nie ma jak wejść. Pierwsze konto zakłada się poleceniem, po migracjach:
+Potem sprawdź i przeładuj Apache:
 
 ```powershell
-.venv\Scripts\python.exe -m media_server --config config\config.local.toml account-create --username twoja-nazwa --email ty@example.org
+C:\wamp64\bin\apache\apache2.4.x\bin\httpd.exe -t
+Restart-Service wampapache64
 ```
 
-Polecenie pyta dwa razy o hasło (bez echa, co najmniej 12 znaków) i zakłada konto **aktywne,
-potwierdzone, z rolą `super_admin`**, w systemowej grupie `user` — rejestracji nie trzeba
-otwierać ani na chwilę. `--role admin|user` daje inną rolę, `--email` jest opcjonalny. Hasła
-**nie da się** podać w wierszu polecenia (widziałby je każdy w liście procesów); do skryptu
-służy `--password-stdin` — pierwsza linia wejścia. Z PowerShella 5.1 przekazuj tak tylko hasło
-ASCII albo ustaw wcześniej `$OutputEncoding = [Text.UTF8Encoding]::new($false)`, bo domyślnie
-polskie znaki zamieniają się w `?`.
-
-Skrót hasła liczy PHP (`password_hash()`, tym samym, którym most je sprawdza), więc `php.exe`
-musi być w `PATH` albo wskazany przez `--php C:\wamp64\bin\php\php8.x.y\php.exe`. To DML, więc
-wystarczy konto aplikacji. Wpis trafia do dziennika aktywności panelu (`user.create`, bez
-autora). `role` otwiera panel administracyjny; prawa do bibliotek i limity biorą się z grupy
-uprawnień i ustawia się je już w panelu.
-
-## Kopia zapasowa
-
-Zaraz po instalacji i po każdej większej zmianie ustawień zrób zaszyfrowaną kopię ustawień, kluczy
-i bazy i przenieś ją na inny dysk. Jak ją zrobić, sprawdzić i odtworzyć: `BACKUP.md`.
-
-## Wyłączenie serwera
-
-1. Usuń wyłącznie `C:\wamp64\alias\media-next-stage.conf`.
-2. Wykonaj `httpd -t`.
-3. Przeładuj `wampapache64` z podniesionymi uprawnieniami.
-4. Uruchom `scripts\stop-stage-windows.bat`; skrypt sam sprawdzi PID i linię polecenia.
-
-Usunięcie aliasu od razu przywraca poprzednie adresy; nie wymaga cofania bazy ani
-dotykania starych aplikacji.
-
-## Nadzorowany autostart
-
-Rejestracja zadania wymaga jednorazowo podniesionego PowerShell/UAC:
+### 8. Usługa i zadania
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\register-stage-task-windows.ps1 -Replace
-Start-ScheduledTask -TaskName 'TryHackX Media Transfer Stage'
-```
-
-Zadanie działa jako bieżący użytkownik, S4U i z ograniczonymi uprawnieniami. Uruchamia
-`run-stage-supervisor-windows.ps1`, który tworzy proces Pythona w stanie wstrzymanym, przypisuje go
-do Windows Job Object z `kill-on-close` i dopiero wtedy go wznawia. Awaria dziecka powoduje restart
-po trzech sekundach; pięć szybkich awarii w dziesięć minut kończy wrapper, aby uniknąć pętli.
-W czasie aktualizacji nadzorca czeka, aż program i baza będą kompletne.
-
-Po rejestracji zwykłe skrypty korzystają z zadania zamiast tworzyć drugi proces:
-
-```powershell
-scripts\start-stage-windows.bat
-scripts\stop-stage-windows.bat
-```
-
-Wyrejestrowanie jest jawne i nie usuwa kodu ani konfiguracji:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\unregister-stage-task-windows.ps1
-```
-
-## Przebieg okresowy
-
-Drugie zadanie, obok nadzorcy usługi, robi wszystko, co ma się dziać samo: skan katalogu, porcję
-kolejki metadanych, porcję gatunków filmów i cotygodniowy przegląd nowości pocztą. Rejestracja
-również wymaga jednorazowo podniesionego PowerShell/UAC:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\register-maintenance-task-windows.ps1 -Replace
+.venv\Scripts\media-server.exe roots sync --kind music=music --kind movies=movies
+powershell -ExecutionPolicy Bypass -File scripts\register-stage-task-windows.ps1
+powershell -ExecutionPolicy Bypass -File scripts\register-maintenance-task-windows.ps1 -PhpPath C:\wamp64\bin\php\php8.x.y\php.exe
+powershell -ExecutionPolicy Bypass -File scripts\start-stage-windows.ps1
 Start-ScheduledTask -TaskName 'TryHackX Media Maintenance'
-Get-Content logs\maintenance.log -Tail 40
 ```
 
-WampServer nie dodaje PHP do `PATH`, a przegląd nowości uruchamia `php` — bez wskazania go zadanie
-co noc zapisuje, że przegląd pominięto. Dlatego przy rejestracji warto podać
-`-PhpPath C:\wamp64\bin\php\php8.x.y\php.exe`; `-MetadataLimit N` zmienia porcję kolejki metadanych
-na jeden przebieg (domyślnie 500). Kreator podaje oba. Gdy ta wersja PHP zniknie po aktualizacji
-WampServera, przebieg użyje najnowszej z tego samego folderu i skończy się błędem w dzienniku:
-wybierz wtedy „Napraw”.
+Pierwsze polecenie mówi, co jest w którym folderze (`music`, `movies` albo `mixed`); bez tego nocne
+zadanie pomija folder. Ostatnie zaczyna indeksowanie od razu.
 
-Przebieg, który ruszył razem z Windows, czeka na bazę do pięciu minut (`-DatabaseWaitSeconds`),
-a w czasie aktualizacji serwera nie rusza wcale.
+### 9. Sprawdzenie
 
-Źródło, którego nikt jeszcze nie skanował, zadanie pomija (nie zna jego rodzaju). Rodzaj można zapisać
-bez skanowania: `media-server roots sync --kind music=music --kind movies=movies`; `roots list` pokazuje
-źródła z konfiguracji i z katalogu obok siebie.
-
-Zadanie chodzi codziennie o 4:15 z rozrzutem 15 minut, jako bieżący użytkownik (S4U, ograniczone
-uprawnienia), z `-StartWhenAvailable` (przebieg opuszczony przy wyłączonej maszynie odbywa się po
-starcie) i `-MultipleInstances IgnoreNew` — to **jedyne** zabezpieczenie przed nakładaniem się
-przebiegów, bo kod nie trzyma własnej blokady. Przy bibliotece
-z kilkunastoma tysiącami plików trwa to kilka minut.
-
-Przebieg da się uruchomić także ręcznie, bez zadania:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\run-maintenance-windows.ps1 -TitlesLimit 200
-.venv\Scripts\python.exe -m media_server --config config\config.local.toml maintenance --only metadata
-```
-
-Zadanie nie ma dziennika systemd, więc wyjście obu kroków ląduje w `logs\maintenance.log`
-(przycinany do 400 ostatnich linii po przekroczeniu 1 MiB). Krok pythonowy i przegląd są
-niezależne: przegląd rusza nawet wtedy, gdy część pythonowa zwróciła błąd, a kod wyjścia zadania
-niesie sumę obu. Wyrejestrowanie:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\unregister-maintenance-task-windows.ps1
-```
-
-Diagnostyka:
+`http://localhost/` pokazuje logowanie, a konto z kroku 5 działa. Usługę sprawdza:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8765/health/ready
-Invoke-RestMethod http://127.0.0.1:8765/health/status
-Get-ScheduledTask -TaskName 'TryHackX Media Transfer Stage'
-Get-Content logs\media-server.jsonl -Tail 50
+.venv\Scripts\media-server.exe check --database
 ```
 
-Log JSON rotuje przy 10 MiB i zachowuje pięć kopii. Pełne tokeny transferowe nie są logowane.
+## Po instalacji
 
-## Przeniesienie instalacji do innego folderu
+Polecenia `media-server …` uruchamia się w folderze programu: `.venv\Scripts\media-server.exe …`.
 
-Cały folder programu (kod, `config`, `runtime`, `logs`) musi leżeć poza `C:\wamp64\www`.
+### Usługa
 
-1. Zrób kopię folderu i zrzut bazy.
-2. Zatrzymaj serwer (`scripts\stop-stage-windows.bat`) i wyrejestruj zadanie
-   (`scripts\unregister-stage-task-windows.ps1`, jako administrator).
-3. Przenieś wszystko poza `.venv` i `frontend\node_modules`:
+```powershell
+scripts\start-stage-windows.bat
+scripts\stop-stage-windows.bat
+```
+
+Skrypty rozpoznają usługę po folderze, więc nie zatrzymają cudzego programu ani drugiej instalacji.
+Nadzorca z Harmonogramu wznawia usługę po awarii w ciągu kilku sekund, a po pięciu szybkich awariach
+przestaje próbować i zostawia powód w `logs\supervisor.log`. Dziennik samej usługi to
+`logs\media-server.jsonl`.
+
+Zadania usuwają `scripts\unregister-stage-task-windows.ps1`
+i `scripts\unregister-maintenance-task-windows.ps1`.
+
+### Nocny przebieg
+
+Codziennie o 4:15, a gdy komputer był wyłączony, zaraz po starcie: skan folderów, opisy nowych plików
+(najwyżej dwie godziny), gatunki filmów i raz w tygodniu przegląd nowości pocztą. Wynik jest
+w `logs\maintenance.log`. Skan, opisy i gatunki mają w bazie własne blokady, więc drugi przebieg w tym
+samym czasie tylko odmówi. Od ręki:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run-maintenance-windows.ps1
+```
+
+Raz w tygodniu przebieg czyści też pamięć podręczną po plikach, których już nie ma. Pierwszy raz tylko
+liczy. Ręcznie: `media-server cache-prune` pokazuje, co jest zbędne, a `cache-prune --apply` to usuwa.
+
+### Dostęp z internetu
+
+Sposób dostępu najłatwiej zmienić kreatorem. Kto robi to sam, znajdzie wszystko
+w `PUBLIC-EXPOSURE.md`. Na Windows dochodzą cztery rzeczy:
+
+- **zapora** wpuszcza domyślnie tylko sieć prywatną, więc potrzebuje reguł dla portów 80 i 443;
+- **router** ma je przekierować na ten komputer, a zmienny adres łącza wymaga dynamicznego DNS;
+- **certyfikat**: najprościej `win-acme`. Wybierz w nim zapis „PEM files”, jako folder strony podaj
+  `public\assets\build`, a jako skrypt po odnowieniu `Restart-Service wampapache64`, bo Apache czyta
+  certyfikat tylko przy starcie. Port 80 też musi być otwarty, inaczej odnowienie nie dojdzie;
+- **wersje**: `ServerTokens Prod` i `ServerSignature Off` w `httpd.conf` oraz `expose_php = Off`
+  w `php.ini` Apache'a.
+
+Ochrona przed botami działa jak na Debianie (`INSTALL-DEBIAN.md`), poza `fail2ban`, którego Windows nie
+ma: zostają blokady samego serwera, z listą w panelu. Limity powolnych żądań są
+w `deploy/apache/media-hardening-vhost.conf.example` (wymaga `reqtimeout_module`).
+
+### Długie nazwy plików
+
+Windows domyślnie nie otwiera ścieżek dłuższych niż 260 znaków, więc części albumów nie widać albo nie
+grają. Kreator proponuje to zmienić na podsumowaniu, a `media-server check` podaje gotowe polecenie.
+Potem uruchom serwer ponownie.
+
+### Konta i klucze
+
+Zapomniane hasło ustawia `account-password` zamiast `account-create` z kroku 5. Konto jest wtedy
+wylogowane wszędzie, a wysłane do niego linki przestają działać.
+
+**Zanim zmienisz `transfer_key`** w konfiguracji, zresetuj w panelu weryfikację dwuetapową kont, które
+jej używają: ich kody są zaszyfrowane starym kluczem. Gdy klucz jest już nowy i nie masz jak wejść,
+`account-create` z inną nazwą założy konto ratunkowe.
+
+### Aktualizacja bez kreatora
+
+Zrób kopię bazy (`BACKUP.md`), zatrzymaj usługę, podmień pliki programu, a potem powtórz kroki 3, 4 i 6
+i uruchom usługę. Migrację przerwaną w połowie uruchom jeszcze raz: zacznie od miejsca, w którym
+stanęła.
+
+### Przeniesienie do innego folderu
+
+1. Zrób kopię folderu i bazy.
+2. Zatrzymaj usługę i jako administrator uruchom `scripts\unregister-stage-task-windows.ps1`.
+3. Przenieś wszystko poza środowiskiem Pythona:
    `robocopy STARY NOWY /E /MOVE /XD STARY\.venv STARY\frontend\node_modules`.
-4. W nowym folderze uruchom `Zainstaluj.cmd` i wybierz „Napraw”. Odtworzy środowisko Pythona, zadania
-   i uprawnienia prywatnych plików, bo `robocopy` ich nie przenosi.
-5. W pliku aliasu Apache zmień linię `Define TRYHACKX_MEDIA_ROOT` na nowy folder (z ukośnikami `/`),
-   sprawdź `httpd -t` i przeładuj Apache.
+4. W nowym folderze uruchom `Zainstaluj.cmd` i wybierz „Napraw”.
+5. W instalacji zrobionej poleceniami popraw jeszcze folder w pliku `alias\` i w `httpd-vhosts.conf`.
 
-Powrót: stara wartość `Define` w aliasie i stary folder albo kopia z pierwszego kroku.
+### Kopia zapasowa
+
+Co zapisać i jak to przywrócić, opisuje `BACKUP.md`.

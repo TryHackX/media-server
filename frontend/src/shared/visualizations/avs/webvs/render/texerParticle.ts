@@ -41,6 +41,21 @@ export function cInt(value: number): number {
     return value > -2147483649 && value < 2147483648 ? Math.trunc(value) : -2147483648;
 }
 
+/** A bitmap (RGBA) upside down, mirrored and both, a pixel at a time as one 32-bit number. */
+export function turnedBitmaps(normal: Uint8Array, width: number, height: number): Record<"flipped" | "mirrored" | "rot180", Uint8Array> {
+    const from = new Uint32Array(normal.buffer, normal.byteOffset, width * height);
+    const [flipped, mirrored, rot180] = [new Uint32Array(from.length), new Uint32Array(from.length), new Uint32Array(from.length)];
+    for (let y = 0, at = 0; y < height; y++) {
+        flipped.set(from.subarray(y * width, (y + 1) * width), (height - y - 1) * width);
+        for (let x = 0; x < width; x++, at++) {
+            mirrored[(y + 1) * width - x - 1] = from[at]!;
+            rot180[(height - y) * width - x - 1] = from[at]!;
+        }
+    }
+    const bytes = (words: Uint32Array) => new Uint8Array(words.buffer);
+    return { flipped: bytes(flipped), mirrored: bytes(mirrored), rot180: bytes(rot180) };
+}
+
 /** A texture's pixels with two rows of zeros after them: every filter tap stays inside the array. */
 export function paddedTexture(data: Uint8Array, width: number, height: number): ITexture {
     const padded = new Uint8Array(data.length + (width + 2) * 4 * 2);

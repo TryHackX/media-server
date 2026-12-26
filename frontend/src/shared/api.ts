@@ -1,8 +1,12 @@
 import { apiBase, appUrl } from "./config";
 import { adoptIsoTimes } from "./datetime";
+import { hasTouchScreen } from "./device-label";
+import { ApiError, failureText, reach } from "./failure";
 import { t } from "./i18n";
+import { askForPassword, askToSignIn } from "./password-dialogs";
 import type { RepeatMode, ShuffleMode } from "./player-state";
 import { runStepUp, type StepUpChallenge } from "./step-up";
+import { showToast } from "./toast";
 import type {
   AccountData,
   AccountEntryPage,
@@ -22,6 +26,7 @@ import type {
   CollectionSort,
   DigestFrequency,
   DigestSubscription,
+  EmptyLibrary,
   FileTransfer,
   GuestLink,
   GuestLinkRow,
@@ -32,6 +37,7 @@ import type {
   LibraryKind,
   LibraryPage,
   LibrarySort,
+  MediaItem,
   PermissionGroup,
   PlaybackQueueDevice,
   QueuePage,
@@ -53,78 +59,36 @@ import type {
   UserRole
 } from "./types";
 
-export class ApiError extends Error {
-  /**
-   * Whether `message` is the bridge's own sentence about this request, as
-   * opposed to the generic text chosen here from the status code. A page shows
-   * the first as the reason ("Masz już listę o tej nazwie.") and keeps its own
-   * wording over the second.
-   */
-  public readonly fromServer: boolean;
-
-  public constructor(public readonly status: number, message?: string) {
-    // The bridge writes its `message` in Polish, so it goes through the same
-    // dictionary as everything else: the Polish text is the key, and an English
-    // interface gets English for the sentences we have translated. A message the
-    // dictionary does not know still shows, in Polish, rather than disappearing.
-    super(
-      message
-        ? t(message)
-        : status === 429
-          ? t("Przekroczono limit pobierania dla Twojego konta. Spróbuj ponownie później.")
-          : status === 403
-            ? t("Ta operacja jest niedostępna dla Twojego konta.")
-            : t("Błąd komunikacji z serwerem")
-    );
-    this.fromServer = Boolean(message);
-  }
-}
-
-/**
- * What to tell somebody after a request failed: the bridge's own reason when it
- * gave one, otherwise the caller's sentence for "this did not work".
- *
- * The pages used to print their own guess whatever the bridge had said — a list
- * with a name already taken answered "Migracja bazy może jeszcze oczekiwać",
- * months after the last migration that sentence could have meant.
- */
-export function failureText(error: unknown, fallback: string): string {
-  return error instanceof ApiError && error.fromServer && error.message ? error.message : fallback;
-}
-
-/** A request given up on purpose (AbortController) — never something to report. */
-export function isAborted(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
-}
+export { ApiError, failureText, isAborted } from "./failure";
 
 let csrfToken: string | null = null;
+/** Null on the sign-in page. */
+let account: SessionResponse["user"] | null = null;
 
-/**
- * The bridge answers client errors (403/404/422/429) and 503 with a short, operator-written
- * Polish `message` naming the limit, the right or the outage; anything else is opaque.
- */
-async function errorMessage(response: Response): Promise<string | undefined> {
-  try {
-    const body = (await response.json()) as { message?: unknown };
-    return typeof body.message === "string" && body.message.trim() ? body.message.trim() : undefined;
-  } catch {
-    return undefined;
-  }
+interface Sending {
+  keepalive?: boolean;
+  /** Nobody pressed anything, so a session that ended must not stop what plays. */
+  background?: boolean;
+  /** A 401 is about a wrong password, not about the session. */
+  plain?: boolean;
 }
 
-/**
- * Send the browser back to sign-in once the session behind it is gone.
- *
- * A PHP session outlives nobody's lunch break, and when it ends every call from
- * a page that is already open answers 401. Until this existed the page simply
- * stopped responding: the shell was still mounted, so navigation reused it
- * without revalidating anything, each page's own fetches failed, the router
- * logged the rejection and swallowed it, and the menu looked broken until
- * somebody pressed F5. Now the first 401 says so and goes where it has to.
- *
- * Only 401. A 403 is "you may not do that", which is a real answer to a real
- * question and must not throw anybody out of the application.
- */
+interface Refusal {
+  error: string;
+  message?: string;
+  retry_after?: number;
+  captcha?: StepUpChallenge;
+  csrf_token?: string;
+  two_factor?: boolean;
+}
+
+async function refusalOf(response: Response): Promise<Refusal> {
+  if (response.status >= 500 && response.status !== 503) return { error: "" };
+  const body = (await response.json().catch(() => null)) as Partial<Refusal> | null;
+  return { ...body, error: typeof body?.error === "string" ? body.error : "", message: typeof body?.message === "string" ? body.message.trim() : undefined };
+}
+
+/** For a 401 only: a 403 is an answer about one thing and must throw nobody out. */
 let redirectingToLogin = false;
 function sessionExpired(): void {
   const login = appUrl("login/");
@@ -136,80 +100,107 @@ function sessionExpired(): void {
   window.location.assign(`${login}?next=${encodeURIComponent(next)}`);
 }
 
-/**
- * One dialog for every request the bridge refused at once (a page loads several
- * things in parallel); all of them wait for it and then repeat.
- */
-let stepUpInFlight: Promise<void> | null = null;
+const questions = new Map<string, Promise<boolean>>();
 
-function stepUp(challenge: StepUpChallenge): Promise<void> {
-  stepUpInFlight ??= runStepUp(challenge, async (token) => {
-    await request<{ success: boolean }>(`${apiBase}?action=captcha_pass`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken ?? "" },
-      body: JSON.stringify({ token })
-    }, true);
-  }).finally(() => { stepUpInFlight = null; });
-  return stepUpInFlight;
-}
-
-interface CaptchaRequiredBody {
-  error?: string;
-  message?: string;
-  captcha?: StepUpChallenge;
-  csrf_token?: string;
-}
-
-/**
- * Every call to the bridge goes through here.
- *
- * `428 captcha_required` is the step-up ladder (StepUpGuard.php) asking for a
- * person: the challenge it names is shown (step-up.ts), its solution traded for
- * a pass, and the request repeated once — the caller never sees any of it unless
- * the person closes the dialog. A request sent with `keepalive` (the last queue
- * save as the page goes away) has nobody left to ask and simply fails.
- */
-async function request<T>(url: string, init: RequestInit = {}, afterStepUp = false): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    credentials: "same-origin",
-    headers: {
-      Accept: "application/json",
-      ...init.headers
-    }
-  });
-  if (!response.ok) {
-    if (response.status === 401) sessionExpired();
-    if (response.status === 428 && !afterStepUp && !init.keepalive) {
-      const body = (await response.json().catch(() => null)) as CaptchaRequiredBody | null;
-      if (body?.error === "captcha_required" && body.captcha) {
-        if (typeof body.csrf_token === "string") csrfToken = body.csrf_token;
-        try {
-          await stepUp(body.captcha);
-        } catch {
-          throw new ApiError(428, body.message);
-        }
-        // The CSRF header was taken when the request was built; repeat it with the current one.
-        const headers = { ...(init.headers as Record<string, string> | undefined) };
-        if ("X-CSRF-Token" in headers) headers["X-CSRF-Token"] = csrfToken ?? "";
-        return request<T>(url, { ...init, headers }, true);
-      }
-      throw new ApiError(428, body?.message);
-    }
-    throw new ApiError(response.status, response.status < 500 || response.status === 503 ? await errorMessage(response) : undefined);
+function once(name: string, question: () => Promise<boolean>): Promise<boolean> {
+  let asked = questions.get(name);
+  if (!asked) {
+    asked = question().finally(() => questions.delete(name));
+    questions.set(name, asked);
   }
+  return asked;
+}
+
+function signInAgain(): Promise<boolean> {
+  return once("sign in", () => askToSignIn({
+    username: account?.username ?? "",
+    async look() {
+      const state = await getAuthState();
+      return {
+        who: !state.authenticated ? "nobody" : state.user_id === account?.id ? "same" : "other",
+        provider: state.captcha.login ? state.captcha.provider : ""
+      };
+    },
+    password: (username, password, captchaToken) => signIn(username, password, captchaToken),
+    code: (code) => signInSecondFactor(code)
+  }, (error) => error instanceof ApiError && error.status === 401 ? t("Nieprawidłowy login lub hasło.") : failureText(error, t("Błąd komunikacji z serwerem"))));
+}
+
+/** Each is used once for a request, or two answers that refuse each other would repeat it for ever. */
+const remedies: Record<string, (refusal: Refusal, sending: Sending) => Promise<boolean>> = {
+  captcha_required: ({ captcha, csrf_token }) => {
+    if (csrf_token) csrfToken = csrf_token;
+    // The CSP of the application's pages admits no other site's script; the sign-in page can show such a puzzle.
+    if (account !== null && captcha?.provider !== "pow") return Promise.resolve(false);
+    return captcha ? once("captcha", () => runStepUp(captcha, (token) => post("captcha_pass", { token })).then(() => true, () => false)) : Promise.resolve(false);
+  },
+  async csrf_invalid(_refusal, sending) {
+    const state = await getAuthState();
+    if (account === null) return true;
+    if (!state.authenticated) return sending.background ? sessionEnded() : signInAgain();
+    if (state.user_id === account.id) return true;
+    window.location.reload();
+    return new Promise<boolean>(() => undefined);
+  },
+  confirm_password: ({ two_factor: twoFactor }) => once("password", () => askForPassword(
+    twoFactor === true,
+    (password, code) => post("confirm_password", { password, code }),
+    (error) => failureText(error, t("Błąd komunikacji z serwerem"))
+  )),
+  authentication_required: (_refusal, sending) => sending.background ? sessionEnded() : signInAgain()
+};
+
+let endSaid = false;
+async function sessionEnded(): Promise<boolean> {
+  if (endSaid) return false;
+  endSaid = true;
+  showToast(t("Sesja wygasła, więc nic się teraz nie zapisuje."), "error", {
+    label: t("Zaloguj się"),
+    run: () => void signInAgain()
+  });
+  return false;
+}
+
+async function request<T>(url: string, init: RequestInit = {}, sending: Sending = {}, tried: readonly string[] = []): Promise<T> {
+  const writes = init.method === "POST";
+  const response = await reach(url, {
+    ...init,
+    ...(sending.keepalive ? { keepalive: true } : {}),
+    credentials: "same-origin",
+    headers: { Accept: "application/json", ...init.headers, ...(writes ? { "X-CSRF-Token": csrfToken ?? "" } : {}) }
+  });
   // Every time in the answer as the instant the bridge named (shared/datetime.ts).
-  return adoptIsoTimes((await response.json()) as T);
+  if (response.ok) return adoptIsoTimes((await response.json()) as T);
+  const refusal = await refusalOf(response);
+  const signedOut = response.status === 401 && !sending.plain;
+  const remedy = sending.keepalive || tried.includes(refusal.error) || (response.status === 401 && !(signedOut && writes)) ? undefined : remedies[refusal.error];
+  if (remedy && await remedy(refusal, sending)) return request<T>(url, init, sending, [...tried, refusal.error]);
+  if (signedOut && !writes && !sending.background) sessionExpired();
+  throw new ApiError(response.status, refusal.message, refusal.error, refusal.retry_after);
+}
+
+const GUEST_PREFERENCES = "media-guest-preferences";
+
+function guestPreferences(): Partial<UserPreferences> {
+  try {
+    return JSON.parse(localStorage.getItem(GUEST_PREFERENCES) ?? "{}") as Partial<UserPreferences>;
+  } catch {
+    return {};
+  }
 }
 
 export async function getSession(): Promise<SessionResponse> {
   const session = await request<SessionResponse>(`${apiBase}?action=session`);
   csrfToken = session.csrf_token;
+  account = session.user;
+  endSaid = false;
+  if (account.is_guest) Object.assign(session.preferences ?? {}, guestPreferences());
   return session;
 }
 
 export interface AuthState {
   authenticated: boolean;
+  user_id: number | null;
   registration_enabled: boolean;
   requires_activation: boolean;
   /** `login`/`register`: the form carries the provider's widget every time. */
@@ -218,11 +209,8 @@ export interface AuthState {
 }
 
 /**
- * Read the public sign-in state.
- *
- * This is the one endpoint that answers before an account exists in the
- * session, so it also supplies the CSRF token the sign-in and sign-up forms
- * post with.
+ * Read the public sign-in state. This is the one endpoint that answers before an account exists in the session, so
+ * it also supplies the CSRF token the sign-in and sign-up forms post with.
  */
 export async function getAuthState(): Promise<AuthState> {
   const state = await request<AuthState>(`${apiBase}?action=auth_state`);
@@ -231,24 +219,27 @@ export async function getAuthState(): Promise<AuthState> {
 }
 
 /**
- * The first step of signing in. With two-factor sign-in on, the answer is not a
- * session but `two_factor`: "code" (ask for a code) or "setup" (an administrator
- * who must set it up now — the secret comes along); signInSecondFactor() ends it.
+ * The first step of signing in. With two-factor sign-in on, the answer is not a session but `two_factor`: "code"
+ * (ask for a code) or "setup" (an administrator who must set it up now — the secret comes along);
+ * signInSecondFactor() ends it.
  */
-export async function signIn(username: string, password: string, captchaToken?: string): Promise<SignInStep> {
+export async function signIn(username: string, password: string, captchaToken = "", untilClosed = false): Promise<SignInStep> {
   const response = await post<SignInStep & { csrf_token?: string }>("login", {
     username,
     password,
-    captcha_token: captchaToken ?? ""
-  });
+    captcha_token: captchaToken,
+    until_closed: untilClosed,
+    touch: hasTouchScreen()
+  }, { plain: true });
   // Signing in rotates the session, so adopt the token issued with it.
   if (typeof response.csrf_token === "string") csrfToken = response.csrf_token;
+  endSaid = false;
   return response;
 }
 
 /** The second step: a code from the app, or a recovery code. Recovery codes come back once, after a forced setup. */
 export async function signInSecondFactor(code: string): Promise<{ recovery_codes?: string[] }> {
-  const response = await post<{ csrf_token?: string; recovery_codes?: string[] }>("login_2fa", { code });
+  const response = await post<{ csrf_token?: string; recovery_codes?: string[] }>("login_2fa", { code, touch: hasTouchScreen() }, { plain: true });
   if (typeof response.csrf_token === "string") csrfToken = response.csrf_token;
   return response;
 }
@@ -317,7 +308,7 @@ export async function browseLibrary(
   filters: LibraryFilters = {},
   /** Lets the caller give the request up: a listing nobody is waiting for any more. */
   signal?: AbortSignal
-): Promise<LibraryPage> {
+): Promise<LibraryPage | EmptyLibrary> {
   const query = new URLSearchParams({
     action: "browse",
     kind,
@@ -338,8 +329,13 @@ export async function browseLibrary(
   if (queryText.trim()) {
     query.set("query", queryText.trim());
   }
-  const response = await request<{ library: LibraryPage }>(`${apiBase}?${query}`, { signal });
+  const response = await request<{ library: LibraryPage | EmptyLibrary }>(`${apiBase}?${query}`, { signal });
   return response.library;
+}
+
+/** One file and the folder it lies in, for a link to a single title. */
+export function getLibraryItem(kind: LibraryKind, id: number): Promise<{ item: MediaItem; directory_id: number | null }> {
+  return request(`${apiBase}?${new URLSearchParams({ action: "item", kind, id: String(id) })}`);
 }
 
 /** Which part of a listing: from a place in it, or the window a track stands in (`offset` then answers for a track that is not there). */
@@ -375,10 +371,8 @@ export async function getQueuePage(
 }
 
 /**
- * What follows a film that has just reached its end.
- *
- * `next` is only ever the following episode of a series — the one the player may
- * roll into on its own. Everything else is a suggestion the viewer picks.
+ * What follows a film that has just reached its end. `next` is only ever the following episode of a series — the
+ * one the player may roll into on its own.
  */
 export async function getUpNext(mediaItemId: number, limit = 8): Promise<UpNext> {
   const query = new URLSearchParams({ action: "up_next", media_item_id: String(mediaItemId), limit: String(limit) });
@@ -398,24 +392,16 @@ export function previewUrl(mediaItemId: number): string {
   return `${apiBase}?${query}`;
 }
 
-/**
- * `keepalive` lets a request outlive the page that started it — the browser
- * finishes it after the tab is gone. Used for the last queue save on `pagehide`,
- * which is the one save that matters most and the one a normal fetch drops.
- */
-async function post<T>(action: string, payload: unknown, options: { keepalive?: boolean } = {}): Promise<T> {
+/** `keepalive` lets a request outlive the page that started it — the browser finishes it after the tab is gone. */
+async function post<T>(action: string, payload: unknown, sending: Sending = {}): Promise<T> {
   if (!csrfToken) {
     await getAuthState();
   }
   return request<T>(`${apiBase}?action=${encodeURIComponent(action)}`, {
     method: "POST",
-    ...(options.keepalive ? { keepalive: true } : {}),
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRF-Token": csrfToken ?? ""
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
-  });
+  }, sending);
 }
 
 export async function createFileTransfer(mediaItemId: number, inline: boolean): Promise<FileTransfer> {
@@ -483,11 +469,8 @@ export async function updateRating(
 }
 
 /**
- * Stars for the playlist itself — the choosing, not the songs.
- *
- * Passing null clears the vote, the way clicking the same star twice does for
- * a track. What comes back is the list as it stands afterwards, so the card can
- * redraw from the answer instead of guessing at the new average.
+ * Stars for the playlist itself — the choosing, not the songs. Passing null clears the vote, the way clicking the
+ * same star twice does for a track.
  */
 export async function rateCollection(
   collectionId: number,
@@ -501,10 +484,8 @@ export async function rateCollection(
 }
 
 /**
- * Hand one folder or one playlist to somebody without an account.
- *
- * The token comes back exactly once — it is stored only as a hash, so a link
- * that is not copied now cannot be recovered later, only reissued.
+ * Hand one folder or one playlist to somebody without an account. The token comes back exactly once — it is stored
+ * only as a hash, so a link that is not copied now cannot be recovered later, only reissued.
  */
 export async function createGuestLink(request: {
   target_kind: "directory" | "collection";
@@ -532,13 +513,11 @@ export async function revokeGuestLink(linkId: number): Promise<void> {
   await post<{ success: true }>("guest_link_revoke", { link_id: linkId });
 }
 
-/**
- * The weekly "what is new in the library" subscription.
- *
- * Reading it is how the account page and the panel find out whether anybody
- * asked for the digest; an administrator also gets the server-wide `server`
- * half (how many subscribers, when a run last went out).
- */
+export async function revokeAllGuestLinks(): Promise<void> {
+  await post<{ success: true }>("guest_link_revoke", { all: true });
+}
+
+/** The weekly "what is new in the library" subscription. */
 export async function getDigest(): Promise<DigestSubscription> {
   const response = await request<{ digest: DigestSubscription }>(apiBase + "?action=digest");
   return response.digest;
@@ -554,13 +533,7 @@ export async function sendDigestNow(): Promise<{ sent: number; skipped: number; 
   return post<{ sent: number; skipped: number; empty: number; spooled: boolean }>("digest_send", {});
 }
 
-/**
- * Sessions that are open right now.
- *
- * An administrator may name an account; anybody else gets their own, whatever
- * they ask for. "Open" is decided by the server from the session lifetime, so a
- * browser closed last week is not listed as if it could still be signed out.
- */
+/** Sessions that are open right now. An administrator may name an account; anybody else gets their own, whatever they ask for. */
 export async function getActiveSessions(userId?: number): Promise<ActiveSession[]> {
   const query = new URLSearchParams({ action: "sessions" });
   if (userId) query.set("user_id", String(userId));
@@ -569,10 +542,8 @@ export async function getActiveSessions(userId?: number): Promise<ActiveSession[
 }
 
 /**
- * Close one session, or every session of an account except this browser.
- *
- * It takes effect on the closed session's next request to the server — there is
- * no way to reach into another browser and end it sooner.
+ * Close one session, or every session of an account except this browser. It takes effect on the closed session's
+ * next request to the server — there is no way to reach into another browser and end it sooner.
  */
 export async function revokeSession(
   target: { fingerprint: string } | { others: true; userId?: number }
@@ -592,11 +563,9 @@ export async function getPlaybackQueues(deviceId: string): Promise<PlaybackQueue
 }
 
 /**
- * Tell the server what this device is playing.
- *
- * The answer names the device that took this queue over, when one did — that is
- * how a handover reaches a player that has no socket to listen on: it finds out
- * from the save it was making anyway.
+ * Tell the server what this device is playing. The answer names the device that took this queue over, when one did
+ * — that is how a handover reaches a player that has no socket to listen on: it finds out from the save it was
+ * making anyway.
  */
 export async function savePlaybackQueue(
   state: {
@@ -613,7 +582,7 @@ export async function savePlaybackQueue(
   },
   options: { keepalive?: boolean } = {}
 ): Promise<{ success: true; yielded_to: string | null }> {
-  return post<{ success: true; yielded_to: string | null }>("playback_queue_save", state, options);
+  return post<{ success: true; yielded_to: string | null }>("playback_queue_save", state, { ...options, background: true });
 }
 
 /** Take another device's queue over; the state comes back as it was claimed. */
@@ -676,7 +645,7 @@ export async function recordPlayback(
     media_item_id: mediaItemId,
     event,
     position_ms: Math.max(0, Math.round(positionMs))
-  }, { keepalive: leaving });
+  }, { keepalive: leaving, background: true });
 }
 
 export async function saveMetadata(
@@ -703,9 +672,15 @@ export async function setProfileVisibility(isPublic: boolean): Promise<{ success
   return post<{ success: true; is_public: boolean }>("profile_visibility", { is_public: isPublic });
 }
 
-/** Interface choices stored with the account, so they follow the listener across devices. */
-export async function saveUserPreferences(preferences: UserPreferences): Promise<UserPreferences> {
-  const response = await post<{ success: true; preferences: UserPreferences }>("account_preferences", { preferences });
+/** Saves only what is named; the rest stays as another device may have set it since this page was opened. */
+export async function saveUserPreferences(preferences: Partial<UserPreferences>): Promise<UserPreferences> {
+  // The server remembers nothing for a shared account, so what this browser chose before goes with the new choice.
+  const earlier = account?.is_guest ? guestPreferences() : {};
+  const changed = { ...earlier, ...preferences, ...(earlier.queue || preferences.queue ? { queue: { ...earlier.queue, ...preferences.queue } } : {}) };
+  const response = await post<{ success: true; preferences: UserPreferences }>("account_preferences", { preferences: changed });
+  if (account?.is_guest) {
+    try { localStorage.setItem(GUEST_PREFERENCES, JSON.stringify(response.preferences)); } catch { /* pamięć przeglądarki może być niedostępna */ }
+  }
   return response.preferences;
 }
 
@@ -733,10 +708,9 @@ export async function getAccountEntries(
 }
 
 /**
- * The start page: the libraries, the title to carry on with and every shelf, in
- * one request. With `shelf` only that shelf comes back (for "Zobacz wszystkie",
- * up to 60 cards, and for a re-roll); `seed` names the draw of the random
- * shelves and of "Zaskocz mnie" — the same seed is the same draw.
+ * The start page: the libraries, the title to carry on with and every shelf, in one request. With `shelf` only
+ * that shelf comes back (for "Zobacz wszystkie", up to 60 cards, and for a re-roll); `seed` names the draw of the
+ * random shelves and of "Zaskocz mnie" — the same seed is the same draw.
  */
 export async function getHome(options: { limit?: number; shelf?: string; seed?: string; signal?: AbortSignal } = {}): Promise<HomeData> {
   const query = new URLSearchParams({ action: "home" });
@@ -771,13 +745,18 @@ export async function dismissContinue(mediaItemId: number, hidden = true): Promi
 
 export async function getCollections(
   kind?: LibraryKind,
-  options: { owner?: "mine" | "others" | "all"; visibility?: "private" | "public" | "all"; sort?: CollectionSort } = {}
+  options: {
+    owner?: "mine" | "others" | "all"; visibility?: "private" | "public" | "all"; sort?: CollectionSort;
+    /** Without stars, plays, covers and the size of a smart list: that takes the server a while for each smart one. */
+    namesOnly?: boolean;
+  } = {}
 ): Promise<UserCollection[]> {
   const query = new URLSearchParams({ action: "collections" });
   if (kind) query.set("kind", kind);
   query.set("owner", options.owner ?? "mine");
   query.set("visibility", options.visibility ?? "all");
   query.set("sort", options.sort ?? "updated_desc");
+  if (options.namesOnly) query.set("names", "1");
   const response = await request<{ collections: UserCollection[] }>(apiBase + "?" + query);
   return response.collections;
 }
@@ -903,15 +882,8 @@ export async function getActivity(
 }
 
 /**
- * Addresses of the two export downloads.
- *
- * Plain links rather than fetch-and-save: the browser writes the file itself,
- * so nothing has to hold a whole playlist in memory to hand it over, and the
- * response is a normal attachment with a name on it.
- *
- * Both files carry item identifiers rather than paths — they restore into this
- * server exactly and tell nobody how the library is arranged on disk. The cost
- * is that no other player will open them.
+ * Addresses of the two export downloads. Both files carry item identifiers rather than paths — they restore into
+ * this server exactly and tell nobody how the library is arranged on disk.
  */
 export function collectionExportUrl(collectionId: number, format: "m3u" | "xspf"): string {
   return `${apiBase}?action=collection_export&collection_id=${collectionId}&format=${format}`;
@@ -921,13 +893,7 @@ export function ratingsExportUrl(format: "csv" | "json" = "csv"): string {
   return `${apiBase}?action=ratings_export&format=${format}`;
 }
 
-/**
- * Hand an uploaded playlist or ratings file to the server.
- *
- * The document travels base64-encoded inside the usual JSON body rather than as
- * a multipart upload: the bridge speaks JSON on every other route, and one
- * request shape is one thing to guard instead of two.
- */
+/** Hand an uploaded playlist or ratings file to the server. */
 export async function startImport(
   file: File,
   mediaKind: LibraryKind
@@ -970,12 +936,7 @@ export async function discardImport(importId: number): Promise<{ success: boolea
   return post("import_discard", { import_id: importId });
 }
 
-/**
- * The same queue read as folders instead of as works.
- *
- * A cartoon anthology is five hundred separate works and one decision; this is
- * what turns that into one click.
- */
+/** The same queue read as folders instead of as works. */
 export async function getTitleFolders(status = "review"): Promise<TitleLookupFolderPage> {
   const response = await request<{ folders: TitleLookupFolderPage }>(
     `${apiBase}?action=admin_title_folders&status=${encodeURIComponent(status)}`
@@ -1024,12 +985,9 @@ export async function getTitleLookups(
 }
 
 /**
- * Settle one uncertain lookup.
- *
- * "confirm" takes one of the candidates the matcher weighed, "manual" sets the
- * genres and year by hand, and "skip" says this work has no external genre —
- * all three write 'manual' as the source, which is what stops a later run from
- * quietly undoing the decision.
+ * Settle one uncertain lookup. "confirm" takes one of the candidates the matcher weighed, "manual" sets the genres
+ * and year by hand, and "skip" says this work has no external genre — all three write 'manual' as the source,
+ * which is what stops a later run from quietly undoing the decision.
  */
 export async function decideTitleLookup(payload: {
   id: number;
@@ -1049,25 +1007,16 @@ export async function getAdmin(): Promise<AdminData> {
 }
 
 /** The parts of the panel's data that move while a scan or a metadata batch runs. */
-export type IndexingStatus = Pick<AdminData, "catalog" | "scans" | "metadata" | "metadata_failures">;
+type IndexingStatus = Pick<AdminData, "catalog" | "scans" | "metadata" | "metadata_failures">;
 
 /** Whether the bridge answers the small status action; unknown until it has been asked once. */
 let indexingStatusOffered: boolean | null = null;
 
-/**
- * What the Indexing section re-reads every few seconds while it is open.
- *
- * The whole panel payload used to be fetched for it — every account, every
- * group, every setting — to repaint four counters. A bridge that has the small
- * action (`admin_indexing_status`) is asked for just those; one that does not
- * is asked for the whole payload as before, and not asked for the small one
- * again on this visit. "Does not" is 405 on this bridge — a read it does not
- * know falls through to "method not allowed" — and 404 or 400 on another.
- */
+/** What the Indexing section re-reads every few seconds while it is open. */
 export async function getIndexingStatus(): Promise<IndexingStatus> {
   if (indexingStatusOffered !== false) {
     try {
-      const response = await request<{ indexing?: IndexingStatus }>(`${apiBase}?action=admin_indexing_status`);
+      const response = await request<{ indexing?: IndexingStatus }>(`${apiBase}?action=admin_indexing_status`, {}, { background: true });
       if (response.indexing && Array.isArray(response.indexing.catalog) && Array.isArray(response.indexing.scans)) {
         indexingStatusOffered = true;
         return response.indexing;
@@ -1094,12 +1043,7 @@ export async function deletePermissionGroup(id: number, replacementId: number | 
   return response.groups;
 }
 
-/**
- * Save some settings. Whatever is left out stays as it is on the server, so each
- * form sends only the fields it owns — see `saveAdminSettings` in the bridge for
- * what went wrong when both forms posted a copy of everything. Returns the
- * settings as stored, so callers adopt what the server decided.
- */
+/** Save some settings. Whatever is left out stays as it is on the server. Returns them as stored, so callers adopt what the server decided. */
 export async function saveAdminSettings(settings: Partial<AdminSettings>): Promise<AdminSettings> {
   const response = await post<{ success: true; settings: AdminSettings }>("admin_settings", settings);
   return response.settings;
@@ -1115,8 +1059,7 @@ export async function startCatalogScan(root: string, kind: string): Promise<void
   await post<{ scan: { status: string; root: string } }>("admin_scan", { root, kind });
 }
 
-/** Read one batch of the metadata queue; the panel repeats the call while it shrinks. */
-export async function startMetadataWorker(limit = 200): Promise<{ status: string }> {
+export async function startMetadataWorker(limit: number): Promise<{ status: string }> {
   const response = await post<{ metadata: { status: string } }>("admin_metadata", { limit });
   return response.metadata;
 }
@@ -1141,14 +1084,9 @@ export async function startTitleWorker(limit = 50, root = "movies"): Promise<{ s
   return response.title_worker;
 }
 
-/**
- * What the server did over the last `hours`, one sample a minute.
- *
- * The series comes from the transfer service's own diary — it is the only
- * process that both knows these numbers and runs all the time.
- */
+/** What the server did over the last `hours`, one sample a minute. */
 export async function serverStats(hours: number): Promise<ServerStats> {
-  const response = await post<{ stats: ServerStats }>("admin_stats", { hours });
+  const response = await post<{ stats: ServerStats }>("admin_stats", { hours }, { background: true });
   return response.stats;
 }
 
@@ -1157,11 +1095,7 @@ export async function subtitleCacheStatus(): Promise<SubtitleCacheStatus> {
   return response.subtitles;
 }
 
-export async function startSubtitleCache(payload: {
-  root: string;
-  mode: "missing" | "refresh";
-  media_item_ids: number[];
-}): Promise<SubtitleCacheStatus> {
+export async function startSubtitleCache(payload: { root: string; mode: "missing" | "refresh" }): Promise<SubtitleCacheStatus> {
   const response = await post<{ subtitles: SubtitleCacheStatus }>("admin_subtitles", { operation: "start", ...payload });
   return response.subtitles;
 }
@@ -1201,7 +1135,7 @@ export async function activateUser(userId: number): Promise<void> {
 }
 
 /** What deleting an account takes with it (CatalogActions::deleteUser). */
-export interface AccountFootprint {
+interface AccountFootprint {
   ratings: number;
   favorites: number;
   collections: number;
@@ -1231,8 +1165,8 @@ export async function changePassword(
   currentPassword: string,
   newPassword: string,
   newPasswordConfirm: string
-): Promise<void> {
-  await post<{ success: true }>("account_password", {
+): Promise<{ guest_links: number }> {
+  return post<{ success: true; guest_links: number }>("account_password", {
     current_password: currentPassword,
     new_password: newPassword,
     new_password_confirm: newPasswordConfirm
@@ -1255,6 +1189,10 @@ export async function confirmEmailChange(token: string): Promise<{ username: str
 }
 
 export async function logout(): Promise<void> {
-  await post<{ success: true }>("logout", {});
+  try {
+    await post<{ success: true }>("logout", {}, { background: true });
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
+  }
   csrfToken = null;
 }

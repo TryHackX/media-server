@@ -22,15 +22,17 @@ seek_seconds = 120
 [stereo]
 ffmpeg_path = "ffmpeg"
 bitrate_kbps = 192
-# Use h264_nvenc on a tested NVIDIA host; libx264 is the portable default.
+# h264_nvenc korzysta z karty NVIDIA; libx264 działa wszędzie.
 video_encoder = "libx264"
 max_concurrent_jobs = 2
 timeout_seconds = 21600
-# Absolute, persistent and private cache for converted WebVTT subtitle tracks.
+# Pełna ścieżka folderu na gotowe napisy. Zostają tu na stałe i nikt poza programem nie musi go widzieć.
 subtitle_cache_path = "C:/sciezka/do/media-server/runtime/subtitles"
-# PGS (Blu-ray) and VobSub (DVD) subtitles are pictures, and are rendered to
-# images the player lays over the film. A whole track takes tens of seconds; this
-# is the ceiling for a file that misbehaves.
+# Muzyka, której przeglądarki nie znają (WMA, AIFF, WavPack, APE, ALAC), jest zamieniana raz i leży tutaj.
+# Ile może zająć, ustawia panel. Bez tego wpisu jest to runtime/audio w folderze programu.
+# audio_cache_path = "C:/sciezka/do/media-server/runtime/audio"
+# Napisy z płyt Blu-ray (PGS) i DVD (VobSub) to obrazki, które odtwarzacz kładzie na filmie.
+# Przygotowanie całej ścieżki trwa kilkadziesiąt sekund; to jest granica dla pliku, z którym coś jest nie tak.
 # subtitle_render_timeout_seconds = 1800
 
 [database]
@@ -42,18 +44,24 @@ user = "media_server"
 # (Python) — most PHP czyta wyłącznie ten plik, więc w produkcji wpis jest wymagany.
 password = "CHANGE_ME"
 
+# Gatunki, lata i długość filmów pochodzą z Filmwebu: co noc idą tam tytuły z nazw plików, po jednym
+# i bez niczego o osobach. false wyłącza to na stałe; na co dzień wystarczy przełącznik w panelu.
+# [titles]
+# enabled = true
+
 # Opcjonalne — czyta tylko most PHP. Bez [mail] hosta wiadomości aktywacyjne trafiają
 # jako pliki .eml do logs/mail/ w drzewie projektu (lub do mail.spool_path).
 # [mail]
 # host = "smtp.example.com"
 # port = 587
-# security = "starttls"   # starttls | tls | none
+# security = "starttls"   # starttls przy porcie 587, tls przy 465, none tylko w sieci domowej
 # username = "noreply@example.com"
 # password = "CHANGE_ME"
 # from_address = "noreply@example.com"
 # from_name = "TryHackX Media"
 # helo_name = "media.example.com"   # nazwa w EHLO; domyślnie host z [app] base_url
 # spool_path = "/var/spool/tryhackx-media"
+# spool_days = 14   # po tylu dniach zapisane wiadomości znikają
 
 # Publiczny adres aplikacji, używany w linkach aktywacyjnych, gościnnych
 # i w przeglądzie nowości. Domyślnie "/" — katalog główny serwera, czyli tam,
@@ -68,14 +76,18 @@ password = "CHANGE_ME"
 # zmieniaj wyłącznie wtedy, gdy na tym hoście coś innego używa tej samej nazwy.
 # Same litery i cyfry, bo PHP wstawia to wprost do nagłówka Set-Cookie.
 #
+# `path` to folder sesji; domyślnie runtime/sessions w folderze programu. Musi do niego
+# pisać konto, na którym działa PHP. Ile dni żyje nieużywana sesja, ustawia się w panelu.
+#
 # `require_https` (domyślnie true) odrzuca logowanie po zwykłym HTTP. Wyłączaj je
 # **wyłącznie** w sieci prywatnej bez TLS — instalacja domowa oglądana z telefonu
-# po adresie 192.168.x.x (kształt D w docs/PUBLIC-EXPOSURE.md). Przy dostępie
+# po adresie 192.168.x.x („Sieć domowa” w docs/PUBLIC-EXPOSURE.md). Przy dostępie
 # z internetu zostaw true: bez tego hasło i ciasteczko sesji lecą tekstem.
 # Localhost działa niezależnie od tej opcji, dzięki
 # `SetEnv TRYHACKX_BRIDGE_ALLOW_HTTP_LOCAL "1"` w konfiguracji Apache.
 # [session]
 # name = "TRYHACKXSESSID"
+# path = "runtime/sessions"
 # require_https = true
 
 # Adresy proxy, którym wolno powiedzieć, kto jest klientem. Puste (domyślnie)

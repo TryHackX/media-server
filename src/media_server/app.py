@@ -4,16 +4,20 @@ import asyncio
 import dataclasses
 import hashlib
 import hmac
+import itertools
 import logging
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from concurrent.futures import Executor
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
 import anyio
+import pymysql
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
@@ -21,17 +25,19 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import __version__
+from .audio import AudioError, playable_audio
 from .catalog import scan_catalog
 from .config import PROJECT_ROOT, AppConfig
 from .database import load_archive_manifest
-from .mediatypes import mime_type_for
+from .disks import DiskSilentError, disk_pools, on_disk
+from .mediatypes import AUDIO_EXTENSIONS, mime_type_for
 from .metadata_worker import run_metadata_worker
 from .observability import RuntimeMetrics, sanitize_route
 from .paths import PathAccessError, ResolvedItem, resolve_available, resolve_grant
 from .probe import ffprobe_for
 from .ranges import ByteRangeError, if_range_matches, make_etag, parse_single_range
 from .security import MAX_TOKEN_BYTES, TokenError, TransferGrant, manifest_items, open_grant
-from .stats import StatsSampler, summarise
+from .stats import StatsSampler, summarise, thinned
 from .stereo import (
     AUDIO_PROFILE_NAMES,
     VIDEO_PROFILE_NAMES,
@@ -53,7 +59,7 @@ from .subtitle_pictures import (
     render_subtitle_pictures,
 )
 from .thumbnails import cached_thumbnail, generate_thumbnail, is_image
-from .title_worker import run_title_lookups
+from .title_worker import lookups_stopped, run_title_lookups
 from .zipstream import async_zip_chunks, missing_note
 
 LOGGER = logging.getLogger("media_server.transfer")
@@ -361,21 +367,18 @@ async def _with_stored_manifest(app: FastAPI, grant: TransferGrant) -> TransferG
     return dataclasses.replace(grant, items=items)
 
 
-async def _resolve(grant: TransferGrant, config: AppConfig) -> tuple[ResolvedItem, ...]:
-    """Every file a grant names, checked on disk — in a thread.
-
-    A resolve and a stat per file, and on an SMB or NFS share each is a network
-    round trip: an archive of a few hundred files held the event loop, and with
-    it every other transfer, for as long as the share took to answer.
-    """
+async def _resolve(grant: TransferGrant, config: AppConfig, disks: Mapping[str, Executor]) -> ResolvedItem:
+    """The file a grant names, checked on its disk — by the disk's own threads (disks.py)."""
+    disk = disks.get(grant.items[0].root)
     try:
-        return await asyncio.to_thread(resolve_grant, grant, config.roots)
+        item = (await on_disk(disk, resolve_grant, grant, config.roots))[0]
     except PathAccessError as exc:
         raise HTTPException(status_code=404, detail="Plik jest niedostępny") from exc
+    return dataclasses.replace(item, disk=disk)
 
 
 async def _resolve_archive(
-    grant: TransferGrant, config: AppConfig
+    grant: TransferGrant, config: AppConfig, disks: Mapping[str, Executor]
 ) -> tuple[tuple[ResolvedItem, ...], tuple[str, ...]]:
     """An archive's files that are on the disk, and the names of those that are gone — in a thread, too.
 
@@ -383,8 +386,15 @@ async def _resolve_archive(
     archive. It is left out now and named; only an archive with nothing left in
     it is still a 404.
     """
+    entries: tuple[ResolvedItem, ...] = ()
+    missing: tuple[str, ...] = ()
     try:
-        entries, missing = await asyncio.to_thread(resolve_available, grant, config.roots)
+        for root, items in itertools.groupby(grant.items, key=lambda item: item.root):
+            # Thousands of files on a share take as long as they take.
+            found, gone = await on_disk(
+                disks.get(root), resolve_available, dataclasses.replace(grant, items=tuple(items)), config.roots, limited=False
+            )
+            entries, missing = entries + found, missing + gone
     except PathAccessError as exc:
         raise HTTPException(status_code=404, detail="Plik jest niedostępny") from exc
     if not entries:
@@ -419,13 +429,18 @@ async def _leased_file_body(
     chunk_size: int,
     lease: _TransferLease,
     metrics: RuntimeMetrics,
+    thumbnail: bool = False,
 ):
     outcome = "cancelled"
     bytes_streamed = 0
-    metrics.start_transfer()
+    if thumbnail:
+        metrics.thumbnails_sent += 1
+    else:
+        metrics.start_transfer()
     try:
-        async for chunk in file_chunks(item.path, start=start, end=end, chunk_size=chunk_size):
+        async for chunk in file_chunks(item.path, start=start, end=end, chunk_size=chunk_size, disk=item.disk):
             bytes_streamed += len(chunk)
+            metrics.add_bytes(len(chunk))
             yield chunk
         outcome = "completed"
     except (asyncio.CancelledError, GeneratorExit):
@@ -438,7 +453,8 @@ async def _leased_file_body(
         )
         raise
     finally:
-        metrics.finish_transfer(outcome, bytes_streamed)
+        if not thumbnail:
+            metrics.finish_transfer(outcome)
         LOGGER.info(
             "file transfer finished",
             extra={
@@ -463,6 +479,7 @@ async def _leased_zip_body(
     try:
         async for chunk in async_zip_chunks(entries, note):
             bytes_streamed += len(chunk)
+            metrics.add_bytes(len(chunk))
             yield chunk
         outcome = "completed"
     except (asyncio.CancelledError, GeneratorExit):
@@ -475,7 +492,7 @@ async def _leased_zip_body(
         )
         raise
     finally:
-        metrics.finish_transfer(outcome, bytes_streamed)
+        metrics.finish_transfer(outcome)
         LOGGER.info(
             "archive transfer finished",
             extra={
@@ -530,6 +547,7 @@ async def _leased_compatible_body(
     try:
         async for chunk in body:
             bytes_streamed += len(chunk)
+            metrics.add_bytes(len(chunk))
             yield chunk
         else:
             outcome = "completed"
@@ -545,7 +563,7 @@ async def _leased_compatible_body(
         raise
     finally:
         # Plain bookkeeping first: nothing that follows can keep the counter up.
-        metrics.finish_transfer(outcome, bytes_streamed)
+        metrics.finish_transfer(outcome)
         LOGGER.info(
             "compatible media stream finished",
             extra={
@@ -625,6 +643,8 @@ def create_app(config: AppConfig) -> FastAPI:
         if reading:
             await asyncio.gather(*reading, return_exceptions=True)
         await application.state.compatible_processes.close_all()
+        for disk in application.state.disks.values():
+            disk.shutdown(wait=False, cancel_futures=True)
         LOGGER.info("service stopped", extra={"event": "service_stopped"})
 
     app = FastAPI(
@@ -635,6 +655,7 @@ def create_app(config: AppConfig) -> FastAPI:
         openapi_url=None,
         lifespan=lifespan,
     )
+    app.state.disks = disk_pools(config.roots)
     app.state.transfer_semaphore = asyncio.Semaphore(config.transfer.max_concurrent_transfers)
     app.state.stereo_semaphore = asyncio.Semaphore(config.stereo.max_concurrent_jobs)
     # Two holds on subtitle work, never shared. Viewers asking for subtitles get
@@ -655,6 +676,7 @@ def create_app(config: AppConfig) -> FastAPI:
     # test swaps this for a dictionary lookup.
     app.state.archive_manifest_loader = lambda manifest_id: load_archive_manifest(config.database, manifest_id)
     app.state.thumbnail_semaphore = asyncio.Semaphore(2)
+    app.state.audio_turn = asyncio.Semaphore(1)
     app.state.metrics = RuntimeMetrics()
     # One line a minute about what the server did, kept beside the caches it
     # measures. The service is the only thing that knows these numbers and the
@@ -687,6 +709,10 @@ def create_app(config: AppConfig) -> FastAPI:
 
     app.add_middleware(_SecurityAndMetricsMiddleware, metrics=app.state.metrics)
 
+    @app.exception_handler(DiskSilentError)
+    async def disk_silent(_request: Request, _error: DiskSilentError) -> Response:
+        return JSONResponse({"detail": "Dysk z tym plikiem nie odpowiada"}, status_code=503, headers={"Retry-After": "10"})
+
     @app.get("/health/live")
     async def live() -> dict[str, str]:
         return {"status": "ok"}
@@ -699,7 +725,7 @@ def create_app(config: AppConfig) -> FastAPI:
             pending = checks.get(root_id)
             if pending is not None and not pending.done():
                 return False
-            check = asyncio.ensure_future(asyncio.to_thread(_root_ready, path))
+            check = asyncio.get_running_loop().run_in_executor(app.state.disks[root_id], _root_ready, path)
             checks[root_id] = check
             try:
                 return await asyncio.wait_for(asyncio.shield(check), timeout=_READY_TIMEOUT_SECONDS)
@@ -831,7 +857,7 @@ def create_app(config: AppConfig) -> FastAPI:
         if not isinstance(payload, dict):
             raise HTTPException(status_code=422, detail="Invalid request")
         limit = payload.get("limit", 200)
-        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 5000:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100000:
             raise HTTPException(status_code=422, detail="Invalid batch size")
         current = app.state.metadata_worker_task
         if current is not None and not current.done():
@@ -880,6 +906,10 @@ def create_app(config: AppConfig) -> FastAPI:
         root_slug = payload.get("root", "movies")
         if not isinstance(root_slug, str) or root_slug not in config.roots:
             raise HTTPException(status_code=422, detail="Unknown root")
+        # A database that does not answer is said by the worker, which cannot do without it either.
+        with suppress(pymysql.MySQLError):
+            if await asyncio.to_thread(lookups_stopped, config):
+                return JSONResponse({"status": "switched_off"})
         current = app.state.title_worker_task
         if current is not None and not current.done():
             return JSONResponse({"status": "already_running"}, status_code=409)
@@ -930,7 +960,7 @@ def create_app(config: AppConfig) -> FastAPI:
                 # should not have to dig through the series to find it.
                 "cache": samples[-1].get("cache", {}) if samples else {},
                 "totals": summarise(samples),
-                "samples": samples,
+                "samples": thinned(samples),
             },
             headers={"Cache-Control": "no-store"},
         )
@@ -1006,7 +1036,7 @@ def create_app(config: AppConfig) -> FastAPI:
         grant: TransferGrant | None = None,
         semaphore: asyncio.Semaphore | None = None,
     ) -> Response:
-        etag = await asyncio.to_thread(make_etag, item.path, item.size, item.mtime_ns)
+        etag = await on_disk(item.disk, make_etag, item.path, item.size, item.mtime_ns)
         headers = {
             "Accept-Ranges": "bytes",
             "Cache-Control": cache_control,
@@ -1047,7 +1077,10 @@ def create_app(config: AppConfig) -> FastAPI:
             semaphore or app.state.transfer_semaphore, config.transfer.queue_timeout_seconds, release_slot
         )
         return StreamingResponse(
-            _leased_file_body(item, start, end, config.transfer.chunk_size, lease, app.state.metrics),
+            _leased_file_body(
+                item, start, end, config.transfer.chunk_size, lease, app.state.metrics,
+                thumbnail=semaphore is app.state.thumbnail_transfer_semaphore,
+            ),
             status_code=status,
             headers=headers,
             media_type=media_type,
@@ -1059,7 +1092,7 @@ def create_app(config: AppConfig) -> FastAPI:
         # The disposition already matches the purpose (security._purpose_fits),
         # so a download grant is served as an attachment and a playback grant inline.
         _require_use(grant, "file", "download", "play")
-        item = (await _resolve(grant, config))[0]
+        item = await _resolve(grant, config, app.state.disks)
         return await resolved_file_response(
             item,
             request,
@@ -1071,12 +1104,28 @@ def create_app(config: AppConfig) -> FastAPI:
     async def download_file(token: str, request: Request) -> Response:
         return await file_response(token, request)
 
+    @app.api_route("/v1/audio/{token}", methods=["GET", "HEAD"])
+    async def play_converted_audio(token: str, request: Request) -> Response:
+        """A track in a form every browser plays. Asked with HEAD it is only made ready."""
+        grant = _open_token(token, config)
+        _require_use(grant, "file", "play")
+        source = await _resolve(grant, config, app.state.disks)
+        if source.path.suffix.lower() not in AUDIO_EXTENSIONS:
+            raise HTTPException(status_code=415, detail="Not a track")
+        try:
+            item = await playable_audio(source, config, app.state.audio_turn)
+        except AudioError as exc:
+            LOGGER.warning("a track was not converted", extra={"event": "audio_not_converted", "path": source.archive_name, "reason": str(exc)})
+            raise HTTPException(status_code=415, detail="The track could not be converted") from exc
+        return await resolved_file_response(
+            item, request, disposition="inline", download_name=f"{Path(grant.download_name).stem}.m4a", grant=grant)
+
     @app.api_route("/v1/thumbnails/{token}", methods=["GET", "HEAD"])
     async def download_thumbnail(token: str, request: Request) -> Response:
         grant = _open_token(token, config)
         _require_use(grant, "file", "thumb")
-        source = (await _resolve(grant, config))[0]
-        target = source if is_image(source) else await asyncio.to_thread(cached_thumbnail, source, config.thumbnails)
+        source = await _resolve(grant, config, app.state.disks)
+        target = source if is_image(source) else await on_disk(source.disk, cached_thumbnail, source, config.thumbnails)
         if target is None and request.method != "HEAD":
             target = await generate_thumbnail(
                 source,
@@ -1102,7 +1151,7 @@ def create_app(config: AppConfig) -> FastAPI:
     async def compatible_stereo_info(token: str) -> Response:
         grant = _open_token(token, config)
         _require_use(grant, "file", "compat")
-        source = (await _resolve(grant, config))[0]
+        source = await _resolve(grant, config, app.state.disks)
         if config.stereo.ffmpeg_path is None:
             raise HTTPException(status_code=503, detail="Compatibility mode is not configured")
         return JSONResponse(
@@ -1119,7 +1168,7 @@ def create_app(config: AppConfig) -> FastAPI:
         """
         grant = _open_token(token, config)
         _require_use(grant, "file", "compat")
-        source = (await _resolve(grant, config))[0]
+        source = await _resolve(grant, config, app.state.disks)
         if config.stereo.ffmpeg_path is None:
             raise HTTPException(status_code=503, detail="Compatibility mode is not configured")
         video_profile = request.query_params.get("video_profile", "native_copy")
@@ -1135,7 +1184,7 @@ def create_app(config: AppConfig) -> FastAPI:
         video_codec = media_info.get("video_codec")
         seek_seconds = start_seconds
         resolved = start_seconds
-        if start_seconds > 0 and copies_video(video_codec if isinstance(video_codec, str) else None, video_profile):
+        if start_seconds > 0 and copies_video(video_codec, video_profile, media_info.get("video_pixel_format")):
             seek_seconds, resolved = await resolve_seek_plan(
                 source, config.stereo, start_seconds, media_info.get("duration_seconds")
             )
@@ -1174,7 +1223,7 @@ def create_app(config: AppConfig) -> FastAPI:
         """
         grant = _open_token(token, config)
         _require_use(grant, "file", "compat")
-        source = (await _resolve(grant, config))[0]
+        source = await _resolve(grant, config, app.state.disks)
         if config.stereo.ffmpeg_path is None:
             raise HTTPException(status_code=503, detail="Compatibility mode is not configured")
         try:
@@ -1188,7 +1237,7 @@ def create_app(config: AppConfig) -> FastAPI:
         if track is None:
             raise HTTPException(status_code=422, detail="Subtitle track is not a picture track")
         # Stored at its authored size if it was (a 4K film's 1080p PGS), else as before.
-        _directory, manifest = await asyncio.to_thread(find_picture_track, source, config.stereo, subtitle_track)
+        _directory, manifest = await on_disk(source.disk, find_picture_track, source, config.stereo, subtitle_track)
         if manifest is not None:
             return JSONResponse(manifest, headers={"Cache-Control": "private, max-age=3600"})
         key = f"pictures\0{source.path}\0{source.mtime_ns}\0{subtitle_track}"
@@ -1251,7 +1300,7 @@ def create_app(config: AppConfig) -> FastAPI:
         """One rendered cue. Named by the manifest, never by the caller's spelling."""
         grant = _open_token(token, config)
         _require_use(grant, "file", "compat")
-        source = (await _resolve(grant, config))[0]
+        source = await _resolve(grant, config, app.state.disks)
         try:
             subtitle_track = int(request.query_params.get("subtitle_track", "-1"))
         except ValueError as exc:
@@ -1259,7 +1308,7 @@ def create_app(config: AppConfig) -> FastAPI:
         frame = request.query_params.get("frame", "")
         if not 0 <= subtitle_track <= 63 or re.fullmatch(r"\d{6}", frame) is None:
             raise HTTPException(status_code=422, detail="Invalid subtitle picture")
-        directory, manifest = await asyncio.to_thread(find_picture_track, source, config.stereo, subtitle_track)
+        directory, manifest = await on_disk(source.disk, find_picture_track, source, config.stereo, subtitle_track)
         if manifest is None:
             raise HTTPException(status_code=404, detail="Subtitle pictures are not rendered")
         image = await asyncio.to_thread(picture_frame_file, directory, manifest, frame)
@@ -1278,7 +1327,7 @@ def create_app(config: AppConfig) -> FastAPI:
     async def compatible_subtitles(token: str, request: Request) -> Response:
         grant = _open_token(token, config)
         _require_use(grant, "file", "compat")
-        source = (await _resolve(grant, config))[0]
+        source = await _resolve(grant, config, app.state.disks)
         if config.stereo.ffmpeg_path is None:
             raise HTTPException(status_code=503, detail="Compatibility mode is not configured")
         track_raw = request.query_params.get("subtitle_track", "-1")
@@ -1320,7 +1369,7 @@ def create_app(config: AppConfig) -> FastAPI:
     async def compatible_stereo(token: str, request: Request) -> Response:
         grant = _open_token(token, config)
         _require_use(grant, "file", "compat")
-        source = (await _resolve(grant, config))[0]
+        source = await _resolve(grant, config, app.state.disks)
         if config.stereo.ffmpeg_path is None:
             raise HTTPException(status_code=503, detail="Compatibility mode is not configured")
         start_raw = request.query_params.get("start_seconds", "0")
@@ -1363,7 +1412,8 @@ def create_app(config: AppConfig) -> FastAPI:
         # ``start_seconds`` is the seek request itself and is passed to FFmpeg
         # untouched; the player already asked where it lands. Re-snapping here
         # would move the picture without the player's timeline following it.
-        video_codec = (await probe_media_info(source, config.stereo)).get("video_codec")
+        media_info = await probe_media_info(source, config.stereo)
+        video_codec = media_info.get("video_codec")
         stream_generation = await app.state.compatible_processes.begin(stream_id) if stream_id else 0
         # The per-group cap sealed into the token counts distinct player
         # sessions per account; a seek re-uses its stream_id and stays free.
@@ -1405,6 +1455,7 @@ def create_app(config: AppConfig) -> FastAPI:
             stream_id,
             stream_generation,
             app.state.compatible_processes,
+            media_info.get("video_pixel_format"),
         )
         try:
             if stream_id and not await app.state.compatible_processes.bind_lease(stream_id, stream_generation, lease):
@@ -1463,7 +1514,7 @@ def create_app(config: AppConfig) -> FastAPI:
         grant = _open_token(token, config)
         _require_use(grant, "archive", "download", detail="Nieprawidłowy rodzaj uprawnienia")
         grant = await _with_stored_manifest(app, grant)
-        entries, missing = await _resolve_archive(grant, config)
+        entries, missing = await _resolve_archive(grant, config, app.state.disks)
         headers = {
             "Accept-Ranges": "none",
             "Cache-Control": "private, no-store",

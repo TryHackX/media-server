@@ -185,8 +185,8 @@ final class CaptchaGuard
      * Verify a token from the given provider.
      *
      * @throws BridgeUnavailableException when a third-party provider cannot be
-     *   reached — an unreachable verifier must not become an open door, and is
-     *   not an internal error either (the bridge answers 503 with the message)
+     *   asked — an unreachable verifier must not become an open door, so the
+     *   sign-in forms ask for proof of work instead
      */
     public function verify(string $provider, string $token, string $clientAddress, string $action): bool
     {
@@ -205,7 +205,8 @@ final class CaptchaGuard
             $fields['remoteip'] = $clientAddress;
         }
         $answer = ($this->transport)($endpoint, $fields);
-        if ($answer === null) {
+        // A secret the provider no longer knows would refuse everybody, like a provider that is down.
+        if ($answer === null || self::rejectsSecret($answer)) {
             throw new BridgeUnavailableException(
                 'Usługa weryfikacji antybotowej nie odpowiada. Spróbuj ponownie za chwilę.'
             );
@@ -227,12 +228,43 @@ final class CaptchaGuard
             && is_string($answer['action'] ?? null) && $answer['action'] === $action;
     }
 
+    /** @param array<string, mixed> $changes settings about to be saved */
+    public function assertUsable(array $changes): void
+    {
+        $changes = array_intersect_key(array_filter($changes, 'is_string'), array_flip(self::settingKeys()));
+        $next = new self(array_merge($this->settings, array_map('trim', $changes)), $this->pow, $this->transport);
+        $provider = $next->provider();
+        if (!isset(self::ENDPOINTS[$provider]) || !$next->isConfigured()
+            || ($provider === $this->provider() && $next->siteKey() === $this->siteKey() && $next->secret($provider) === $this->secret($provider))) {
+            return;
+        }
+        $answer = ($this->transport)(self::ENDPOINTS[$provider], ['secret' => $next->secret($provider), 'response' => 'test']);
+        if ($answer === null) {
+            throw new BridgeRequestException('Ten dostawca nie odpowiada serwerowi, więc nikt nie mógłby się zalogować. Sprawdź połączenie serwera z internetem i spróbuj ponownie.');
+        }
+        if (self::rejectsSecret($answer)) {
+            throw new BridgeRequestException('Dostawca nie zna tego klucza tajnego. Skopiuj go jeszcze raz z jego strony.');
+        }
+    }
+
+    /** @param array<string, mixed> $answer */
+    private static function rejectsSecret(array $answer): bool
+    {
+        return array_intersect(['invalid-input-secret', 'missing-input-secret', 'sitekey-secret-mismatch'], (array) ($answer['error-codes'] ?? [])) !== [];
+    }
+
     /**
+     * PHP for Windows brings no list of trusted authorities, so every question would fail on the provider's certificate.
+     *
      * @param array<string, string> $fields
      * @return array<string, mixed>|null
      */
     private static function curlTransport(string $endpoint, array $fields): ?array
     {
+        $systemList = PHP_OS_FAMILY === 'Windows' && (string) ini_get('curl.cainfo') === '' && (string) ini_get('openssl.cafile') === '';
+        if ($systemList && !defined('CURLSSLOPT_NATIVE_CA')) {
+            return self::streamTransport($endpoint, $fields);
+        }
         $handle = curl_init($endpoint);
         if ($handle === false) {
             return null;
@@ -245,13 +277,40 @@ final class CaptchaGuard
             CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
-        ]);
+        ] + ($systemList ? [CURLOPT_SSL_OPTIONS => constant('CURLSSLOPT_NATIVE_CA')] : []));
         $response = curl_exec($handle);
-        $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
-        if (!is_string($response) || $status !== 200) {
-            return null;
+        $answer = self::answerIn($response);
+        if ($answer === null) {
+            error_log("TryHackX bridge: {$endpoint} did not answer: " . (curl_error($handle) ?: 'status ' . curl_getinfo($handle, CURLINFO_RESPONSE_CODE)));
         }
-        $decoded = json_decode($response, true);
-        return is_array($decoded) ? $decoded : [];
+        return $answer;
+    }
+
+    /**
+     * Whatever the status: Cloudflare tells about a wrong secret with a 400.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function answerIn(mixed $response): ?array
+    {
+        $decoded = is_string($response) ? json_decode($response, true) : null;
+        return is_array($decoded) && array_key_exists('success', $decoded) ? $decoded : null;
+    }
+
+    /**
+     * For PHP 8.1 on Windows, whose cURL cannot use the system's list.
+     *
+     * @param array<string, string> $fields
+     * @return array<string, mixed>|null
+     */
+    private static function streamTransport(string $endpoint, array $fields): ?array
+    {
+        return self::answerIn(@file_get_contents($endpoint, false, stream_context_create(['http' => [
+            'method' => 'POST',
+            'header' => 'Content-Type: application/x-www-form-urlencoded',
+            'content' => http_build_query($fields),
+            'timeout' => self::TIMEOUT_SECONDS,
+            'ignore_errors' => true,
+        ]])));
     }
 }

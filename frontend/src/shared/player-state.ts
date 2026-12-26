@@ -39,13 +39,9 @@ export function nextTrackIndex(
 }
 
 /**
- * A random next track that this pass has not played yet.
- *
- * This replaced a pick from the whole window with replacement, which is what made
- * shuffle feel like it kept coming back to the same songs. Once every track has
- * had its turn the pass ends: a new one starts (`restart`) when the listener asked
- * for it — repeat "all", or a press of "next" — and playback stops otherwise,
- * exactly where an ordered list would have stopped.
+ * A random next track that this pass has not played yet. Once every track has had its turn the pass ends: a new
+ * one starts (`restart`) when the listener asked for it — repeat "all", or a press of "next" — and playback stops
+ * otherwise, exactly where an ordered list would have stopped.
  */
 export function nextUnplayedIndex(
   ids: readonly number[],
@@ -84,16 +80,12 @@ type StoredPoint = {
 };
 
 /** A page opened within this time of the last sound carries on by itself; later it waits for a press. */
-export const CARRY_ON_MS = 600_000;
+const CARRY_ON_MS = 600_000;
 
 /**
- * The second the restored track resumes from.
- *
- * The queue snapshot is written when the queue or the track changes; the small
- * progress record every few seconds of playback. The record wins when it is about
- * the same track and no older than the snapshot — anything else is a record left
- * by a track that has since been replaced, and its second would land in the
- * middle of the wrong song.
+ * The second the restored track resumes from. The record wins when it is about the same track and no older than
+ * the snapshot — anything else is a record left by a track that has since been replaced, and its second would land
+ * in the middle of the wrong song.
  */
 export function resumePoint(
   snapshot: StoredPoint & { currentId: number | null },
@@ -148,14 +140,7 @@ export function trimQueueItems<T>(
 
 export type QueueSourceKind = "smart" | "playlist" | "search" | "folder" | "library";
 
-/**
- * What the dock says the queue is playing from, and where that lives.
- *
- * Only the queue panel used to say it, so with the panel closed nobody could
- * tell a smart playlist from a hand-made one, or a folder from a search. An
- * older stored source has no label at all; it is called a folder rather than
- * guessed to be the whole library.
- */
+/** What the dock says the queue is playing from, and where that lives. */
 export function queueSourceView(
   source: { kind: "directory" | "collection"; id: number; query: string; label?: string; smart?: boolean; filters?: object; shuffleMode?: ShuffleMode } | null
 ): { kind: QueueSourceKind; name: string; path: string } | null {
@@ -200,21 +185,14 @@ export function sameListing(left: Listing | null, right: Listing): boolean {
   return left !== null && key(left) === key(right);
 }
 
-/**
- * A volume read back from storage: a number from 0 to 1, or `fallback`.
- *
- * Storage is text anybody can edit, and other things write to it. `"abc"`,
- * `"1.5"` or `"-1"` given to `media.volume` as they come is an exception thrown
- * while the player is being built (the element refuses anything outside 0–1,
- * NaN included) — the film viewer then never showed its picture.
- */
+/** A volume read back from storage: a number from 0 to 1, or `fallback`. */
 export function storedLevel(raw: string | null | undefined, fallback: number): number {
   if (raw === null || raw === undefined || raw.trim() === "") return fallback;
   const value = Number(raw);
   return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
 }
 
-export type StarFill = "empty" | "half" | "full";
+type StarFill = "empty" | "half" | "full";
 
 export function starFill(rating: number, star: number): StarFill {
   if (rating >= star) return "full";
@@ -222,19 +200,7 @@ export function starFill(rating: number, star: number): StarFill {
   return "empty";
 }
 
-/**
- * Settle what the queue rows show: the account's choice, unless the playlist
- * being played overrode it.
- *
- * The account is the base — it is your queue — and each half is decided on its
- * own, so a playlist can hand out its author's favourites while the rating stays
- * whatever the listener asked for. `inherit` is not a value the rows ever see:
- * it is the word for "this half was not overridden", and it resolves here.
- *
- * The account's vocabulary says "own", which from the reader's chair means the
- * viewer; a list says "owner" or "viewer" precisely, because on a shared list
- * "own" would name a different person depending on who is reading.
- */
+/** Settle what the queue rows show: the account's choice, unless the playlist being played overrode it. */
 export function resolveQueueDisplay(
   account: { index: boolean; favorite: boolean; rating: "own" | "average" | "none" },
   list: {

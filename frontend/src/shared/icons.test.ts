@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { ICON_CLASSES } from "./icons.ts";
+import { ICON_CLASSES, ICON_NAMES } from "./icons.ts";
 
 /**
  * The interface draws its icons from a trimmed stylesheet (styles/icons.css)
@@ -47,4 +49,12 @@ test("every glyph matches the Font Awesome that is installed", () => {
 test("the trimmed stylesheet carries nothing the interface does not draw", () => {
   const unused = [...local.keys()].filter((name) => !ICON_CLASSES.includes(name));
   assert.deepEqual(unused, []);
+});
+
+test("no icon is listed that nothing draws", () => {
+  const src = fileURLToPath(new URL("..", import.meta.url));
+  const code = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((file) => file.endsWith(".ts") && !file.endsWith("icons.ts") && !file.endsWith(".test.ts"))
+    .map((file) => readFileSync(join(src, file), "utf8")).join("\n");
+  assert.deepEqual(ICON_NAMES.filter((name) => !code.includes(`"${name}"`)), []);
 });

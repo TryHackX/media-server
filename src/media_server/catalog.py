@@ -5,8 +5,8 @@ import logging
 import os
 import stat
 import time
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
@@ -14,7 +14,7 @@ import pymysql
 
 from .config import DatabaseConfig
 from .database import connect_rows as _connect
-from .database import lock_name
+from .database import in_transaction, lock_name
 from .fingerprint import fingerprint_file
 from .mediatypes import (
     AUDIO_EXTENSIONS,
@@ -24,7 +24,8 @@ from .mediatypes import (
     mime_type_for,
 )
 from .metadata import TAG_SCHEMA
-from .metadata_queue import enqueue_metadata_jobs
+from .metadata_queue import enqueue_metadata_jobs, metadata_job_key
+from .moved import Content, Lost, Place, move_items, moved_folders, pair
 from .naming import (
     SearchSubject,
     bare_episode_folders,
@@ -33,11 +34,12 @@ from .naming import (
     search_subject_from_path,
 )
 from .probe import PROBE_SCHEMA
+from .told import SCHEMA_BEHIND, ToldError
 
 LOGGER = logging.getLogger("media_server.catalog")
 
 
-class CatalogError(RuntimeError):
+class CatalogError(ToldError):
     pass
 
 
@@ -69,20 +71,42 @@ class DiscoveredDirectory:
 class SkippedEntry:
     """Something the walk stepped over instead of letting it end the scan.
 
-    ``where`` is a ``repr`` of the path, never the path itself: the usual reason
-    to skip is a name that cannot be encoded, and that name would break the very
-    log line meant to report it.
+    ``where`` is the path as it can be written (``_shown``): the usual reason to
+    skip is a name that cannot be encoded, and that name would break the very log
+    line meant to report it.
+
+    ``unread`` is the path of a folder or a file that is there and could not be
+    looked at, or of a folder that was away: what the catalogue knows of it stays.
     """
 
     where: str
     reason: str
+    unread: str | None = None
 
 
-# Folders a file system or an operating system keeps for itself. They sit at the
-# root of a drive or a mount point — exactly where a library is often configured —
-# and the service account cannot read them, so `lost+found` on an ext4 mount used
-# to fail every scan of that root, every night.
-_SYSTEM_DIRECTORIES = frozenset({"lost+found", "system volume information", "$recycle.bin"})
+# Rubbish bins, thumbnails and private folders of file systems, network drives and Windows.
+_SYSTEM_DIRECTORIES = frozenset({
+    "lost+found", "system volume information", "$recycle.bin", "found.000", "config.msi", "msocache", "windowsapps",
+    "wpsystem", "deliveryoptimization", "#recycle", "@recycle", "@eadir", ".@__thumb", "#snapshot", ".snapshots",
+    ".trash", ".trashes", ".spotlight-v100", ".fseventsd", "lost.dir",
+})
+# Windows keeps a folder of this name on a drive; anywhere deeper it is an album.
+_DRIVE_DIRECTORIES = frozenset({"recovery"})
+# The column holds whole nanoseconds from 1970 on; a damaged or unpacked file may claim 1601 or the year 9999.
+_LATEST_MTIME_NS = 2**63 - 1
+
+
+# Of 260 characters Windows keeps twelve for a file name; past that it says that the folder does not exist.
+_WINDOWS_FOLDER_LIMIT = 248
+
+
+def _shown(path: object) -> str:
+    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii") for char in str(path))
+
+
+def _is_system_directory(name: str, *, at_drive: bool) -> bool:
+    name = name.lower()
+    return name in _SYSTEM_DIRECTORIES or name.startswith(".trash-") or (at_drive and name in _DRIVE_DIRECTORIES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +121,10 @@ class ExistingItem:
     metadata_schema: int = 0
     """Version of the stored ffprobe result (metadata_json.video.schema)."""
     probe_schema: int = 0
+    media_kind: str = ""
+    relative_path: str = ""
+    fingerprint: str | None = None
+    title: str | None = None
 
 
 _ROOT_KINDS = frozenset({"music", "movies", "mixed"})
@@ -136,75 +164,100 @@ def _kind_for_suffix(
     return None
 
 
+_ROOT_GONE = "Nie ma folderu tej biblioteki. Podłącz dysk i uruchom skan jeszcze raz."
+_ROOT_CHANGED = "Dysk z biblioteką był przez chwilę niedostępny, więc niczego nie ukryto. Uruchom skan jeszcze raz."
+
+
+def _canonical_root(root_path: Path) -> Path:
+    try:
+        canonical_root = root_path.expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise CatalogError(_ROOT_GONE, str(root_path)) from exc
+    if not canonical_root.is_dir():
+        raise CatalogError(_ROOT_GONE, str(canonical_root))
+    return canonical_root
+
+
+def _root_identity(root: Path) -> tuple[int, int]:
+    try:
+        found = os.stat(root)
+    except OSError as exc:
+        raise CatalogError(_ROOT_CHANGED, str(root)) from exc
+    return found.st_dev, found.st_ino
+
+
+def _directory(root_slug: str, relative_path: str) -> DiscoveredDirectory:
+    parent, _, name = relative_path.rpartition("/")
+    return DiscoveredDirectory(
+        relative_path=relative_path,
+        path_hash=_path_hash(root_slug, relative_path),
+        parent_path_hash=_path_hash(root_slug, parent) if relative_path else None,
+        name=name or root_slug,
+        depth=relative_path.count("/") + 1 if relative_path else 0,
+    )
+
+
 def discover_catalog(
     root_slug: str,
     root_path: Path,
     root_kind: str,
 ) -> Iterator[DiscoveredDirectory | DiscoveredFile | SkippedEntry]:
     if root_kind not in _ROOT_KINDS:
-        raise CatalogError(f"Unsupported root kind: {root_kind}")
-    try:
-        canonical_root = root_path.expanduser().resolve(strict=True)
-    except OSError as exc:
-        raise CatalogError(f"Media root is unavailable: {root_path}") from exc
-    if not canonical_root.is_dir():
-        raise CatalogError(f"Media root is not a directory: {canonical_root}")
+        raise CatalogError("Nieznany rodzaj źródła", str(root_kind))
+    canonical_root = _canonical_root(root_path)
+    identity = _root_identity(canonical_root)
+    at_drive = canonical_root.parent == canonical_root
 
-    # What may be stepped over and what must stop the scan. Stepping over is safe
-    # only for things that are genuinely gone or could never be stored: whatever is
-    # not seen is marked missing at the end, so skipping a folder that merely
-    # could not be read would empty that part of the library until the next run.
-    # A folder refused for lack of permission therefore still ends the scan.
+    # Whatever is not seen is marked missing at the end. So a folder that is there
+    # and cannot be read is named (`unread`), and one that went away while the walk
+    # was going on is looked for once more when it is over: a disk that blinked
+    # looks the same as a folder somebody deleted.
+    disappeared: list[tuple[Path, str]] = []
     pending = [canonical_root]
     while pending:
         current = pending.pop()
         try:
             resolved_current = current.resolve(strict=True)
             if os.path.commonpath((str(canonical_root), str(resolved_current))) != str(canonical_root):
-                raise CatalogError(f"Directory escaped the configured root: {current}")
+                raise CatalogError("Folder leży poza swoją biblioteką", str(current))
             relative_directory = current.relative_to(canonical_root).as_posix()
             if relative_directory == ".":
                 relative_directory = ""
-            parent_path = str(Path(relative_directory).parent).replace("\\", "/") if relative_directory else ""
-            if parent_path == ".":
-                parent_path = ""
-            directory_hash = _path_hash(root_slug, relative_directory)
-            parent_hash = _path_hash(root_slug, parent_path) if relative_directory else None
+            directory = _directory(root_slug, relative_directory)
             with os.scandir(current) as listing:
-                entries = list(listing)
+                entries = sorted(listing, key=lambda entry: entry.name)
         except CatalogError:
             raise
         except FileNotFoundError:
             # Moved or deleted between being listed and being visited — a download
             # client finishing a file does exactly that during a long scan.
             if current == canonical_root:
-                raise CatalogError(f"Media root is unavailable: {canonical_root}") from None
-            yield SkippedEntry(repr(str(current)), "folder disappeared during the scan")
+                raise CatalogError(_ROOT_GONE, str(canonical_root)) from None
+            disappeared.append((current, relative_directory))
             continue
         except UnicodeError:
             # A folder name that is not valid UTF-8 (a CP1250 name on Linux); the
             # database cannot hold it, so nothing under it could be stored either.
-            yield SkippedEntry(repr(str(current)), "folder name is not valid UTF-8")
+            yield SkippedEntry(_shown(current), "Nazwy folderu nie da się zapisać w bazie")
             continue
         except OSError as exc:
-            raise CatalogError(f"Cannot scan directory {current}: {exc}") from exc
+            if current == canonical_root:
+                raise CatalogError("Nie można otworzyć folderu tej biblioteki", f"{canonical_root}: {exc.strerror}") from exc
+            yield SkippedEntry(_shown(current), "Nie można otworzyć folderu, więc jego pliki zostają bez zmian", relative_directory)
+            continue
 
-        yield DiscoveredDirectory(
-            relative_path=relative_directory,
-            path_hash=directory_hash,
-            parent_path_hash=parent_hash,
-            name=current.name if relative_directory else root_slug,
-            depth=len(Path(relative_directory).parts) if relative_directory else 0,
-        )
+        yield directory
+        subfolders: list[Path] = []
         for entry in entries:
             try:
                 if _is_reparse_or_symlink(entry):
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    if entry.name.lower() not in _SYSTEM_DIRECTORIES:
-                        pending.append(Path(entry.path))
+                    if not _is_system_directory(entry.name, at_drive=at_drive and current == canonical_root):
+                        subfolders.append(Path(entry.path))
                     continue
-                if not entry.is_file(follow_symlinks=False):
+                # A Mac leaves "._Film.mkv" beside a file it copies: a film by its name only.
+                if entry.name.startswith("._") or not entry.is_file(follow_symlinks=False):
                     continue
                 suffix = Path(entry.name).suffix.lower()
                 media_kind = _kind_for_suffix(root_kind, suffix, include_auxiliary=True)
@@ -221,20 +274,30 @@ def discover_catalog(
                     mime_type=mime_type_for(suffix),
                     fallback_title=candidate.stem,
                     size_bytes=item_stat.st_size,
-                    mtime_ns=item_stat.st_mtime_ns,
+                    mtime_ns=min(max(item_stat.st_mtime_ns, 0), _LATEST_MTIME_NS),
                     directory_path=relative_directory,
-                    directory_hash=directory_hash,
+                    directory_hash=directory.path_hash,
                     file_extension=suffix.removeprefix("."),
                 )
             except FileNotFoundError:
-                yield SkippedEntry(repr(entry.path), "file disappeared during the scan")
+                yield SkippedEntry(_shown(entry.path), "Plik zniknął w trakcie skanu")
                 continue
             except UnicodeError:
-                yield SkippedEntry(repr(entry.path), "file name is not valid UTF-8")
+                yield SkippedEntry(_shown(entry.path), "Nazwy pliku nie da się zapisać w bazie")
                 continue
-            except OSError as exc:
-                raise CatalogError(f"Cannot read {entry.path!r}: {exc}") from exc
+            except OSError:
+                yield SkippedEntry(_shown(entry.path), "Nie można odczytać pliku, więc zostaje bez zmian", f"{relative_directory}/{entry.name}".lstrip("/"))
+                continue
             yield discovered
+        pending.extend(reversed(subfolders))
+
+    if _root_identity(canonical_root) != identity:
+        raise CatalogError(_ROOT_CHANGED, str(canonical_root))
+    for folder, relative_directory in disappeared:
+        if os.name == "nt" and len(str(folder)) >= _WINDOWS_FOLDER_LIMIT:
+            yield SkippedEntry(_shown(folder), "Ścieżka jest dłuższa, niż Windows pozwala otworzyć. Jak to włączyć, mówi polecenie check", relative_directory)
+            continue
+        yield SkippedEntry(_shown(folder), "Folder zniknął w trakcie skanu", relative_directory if os.path.lexists(folder) else None)
 
 
 def classify_item(
@@ -277,8 +340,9 @@ def _ensure_safe_missing(
     majority_of_large_catalog_missing = missing_items >= 100 and missing_items * 2 > active_items
     if all_items_missing or majority_of_large_catalog_missing:
         raise CatalogError(
-            f"Refusing to mark {missing_items} of {active_items} active items as missing; "
-            "verify the mounted disk and repeat with --allow-mass-missing only if intentional"
+            "Zniknęła większość plików, więc niczego nie ukryto. Sprawdź, czy dysk jest podłączony."
+            " Jeśli pliki usunięto celowo, użyj polecenia scan z --allow-mass-missing.",
+            f"{missing_items} / {active_items}",
         )
 
 
@@ -317,13 +381,13 @@ def _validate_schema(connection: Any, database_name: str) -> None:
         if absent:
             missing.append(f"{table}: {', '.join(absent)}")
     if missing:
-        raise CatalogError("Catalog schema is not migrated (" + "; ".join(missing) + ")")
+        raise CatalogError(SCHEMA_BEHIND, "; ".join(missing))
 
 
 def _register_root(connection: Any, slug: str, root_path: Path, root_kind: str) -> int:
     filesystem_path = str(root_path)
     if len(filesystem_path) > 1024:
-        raise CatalogError("The configured media root path is too long for the database")
+        raise CatalogError("Ścieżka tej biblioteki jest za długa")
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -340,7 +404,7 @@ def _register_root(connection: Any, slug: str, root_path: Path, root_kind: str) 
         cursor.execute("SELECT id FROM media_roots WHERE slug = %s", (slug,))
         row = cursor.fetchone()
     if not row:
-        raise CatalogError("Cannot register the media root")
+        raise CatalogError("Nie udało się zapisać tej biblioteki w bazie")
     return int(row["id"])
 
 
@@ -358,6 +422,7 @@ def _load_existing(connection: Any, root_id: int | None) -> dict[bytes, Existing
         cursor.execute(
             """
             SELECT id, path_hash, directory_hash, size_bytes, mtime_ns, catalog_status, deleted_at,
+                   media_kind, relative_path, content_fingerprint, title,
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.audio.schema')), 0) AS metadata_schema,
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.video.schema')), 0) AS probe_schema
             FROM media_items
@@ -376,6 +441,10 @@ def _load_existing(connection: Any, root_id: int | None) -> dict[bytes, Existing
             directory_hash=bytes(row["directory_hash"]) if row["directory_hash"] is not None else None,
             metadata_schema=int(row["metadata_schema"] or 0),
             probe_schema=int(row["probe_schema"] or 0),
+            media_kind=str(row["media_kind"]),
+            relative_path=str(row["relative_path"]),
+            fingerprint=str(row["content_fingerprint"]) if row["content_fingerprint"] else None,
+            title=row["title"],
         )
         for row in rows
     }
@@ -508,28 +577,11 @@ def _upsert_directories(
 
     # Each folder's preview is its own UPDATE (they join on different rows), so
     # they share a transaction instead of paying a commit each.
-    _in_transaction(connection, write)
+    in_transaction(connection, write)
 
 
 # Rows per statement or transaction where the scan writes in bulk.
 _WRITE_CHUNK = 500
-
-
-def _in_transaction(connection: Any, work: Any) -> None:
-    """Run ``work(cursor)`` as one transaction: one commit, however many rows.
-
-    The connection is in autocommit mode, where every statement is its own
-    commit — and a commit is a flush of the redo log. A scan of 20 000 files paid
-    that 20 000 times, one row at a time.
-    """
-    connection.begin()
-    try:
-        with connection.cursor() as cursor:
-            work(cursor)
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
 
 
 def _flush(
@@ -561,7 +613,7 @@ def _flush(
                     (scan_id, *chunk),
                 )
 
-    _in_transaction(connection, write)
+    in_transaction(connection, write)
     upserts.clear()
     unchanged.clear()
 
@@ -651,7 +703,7 @@ def _apply_name_derived_fields(connection: Any, root_id: int, root_slug: str) ->
     for offset in range(0, len(changes), _WRITE_CHUNK):
         group = changes[offset : offset + _WRITE_CHUNK]
         # Different values per row, so one UPDATE each — but one commit per group.
-        _in_transaction(
+        in_transaction(
             connection,
             lambda cursor, group=group: cursor.executemany(
                 """
@@ -702,7 +754,7 @@ def _apply_mime_types(connection: Any, root_id: int) -> int:
             )
             changed += int(cursor.rowcount)
 
-        _in_transaction(connection, write)
+        in_transaction(connection, write)
     return changed
 
 
@@ -748,16 +800,15 @@ def _apply_fingerprints(
         rows = cursor.fetchall()
         computed = []
         for row in rows:
-            relative = str(row["relative_path"]).replace("\\", "/")
             value = fingerprint_file(
-                root_path.joinpath(*relative.split("/")),
+                root_path.joinpath(*str(row["relative_path"]).split("/")),
                 int(row["size_bytes"]) if row["size_bytes"] is not None else None,
             )
             if value is not None:
                 computed.append((value, int(row["id"])))
     for offset in range(0, len(computed), _WRITE_CHUNK):
         group = computed[offset : offset + _WRITE_CHUNK]
-        _in_transaction(
+        in_transaction(
             connection,
             lambda cursor, group=group: cursor.executemany(
                 "UPDATE media_items SET content_fingerprint = %s WHERE id = %s",
@@ -816,12 +867,21 @@ def _inherit_first_seen(connection: Any, root_id: int, scan_id: int, fingerprint
                 cursor.execute("UPDATE media_items SET created_at = %s WHERE id = %s AND created_at > %s", change)
                 moved += int(cursor.rowcount)
 
-        _in_transaction(connection, write)
+        in_transaction(connection, write)
     return moved
 
 
 def _start_scan(connection: Any, root_id: int, metadata_enabled: bool) -> int:
+    """Called with the lock of the source held, so a scan still said to be running was cut off with its process."""
     with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE catalog_scans
+            SET status = 'cancelled', error_text = 'Przerwany razem z usługą', finished_at = CURRENT_TIMESTAMP(6)
+            WHERE root_id = %s AND status = 'running'
+            """,
+            (root_id,),
+        )
         cursor.execute(
             "INSERT INTO catalog_scans (root_id, metadata_enabled) VALUES (%s, %s)",
             (root_id, int(metadata_enabled)),
@@ -867,6 +927,7 @@ def _finish_scan(connection: Any, scan_id: int, report: dict[str, Any], root_id:
                     unchanged_count = %s,
                     missing_count = %s,
                     error_count = %s,
+                    error_text = %s,
                     finished_at = CURRENT_TIMESTAMP(6)
                 WHERE id = %s AND status = 'running'
                 """,
@@ -876,16 +937,28 @@ def _finish_scan(connection: Any, scan_id: int, report: dict[str, Any], root_id:
                     report["updated"],
                     report["unchanged"],
                     report["missing"],
-                    report["errors"],
+                    report["skipped"],
+                    _notes(report),
                     scan_id,
                 ),
             )
             if cursor.rowcount != 1:
-                raise CatalogError("The catalog scan state changed unexpectedly")
+                raise CatalogError("Stan skanu zmienił się w trakcie pracy")
         connection.commit()
     except BaseException:
         connection.rollback()
         raise
+
+
+def _notes(report: dict[str, Any], failure: str | None = None) -> str | None:
+    """What the panel shows under a scan: a line for each thing, a sentence and, after a tab, what it is about."""
+    lines = [failure] if failure else []
+    if failure is None and report["moved"]:
+        lines.append(f"Rozpoznane pod nową nazwą\t{report['moved']}")
+    if failure is None:
+        lines += [f"Ta sama zawartość w kilku plikach, więc oceny zostają przy dawnym wpisie\t{_shown(path)}" for path in report["unclear_examples"][:5]]
+    lines += report["skipped_examples"][:10]
+    return "\n".join(lines)[:4000] or None
 
 
 def _fail_scan(connection: Any, scan_id: int, report: dict[str, Any], error: str, status: str = "failed") -> None:
@@ -910,13 +983,110 @@ def _fail_scan(connection: Any, scan_id: int, report: dict[str, Any], error: str
                     report["new"],
                     report["updated"],
                     report["unchanged"],
-                    report["errors"],
-                    error[:4000],
+                    report["skipped"],
+                    _notes(report, error),
                     scan_id,
                 ),
             )
     except pymysql.MySQLError:
         pass
+
+
+class _Tally:
+    """What every folder holds, with everything below it, and the picture it is shown by."""
+
+    def __init__(self, root_slug: str) -> None:
+        self.root_slug = root_slug
+        self.seen: set[bytes] = set()
+        self.direct: Counter[bytes] = Counter()
+        self.descendants: Counter[bytes] = Counter()
+        self.sizes: Counter[bytes] = Counter()
+        self.previews: dict[bytes, tuple[int, bytes]] = {}
+
+    def add(self, relative_path: str, path_hash: bytes, media_kind: str, size_bytes: int) -> None:
+        self.seen.add(path_hash)
+        priority = {"image": 0, "video": 1, "audio": 2, "other": 3}[media_kind]
+        folders = _directory_ancestors(self.root_slug, relative_path.rpartition("/")[0])
+        self.direct[folders[-1]] += 1
+        for folder in folders:
+            self.descendants[folder] += 1
+            self.sizes[folder] += size_bytes
+            shown = self.previews.get(folder)
+            if shown is None or priority < shown[0]:
+                self.previews[folder] = (priority, path_hash)
+
+
+def _below(relative_path: str, folders: set[str]) -> bool:
+    while relative_path:
+        if relative_path in folders:
+            return True
+        relative_path = relative_path.rpartition("/")[0]
+    return False
+
+
+def _folder_rows(connection: Any, root_id: int) -> list[dict[str, Any]]:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT id, relative_path, path_hash, deleted_at IS NULL AS is_active FROM media_directories WHERE root_id = %s", (root_id,))
+        return list(cursor.fetchall())
+
+
+def _lost(item: ExistingItem) -> Lost:
+    return Lost(item.id, item.relative_path, not item.deleted, item.title)
+
+
+def _recognise_moved(
+    root_path: Path, existing: dict[bytes, ExistingItem], seen: set[bytes], candidates: list[DiscoveredFile]
+) -> tuple[list[tuple[ExistingItem, DiscoveredFile]], list[DiscoveredFile]]:
+    """The new files that are old ones elsewhere, and those that could be any of several."""
+    gone = {item.id: item for path_hash, item in existing.items() if path_hash not in seen and item.fingerprint and item.media_kind in {"audio", "video"}}
+    lost: dict[Content, list[Lost]] = defaultdict(list)
+    for item in gone.values():
+        lost[(str(item.fingerprint), item.size_bytes or 0, item.media_kind)].append(_lost(item))
+    wanted = {(size, kind) for _, size, kind in lost}
+    found: dict[Content, list[DiscoveredFile]] = defaultdict(list)
+    for candidate in candidates:
+        if (candidate.size_bytes, candidate.media_kind) in wanted:
+            fingerprint = fingerprint_file(root_path.joinpath(*candidate.relative_path.split("/")), candidate.size_bytes)
+            if fingerprint is not None:
+                found[(fingerprint, candidate.size_bytes, candidate.media_kind)].append(candidate)
+    pairs, unclear = pair(lost, found)
+    return [(gone[row.id], candidate) for row, candidate in pairs], unclear
+
+
+def _move(connection: Any, root_id: int, scan_id: int, root_slug: str, existing: dict[bytes, ExistingItem], seen: set[bytes],
+          moved: list[tuple[ExistingItem, DiscoveredFile]], directories: dict[bytes, DiscoveredDirectory], read_again: set[bytes]) -> None:
+    """Rows take their new places. A folder does too, when all its files went to one new folder: guest links and queues name it by its number."""
+    places = {item.id: candidate.relative_path for item, candidate in moved}
+    left = [
+        (item.relative_path, places.get(item.id)) for path_hash, item in existing.items()
+        if path_hash not in seen and not item.deleted and item.media_kind in {"audio", "video"}
+    ]
+    rows = _folder_rows(connection, root_id)
+    known = {bytes(row["path_hash"]) for row in rows}
+    renamed = moved_folders(left)
+    folders = []
+    for row in rows:
+        target = renamed.get(str(row["relative_path"])) if row["is_active"] and bytes(row["path_hash"]) not in directories else None
+        if target is not None and _path_hash(root_slug, target) not in known:
+            folders.append((target, _path_hash(root_slug, target), int(row["id"])))
+    changes = [
+        (_lost(item), Place(
+            root_id, candidate.relative_path, candidate.path_hash, candidate.directory_hash, candidate.mime_type,
+            candidate.file_extension, candidate.mtime_ns, scan_id,
+            candidate.fallback_title[:512] if _lost(item).is_named_after_its_file and (item.media_kind == "video" or candidate.path_hash in read_again) else None))
+        for item, candidate in moved
+    ]
+    finished = [(metadata_job_key(item.id, candidate.mtime_ns, item.media_kind),) for item, candidate in moved if candidate.path_hash in read_again]
+
+    def write(cursor: Any) -> None:
+        for offset in range(0, len(changes), _WRITE_CHUNK):
+            move_items(cursor, changes[offset : offset + _WRITE_CHUNK])
+        if finished:
+            cursor.executemany("DELETE FROM background_jobs WHERE job_type = 'metadata' AND job_key = %s AND status IN ('done', 'failed')", finished)
+        if folders:
+            cursor.executemany("UPDATE media_directories SET relative_path = %s, path_hash = %s WHERE id = %s", folders)
+
+    in_transaction(connection, write)
 
 
 def scan_catalog(
@@ -932,9 +1102,9 @@ def scan_catalog(
     fingerprint_limit: int = 2000,
 ) -> dict[str, Any]:
     if root_kind not in _ROOT_KINDS:
-        raise CatalogError(f"Unsupported root kind: {root_kind}")
+        raise CatalogError("Nieznany rodzaj źródła", str(root_kind))
     if not 10 <= batch_size <= 5000:
-        raise CatalogError("Batch size must be in the range 10..5000")
+        raise CatalogError("Porcja musi mieścić się w zakresie 10..5000")
 
     started = time.monotonic()
     report: dict[str, Any] = {
@@ -948,9 +1118,13 @@ def scan_catalog(
         "updated": 0,
         "unchanged": 0,
         "missing": 0,
-        "errors": 0,
-        # Stepped over without ending the scan: a file or folder that vanished
-        # mid-run, or a name the database cannot store. Listed so they can be found.
+        # Known files under a new name or in a new folder: they keep their ratings and places.
+        "moved": 0,
+        "moved_examples": [],
+        "unclear": 0,
+        "unclear_examples": [],
+        # Stepped over without ending the scan: what vanished mid-run, could not be
+        # read or has a name the database cannot store. Listed so it can be found.
         "skipped": 0,
         "skipped_examples": [],
         "metadata_jobs": 0,
@@ -972,38 +1146,64 @@ def scan_catalog(
                     cursor.execute("SELECT GET_LOCK(%s, 0) AS acquired", (lock,))
                     row = cursor.fetchone()
                 if not row or int(row["acquired"] or 0) != 1:
-                    raise CatalogError(f"A catalog scan is already running for root {root_slug}")
+                    raise CatalogError("Skan tej biblioteki już trwa", root_slug)
                 locked = True
-                root_id = _register_root(connection, root_slug, root_path.resolve(strict=True), root_kind)
-            else:
-                root_id = _find_root(connection, root_slug)
-
-            existing = _load_existing(connection, root_id)
-            if apply:
-                scan_id = _start_scan(connection, root_id, metadata_enabled)
-                report["scan_id"] = scan_id
-            seen: set[bytes] = set()
-            directories: dict[bytes, DiscoveredDirectory] = {}
-            direct_counts: Counter[bytes] = Counter()
-            descendant_counts: Counter[bytes] = Counter()
-            total_sizes: Counter[bytes] = Counter()
-            preview_candidates: dict[bytes, tuple[int, bytes]] = {}
-            upserts: list[tuple[Any, ...]] = []
-            unchanged: list[tuple[int, int]] = []
-            metadata_hashes: list[bytes] = []
-
             try:
+                root_id = _find_root(connection, root_slug)
+                if apply:
+                    if root_id is not None:
+                        # Before the folder is looked at: a disk that is away has to be said in the panel too.
+                        scan_id = report["scan_id"] = _start_scan(connection, root_id, metadata_enabled)
+                    root_id = _register_root(connection, root_slug, _canonical_root(root_path), root_kind)
+                    if scan_id is None:
+                        scan_id = report["scan_id"] = _start_scan(connection, root_id, metadata_enabled)
+
+                existing = _load_existing(connection, root_id)
+                sizes = {(item.size_bytes, item.media_kind) for item in existing.values() if item.fingerprint}
+                tally = _Tally(root_slug)
+                directories: dict[bytes, DiscoveredDirectory] = {}
+                unread: set[str] = set()
+                perhaps_moved: list[DiscoveredFile] = []
+                upserts: list[tuple[Any, ...]] = []
+                unchanged: list[tuple[int, int]] = []
+                metadata_hashes: list[bytes] = []
+
+                def store(candidate: DiscoveredFile) -> None:
+                    upserts.append(
+                        (
+                            root_id,
+                            candidate.relative_path,
+                            candidate.path_hash,
+                            candidate.directory_hash,
+                            candidate.media_kind,
+                            candidate.mime_type,
+                            candidate.file_extension,
+                            candidate.fallback_title,
+                            None,
+                            None,
+                            None,
+                            candidate.size_bytes,
+                            candidate.mtime_ns,
+                            None,
+                            "ready",
+                            scan_id,
+                            None,
+                        )
+                    )
+
                 for entry in discover_catalog(root_slug, root_path, root_kind):
                     if isinstance(entry, DiscoveredDirectory):
                         directories[entry.path_hash] = entry
                         continue
                     if isinstance(entry, SkippedEntry):
                         report["skipped"] += 1
+                        if entry.unread is not None:
+                            unread.add(entry.unread)
                         if len(report["skipped_examples"]) < 20:
-                            report["skipped_examples"].append(f"{entry.where}: {entry.reason}")
+                            report["skipped_examples"].append(f"{entry.reason}\t{entry.where}")
                         LOGGER.warning(
                             "catalog entry skipped",
-                            extra={"event": "catalog_entry_skipped", "root": root_slug, "reason": entry.reason},
+                            extra={"event": "catalog_entry_skipped", "root": root_slug, "reason": entry.reason, "where": entry.where},
                         )
                         continue
 
@@ -1013,76 +1213,87 @@ def scan_catalog(
                         report["images"] += 1
                     elif candidate.media_kind == "other":
                         report["auxiliary"] += 1
-                    seen.add(candidate.path_hash)
-                    direct_counts[candidate.directory_hash] += 1
-                    priority = {"image": 0, "video": 1, "audio": 2, "other": 3}[candidate.media_kind]
-                    for directory_hash in _directory_ancestors(root_slug, candidate.directory_path):
-                        descendant_counts[directory_hash] += 1
-                        total_sizes[directory_hash] += candidate.size_bytes
-                        current_preview = preview_candidates.get(directory_hash)
-                        if current_preview is None or priority < current_preview[0]:
-                            preview_candidates[directory_hash] = (priority, candidate.path_hash)
+                    tally.add(candidate.relative_path, candidate.path_hash, candidate.media_kind, candidate.size_bytes)
 
                     old = existing.get(candidate.path_hash)
                     classification = classify_item(old, candidate, metadata_enabled=metadata_enabled)
                     report[classification] += 1
-                    if classification != "unchanged" and metadata_enabled and candidate.media_kind in {"audio", "video"}:
+                    playable = candidate.media_kind in {"audio", "video"}
+                    if classification != "unchanged" and metadata_enabled and playable:
                         metadata_hashes.append(candidate.path_hash)
+                    if old is None and playable and (candidate.size_bytes, candidate.media_kind) in sizes:
+                        perhaps_moved.append(candidate)
+                        continue
                     if not apply:
                         continue
                     if classification == "unchanged":
                         if old is None or scan_id is None:
-                            raise CatalogError("Internal catalog classification error")
+                            raise CatalogError("Skan się nie udał", "classification")
                         unchanged.append((scan_id, old.id))
                     else:
-                        upserts.append(
-                            (
-                                root_id,
-                                candidate.relative_path,
-                                candidate.path_hash,
-                                candidate.directory_hash,
-                                candidate.media_kind,
-                                candidate.mime_type,
-                                candidate.file_extension,
-                                candidate.fallback_title,
-                                None,
-                                None,
-                                None,
-                                candidate.size_bytes,
-                                candidate.mtime_ns,
-                                None,
-                                "ready",
-                                scan_id,
-                                None,
-                            )
-                        )
+                        store(candidate)
                     if len(upserts) + len(unchanged) >= batch_size:
                         _flush(connection, upserts, unchanged)
 
+                if unread and root_id is not None:
+                    for path_hash, item in existing.items():
+                        if path_hash not in tally.seen and not item.deleted and _below(item.relative_path, unread):
+                            tally.add(item.relative_path, path_hash, item.media_kind, item.size_bytes or 0)
+                            unchanged.append((scan_id or 0, item.id))
+                    for row in _folder_rows(connection, root_id):
+                        if row["is_active"] and _below(str(row["relative_path"]), unread):
+                            directories.setdefault(bytes(row["path_hash"]), _directory(root_slug, str(row["relative_path"])))
+
+                moved, unclear = _recognise_moved(_canonical_root(root_path), existing, tally.seen, perhaps_moved)
+                report["moved"] = len(moved)
+                report["new"] -= len(moved)
+                report["moved_examples"] = [f"{item.relative_path} -> {candidate.relative_path}" for item, candidate in moved[:20]]
+                report["unclear"] = len(unclear)
+                report["unclear_examples"] = [candidate.relative_path for candidate in unclear[:20]]
+                # What is inside has not changed, so the tags are known, unless the title only repeats the old name of the file.
+                known = {candidate.path_hash for item, candidate in moved if classify_item(
+                    replace(item, deleted=False, directory_hash=candidate.directory_hash, mtime_ns=candidate.mtime_ns,
+                            catalog_status="ready" if item.catalog_status == "missing" else item.catalog_status),
+                    candidate, metadata_enabled=metadata_enabled) == "unchanged" and not (item.media_kind == "audio" and _lost(item).is_named_after_its_file)}
+                metadata_hashes = [path_hash for path_hash in metadata_hashes if path_hash not in known]
+
                 report["directories"] = len(directories)
+                elsewhere = {item.id for item, _ in moved}
                 active_items = sum(1 for item in existing.values() if not item.deleted)
                 potential_missing = sum(
-                    1 for path_hash, item in existing.items() if not item.deleted and path_hash not in seen
+                    1 for path_hash, item in existing.items()
+                    if not item.deleted and path_hash not in tally.seen and item.id not in elsewhere
                 )
                 report["metadata_jobs"] = len(set(metadata_hashes))
                 if apply:
                     if scan_id is None or root_id is None:
-                        raise CatalogError("Internal catalog scan state error")
+                        raise CatalogError("Skan się nie udał", "scan state")
                     _flush(connection, upserts, unchanged)
                     _ensure_safe_missing(
                         active_items,
                         potential_missing,
                         allow_mass_missing=allow_mass_missing,
                     )
+                    if moved:
+                        _move(connection, root_id, scan_id, root_slug, existing, tally.seen, moved, directories, set(metadata_hashes))
+                        LOGGER.info(
+                            "catalog files recognised under a new path",
+                            extra={"event": "catalog_files_moved", "root": root_slug, "files": len(moved)},
+                        )
+                    placed = {candidate.path_hash for _, candidate in moved}
+                    for candidate in perhaps_moved:
+                        if candidate.path_hash not in placed:
+                            store(candidate)
+                    _flush(connection, upserts, unchanged)
                     _upsert_directories(
                         connection,
                         root_id=root_id,
                         scan_id=scan_id,
                         directories=directories,
-                        direct_counts=direct_counts,
-                        descendant_counts=descendant_counts,
-                        total_sizes=total_sizes,
-                        preview_candidates=preview_candidates,
+                        direct_counts=tally.direct,
+                        descendant_counts=tally.descendants,
+                        total_sizes=tally.sizes,
+                        preview_candidates=tally.previews,
                     )
                     report["named_facts"] = _apply_name_derived_fields(connection, root_id, root_slug)
                     _apply_mime_types(connection, root_id)
@@ -1101,12 +1312,12 @@ def scan_catalog(
                     report["missing"] = potential_missing
                     report["status"] = "analyzed"
             except KeyboardInterrupt:
-                if apply and scan_id is not None:
-                    _fail_scan(connection, scan_id, report, "Interrupted", status="cancelled")
+                if scan_id is not None:
+                    _fail_scan(connection, scan_id, report, "Przerwany ręcznie", status="cancelled")
                 raise
             except Exception as exc:
-                if apply and scan_id is not None:
-                    _fail_scan(connection, scan_id, report, str(exc))
+                if scan_id is not None:
+                    _fail_scan(connection, scan_id, report, exc.note if isinstance(exc, CatalogError) else f"Skan się nie udał\t{exc}")
                 raise
             finally:
                 if locked:
@@ -1118,9 +1329,9 @@ def scan_catalog(
     except CatalogError:
         raise
     except pymysql.MySQLError as exc:
-        raise CatalogError(f"Catalog database operation failed: {exc}") from exc
+        raise CatalogError("Baza odrzuciła zapis skanu", str(exc)) from exc
     except OSError as exc:
-        raise CatalogError(f"Catalog filesystem operation failed: {exc}") from exc
+        raise CatalogError("Nie udało się odczytać plików tej biblioteki", str(exc)) from exc
     finally:
         report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
 

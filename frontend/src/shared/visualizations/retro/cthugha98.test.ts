@@ -238,9 +238,10 @@ test("block font: every capital and digit, closed outlines on the grid, titles s
   assert.equal(blockChar("ł"), "L");
   assert.equal(blockChar("é"), "E");
   assert.equal(blockChar(" "), null);
-  assert.deepEqual(spellTitle("Breathe — The Prodigy", 14), [..."BREATHE"]);
-  assert.deepEqual(spellTitle("Zażółć gęślą jaźń — Ktoś", 6), [..."ZAZOLC"]);
-  assert.equal(spellTitle("Under Sea Disturbances — Drexciya", 14).length, 14);
+  assert.deepEqual(spellTitle("Breathe", 14), [..."BREATHE"]);
+  assert.deepEqual(spellTitle("Zażółć gęślą jaźń", 6), [..."ZAZOLC"]);
+  assert.deepEqual(spellTitle("Кино", 14), [..."KINO"]);
+  assert.equal(spellTitle("Under Sea Disturbances", 14).length, 14);
   assert.deepEqual(spellTitle("", 14), []);
 });
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { type Eel2Node, parseEel2, presetEelDialect, usesEel2Syntax } from "./eel2-parser.ts";
+import { eel2Functions, type Eel2Node, Eel2SyntaxError, parseEel2, presetEelDialect, usesEel2Syntax } from "./eel2-parser.ts";
 
 /** The tree of the code, bracketed fully. */
 function show(node: Eel2Node | undefined): string {
@@ -117,4 +117,15 @@ test("a byte from 0x80 up: nothing more is read up to the next `;` (authors' not
   // A note does not hide the EEL2 syntax around it, nor is a `?` in it EEL2.
   assert.equal(usesEel2Syntax("x = a ? b : c; · a note (really?)"), true);
   assert.equal(usesEel2Syntax("x = 1; · a note (really?)"), false);
+});
+
+test("functions that call one another a few times each are given up before they fill the memory", () => {
+  const levels = Array.from({ length: 12 }, (_, at) => `function f${at + 1}(x) (${Array(4).fill(at ? `f${at}(x)` : "x").join("+")});`);
+  assert.throws(() => parseEel2(`${levels.join(" ")} y = f12(1);`), Eel2SyntaxError);
+  assert.doesNotThrow(() => parseEel2(`${levels.slice(0, 5).join(" ")} y = f5(1);`));
+});
+
+test("a character no section may hold takes nothing from the others", () => {
+  assert.deepEqual(eel2Functions('x=1; "'), []);
+  assert.deepEqual(eel2Functions("function twice(x) (x*2); y=1;").map((each) => each.name), ["twice"]);
 });

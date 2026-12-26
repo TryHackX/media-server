@@ -18,8 +18,35 @@ final class BridgeAuthorizationException extends BridgeException
 {
 }
 
+final class BridgeCsrfException extends BridgeException
+{
+}
+
+final class BridgeConfirmationException extends BridgeException
+{
+    /** @param bool $twoFactor whether a code from the phone is asked for as well */
+    public function __construct(string $message, public readonly bool $twoFactor)
+    {
+        parent::__construct($message);
+    }
+}
+
+final class BridgeAccountStateException extends BridgeException
+{
+    /** @param 'account_pending'|'account_disabled' $state */
+    public function __construct(string $message, public readonly string $state)
+    {
+        parent::__construct($message);
+    }
+}
+
 final class BridgeRequestException extends BridgeException
 {
+    /** Without a message: no page of this program sends such a request, so a person has nothing more to learn from it. */
+    public function __construct(string $message = 'Nieprawidłowe żądanie.')
+    {
+        parent::__construct($message);
+    }
 }
 
 final class CatalogItemNotFoundException extends BridgeException

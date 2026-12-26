@@ -174,7 +174,7 @@ uniform vec2 uSunFlat, uCloudDrift;
 uniform float uSkyCurve, uSunCos, uDisc, uCloud, uCloudEdge, uCloudScale, uStars, uHalo, uBands, uBank, uBankTop;
 uniform vec3 uAbsorb, uScatter, uSand, uReef, uAmbient, uBio, uSunWet, uDeep, uRingCol;
 uniform vec2 uFloorOff, uSunShift, uRipple, uPrismDir;
-uniform float uTurbid, uDepth, uFocus, uDisp, uCausticGamma, uCausticCut, uSunPath, uSurge, uFringe;
+uniform float uTurbid, uDepth, uFocus, uDisp, uCausticGamma, uCausticCut, uSunPath, uFringe;
 uniform float uGlitter, uRough, uSparkle, uDensity, uPrism, uSss, uHaze, uEyeLevel, uTwinkle;
 
 // The spectrum by x = 0 (bass) … 1 (top). The texture is as wide as the waveform in its second
@@ -457,7 +457,6 @@ vec3 water(vec3 rd, float sinE) {
   light = pow(light, vec3(uCausticGamma));
   // A low sun lights the floor only where the surface gathers it.
   light = max(light - uCausticCut, 0.0);
-  light *= 1.0 + uSurge * b.ring;
   vec3 through = exp(-uAbsorb * (tf + depth * uSunPath));
   vec3 below = floorAlbedo(Q + uFloorOff, invFoot) * (uSunWet * light + uAmbient) * through;
   below += uScatter * (1.0 - exp(-uTurbid * tf * 3.0));
@@ -687,7 +686,8 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         ring.z -= dt * speed;
         const radius = 0.25 + 3.2 * ring.age;
         const ringWidth = 0.5 + 0.15 * ring.age;
-        const amplitude = (frame.gentle ? 0.05 : 0.09) * ring.strength * Math.min(1, ring.age / 0.1) * Math.exp(-ring.age / 1.4) / Math.sqrt(1 + 0.5 * radius);
+        // Higher rings make the light on the water flicker more than three times a second.
+        const amplitude = 0.05 * ring.strength * Math.min(1, ring.age / 0.1) * Math.exp(-ring.age / 1.4) / Math.sqrt(1 + 0.5 * radius);
         const lit = ring.strength * Math.min(1, ring.age / 0.08) * Math.exp(-ring.age / 1.1);
         ringA.set([ring.x, ring.z, radius, amplitude], index * 4);
         ringB.set([1 / (ringWidth * ringWidth), 5.0, lit, 0], index * 4);
@@ -730,8 +730,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         uBio: look.bio, uRingCol: look.ring.map((value) => value * (frame.gentle ? 0.5 : 1)), uSunWet: look.sun.map((value) => value * sunWet * look.caustic),
         uFloorOff: [floorSeed[0]!, floorSeed[1]! + travel % 8192], uSunShift: sunShift, uRipple: ripple,
         uPrismDir: [Math.cos(prismAngle), Math.sin(prismAngle)],
-        uDepth: look.depth, uFocus: look.focus, uDisp: look.dispersion, uFringe: look.fringe, uCausticGamma: look.causticGamma, uCausticCut: look.causticCut, uSunPath: 1 / under,
-        uSurge: frame.gentle ? 0 : 2,
+        uDepth: look.depth, uFocus: look.focus, uDisp: look.dispersion, uFringe: look.fringe, uCausticGamma: look.causticGamma, uCausticCut: look.causticCut, uSunPath: 1 / under,
         uGlitter: look.glitter, uRough: look.rough, uSparkle: look.sparkle * (0.5 + 0.7 * f.high + 0.6 * f.hat) * (frame.gentle ? 0.6 : 1),
         uDensity: 0.3 + 0.45 * f.high + 0.25 * f.air, uPrism: look.prism, uSss: look.sss, uHaze: look.haze, uEyeLevel: eyeLevel,
         uTwinkle: frame.gentle ? 0.5 : 1

@@ -1,22 +1,14 @@
 import { claimPlaybackQueue, forgetPlaybackQueue, getPlaybackQueues, savePlaybackQueue } from "./api";
 import { minutesSince } from "./datetime";
-import { agentLabel, onDeviceLabelChange, ownDeviceLabel } from "./device-label";
+import { agentLabel, hasTouchScreen, onDeviceLabelChange, ownDeviceLabel } from "./device-label";
 import { t } from "./i18n";
 import { randomId } from "./random-id";
 import type { RepeatMode } from "./player-state";
 import type { PlaybackQueueDevice, QueueSourceState } from "./types";
 
 /**
- * The queue, told to the server.
- *
- * The player has always written its queue to `localStorage`, which is one
- * browser profile on one machine: the phone in the kitchen cannot see what the
- * computer is playing, and "hand playback over" has nothing to hand over. This
- * is the other half — the same state, kept per device where every device of the
- * account can read it.
- *
- * Local storage is not replaced. It restores this device instantly and works
- * with the network down; the server is what makes the *other* device visible.
+ * The queue, told to the server. Local storage is not replaced. It restores this device instantly and works with
+ * the network down; the server is what makes the *other* device visible.
  */
 
 const DEVICE_KEY = "media-device-id";
@@ -24,13 +16,7 @@ const DEVICE_KEY = "media-device-id";
 /** How often a playing device writes. Also how fast a handover is noticed. */
 const SAVE_INTERVAL_MS = 8000;
 
-/**
- * This browser's name for itself.
- *
- * Kept in storage rather than derived on each visit, so a device stays the same
- * device across sessions. Clearing site data makes it a *new* device — which is
- * the honest outcome: nothing is left that could prove it is the old one.
- */
+/** This browser's name for itself. Kept in storage rather than derived on each visit, so a device stays the same device across sessions. */
 function deviceId(): string {
   let value = localStorage.getItem(DEVICE_KEY);
   if (!value || !/^[A-Za-z0-9_-]{8,64}$/.test(value)) {
@@ -42,18 +28,18 @@ function deviceId(): string {
 
 /** The name read from this browser's user agent ("Windows · Chrome"). */
 export function defaultDeviceLabel(): string {
-  return agentLabel(navigator.userAgent, t("Nieznane urządzenie"));
+  return agentLabel(navigator.userAgent, hasTouchScreen());
 }
 
 /**
  * A name a person will recognise in a list of two or three devices: the one
  * given by hand (Moje konto → Ustawienia → To urządzenie), else the read one.
  */
-export function deviceLabel(): string {
+function deviceLabel(): string {
   return ownDeviceLabel() || defaultDeviceLabel();
 }
 
-export interface QueueSnapshot {
+interface QueueSnapshot {
   source: QueueSourceState | null;
   offset: number;
   total: number;
@@ -65,14 +51,8 @@ export interface QueueSnapshot {
 }
 
 /**
- * Writes on a leash.
- *
- * A player saves on every track change, every play and pause, and every couple
- * of seconds while playing. Sending each of those would be a request per second
- * to say the same sentence, so writes are collapsed: one goes out immediately
- * when the queue itself changed (a new list, a new track), and otherwise at most
- * one every {@link SAVE_INTERVAL_MS}. The last one, on `pagehide`, is sent with
- * `keepalive` so it survives the tab closing.
+ * Writes on a leash: one at once when the queue itself changed, otherwise at most one every {@link
+ * SAVE_INTERVAL_MS}, and the last with `keepalive`, as the tab closes.
  */
 export class QueueSync {
   private readonly id = deviceId();
@@ -87,10 +67,6 @@ export class QueueSync {
   public constructor(private readonly onYielded: (toDevice: string) => void) {
     // A rename (Moje konto → Ustawienia) is sent at once, not at the next track.
     onDeviceLabelChange(() => this.resend());
-  }
-
-  public identifier(): string {
-    return this.id;
   }
 
   /** Read at every save rather than once, so a rename applies without a reload. */
@@ -126,11 +102,8 @@ export class QueueSync {
   public async flush(keepalive = false): Promise<void> {
     const snapshot = this.pending;
     if (!snapshot) return;
-    // A save that comes due while another is on its way is owed, not dropped. It
-    // used to be dropped: pause right after a track change and the pause never
-    // reached the server, so every other device went on showing this one as
-    // playing. The page-is-going-away save does not wait at all — there is no
-    // later in which to send it.
+    // A save that comes due while another is on its way is owed, not dropped. The page-is-going-away save does not
+    // wait at all — there is no later in which to send it.
     if (this.inFlight && !keepalive) {
       this.owed = true;
       return;

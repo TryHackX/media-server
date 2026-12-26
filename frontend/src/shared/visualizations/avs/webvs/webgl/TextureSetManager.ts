@@ -21,12 +21,14 @@ export default class TextureSetManager {
     private hasFrameBuffer: boolean;
     private framebuffer: WebGLFramebuffer;
     private names: {[key: string]: ITextureNameMeta};
-    private textures: WebGLTexture[];
+    private textures: (WebGLTexture | null)[];
+    private freed: number[];
     private curTex: number;
     private oldTexture: WebGLTexture;
     private oldFrameBuffer: WebGLFramebuffer;
     private isRenderTarget: boolean;
     private textureType: number;
+    private borrows: boolean;
 
     /**
      * Creates a new TextureSetManager
@@ -36,14 +38,18 @@ export default class TextureSetManager {
      * @param texCount initial number of textures
      * @param textureType Fork: the textures' type, UNSIGNED_BYTE unless a preset asks for
      *                    a half-float frame (mscopes/gl.ts frameTextureType)
+     * @param borrows Fork: the second of its two textures is there only while the set is the render
+     *                target, from those the context lends: a preset with 187 effect lists needs one
+     *                more than its lists are deep, not 187 more
      */
     constructor(rctx: RenderingContext, copier: ShaderProgram, hasFrameBuffer: boolean = false, texCount: number = 2,
-                textureType?: number) {
+                textureType?: number, borrows: boolean = false) {
         this.rctx = rctx;
         this.copier = copier;
         this.initTexCount = texCount;
         this.hasFrameBuffer = hasFrameBuffer;
         this.textureType = textureType || rctx.getGl().UNSIGNED_BYTE;
+        this.borrows = borrows;
         this.init();
     }
 
@@ -61,48 +67,27 @@ export default class TextureSetManager {
             this.names[name].refCount++;
             return this.names[name].index;
         }
-        const gl = this.rctx.getGl();
-        const texture = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.drawingBufferWidth,
-                      gl.drawingBufferHeight, 0, gl.RGBA, this.textureType, null);
-        this.textures.push(texture);
+        const texture = this.rctx.frameTexture(this.textureType);
+        const index = this.freed.length ? this.freed.pop() : this.textures.length;
+        this.textures[index] = texture;
         if (name) {
-            this.names[name] = {
-                index: this.textures.length - 1,
-                refCount: 1,
-            };
+            this.names[name] = { index, refCount: 1 };
         }
-        return this.textures.length - 1;
+        return index;
     }
 
     /**
-     * Removes a texture
-     * @param nameOrIndex name or index of the texture to be removed
+     * Fork: lets a named texture go. Its place in the set stays, for the next one: the others are
+     * known by their numbers too.
+     * @param name name of the texture
      */
-    public removeTexture(nameOrIndex: string | number) {
-        if (isString(nameOrIndex) && nameOrIndex in this.names) {
-            if (this.names[nameOrIndex].refCount > 1) {
-                this.names[nameOrIndex].refCount--;
-                return;
-            }
-        }
-        const index = this.findIndex(nameOrIndex);
-        if (index === this.curTex && (this.oldTexture || this.oldFrameBuffer)) {
-            throw new Error("Cannot remove current texture when set as render target");
-        }
-        const gl = this.rctx.getGl();
-        gl.deleteTexture(this.textures[index]);
-        this.textures.splice(index, 1);
-        if (this.curTex >= this.textures.length) {
-            this.curTex = this.textures.length - 1;
-        }
-        if (typeof nameOrIndex === "string") {
-            delete this.names[nameOrIndex];
+    public freeTexture(name: string) {
+        const meta = this.names[name];
+        if (meta) {
+            this.rctx.getGl().deleteTexture(this.textures[meta.index]);
+            this.textures[meta.index] = null;
+            this.freed.push(meta.index);
+            delete this.names[name];
         }
     }
 
@@ -128,6 +113,9 @@ export default class TextureSetManager {
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
         }
         this.isRenderTarget = true;
+        if (this.borrows) {
+            this.textures[1 - this.curTex] = this.rctx.takeSpare(this.textureType);
+        }
         if (!isUndefined(texName)) {
             this.switchTexture(texName);
         } else {
@@ -156,6 +144,10 @@ export default class TextureSetManager {
             this.oldFrameBuffer = null;
         }
         this.isRenderTarget = false;
+        if (this.borrows) {
+            this.rctx.giveSpare(this.textureType, this.textures[1 - this.curTex]);
+            this.textures[1 - this.curTex] = null;
+        }
     }
 
     /**
@@ -221,6 +213,9 @@ export default class TextureSetManager {
         // TODO: investigate chrome warning: INVALID_OPERATION: no texture
         const gl = this.rctx.getGl();
         for (const texture of this.textures) {
+            if (!texture) {
+                continue;
+            }
             gl.bindTexture(gl.TEXTURE_2D, texture);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.drawingBufferWidth,
                           gl.drawingBufferHeight, 0, gl.RGBA, this.textureType, null);
@@ -249,8 +244,13 @@ export default class TextureSetManager {
 
         this.names = {};
         this.textures = [];
+        this.freed = [];
         for (let i = 0; i < this.initTexCount; i++) {
-            this.addTexture();
+            if (this.borrows && i) {
+                this.textures.push(null);
+            } else {
+                this.addTexture();
+            }
         }
         this.curTex = 0;
         this.isRenderTarget = false;

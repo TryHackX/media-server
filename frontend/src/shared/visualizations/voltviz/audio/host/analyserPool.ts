@@ -1,6 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 // Fork: a context faster than 48 kHz is read as if it ran at 44.1/48 kHz (see ./rate).
 import type { FftSize } from '../types';
+import { stereoTap, type StereoTap } from '../../../audio-rate';
 import { rateFactor } from './rate';
 
 interface Entry {
@@ -30,11 +31,9 @@ export class AnalyserPool {
   private readonly input: AudioNode;
   private readonly entries = new Map<string, Entry>();
   private frame = 0;
-  private splitter: ChannelSplitterNode | null = null;
-  private stereoNodes: [AnalyserNode, AnalyserNode] | null = null;
+  private stereoTap: StereoTap | null = null;
   private stereoBufs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] | null = null;
   private stereoFrame = -1;
-  private mono = true;
   /** Fork: see ./rate. */
   readonly factor: number;
   private stereoOut: [Float32Array, Float32Array] | null = null;
@@ -115,22 +114,13 @@ export class AnalyserPool {
 
   /** Per-channel float time-domain data (2048 samples, no smoothing), created lazily. */
   stereo(): { left: Float32Array; right: Float32Array } {
-    if (!this.stereoNodes) {
-      this.splitter = this.ctx.createChannelSplitter(2);
-      this.input.connect(this.splitter);
-      const l = this.ctx.createAnalyser();
-      const r = this.ctx.createAnalyser();
-      for (const n of [l, r]) {
-        n.fftSize = 2048 * this.factor;
-        n.smoothingTimeConstant = 0;
-      }
-      this.splitter.connect(l, 0);
-      this.splitter.connect(r, 1);
-      this.stereoNodes = [l, r];
+    if (!this.stereoTap) {
+      // Fork: the tap every visualizer here shares; it has mono on both sides already.
+      this.stereoTap = stereoTap(this.input, 2048 * this.factor);
       this.stereoBufs = [new Float32Array(2048 * this.factor), new Float32Array(2048 * this.factor)];
       this.stereoOut = this.factor > 1 ? [new Float32Array(2048), new Float32Array(2048)] : this.stereoBufs;
     }
-    const [l, r] = this.stereoNodes;
+    const { left: l, right: r } = this.stereoTap;
     const [fl, fr] = this.stereoBufs!;
     const [bl, br] = this.stereoOut!;
     if (this.stereoFrame !== this.frame) {
@@ -141,19 +131,14 @@ export class AnalyserPool {
         decimate(fr, br, this.factor);
       }
       this.stereoFrame = this.frame;
-      // mono sources leave the right channel silent: mirror the left channel
-      let energy = 0;
-      for (let i = 0; i < br.length; i += 16) energy += br[i] * br[i];
-      this.mono = energy === 0;
     }
-    return { left: bl, right: this.mono ? bl : br };
+    return { left: bl, right: br };
   }
 
   dispose(): void {
     for (const e of this.entries.values()) e.node.disconnect();
     this.entries.clear();
-    this.splitter?.disconnect();
-    this.stereoNodes?.forEach(n => n.disconnect());
+    this.stereoTap?.disconnect();
   }
 }
 

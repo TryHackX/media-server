@@ -65,6 +65,10 @@ const FireworksShow: VisualizerFactory = ({ container, width: w, height: h, dpr 
   const velocities = new Float32Array(MAX_PARTICLES * 3);
   const lifetimes = new Float32Array(MAX_PARTICLES);
   const types = new Float32Array(MAX_PARTICLES); // 0: dead, 1: rocket, 2: explosion, 3: trail
+  // Fork: what is drawn, apart from what the particle is: a crackling spark is white and twice as
+  // large for a frame. Written into its own colour and size it stayed white and doubled without end.
+  const shownColors = new Float32Array(MAX_PARTICLES * 3);
+  const shownSizes = new Float32Array(MAX_PARTICLES);
 
   let pIndex = 0;
 
@@ -106,8 +110,8 @@ const FireworksShow: VisualizerFactory = ({ container, width: w, height: h, dpr 
 
   const particleGeo = new THREE.BufferGeometry();
   particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  particleGeo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
-  particleGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+  particleGeo.setAttribute('aColor', new THREE.BufferAttribute(shownColors, 3));
+  particleGeo.setAttribute('size', new THREE.BufferAttribute(shownSizes, 1));
 
   const particleMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -227,10 +231,6 @@ const FireworksShow: VisualizerFactory = ({ container, width: w, height: h, dpr 
       }
 
       // --- Physics Loop ---
-      const posAttr = particleGeo.attributes.position.array as Float32Array;
-      const colAttr = particleGeo.attributes.aColor.array as Float32Array;
-      const sizeAttr = particleGeo.attributes.size.array as Float32Array;
-
       const timeScale = currentSettings.speed;
 
       for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -246,7 +246,7 @@ const FireworksShow: VisualizerFactory = ({ container, width: w, height: h, dpr 
               explode(positions[i*3], positions[i*3+1], positions[i*3+2], colors[i*3], colors[i*3+1], colors[i*3+2], count, isHuge);
             }
             types[i] = 0; // Dead
-            colAttr[i*3] = colAttr[i*3+1] = colAttr[i*3+2] = 0; // Hide
+            shownColors.fill(0, i*3, i*3+3); // Hide
             continue;
           }
 
@@ -273,31 +273,17 @@ const FireworksShow: VisualizerFactory = ({ container, width: w, height: h, dpr 
             colors[i*3] *= 0.99;
             colors[i*3+1] *= 0.99;
             colors[i*3+2] *= 0.99;
-
-            // Flash white on heavy treble (crackle effect)
-            if (trebleNorm > 0.8 && Math.random() > 0.95) {
-              colAttr[i*3] = 1; colAttr[i*3+1] = 1; colAttr[i*3+2] = 1;
-              sizeAttr[i] = sizes[i] * 2.0;
-            } else {
-              colAttr[i*3] = colors[i*3];
-              colAttr[i*3+1] = colors[i*3+1];
-              colAttr[i*3+2] = colors[i*3+2];
-              sizeAttr[i] = sizes[i];
-            }
           } else if (types[i] === 3) {
             // Trail Particle
             colors[i*3] *= 0.9;
             colors[i*3+1] *= 0.9;
             colors[i*3+2] *= 0.9;
-            colAttr[i*3] = colors[i*3];
-            colAttr[i*3+1] = colors[i*3+1];
-            colAttr[i*3+2] = colors[i*3+2];
           }
 
-          // Update position buffer
-          posAttr[i*3] = positions[i*3];
-          posAttr[i*3+1] = positions[i*3+1];
-          posAttr[i*3+2] = positions[i*3+2];
+          // Flash white on heavy treble (crackle effect)
+          const crackles = types[i] === 2 && trebleNorm > 0.8 && Math.random() > 0.95;
+          for (let c = i*3; c < i*3+3; c++) shownColors[c] = crackles ? 1 : colors[c];
+          shownSizes[i] = crackles ? sizes[i] * 2.0 : sizes[i];
         }
       }
 

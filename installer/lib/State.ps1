@@ -12,7 +12,7 @@ function New-SetupState {
         Mode = 'install'; Flow = 'install'
         Version = Get-SetupVersion $SourceRoot
         SourceRoot = [System.IO.Path]::GetFullPath($SourceRoot).TrimEnd('\')
-        TargetRoot = (Join-Path $env:SystemDrive '\TryHackX\MediaServer')
+        TargetRoot = Get-SetupDefaultRoot
         InPlace = $false
         Env = $Environment
         ServicePort = 8765
@@ -24,9 +24,9 @@ function New-SetupState {
         Access = @{ Mode = 'local'; HostName = ''; VpsAddresses = @(); HomeAddress = ''; AllowLan = $false; CertificateFile = ''; KeyFile = ''
             SelfSigned = $false; Regenerate = $false; DisableExistingHttps = $false }
         Admin = @{ Username = ''; Email = ''; Password = '' }
-        Options = @{ HardenFolder = $true; AutoStartServices = $true; StartScan = $true; DisableGenericRules = $true; BackupDatabase = $true }
+        Options = @{ HardenFolder = $true; AutoStartServices = $true; StartScan = $true; DisableGenericRules = $true; UnblockApache = $true; BackupDatabase = $true; TitleLookup = $true; LongPaths = $true }
         Names = @{ ServiceTask = $script:SetupNames.ServiceTask; MaintenanceTask = $script:SetupNames.MaintenanceTask }
-        Uninstall = @{ DropDatabase = $false; RemoveData = $false; RemoveConfig = $false; ConfirmText = '' }
+        Uninstall = @{ DropDatabase = $false; RemoveData = $false; RemoveConfig = $false; RemoveCopies = $false; ConfirmText = '' }
         Results = @{}
         SavedState = $null
         Pending = $null
@@ -154,12 +154,10 @@ function Set-SetupRootIds {
     <# Asks the helper for identifiers: readable ones for new folders, the existing one for a folder already known. #>
     param([hashtable] $State)
     $folders = @($State.Roots | ForEach-Object { $entry = @{ path = [string] $_.Path; kind = [string] $_.Kind }; if ($_.Id) { $entry.id = [string] $_.Id }; $entry })
-    # Identifiers of libraries removed in earlier runs are still in the catalogue: never reused.
-    $reserved = @()
-    if ($State.Env -and $State.Env.Existing -and $State.Env.Existing.Details -and $State.Env.Existing.Details.CatalogIds) {
-        $reserved = @($State.Env.Existing.Details.CatalogIds)
-    }
-    $answer = Invoke-SetupHelper -Python (Get-SetupHelperPython $State) -Command 'assign-ids' -Request @{ folders = $folders; existing = @($State.ExistingRoots); reserved = $reserved }
+    # Every library the catalogue knows, switched-off ones too: the same folder gets its identifier back, another one never does.
+    $source = if ($State.Mode -eq 'maintain') { $State.Env.Existing.Details } else { $State.Database.Test }
+    $recorded = @(@($source.Recorded) | Where-Object { $_ })
+    $answer = Invoke-SetupHelper -Python (Get-SetupHelperPython $State) -Command 'assign-ids' -Request @{ folders = $folders; existing = @($State.ExistingRoots); recorded = $recorded }
     $State.Roots = @($answer.roots | ForEach-Object { @{ Id = [string] $_.id; Path = [string] $_.path; Kind = [string] $_.kind } })
 }
 
@@ -178,6 +176,26 @@ function Get-SetupAddresses {
         }
     }
     return @($addresses)
+}
+
+function Get-SetupCertificateNames {
+    <# The names a certificate is made out to. The label before "=" is in the language of Windows, the name after it is not. #>
+    param($Certificate)
+    $names = @()
+    foreach ($extension in @($Certificate.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' })) {
+        $names += @([regex]::Matches($extension.Format($false), '=([^,\s]+)') | ForEach-Object { $_.Groups[1].Value })
+    }
+    if ($names.Count -eq 0 -and $Certificate.Subject -match 'CN=([^,]+)') { $names = @($Matches[1].Trim()) }
+    return @($names)
+}
+
+function Test-SetupCertificateFor {
+    <# Whether one of the names covers the host; "*" stands for exactly one label. #>
+    param([string[]] $Names, [string] $HostName)
+    foreach ($name in @($Names)) {
+        if ($name -ieq $HostName -or ($name.StartsWith('*.') -and $HostName -match '^[^.]+\.(.+)$' -and $Matches[1] -ieq $name.Substring(2))) { return $true }
+    }
+    return $false
 }
 
 function Test-SetupAccess {
@@ -209,6 +227,7 @@ function Test-SetupAccess {
             try {
                 $certificate = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 ([string] $Access.CertificateFile)
                 if ($certificate.NotAfter -lt (Get-Date)) { $problems += (T 'access.error.expired' $certificate.NotAfter.ToString('yyyy-MM-dd')) }
+                $Access.CertificateNames = @(Get-SetupCertificateNames $certificate)
             } catch { $problems += (T 'access.error.notCertificate') }
         }
     }
@@ -265,12 +284,12 @@ function Import-SetupAnswers {
         $State.Admin.Email = [string] $answers.admin.email
     }
     if ($answers.options) {
-        foreach ($pair in @(@('harden_folder', 'HardenFolder'), @('autostart_services', 'AutoStartServices'), @('start_scan', 'StartScan'), @('disable_generic_rules', 'DisableGenericRules'), @('backup_database', 'BackupDatabase'))) {
+        foreach ($pair in @(@('harden_folder', 'HardenFolder'), @('autostart_services', 'AutoStartServices'), @('start_scan', 'StartScan'), @('disable_generic_rules', 'DisableGenericRules'), @('unblock_apache', 'UnblockApache'), @('backup_database', 'BackupDatabase'), @('title_lookup', 'TitleLookup'), @('long_paths', 'LongPaths'))) {
             if ($null -ne $answers.options[$pair[0]]) { $State.Options[$pair[1]] = [bool] $answers.options[$pair[0]] }
         }
     }
     if ($answers.uninstall) {
-        foreach ($pair in @(@('drop_database', 'DropDatabase'), @('remove_data', 'RemoveData'), @('remove_config', 'RemoveConfig'))) {
+        foreach ($pair in @(@('drop_database', 'DropDatabase'), @('remove_data', 'RemoveData'), @('remove_config', 'RemoveConfig'), @('remove_copies', 'RemoveCopies'))) {
             if ($null -ne $answers.uninstall[$pair[0]]) { $State.Uninstall[$pair[1]] = [bool] $answers.uninstall[$pair[0]] }
         }
         if ($State.Uninstall.DropDatabase) { $State.Uninstall.ConfirmText = [string] $State.Database.Name }

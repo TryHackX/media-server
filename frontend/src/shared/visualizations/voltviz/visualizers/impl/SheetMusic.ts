@@ -29,10 +29,11 @@ const SheetMusic: VisualizerFactory = ({ container }) => {
   };
 
   let lastSpawnTime = 0;
+  let road = 0;
 
   return {
     resize: (w, h, dpr) => c.resize(w, h, dpr),
-    frame({ audio, settings }) {
+    frame({ audio, settings, dt }) {
       const w = canvas.width;
       const h = canvas.height;
       const currentSettings = settings;
@@ -79,11 +80,12 @@ const SheetMusic: VisualizerFactory = ({ container }) => {
       leftStaffX.forEach(drawLine);
       rightStaffX.forEach(drawLine);
 
-      // Draw horizontal bar lines moving towards us
-      const timeOffset = (Date.now() * 0.05 * currentSettings.speed) % 400;
+      // Draw horizontal bar lines moving towards us, with the notes (Fork: upstream's moved away, and slower)
+      const step = baseSpeed * currentSettings.speed * dt * 60;
+      road += step;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
       ctx.lineWidth = 1 * currentSettings.scale;
-      for (let z = timeOffset; z <= maxZ; z += 400) {
+      for (let z = 400 - road % 400; z <= maxZ; z += 400) {
         ctx.beginPath();
         const pL1 = project(leftStaffX[0] * currentSettings.scale, groundY * currentSettings.scale, z, w, horizonY);
         const pL2 = project(leftStaffX[4] * currentSettings.scale, groundY * currentSettings.scale, z, w, horizonY);
@@ -208,7 +210,7 @@ const SheetMusic: VisualizerFactory = ({ container }) => {
       // Draw notes
       for (let i = notes.length - 1; i >= 0; i--) {
         const note = notes[i];
-        note.z -= baseSpeed * currentSettings.speed;
+        note.z -= step;
 
         if (note.z < -200) {
           notes.splice(i, 1);

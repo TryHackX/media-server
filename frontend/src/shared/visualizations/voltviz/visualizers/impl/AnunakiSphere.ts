@@ -14,7 +14,6 @@ const fragmentShader = `
   precision highp float;
 
   uniform vec2 uResolution;
-  uniform float uTime;
   uniform int uMaxSteps;
   uniform int uFoldSteps;
   uniform float uKifsScale;
@@ -25,8 +24,8 @@ const fragmentShader = `
   uniform float uInnerRadius;
   uniform vec3 uSphereCenter;
   uniform vec3 uBaseColor;
-  uniform float uLightSpeed;
-  uniform float uAutoRotationSpeed;
+  uniform float uLight;
+  uniform float uAutoRotation;
   uniform float uZoom;
 
   mat2 rotate2D(float angle) {
@@ -81,8 +80,8 @@ const fragmentShader = `
       if (wallMask > 0.01) {
         vec3 currentPos = localPos * uTextureScale;
 
-        currentPos.xy *= rotate2D(uTime * 0.15 * uAutoRotationSpeed);
-        currentPos.xz *= rotate2D(uTime * 0.10 * uAutoRotationSpeed);
+        currentPos.xy *= rotate2D(0.15 * uAutoRotation);
+        currentPos.xz *= rotate2D(0.10 * uAutoRotation);
 
         currentPos = abs(currentPos);
 
@@ -114,7 +113,7 @@ const fragmentShader = `
         float currentDensity = max(length(currentPos.xz) / accumulatedScale, 0.001);
 
         vec3 spatialPhase = currentPos.xyz;
-        vec3 lightIntensity = exp(sin(uTime * uLightSpeed + spatialPhase)) / currentDensity;
+        vec3 lightIntensity = exp(sin(uLight + spatialPhase)) / currentDensity;
 
         accumulatedColor.rgb += uBaseColor * lightIntensity * stepSize * uBrightness * wallMask;
       }
@@ -161,7 +160,6 @@ const AnunakiSphere: VisualizerFactory = ({ container, width: w, height: h, dpr 
 
   const uniforms = {
     uResolution: { value: new THREE.Vector2(w * DPR, h * DPR) },
-    uTime: { value: 0.0 },
     uMaxSteps: { value: MAX_STEPS },
     uFoldSteps: { value: FOLD_STEPS },
     uKifsScale: { value: BASE_KIFS_SCALE },
@@ -172,8 +170,8 @@ const AnunakiSphere: VisualizerFactory = ({ container, width: w, height: h, dpr 
     uInnerRadius: { value: INNER_RADIUS },
     uSphereCenter: { value: new THREE.Vector3(0.0, 0.0, SPHERE_CENTER_Z) },
     uBaseColor: { value: new THREE.Vector3() },
-    uLightSpeed: { value: BASE_LIGHT_SPEED },
-    uAutoRotationSpeed: { value: BASE_AUTO_SPIN },
+    uLight: { value: 0.0 },
+    uAutoRotation: { value: 0.0 },
     uZoom: { value: 1.0 },
   };
 
@@ -240,9 +238,10 @@ const AnunakiSphere: VisualizerFactory = ({ container, width: w, height: h, dpr 
 
       const delta = dt;
 
-      uniforms.uTime.value += delta * s.speed;
-      uniforms.uAutoRotationSpeed.value = BASE_AUTO_SPIN * s.speed * (1.0 + smoothedMids * 0.3);
-      uniforms.uLightSpeed.value = BASE_LIGHT_SPEED * s.speed * (1.0 + smoothedMids * 0.5);
+      // Fork: added up. Upstream multiplied the whole time since the start by the loudness, and jumped more the longer it ran.
+      const flow = delta * s.speed * s.speed;
+      uniforms.uAutoRotation.value += flow * BASE_AUTO_SPIN * (1.0 + smoothedMids * 0.3);
+      uniforms.uLight.value += flow * BASE_LIGHT_SPEED * (1.0 + smoothedMids * 0.5);
       uniforms.uKifsScale.value = BASE_KIFS_SCALE + smoothedBass * 0.04 + kickFlash * 0.03;
       uniforms.uTextureScale.value = BASE_TEXTURE_SCALE + smoothedHighs * 0.25;
       uniforms.uBrightness.value = BASE_BRIGHTNESS * (1.0 + smoothedBass * 0.6) + kickFlash * 1.2;

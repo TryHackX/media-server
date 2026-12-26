@@ -84,6 +84,8 @@ function Set-SetupLanguage {
         $script:SetupContext.Strings = $script:SetupContext.Fallback
     }
     $script:SetupContext.Language = $Language
+    # Every program the wizard starts answers in it: the helper, install.py, the service's scripts.
+    $env:MEDIA_SERVER_LANGUAGE = $Language
 }
 
 function T {
@@ -92,7 +94,8 @@ function T {
     $text = $script:SetupContext.Strings[$Key]
     if ($null -eq $text) { $text = $script:SetupContext.Fallback[$Key] }
     if ($null -eq $text) { return "[$Key]" }
-    if ($Arguments -and @($Arguments).Count -gt 0) {
+    # A list with one empty value is still a list: "{0}" must not be what the reader sees.
+    if ($null -ne $Arguments) {
         try { return [string]::Format([string] $text, [object[]] @($Arguments)) } catch { return [string] $text }
     }
     return [string] $text

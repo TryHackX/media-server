@@ -16,6 +16,8 @@ use RuntimeException;
  */
 final class Mailer
 {
+    public const SECURITY = ['starttls', 'tls', 'none'];
+    public const SPOOL_DAYS = 14;
     private const TIMEOUT_SECONDS = 12;
 
     /** @param array<string, mixed> $mail */
@@ -92,7 +94,14 @@ final class Mailer
         if (!is_dir($directory) && !@mkdir($directory, 0770, true) && !is_dir($directory)) {
             throw new RuntimeException('Nie można utworzyć katalogu wiadomości.');
         }
-        $safeRecipient = preg_replace('/[^A-Za-z0-9._@-]/', '_', $recipient) ?? 'odbiorca';
+        // Whole messages, with addresses and links that open an account, are not kept for ever.
+        $keptFor = max(1, (int) ($this->mail['spool_days'] ?? self::SPOOL_DAYS)) * 86400;
+        foreach (glob(rtrim($directory, '/\\') . '/*.eml') ?: [] as $file) {
+            if (time() - (int) @filemtime($file) > $keptFor) {
+                @unlink($file);
+            }
+        }
+        $safeRecipient = self::fileRecipient($recipient);
         // The name carried a timestamp to the second and the address, so two
         // messages to the same person inside one second overwrote each other and
         // one simply vanished. Rare while the only mail was an activation link;
@@ -109,11 +118,30 @@ final class Mailer
         }
     }
 
+    private static function fileRecipient(string $recipient): string
+    {
+        return preg_replace('/[^A-Za-z0-9._@-]/', '_', $recipient) ?? 'odbiorca';
+    }
+
+    /** Messages kept on disk for somebody whose account is gone. */
+    public function forget(string $recipient): void
+    {
+        $directory = rtrim((string) ($this->mail['spool_path'] ?? ''), '/\\');
+        foreach ($directory === '' ? [] : (glob($directory . '/*.eml') ?: []) as $file) {
+            if (preg_match('/^\d{8}-\d{6}-' . preg_quote(self::fileRecipient($recipient), '/') . '-[0-9a-f]{6}\.eml$/iD', basename($file)) === 1) {
+                @unlink($file);
+            }
+        }
+    }
+
     private function transmit(string $recipient, string $message): void
     {
         $host = (string) $this->mail['host'];
         $port = (int) ($this->mail['port'] ?? 587);
         $security = strtolower((string) ($this->mail['security'] ?? 'starttls'));
+        if (!in_array($security, self::SECURITY, true)) {
+            throw new RuntimeException("Nieznana wartość mail.security: {$security}. Przy porcie 587 wpisz starttls, przy 465 tls.");
+        }
         $endpoint = $security === 'tls' ? "ssl://{$host}:{$port}" : "tcp://{$host}:{$port}";
 
         $socket = @stream_socket_client($endpoint, $errorCode, $errorMessage, self::TIMEOUT_SECONDS);
@@ -183,6 +211,9 @@ final class Mailer
             if (strlen($line) >= 4 && $line[3] === ' ') {
                 break;
             }
+        }
+        if ($reply === '') {
+            throw new RuntimeException('Serwer poczty nie odpowiada. Przy porcie 465 mail.security to tls, przy 587 starttls.');
         }
         $code = (int) substr(trim($reply), 0, 3);
         if (!in_array($code, $codes, true)) {

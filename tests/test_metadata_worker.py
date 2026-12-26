@@ -84,8 +84,8 @@ def test_a_file_that_hangs_or_kills_the_parser_costs_only_itself(tmp_path: Path)
         answers = {name: reader.read(tmp_path / name) for name in names}
 
     outcome, message = answers["hang.mp3"]
-    assert outcome == "timeout" and "exceeded 1 seconds" in str(message)
-    assert answers["crash.mp3"] == ("error", "Metadata parser exited without a result (exit code 3)")
+    assert (outcome, message) == ("timeout", "Odczyt tagów trwał za długo\t1 s")
+    assert answers["crash.mp3"] == ("error", "Program czytający tagi przerwał pracę na tym pliku\texit 3")
     survivors = [answers[name] for name in ("a.mp3", "b.mp3", "c.mp3")]
     assert [outcome for outcome, _ in survivors] == ["ok", "ok", "ok"]
     # The hang and the crash each cost the child that met them, nothing more.
@@ -107,7 +107,7 @@ def test_a_parser_that_never_starts_fails_the_file_not_the_run(tmp_path: Path) -
     with _MetadataReader(10, child_target=_child_that_never_starts, start_seconds=1.0) as reader:
         outcome, message = reader.read(tmp_path / "a.mp3")
 
-    assert outcome == "error" and "did not start" in str(message)
+    assert outcome == "error" and str(message).startswith("Nie udało się uruchomić programu czytającego tagi\t")
     assert time.monotonic() - started < 15
 
 
@@ -124,9 +124,10 @@ def test_real_files_and_a_damaged_one_share_one_parser(tmp_path: Path) -> None:
     with _MetadataReader(30) as reader:
         first, broken, again = reader.read(good), reader.read(damaged), reader.read(good)
 
-    assert first[0] == "ok" and first[1]["duration_ms"] == 1000
+    # Without a word in it, so ffprobe is still to be asked.
+    assert first[0] == "wordless" and first[1]["duration_ms"] == 1000
     assert first[1]["technical"]["sample_rate"] == 8000
-    assert broken[0] == "error" and "Cannot read audio metadata" in str(broken[1])
+    assert broken[0] == "unreadable" and str(broken[1]).startswith("Nie udało się odczytać tagów\t")
     assert again == first
     assert reader.processes_started == 1
 
@@ -197,7 +198,8 @@ def test_payload_item_id(payload: object, expected: int) -> None:
 
 @pytest.mark.parametrize("payload", [{}, {"media_item_id": 0}, "not-json"])
 def test_payload_item_id_rejects_invalid_values(payload: object) -> None:
-    with pytest.raises((KeyError, ValueError, json.JSONDecodeError)):
+    # One of these ended the whole run: only some kinds of error were taken for the file's own.
+    with pytest.raises(MetadataWorkerError):
         _payload_item_id(payload)
 
 
@@ -243,7 +245,7 @@ def _fake_audio(monkeypatch: pytest.MonkeyPatch, tags: dict[str, list[str]]) -> 
 
     handle = _File()
     handle.tags = tags  # type: ignore[attr-defined]
-    monkeypatch.setattr(mutagen, "File", lambda path, easy=False: handle)
+    monkeypatch.setattr(mutagen, "File", lambda path: handle)
 
 
 @pytest.mark.parametrize(

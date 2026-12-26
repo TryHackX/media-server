@@ -1,0 +1,22 @@
+# Python: take the version over with `python scripts/lock-deps.py --upgrade-package NAME`, not with the
+# button. The proposal changes requirements.txt alone, and the locks would stay behind.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

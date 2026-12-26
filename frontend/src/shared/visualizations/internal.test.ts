@@ -13,9 +13,11 @@ for (const entry of FABLE) {
   const load = entry.load;
   Object.assign(entry, { load: () => (away ? Promise.reject(new TypeError("Failed to fetch dynamically imported module")) : load()) });
 }
+const { classicVisualizers } = await import("./classic.ts");
 const { failedPresets } = await import("./failed-presets.ts");
 const { INTERNAL_ORDER } = await import("./internal-plugin.ts");
 const { createInternal, internalPresetGroups } = await import("./internal.ts");
+const { psychedelicVisualizers } = await import("./psychedelic.ts");
 
 const fable = fablePresetIds();
 const isFable = (id: string): boolean => fable.includes(id);
@@ -36,7 +38,7 @@ async function open(preset?: string, options: ExternalOptions = {}): Promise<Ext
 }
 
 /** The canvas the Fable presets share: the last one with a WebGL context on the stage. */
-const fableCanvas = (internal: ExternalVisualizer): FakeCanvas => (internal.canvas as unknown as FakeNode).children.find((child) => (child as FakeCanvas).gl) as FakeCanvas;
+const fableCanvas = (internal: ExternalVisualizer): FakeCanvas => (internal.canvas as unknown as FakeNode).querySelectorAll("canvas").find((canvas: FakeCanvas) => canvas.gl) as FakeCanvas;
 
 test("every preset of the list plays when it is chosen", async () => {
   const internal = await open();
@@ -133,4 +135,45 @@ test("closing Internal lets go of the sound and of every canvas's graphics card"
   internal.destroy();
   assert.equal(node.connected, 0);
   assert.ok(canvases.every((canvas) => !canvas.gl || canvas.gl.state.lost));
+});
+
+test("what moves by the frame moves as fast on every screen", async () => {
+  for (const [plugins, id] of [[classicVisualizers, "flow-field"], [psychedelicVisualizers, "warp-tunnel"]] as const) {
+    const plugin = plugins.find((each) => each.id === id)!;
+    const { render } = plugin;
+    let frames = 0;
+    plugin.render = (frame) => { frames += 1; render.call(plugin, frame); };
+    const internal = await open(id);
+    frames = 0;
+    await play(internal, 2000, 1000 / 144);
+    plugin.render = render;
+    assert.ok(Math.abs(frames / 2 - 60) <= 2, `${id}: ${frames / 2}`);
+    assert.equal(internal.current(), id);
+    internal.destroy();
+  }
+});
+
+test("Droste's copies turn over smoothly while there is no music", async () => {
+  const { Kit } = await import("./fable/core/kit.ts");
+  const { draw } = Kit.prototype;
+  const turns: number[] = [];
+  Kit.prototype.draw = function (program, target, uniforms) {
+    const { uPhi } = (uniforms ?? {}) as { uPhi?: number };
+    if (uPhi !== undefined) turns.push(uPhi);
+    return draw.call(this, program, target, uniforms);
+  };
+  const nothing = { getByteFrequencyData: (out: Uint8Array) => { out.fill(0); }, getByteTimeDomainData: (out: Uint8Array) => { out.fill(128); } };
+  const silent = Object.assign(fakeAnalyser(), nothing);
+  const { createAnalyser } = silent.context;
+  silent.context.createAnalyser = () => Object.assign(createAnalyser(), nothing);
+  const internal = await createInternal(silent as never, { preset: "droste--window" });
+  internal.resize(800, 400);
+  await play(internal, 300);
+  await settled(60);
+  await play(internal, 40_000, 1000 / 30);
+  Kit.prototype.draw = draw;
+  internal.destroy();
+  assert.ok(Math.min(...turns) < -0.05 && Math.max(...turns) > 0.05, `it does turn over: ${Math.min(...turns)}…${Math.max(...turns)}`);
+  const largest = Math.max(...turns.slice(1).map((turn, index) => Math.abs(turn - turns[index]!)));
+  assert.ok(largest < 0.01, `${largest} radians between two frames`);
 });

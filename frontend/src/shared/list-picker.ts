@@ -10,9 +10,9 @@ import {
 export type { PickerHeading, PickerOption, PickerRow } from "./list-picker-model";
 
 /** What opened the list or made the choice; it decides where the focus goes. */
-export type PickerInput = "pointer" | "touch" | "keyboard";
+type PickerInput = "pointer" | "touch" | "keyboard";
 
-export interface ListPickerOptions {
+interface ListPickerOptions {
   /** The control's name (what the select's aria-label was): read with its value, names the list. */
   label: string;
   /** Classes of the root beside `list-picker` (the panel's sizes and `hidden`). */
@@ -53,7 +53,7 @@ interface RowNode {
   row: PickerRow | null;
 }
 
-/** Phones open the list as a sheet from the bottom edge (player.css's phone layout starts here too). */
+/** Phones open the list as a sheet from the bottom edge (styles/player-dock.css's phone layout starts here too). */
 const SHEET_QUERY = "(max-width: 46rem)";
 /** The tallest a list opens on a larger screen, in rem. */
 const MAX_HEIGHT_REM = 36;
@@ -72,20 +72,10 @@ function mark(name: IconName, kind: string): HTMLSpanElement {
 }
 
 /**
- * A select for long lists: a button that shows the value and opens the list over the page — in the
- * top layer (popover), so no panel clips it and it stays above a full-screen element — with a
- * search field over it.
- *
- * Only the rows in view exist: a fixed row height turns the scroll position into the first row
- * drawn, and a few dozen row elements are filled again as the list scrolls (`render`). Opening
- * 16 900 MilkDrop presets draws about thirty rows; a native select built all 16 900 options
- * into its popup first, and froze the page for two to three seconds doing it.
- *
- * Keyboard: the trigger is a combobox (↓ ↑ or a letter open it, a letter starting the search);
- * open, the focus is in the search field (a combobox too) and `aria-activedescendant` names the
- * highlighted option of the listbox — ↓ ↑ Page Up/Down Home End move it, Enter chooses, Escape
- * empties the search and then closes, Tab closes. On a touch screen the focus goes to the list,
- * not the field, so the keyboard does not cover the list until the field is tapped.
+ * A select for long lists: a button that shows the value and opens the list over the page — in the top layer
+ * (popover), so no panel clips it and it stays above a full-screen element — with a search field over it. Only the
+ * rows in view exist: a fixed row height turns the scroll position into the first row drawn, and a few dozen row
+ * elements are filled again as the list scrolls (`render`).
  */
 export class ListPicker {
   public readonly element: HTMLElement;
@@ -539,15 +529,9 @@ export class ListPicker {
       return;
     }
     if (key === "Escape") {
-      // Not the panel's Escape (it would close the visualizer): the list's own.
       event.preventDefault();
       event.stopPropagation();
-      if (this.query) {
-        this.setQuery("");
-        if (this.searching) this.search.focus({ preventScroll: true });
-      } else {
-        this.close(true);
-      }
+      this.escape();
       return;
     }
     if (key === "Tab") {
@@ -562,6 +546,18 @@ export class ListPicker {
       return;
     }
     if (printable(event)) this.typeAhead(event.key);
+  }
+
+  /** One step back: what was typed goes first, then the list. False when there is nothing of the list's to close. */
+  public escape(): boolean {
+    if (!this.isOpen()) return false;
+    if (this.query) {
+      this.setQuery("");
+      if (this.searching) this.search.focus({ preventScroll: true });
+    } else {
+      this.close(true);
+    }
+    return true;
   }
 
   /** A short list without a field: letters jump to the option they start, as in a select. */

@@ -2,24 +2,10 @@ import { prefersReducedMotion } from "./motion";
 import { sheetOffset, sheetShouldClose } from "./motion-math";
 
 /**
- * A sheet can be pulled down to close it.
- *
- * On a phone a dialog stands on the bottom edge of the screen (styles: the
- * `34rem` rules of library.css and motion.css), and something that came up from
- * the bottom is expected to go back down under a thumb. The pull starts on the
- * sheet's own top — its handle and its header — never on its content, which has
- * to stay scrollable, and never on a control.
- *
- * What "close" means is the sheet's own business: every dialog here closes on a
- * press of its backdrop, so a pull that goes far enough presses the backdrop.
- * One listener for every sheet there is or will be; nothing to register.
- *
- * The player's own sheet (the open player on a phone) names its closing control
- * itself: an element with `data-sheet` is a sheet, and `data-sheet-close` inside
- * it (or the backdrop beside it) is what a pull presses. While that press is
- * being handled the sheet carries `data-pulled-by` — how many pixels down the
- * finger left it — for a sheet that animates its own closing and should start
- * it from there, not from its resting place.
+ * A sheet can be pulled down to close it: from its top strip, never from its content, which has to stay
+ * scrollable, and never from a control. A pull that goes far enough presses the dialog's backdrop, or the
+ * `data-sheet-close` inside an element with `data-sheet`, which meanwhile carries `data-pulled-by`: the pixels it
+ * was let go at, for a closing that starts from there.
  */
 
 const SHEET = ".dialog__panel, [data-sheet]";

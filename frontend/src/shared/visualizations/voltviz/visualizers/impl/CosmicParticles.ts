@@ -3,10 +3,16 @@ import * as THREE from 'three';
 import { createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
+// Fork: upstream moved and lit every particle with the spectrum of the moment, so the whole picture
+// crackled like an untuned television. Here they follow it slowly, are as large on any screen as on
+// a 1080p one, and a little fainter.
+const FOLLOW_SECONDS = 0.4;
+
 const CosmicParticles: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
   // Analyser: fftSize 512 / smoothing 0.8 → 256 bins, copied into our own texture buffer
   const bufferLength = 512 / 2;
   const dataArray = new Uint8Array(bufferLength);
+  const followed = new Float32Array(bufferLength);
 
   // --- Three.js Setup ---
   const scene = new THREE.Scene();
@@ -50,13 +56,15 @@ const CosmicParticles: VisualizerFactory = ({ container, width: w, height: h, dp
       uAudio: { value: dataTexture },
       uHueShift: { value: 0 },
       uScale: { value: 1 },
-      uSensitivity: { value: 1 }
+      uSensitivity: { value: 1 },
+      uPixels: { value: h * dpr / 1080 }
     },
     vertexShader: `
       uniform float uTime;
       uniform sampler2D uAudio;
       uniform float uScale;
       uniform float uSensitivity;
+      uniform float uPixels;
 
       attribute float aRandom;
 
@@ -91,7 +99,7 @@ const CosmicParticles: VisualizerFactory = ({ container, width: w, height: h, dp
         vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
 
         // Size attenuation based on depth and audio
-        gl_PointSize = (2.0 + audioVol * 6.0) * (150.0 / -mvPosition.z) * uScale;
+        gl_PointSize = (2.0 + audioVol * 6.0) * (150.0 / -mvPosition.z) * uScale * uPixels;
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
@@ -123,7 +131,7 @@ const CosmicParticles: VisualizerFactory = ({ container, width: w, height: h, dp
         vec3 color = hsl2rgb(vec3(hue, saturation, lightness));
 
         // Soft glowing edge
-        float alpha = smoothstep(0.5, 0.1, dist) * (0.3 + vAudio * 0.7);
+        float alpha = smoothstep(0.5, 0.1, dist) * (0.25 + vAudio * 0.6);
 
         gl_FragColor = vec4(color, alpha);
       }
@@ -144,12 +152,15 @@ const CosmicParticles: VisualizerFactory = ({ container, width: w, height: h, dp
       renderer.setSize(width, height);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+      material.uniforms.uPixels.value = height * pr / 1080;
     },
     frame({ audio, settings: currentSettings, dt }) {
       time += dt * currentSettings.speed;
 
       // Update audio data
-      dataArray.set(audio.spectrum({ fftSize: 512, smoothing: 0.8 }));
+      const spectrum = audio.spectrum({ fftSize: 512, smoothing: 0.8 });
+      const step = 1 - Math.exp(-dt / FOLLOW_SECONDS);
+      for (let i = 0; i < bufferLength; i++) dataArray[i] = followed[i] += (spectrum[i] - followed[i]) * step;
       dataTexture.needsUpdate = true;
 
       // Update uniforms

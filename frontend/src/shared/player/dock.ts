@@ -1,22 +1,17 @@
 import { attachActionMenu } from "../action-menu";
 import { appUrl } from "../config";
 import { el } from "../dom";
-import { formatBytes, formatDuration } from "../format";
+import { formatBytes, formatClock, formatDuration } from "../format";
 import { icon, type IconName } from "../icons";
-import { currentLanguage, t, tn } from "../i18n";
+import { currentLocale, t, tn } from "../i18n";
 import { openModal } from "../modal";
 import { flipFrom, prefersReducedMotion, pulse } from "../motion";
 import { DURATION, EASE_EXIT, EASE_OUT, flipInvert, flipTransform } from "../motion-math";
 import { can } from "../permissions";
 import { queueSourceView, shuffleChoices, type QueueSourceKind, type RepeatMode, type ShuffleMode } from "../player-state";
+import { seekByKey } from "../seek-keys";
 import type { MediaItem, QueueSourceState, SessionResponse } from "../types";
 import { DOCK_TWO_ROWS_REM, PHONE_PLAYER, type DockHandlers } from "./contracts";
-
-function clock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${Math.floor(seconds % 60).toString().padStart(2, "0")}`;
-}
 
 /** How far along a range input stands, for the stylesheet that draws its filled part (`--fill`). */
 function paintRange(input: HTMLInputElement): void {
@@ -36,29 +31,9 @@ function shuffleName(mode: ShuffleMode): { label: string; hint?: string } {
 }
 
 /**
- * The player's dock: what is playing, and the controls for it, along the bottom
- * edge of every page.
- *
- * It draws and reports — the handlers it is given are the player's
- * (audio-player.ts); nothing about the queue or the audio element is known here.
- *
- * It is one set of elements in three arrangements, chosen by the room there is
- * (styles/player.css):
- *
- * - **a wide dock**: one row — the track, the transport and the timeline, the
- *   volume and the extras;
- * - **a narrower one** (a tablet, a small window): two rows, which can be folded
- *   to one (remembered);
- * - **a phone**: a mini-player — the cover, the title, play, next and the
- *   queue, a thin line of progress along its top edge — that opens into a sheet
- *   covering the screen, with everything in it. The mini-player is what a visit
- *   starts with, always: a sheet over the page is something a person opens,
- *   never something a reload restores.
- *
- * Opening and closing the sheet moves the cover from its small place to its
- * large one and back (FLIP: the layout changes at once, the cover is drawn where
- * it was and released), while the sheet itself is uncovered from the bottom
- * edge. Opacity, transform and clip-path only; none of it under reduced motion.
+ * The player's dock: what is playing, and the controls for it, along the bottom edge of every page. It draws and
+ * reports — the handlers it is given are the player's (audio-player.ts); nothing about the queue or the audio
+ * element is known here.
  */
 export class PlayerDock {
   public readonly root: HTMLElement;
@@ -84,6 +59,8 @@ export class PlayerDock {
   private readonly shuffleButton: HTMLButtonElement;
   private readonly repeatButton: HTMLButtonElement;
   private readonly progress: HTMLInputElement;
+  private position = 0;
+  private duration = 0;
   private readonly elapsed: HTMLElement;
   private readonly total: HTMLElement;
   /** The mini-player's line of progress. */
@@ -140,6 +117,13 @@ export class PlayerDock {
       paintRange(this.progress);
       this.handlers.seek(Number(this.progress.value) / 1000);
     });
+    this.progress.addEventListener("keydown", (event) => {
+      const target = seekByKey(event.key, this.position, this.duration, 5, 30);
+      if (target === null || this.duration <= 0) return;
+      event.preventDefault();
+      this.handlers.seek(target / this.duration);
+      this.setProgress(target, this.duration);
+    });
     this.elapsed = el("span", { className: "audio-dock__time audio-dock__time--elapsed", text: "0:00" });
     this.total = el("span", { className: "audio-dock__time audio-dock__time--total", text: "0:00" });
     this.line = el("span", { className: "audio-dock__line", attrs: { "aria-hidden": "true" } }, el("span", { className: "audio-dock__line-fill" }));
@@ -180,9 +164,9 @@ export class PlayerDock {
     this.volumeButton = this.control("volume", t("Wycisz"), () => this.handlers.toggleMute());
     this.volumeButton.classList.add("audio-dock__mute");
 
-    // The buttons are a group of their own for the phone's sheet, where a screen
-    // too narrow for the stars and the buttons on one line moves the buttons
-    // down together (styles/player.css); elsewhere the group is not a box at all.
+    // The buttons are a group of their own for the phone's sheet, where a screen too narrow for the stars and the
+    // buttons on one line moves the buttons down together (styles/player-dock.css); elsewhere the group is not a box at
+    // all.
     const tools = el("div", { className: "audio-dock__tools" }, this.favoriteButton);
     const extras = el("div", { className: "audio-dock__extras" }, this.rating, tools);
     this.favoriteButton.classList.toggle("hidden", !can(session, "can_favorite"));
@@ -268,9 +252,8 @@ export class PlayerDock {
     this.narrowWindow.addEventListener("change", () => this.scheduleFit());
     // A page change under an open sheet: the page that was asked for is what should be seen.
     document.addEventListener("media:route-will-change", () => this.closeSheet(false));
-    // How tall the dock is, for whatever has to stay clear of it — the page's
-    // bottom padding and the panels above it (styles/player.css) — and how wide,
-    // for whether it stands in two rows.
+    // How tall the dock is, for whatever has to stay clear of it — the page's bottom padding and the panels above
+    // it (styles/player-dock.css) — and how wide, for whether it stands in two rows.
     if ("ResizeObserver" in window) {
       new ResizeObserver(() => {
         this.reportHeight();
@@ -310,7 +293,7 @@ export class PlayerDock {
       item.file_extension?.toUpperCase(),
       channelLabel,
       item.bitrate ? `${Math.round(item.bitrate / 1000)} kb/s` : "",
-      item.sample_rate ? `${(item.sample_rate / 1000).toLocaleString(currentLanguage() === "en" ? "en-GB" : "pl-PL", { maximumFractionDigits: 1 })} kHz` : ""
+      item.sample_rate ? `${(item.sample_rate / 1000).toLocaleString(currentLocale(), { maximumFractionDigits: 1 })} kHz` : ""
     ].filter(Boolean).join(" · ");
     const secondary = [
       item.year,
@@ -371,12 +354,19 @@ export class PlayerDock {
   }
 
   public setProgress(current: number, duration: number): void {
+    this.position = current;
+    this.duration = duration;
     const fraction = duration > 0 ? Math.min(1, Math.max(0, current / duration)) : 0;
     this.progress.value = String(Math.round(fraction * 1000));
     paintRange(this.progress);
     this.line.style.setProperty("--progress", fraction.toFixed(4));
-    this.elapsed.textContent = clock(current);
-    this.total.textContent = clock(duration);
+    const elapsed = formatClock(current);
+    const total = formatClock(duration);
+    // Told once a second: this runs four times as often, and a screen reader would say all of it.
+    if (elapsed === this.elapsed.textContent && total === this.total.textContent) return;
+    this.elapsed.textContent = elapsed;
+    this.total.textContent = total;
+    this.progress.setAttribute("aria-valuetext", t("{position} z {duration}", { position: elapsed, duration: total }));
   }
 
   public setSource(source: QueueSourceState | null): void {
@@ -457,14 +447,19 @@ export class PlayerDock {
     this.editControl.classList.toggle("hidden", !editable);
   }
 
+  public settingsChanged(): void {
+    this.setVisualizerAvailable(this.session.settings.visualizer_enabled.length > 0);
+    this.applyState();
+  }
+
   public setVisualizerAvailable(available: boolean): void {
     this.visualizerControl.disabled = !available;
   }
 
   /**
-   * Whether the page can set the volume at all. An iPhone's cannot — the keys on
-   * its side are the only volume it has, and `volume` there is read-only — so
-   * the slider, which would move and change nothing, is not shown (player.css).
+   * Whether the page can set the volume at all. An iPhone's cannot — the keys on its side are the only volume it
+   * has, and `volume` there is read-only — so the slider, which would move and change nothing, is not shown
+   * (styles/player-dock.css).
    */
   public setVolumeControllable(controllable: boolean): void {
     this.root.classList.toggle("has-fixed-volume", !controllable);
@@ -496,18 +491,16 @@ export class PlayerDock {
   // --- Folded, open, and the phone's sheet ------------------------------------------------
 
   /**
-   * Whether the dock offers folding to one row at all: wherever it stands in
-   * two, and on a desktop's single row only when the operator turned that on. A
-   * phone has its mini-player and sheet instead.
+   * Whether the dock offers folding to one row at all: wherever it stands in two, and on a desktop's single row
+   * only when the operator turned that on.
    */
   private foldOffered(): boolean {
     return this.session.settings.dock_collapse_desktop === true || this.twoRows;
   }
 
   /**
-   * Whether the dock stands in two rows. The stylesheet decides that by the
-   * dock's own width (a container query — beside the sidebar the window's width
-   * says little), so the same width is read here; before the dock is on the
+   * Whether the dock stands in two rows. The stylesheet decides that by the dock's own width (a container query —
+   * beside the sidebar the window's width says little), so the same width is read here; before the dock is on the
    * page it has none, and the window stands in for it.
    */
   private fitRows(): void {
@@ -533,9 +526,8 @@ export class PlayerDock {
     const phone = this.phone.matches;
     if (!phone && this.sheet) this.closeSheet(false);
     const foldable = !phone && this.foldOffered();
-    // The fold is remembered, but only obeyed where it can be undone: folded on a
-    // tablet, the same account's desktop would otherwise be stuck with one row
-    // and no control to restore it.
+    // The fold is remembered, but only obeyed where it can be undone: folded on a tablet, the same account's
+    // desktop would otherwise be stuck with one row and no control to restore it.
     const folded = phone ? !this.sheet : this.collapsed && foldable;
     this.root.classList.toggle("is-collapsed", folded);
     this.root.classList.toggle("is-sheet", phone && this.sheet);
@@ -577,8 +569,6 @@ export class PlayerDock {
     this.sheet = true;
     this.applyState();
     document.documentElement.classList.add("has-player-sheet");
-    // A sheet over the whole screen is a dialog: the page under it is out of
-    // reach, Escape closes it, and the focus comes back to where it was.
     this.root.setAttribute("role", "dialog");
     this.root.setAttribute("aria-modal", "true");
     this.root.tabIndex = -1;
@@ -625,9 +615,6 @@ export class PlayerDock {
       finish();
       return;
     }
-    // Pulled down by a thumb (shared/sheet-gestures.ts), the sheet closes from
-    // where it was let go: its own slide back up is switched off, and the
-    // closing below starts that many pixels down.
     const pulled = Math.max(0, Number(this.root.dataset.pulledBy) || 0);
     this.root.style.transition = "none";
     // Where the cover will stand in the mini-player: the layout is switched for

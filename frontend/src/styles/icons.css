@@ -1,21 +1,6 @@
-/* Font Awesome Free 7.3.0 — only the glyphs this application draws.
-   Icons: CC BY 4.0 · Font: SIL OFL 1.1 · Code: MIT (https://fontawesome.com/license/free).
-
-   The full `fontawesome.min.css` defines about two thousand icons in 71.6 kB of
-   render-blocking CSS; the interface uses the ones listed below, all named in
-   shared/icons.ts. Adding an icon there means adding its line here —
-   shared/icons.test.ts compares the two, and checks every code point against
-   the installed Font Awesome, so a missing or stale line fails the build.
-
-   Deliberately outside any cascade layer, exactly like the stylesheet it
-   replaces: unlayered rules beat layered ones, and the glyph box below (1.25em
-   wide) is what every icon in the interface has been laid out against.
-
-   The family and the weight are variables. Font Awesome Free solid is what they
-   fall back to; an installed Font Awesome Pro (frontend/vendor, see
-   scripts/icon-packs.mjs) sets them from `[data-icon-style]` — on <html> for
-   the whole interface, or on one element for the preview in the admin panel.
-   The code points are the same in both packages, so nothing below changes. */
+/* Font Awesome Free 7.3.0, only the glyphs this application draws. Icons: CC BY 4.0 · Font: SIL OFL 1.1 · Code:
+   MIT (https://fontawesome.com/license/free). An icon added to shared/icons.ts needs its line here;
+   shared/icons.test.ts compares the two with the installed package. */
 
 .icon__glyph {
   -webkit-font-smoothing: antialiased;
@@ -77,7 +62,6 @@
 .fa-chevron-right { --fa: "\f054"; }
 .fa-circle-info { --fa: "\f05a"; }
 .fa-clock-rotate-left { --fa: "\f1da"; }
-.fa-compress { --fa: "\f066"; }
 .fa-database { --fa: "\f1c0"; }
 .fa-dice { --fa: "\f522"; }
 .fa-download { --fa: "\f019"; }
@@ -87,7 +71,6 @@
 .fa-file { --fa: "\f15b"; }
 .fa-file-zipper { --fa: "\f1c6"; }
 .fa-film { --fa: "\f008"; }
-.fa-floppy-disk { --fa: "\f0c7"; }
 .fa-folder { --fa: "\f07b"; }
 .fa-forward-step { --fa: "\f051"; }
 .fa-gear { --fa: "\f013"; }
@@ -96,6 +79,7 @@
 .fa-house { --fa: "\f015"; }
 .fa-icons { --fa: "\f86d"; }
 .fa-image { --fa: "\f03e"; }
+.fa-leaf { --fa: "\f06c"; }
 .fa-link { --fa: "\f0c1"; }
 .fa-list-ol { --fa: "\f0cb"; }
 .fa-lock { --fa: "\f023"; }
@@ -106,7 +90,6 @@
 .fa-pen { --fa: "\f304"; }
 .fa-play { --fa: "\f04b"; }
 .fa-repeat { --fa: "\f363"; }
-.fa-right-from-bracket { --fa: "\f2f5"; }
 .fa-rotate { --fa: "\f2f1"; }
 .fa-rotate-left { --fa: "\f2ea"; }
 .fa-rotate-right { --fa: "\f2f9"; }
@@ -117,6 +100,7 @@
 .fa-star { --fa: "\f005"; }
 .fa-tags { --fa: "\f02c"; }
 .fa-trash-can { --fa: "\f2ed"; }
+.fa-triangle-exclamation { --fa: "\f071"; }
 .fa-upload { --fa: "\f093"; }
 .fa-user { --fa: "\f007"; }
 .fa-user-shield { --fa: "\f505"; }

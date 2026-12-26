@@ -5,7 +5,7 @@ const SAME_FAULT_MS = 60_000;
 /** MediaError.MEDIA_ERR_NETWORK: the connection broke, which says nothing about the file. */
 const NETWORK = 2;
 
-export interface RenewedSourceOptions {
+interface RenewedSourceOptions {
   /** A new address of the file being played. */
   address(): Promise<string>;
   /** It fails with a new address too: this browser cannot play it. */

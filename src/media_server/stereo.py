@@ -22,6 +22,7 @@ from typing import Any
 import anyio
 
 from .config import StereoConfig
+from .disks import on_disk
 from .mediatypes import VIDEO_EXTENSIONS
 from .paths import ResolvedItem
 from .priority import read_at_normal_priority
@@ -320,11 +321,16 @@ def _audio_profile(profile: str, config: StereoConfig) -> tuple[int | None, int]
     return profiles.get(profile, profiles["stereo_standard"])
 
 
-def copies_video(video_codec: str | None, video_profile: str = "native_copy") -> bool:
-    """Report whether the picture is passed through untouched rather than re-encoded."""
+# What a browser decodes of H.264; High 10 and 4:2:2 play nowhere.
+_BROWSER_H264_PIXELS = frozenset({"yuv420p", "yuvj420p"})
+
+
+def copies_video(video_codec: str | None, video_profile: str = "native_copy", pixel_format: str | None = None) -> bool:
+    """Report whether the picture is passed through untouched rather than re-encoded. An unknown pixel format is copied."""
     normalized_codec = (video_codec or "").lower()
-    force_h264 = video_profile == "h264_fallback" and normalized_codec not in {"h264", "avc1"}
-    return video_codec is None or (normalized_codec in _NATIVE_COPY_VIDEO_CODECS and not force_h264)
+    if normalized_codec in {"h264", "avc1"}:
+        return pixel_format is None or pixel_format in _BROWSER_H264_PIXELS
+    return video_codec is None or (normalized_codec in _NATIVE_COPY_VIDEO_CODECS and video_profile != "h264_fallback")
 
 
 async def _seek_landing(item: ResolvedItem, config: StereoConfig, seek_seconds: float) -> float | None:
@@ -341,7 +347,7 @@ async def _seek_landing(item: ResolvedItem, config: StereoConfig, seek_seconds: 
         config.ffmpeg_path, "-nostdin", "-hide_banner", "-loglevel", "error",
         "-noaccurate_seek", "-ss", f"{seek_seconds:.3f}", "-copyts",
         "-i", str(item.path),
-        "-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framemd5", "-",
+        "-map", "0:V:0", "-c", "copy", "-frames:v", "1", "-f", "framemd5", "-",
     ]
     try:
         async with _probe_slot():
@@ -398,7 +404,7 @@ async def resolve_seek_plan(
         return 0.0, 0.0
     try:
         # Off the event loop: on a network share one stat is a round trip.
-        info = await asyncio.to_thread(item.path.stat)
+        info = await on_disk(item.disk, item.path.stat)
         cache_key = (str(item.path), info.st_mtime_ns, info.st_size, round(target_seconds, 3))
     except OSError:
         cache_key = (str(item.path), 0, 0, round(target_seconds, 3))
@@ -445,6 +451,7 @@ def compatible_stream_command(
     video_codec: str | None = None,
     audio_profile: str = "stereo_standard",
     video_profile: str = "native_copy",
+    pixel_format: str | None = None,
 ) -> list[str]:
     """Build a shell-free FFmpeg command for an immediately playable fragmented MP4."""
     if config.ffmpeg_path is None:
@@ -457,7 +464,7 @@ def compatible_stream_command(
         "error",
     ]
     normalized_codec = (video_codec or "").lower()
-    copy_video = copies_video(video_codec, video_profile)
+    copy_video = copies_video(video_codec, video_profile, pixel_format)
     transcode_video = not copy_video
     # Seek on the input only. Trimming a copied stream on the output side keeps
     # the preceding keyframe but drops every inter frame up to the cut, stranding
@@ -477,7 +484,8 @@ def compatible_stream_command(
     command.extend(
         [
             "-map",
-            "0:v:0",
+            # The capital letter leaves out a cover, which is a picture stream too.
+            "0:V:0",
             "-map",
             f"0:a:{audio_track}?",
             "-map_metadata",
@@ -490,8 +498,8 @@ def compatible_stream_command(
             command.extend(["-tag:v", tag])
     else:
         if config.video_encoder == "h264_nvenc":
-            if cuda_decode:
-                command.extend(["-vf", "scale_cuda=format=nv12"])
+            # The card encodes H.264 from 8 bits only.
+            command.extend(["-vf", "scale_cuda=format=nv12"] if cuda_decode else ["-pix_fmt", "yuv420p"])
             command.extend(["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ll", "-rc", "constqp",
                             "-qp", "26", "-g", "48"])
         else:
@@ -505,7 +513,10 @@ def compatible_stream_command(
     # instead of preserving it, so the sound runs ahead of the picture by a whole
     # seek interval. Paired with ``-noaccurate_seek`` both streams now begin at
     # the same instant and stay together.
-    audio_options = ["-c:a", "aac", *(["-ac", str(channels)] if channels is not None else []), "-af", "aresample=48000:async=1000", "-b:a", f"{audio_bitrate}k"]
+    #
+    # Films carry 5.1 as "5.1(side)", which AAC can only describe in words of its own (a PCE), and a browser refuses those.
+    layouts = "" if channels is not None else ",aformat=channel_layouts=mono|stereo|3.0|4.0|5.0|5.1|7.1"
+    audio_options = ["-c:a", "aac", *(["-ac", str(channels)] if channels is not None else []), "-af", f"aresample=48000:async=1000{layouts}", "-b:a", f"{audio_bitrate}k"]
     command.extend(
         [
             *audio_options,
@@ -812,7 +823,7 @@ async def find_external_subtitle(
     item: ResolvedItem, media_info: dict[str, Any], subtitle_track: int
 ) -> Path | None:
     """``external_subtitle_path`` off the event loop: it lists the film's folder."""
-    return await asyncio.to_thread(external_subtitle_path, item, media_info, subtitle_track)
+    return await on_disk(item.disk, external_subtitle_path, item, media_info, subtitle_track)
 
 
 def _probe_cache_key(item: ResolvedItem) -> tuple[str, int, int, int]:
@@ -830,15 +841,17 @@ def _probe_cache_key(item: ResolvedItem) -> tuple[str, int, int, int]:
 async def probe_media_info(item: ResolvedItem, config: StereoConfig) -> dict[str, Any]:
     """Read duration and stream choices from the container header without decoding the movie."""
     # Two stats on what may be a network share: a thread, not the event loop.
-    cache_key = await asyncio.to_thread(_probe_cache_key, item)
+    cache_key = await on_disk(item.disk, _probe_cache_key, item)
     cached = _PROBE_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    external = await asyncio.to_thread(external_subtitle_files, item)
+    external = await on_disk(item.disk, external_subtitle_files, item)
     stderr = await _probe_stderr(item, config)
     if stderr is None:
         return _unprobed_media_info(item, external)
-    return _remember_probe(cache_key, _parsed_media_info(item, external, stderr))
+    media_info = _parsed_media_info(item, external, stderr)
+    # A file another program held for a moment is asked about again, not remembered as one with nothing in it.
+    return media_info if _FFMPEG_INPUT.search(stderr) is None else _remember_probe(cache_key, media_info)
 
 
 def described(media_info: dict[str, Any]) -> bool:
@@ -860,11 +873,11 @@ async def probe_media_info_patiently(
     is still not known comes back with its reason, for the pass to count and log —
     it used to take "nothing known" for a film with nothing in it.
     """
-    cache_key = await asyncio.to_thread(_probe_cache_key, item)
+    cache_key = await on_disk(item.disk, _probe_cache_key, item)
     cached = _PROBE_CACHE.get(cache_key)
     if cached is not None and described(cached):
         return cached, None
-    external = await asyncio.to_thread(external_subtitle_files, item)
+    external = await on_disk(item.disk, external_subtitle_files, item)
     reason = "FFmpeg was not asked"
     for attempt in range(max(1, attempts)):
         if attempt:
@@ -900,6 +913,7 @@ def _unprobed_media_info(item: ResolvedItem, external: list[Path]) -> dict[str, 
     return {
         "duration_seconds": None,
         "video_codec": None,
+        "video_pixel_format": None,
         "video_width": None,
         "video_height": None,
         "video_frame_rate": None,
@@ -913,6 +927,7 @@ def _unprobed_media_info(item: ResolvedItem, external: list[Path]) -> dict[str, 
 
 def _parsed_media_info(item: ResolvedItem, external: list[Path], stderr: bytes) -> dict[str, Any]:
     video_codec: str | None = None
+    video_pixel_format: str | None = None
     video_width: int | None = None
     video_height: int | None = None
     video_frame_rate: str | None = None
@@ -924,7 +939,12 @@ def _parsed_media_info(item: ResolvedItem, external: list[Path], stderr: bytes) 
         language = (match.group("language") or b"und").decode("ascii", errors="ignore").lower()
         details = match.group("details").decode("utf-8", errors="replace")
         if kind == "Video":
-            video_codec = codec
+            if "(attached pic)" in details:
+                continue
+            if video_codec is None:
+                video_codec = codec
+                pixels = re.search(r"\b(yuvj?4\d\dp\d*(?:le|be)?|nv12|p010(?:le|be)?|gbrp\d*(?:le|be)?|gray\d*(?:le|be)?)\b", details)
+                video_pixel_format = pixels.group(1) if pixels is not None else None
             # The picture's size, which a subtitle drawn on its own canvas has to
             # be mapped onto. First WxH in the line is the resolution; the ratios
             # after it are written with colons and cannot be confused for it.
@@ -973,10 +993,11 @@ def _parsed_media_info(item: ResolvedItem, external: list[Path], stderr: bytes) 
     return {
         "duration_seconds": _duration(stderr),
         "video_codec": video_codec,
+        "video_pixel_format": video_pixel_format,
         "video_width": video_width,
         "video_height": video_height,
         "video_frame_rate": video_frame_rate,
-        "video_transcoded": video_codec is not None and video_codec not in _NATIVE_COPY_VIDEO_CODECS,
+        "video_transcoded": not copies_video(video_codec, pixel_format=video_pixel_format),
         "audio_tracks": audio_tracks,
         "subtitle_tracks": subtitle_tracks,
     }
@@ -1076,10 +1097,11 @@ async def compatible_media_chunks(
     stream_id: str = "",
     stream_generation: int = 0,
     process_registry: CompatibleProcessRegistry | None = None,
+    pixel_format: str | None = None,
 ) -> AsyncIterator[bytes]:
     """Remux or transcode video and downmix selected audio while the response is consumed."""
     command = compatible_stream_command(
-        item, config, start_seconds, audio_track, subtitle_track, video_codec, audio_profile, video_profile
+        item, config, start_seconds, audio_track, subtitle_track, video_codec, audio_profile, video_profile, pixel_format
     )
     try:
         process = await asyncio.create_subprocess_exec(
@@ -1164,7 +1186,7 @@ async def compatible_media_chunks(
 
 
 def subtitle_charset(sample: bytes) -> str | None:
-    """Which encoding to tell FFmpeg a sidecar is in, or None for UTF-8.
+    """Which encoding to tell FFmpeg a sidecar is in, or None for UTF-8 and UTF-16.
 
     A subtitle file carries no declaration of its encoding, and Polish releases
     are routinely CP1250 — read as UTF-8 they either fail outright or come out as
@@ -1177,7 +1199,8 @@ def subtitle_charset(sample: bytes) -> str | None:
     glyphs in a few words, with the timings and the meaning intact. Refusing the
     file instead costs the whole subtitle.
     """
-    if sample.startswith(b"\xef\xbb\xbf"):
+    # UTF-16 too: FFmpeg knows it by its mark, and told of a code page it would convert the text twice.
+    if sample.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):
         return None
     try:
         sample.decode("utf-8")
@@ -1357,19 +1380,24 @@ def subtitle_webvtt_command(
 
 
 def sanitize_webvtt(payload: bytes) -> bytes:
-    """Drop trailing numeric SRT counters accidentally embedded in converted cue text."""
+    """Drop the number of the next cue where an SRT without an empty line left it under the words of this one.
+
+    Only that number: any other one alone in a line is what somebody says.
+    """
     text = payload.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     blocks = text.split("\n\n")
     sanitized: list[str] = []
+    cues = 0
     for block in blocks:
         lines = block.split("\n")
         timestamp_index = next((index for index, line in enumerate(lines) if "-->" in line), -1)
         if timestamp_index >= 0:
             prefix = lines[: timestamp_index + 1]
             cue_text = lines[timestamp_index + 1 :]
+            cues += 1
             while cue_text and not cue_text[-1].strip():
                 cue_text.pop()
-            while len([line for line in cue_text if line.strip()]) > 1 and cue_text[-1].strip().isdigit():
+            if len([line for line in cue_text if line.strip()]) > 1 and cue_text[-1].strip() == str(cues + 1):
                 cue_text.pop()
             lines = [*prefix, *cue_text]
         sanitized.append("\n".join(lines).rstrip())
@@ -1446,17 +1474,27 @@ def _subtitle_cache_key(
         return name, 0, 0, subtitle_track
 
 
-def _subtitle_cache_digest(key: tuple[str, int, int, int]) -> str:
-    return hashlib.sha256("\0".join(map(str, key)).encode("utf-8", errors="surrogatepass")).hexdigest()
+# Part of the name a conversion is kept under, so that what was converted wrongly is converted again.
+WEBVTT_VERSION = 2
 
 
-def embedded_subtitle_cache_name(item: ResolvedItem, subtitle_track: int) -> str:
-    """The name (without ``.vtt``) one embedded track's conversion is kept under.
+def _subtitle_cache_digest(key: tuple[str, int, int, int], *, earlier: bool = False) -> str:
+    parts = key if earlier else (*key, WEBVTT_VERSION)
+    return hashlib.sha256("\0".join(map(str, parts)).encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def _subtitle_file(root: Path, digest: str) -> Path:
+    return root / digest[:2] / f"{digest}.vtt"
+
+
+def embedded_subtitle_cache_names(item: ResolvedItem, subtitle_track: int) -> tuple[str, str]:
+    """The names (without ``.vtt``) one embedded track's conversion is kept under: today's, and the one before it.
 
     From what ``item`` already says about the film, without asking the disk
     again: cache pruning computes this for every track a film could have.
     """
-    return _subtitle_cache_digest((str(item.path), item.mtime_ns, item.size, subtitle_track))
+    key = (str(item.path), item.mtime_ns, item.size, subtitle_track)
+    return _subtitle_cache_digest(key), _subtitle_cache_digest(key, earlier=True)
 
 
 def _subtitle_cache_place(
@@ -1470,8 +1508,7 @@ def _subtitle_cache_place(
     key = _subtitle_cache_key(item, subtitle_track, source, frame_rate)
     if config.subtitle_cache_path is None:
         return key, None
-    digest = _subtitle_cache_digest(key)
-    return key, config.subtitle_cache_path / digest[:2] / f"{digest}.vtt"
+    return key, _subtitle_file(config.subtitle_cache_path, _subtitle_cache_digest(key))
 
 
 def subtitle_cache_file(
@@ -1492,7 +1529,7 @@ async def invalidate_subtitle_cache(
     source: Path | None = None,
     frame_rate: str | None = None,
 ) -> None:
-    key, path = await asyncio.to_thread(_subtitle_cache_place, item, config, subtitle_track, source, frame_rate)
+    key, path = await on_disk(item.disk, _subtitle_cache_place, item, config, subtitle_track, source, frame_rate)
     _SUBTITLE_CACHE.pop(key, None)
     if path is not None:
         await asyncio.to_thread(path.unlink, missing_ok=True)
@@ -1518,15 +1555,38 @@ def _sidecar_charset(path: Path) -> str | None:
     return subtitle_charset(sample)
 
 
-async def _write_cached_subtitle(path: Path | None, payload: bytes) -> None:
+# What the log has been told already: a full disk refuses every film alike.
+_UNKEPT: set[str] = set()
+
+
+async def _write_cached_subtitle(path: Path | None, payload: bytes, earlier: Path | None = None) -> str | None:
+    """Keep a conversion; why it could not be kept, or None. The words are worth showing either way."""
     if path is None:
-        return
+        return None
+
     def write() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(f".{time.time_ns()}.tmp")
-        temporary.write_bytes(payload)
-        temporary.replace(path)
-    await asyncio.to_thread(write)
+        try:
+            temporary.write_bytes(payload)
+            temporary.replace(path)
+        except OSError:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+            raise
+        if earlier is not None:
+            with suppress(OSError):
+                earlier.unlink(missing_ok=True)
+
+    try:
+        await asyncio.to_thread(write)
+    except OSError as exc:
+        problem = f"Subtitles could not be kept: {exc.strerror or type(exc).__name__}"
+        if problem not in _UNKEPT:
+            _UNKEPT.add(problem)
+            LOGGER.warning(problem, extra={"event": "subtitle_cache_unwritable", "path": str(path.parent)})
+        return problem
+    return None
 
 
 async def extract_subtitle_webvtt(
@@ -1537,30 +1597,38 @@ async def extract_subtitle_webvtt(
     semaphore: asyncio.Semaphore | None = None,
     source: Path | None = None,
     frame_rate: str | None = None,
+    *,
+    anew: bool = False,
 ) -> bytes:
     """One track as WebVTT, from the cache or converted now.
 
     ``frame_rate`` is the film's (``probe_media_info``'s ``video_frame_rate``); only
     a MicroDVD sidecar uses it.
+
+    A track inside a film is converted by reading the whole film, minutes for a
+    large one. So a viewer still gets the conversion of the version before, which
+    may lack a line of digits, and the background pass (``anew``) replaces it.
     """
-    cache_key, cache_path = await asyncio.to_thread(
-        _subtitle_cache_place, item, config, subtitle_track, source, frame_rate
-    )
-    cached = _SUBTITLE_CACHE.get(cache_key)
+    cache_key, cache_path = await on_disk(item.disk, _subtitle_cache_place, item, config, subtitle_track, source, frame_rate)
+    earlier = None if source is not None or cache_path is None else _subtitle_file(
+        Path(str(config.subtitle_cache_path)), _subtitle_cache_digest(cache_key, earlier=True))
+    cached = None if anew else _SUBTITLE_CACHE.get(cache_key)
     if cached is None:
         cached = await _read_cached_subtitle(cache_path)
+    if cached is None and not anew:
+        cached = await _read_cached_subtitle(earlier)
     if cached is not None:
         _cache_subtitle(cache_key, cached)
         return shift_webvtt(cached, start_seconds)
 
     async with _subtitle_lock(cache_key):
-        cached = _SUBTITLE_CACHE.get(cache_key)
+        cached = None if anew else _SUBTITLE_CACHE.get(cache_key)
         if cached is None:
             cached = await _read_cached_subtitle(cache_path)
         if cached is not None:
             _cache_subtitle(cache_key, cached)
             return shift_webvtt(cached, start_seconds)
-        charset = await asyncio.to_thread(_sidecar_charset, source) if source is not None else None
+        charset = await on_disk(item.disk, _sidecar_charset, source) if source is not None else None
         acquired = False
         try:
             if semaphore is not None:
@@ -1590,7 +1658,7 @@ async def extract_subtitle_webvtt(
         # disk cache never hit for sidecars, and when a probe timed out (sidecars
         # then number from 0) it landed on the film's embedded track 0, which later
         # served the wrong subtitles.
-        await _write_cached_subtitle(cache_path, stdout)
+        await _write_cached_subtitle(cache_path, stdout, earlier)
         return shift_webvtt(stdout, start_seconds)
 
 
@@ -1659,10 +1727,12 @@ async def extract_film_webvtt(
                 _SUBTITLE_CACHE.pop(key, None)
                 await asyncio.to_thread(path.unlink, missing_ok=True)
             try:
-                await extract_subtitle_webvtt(item, config, track, 0.0, semaphore)
-                outcome[track] = ("generated", None)
+                await extract_subtitle_webvtt(item, config, track, 0.0, semaphore, anew=True)
             except StereoTranscodeError as exc:
                 outcome[track] = ("failed", str(exc))
+                continue
+            kept = await asyncio.to_thread(path.is_file)
+            outcome[track] = ("generated", None) if kept else ("failed", "Subtitles could not be kept")
 
     if len(wanted) < 2 or item.path.suffix.lower() in RESTAMPED_SUFFIXES:
         await one_by_one(wanted)
@@ -1714,8 +1784,9 @@ async def extract_film_webvtt(
                     outcome[track] = ("failed", "Subtitle conversion failed")
                     continue
                 _SUBTITLE_CACHE.pop(key, None)
-                await _write_cached_subtitle(path, sanitize_webvtt(payload))
-                outcome[track] = ("generated", None)
+                problem = await _write_cached_subtitle(
+                    path, sanitize_webvtt(payload), _subtitle_file(config.subtitle_cache_path, _subtitle_cache_digest(key, earlier=True)))
+                outcome[track] = ("generated", None) if problem is None else ("failed", problem)
     finally:
         if acquired and semaphore is not None:
             semaphore.release()

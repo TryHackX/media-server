@@ -7,7 +7,7 @@
  * It runs only for presets that use it: the first mscopes effect or script variable
  * hooks the analyser's per-frame update, and a frame is analysed once, when first asked.
  */
-import { rateFactor } from "../../../audio-rate";
+import { rateFactor, sound } from "../../../audio-rate";
 import { MscopesAnalyzer, MscopesAudioFrame, RECENT_MAX } from "./analysis";
 
 export { bandAt, bandEdgeHz, BANDS, SPECTRUM_BINS, WAVEFORM_SAMPLES } from "./analysis";
@@ -17,7 +17,7 @@ const clamp = (value: number, low: number, high: number): number => (value < low
 
 /** What an analyser offers: the player's (avs/analyser.ts) has the node, any other its waveform. */
 interface AnalyserLike {
-  update(): void;
+  update(time?: number): void;
   node?: AnalyserNode;
   getWaveform?(): ArrayLike<number>;
 }
@@ -44,8 +44,8 @@ export class MscopesAudio {
 
   public constructor(private readonly analyser: AnalyserLike) {
     const update = analyser.update.bind(analyser);
-    analyser.update = () => {
-      update();
+    analyser.update = (time?: number) => {
+      update(time);
       this.frameCount += 1;
       const now = this.timeSource();
       this.frameDt = this.lastFrameTime >= 0 ? Math.max(0, (now - this.lastFrameTime) / 1000) : 1 / 60;
@@ -88,6 +88,7 @@ export class MscopesAudio {
       }
       if (typeof audioTime === "number") this.lastAudioTime = audioTime;
       // Samples read down to the visualizers' rate; the newest few wait for the next frame.
+      if (arrived + this.carry > this.raw.length) this.analyzer.gap();
       const total = Math.min(this.raw.length, arrived + this.carry);
       count = Math.min(this.fresh.length, Math.floor(total / this.factor));
       this.carry = total - count * this.factor;
@@ -95,7 +96,7 @@ export class MscopesAudio {
       for (let i = 0; i < count; i += 1) {
         let sum = 0;
         const from = end - (count - i) * this.factor;
-        for (let step = 0; step < this.factor; step += 1) sum += this.raw[from + step] ?? 0;
+        for (let step = 0; step < this.factor; step += 1) sum += sound(this.raw[from + step] ?? 0);
         this.fresh[i] = clamp(sum / this.factor, -1, 1);
       }
     } else if (this.analyser.getWaveform) {

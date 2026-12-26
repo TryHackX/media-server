@@ -9,6 +9,7 @@ import type { AudioFrame } from '../../audio/types';
 import { beatHit, beatStrength, STRONG_BEAT } from '../lib/audio';
 import { mountCanvas2D } from '../lib/canvas2d';
 import type { VisualizerFactory } from '../runtime/types';
+import { cutText } from '../../../canvas-text';
 
 const SANS = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
@@ -109,9 +110,12 @@ const RawAudio: VisualizerFactory = ({ container }) => {
   /** "label  value" rows at the bottom of a content area. */
   function readouts(r: Rect, rows: [string, string][], color = INK) {
     const lh = fsSmall + 5;
+    // Fork: as many rows as fit under the caption; in a phone's window they ran over it.
+    rows = rows.slice(0, Math.max(0, Math.floor((r.h - fsSmall) / lh) + 1));
     let y = r.y + r.h - (rows.length - 1) * lh;
     for (const [k, v] of rows) {
-      text(k, r.x, y, fsSmall, FAINT);
+      font(fsSmall, MONO, 400);
+      text(cutText(ctx, k, r.w - ctx.measureText(v).width - 6), r.x, y, fsSmall, FAINT);
       text(v, r.x + r.w, y, fsSmall, color, MONO, 'right');
       y += lh;
     }
@@ -287,7 +291,8 @@ const RawAudio: VisualizerFactory = ({ container }) => {
       roundRect({ x, y: area.y, w: bw, h }, 4, TRACK);
       const bh = h * clamp01(v);
       if (bh > 1) roundRect({ x, y: area.y + h - bh, w: bw, h: bh }, 4, BAND_COLORS[i]);
-      text(k, x + bw / 2, area.y + h + fsSmall + 3, fsSmall * 0.85, MUTED, MONO, 'center');
+      font(fsSmall * 0.85, MONO, 400);
+      text(cutText(ctx, k, bw + gap - 2), x + bw / 2, area.y + h + fsSmall + 3, fsSmall * 0.85, MUTED, MONO, 'center');
       text(fmt(v), x + bw / 2, area.y + h + fsSmall * 2 + 5, fsSmall * 0.85, INK, MONO, 'center');
     });
   }

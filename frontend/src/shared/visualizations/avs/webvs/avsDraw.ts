@@ -57,6 +57,31 @@ export function avsLineMode(main): { mode: number; adjust: number; width: number
     };
 }
 
+/** AVS's one-pixel dot at (x, y), as a `size` × `size` block on a frame larger than AVS's window. */
+export function plotDot(plotter, x: number, y: number, w: number, h: number, size: number, color: number) {
+    if (size === 1) {
+        plotter.plot(y * w + x, color);
+        return;
+    }
+    const lead = size >> 1;
+    for (let row = Math.max(0, y - lead); row < Math.min(h, y - lead + size); row++) {
+        for (let column = Math.max(0, x - lead); column < Math.min(w, x - lead + size); column++) {
+            plotter.plot(row * w + column, color);
+        }
+    }
+}
+
+/**
+ * The same dot where thousands lie close together (Dot Plane, Dot Fountain): as many pixels, one over
+ * another, as come nearest to its light on the larger frame. A square has almost twice as much, and
+ * here that shows, as a picture brighter than AVS's.
+ */
+export function plotDenseDot(plotter, x: number, y: number, w: number, scale: number, color: number) {
+    for (let row = y; row > y - Math.round(scale * scale) && row >= 0; row--) {
+        plotter.plot(row * w + x, color);
+    }
+}
+
 /** The longest colour list AVS reads; a preset that claims more has none. */
 export const AVS_MAX_COLORS = 16;
 
@@ -145,7 +170,8 @@ const isInt = (value: number) => (value | 0) === value;
 
 /**
  * linedraw.cpp's line() from (x1, y1) to (x2, y2), `lw` pixels wide, on a width ×
- * height frame (y down). The plotter takes its pixels as rectangles (plotter.rect): a run of
+ * height frame (y down). (AVS's limit of 255 pixels is of its own window's: whoever scales a width
+ * applies it first.) The plotter takes its pixels as rectangles (plotter.rect): a run of
  * columns of an x-major line that share their rows is one rectangle, likewise rows of a
  * y-major one. The pixels are avsLinePixels's, each once (a line never writes a pixel twice,
  * so their order within the line is free; avsDraw.test.ts compares the two).
@@ -160,8 +186,6 @@ export function avsLine(plotter, x1: number, y1: number, x2: number, y2: number,
     const dx = Math.abs(x2 - x1);
     if (lw < 1) {
         lw = 1;
-    } else if (lw > 255) {
-        lw = 255;
     }
     const lw2 = lw >> 1;
     if (!dx) {
@@ -310,8 +334,6 @@ export function avsLinePixels(plotter, x1: number, y1: number, x2: number, y2: n
     const dx = Math.abs(x2 - x1);
     if (lw < 1) {
         lw = 1;
-    } else if (lw > 255) {
-        lw = 255;
     }
     const lw2 = lw >> 1;
     if (!dx) {

@@ -19,7 +19,7 @@ import Component from "../Component";
 import compileExpr from "../expr/compileExpr";
 import { parseColorNorm, WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
-import { avsBilinearGlsl, avsBlend4Glsl, blendGlsl, HIGH_PRECISION, IKeptFrame, keepFrame, LookupTexture, RANDOM_GLSL, simpleBlend } from "../avsSupport";
+import { avsBilinearGlsl, avsBlend4Glsl, blendGlsl, HIGH_PRECISION, IKeptFrame, keepFrame, keptFrames, LookupTexture, RANDOM_GLSL, simpleBlend } from "../avsSupport";
 import { DelayRing, newDelayRing, resizeDelayRing, stepDelayRing, trimDelayRing } from "./videoDelayRing";
 import { addBorderPixels } from "./addBorders";
 import { AVS_BLEND_GLSL, avsLineMode } from "../avsDraw";
@@ -569,8 +569,7 @@ export class DynamicShift extends ShaderEffect {
         const height = gl.drawingBufferHeight;
         const beat = this.main.getAnalyser().isBeat();
         // r_shift.cpp sets w, h and b every frame, before the init code.
-        code.w = width;
-        code.h = height;
+        code.updateDimVars(this.main);
         code.b = beat ? 1 : 0;
         const size = `${width}x${height}`;
         if (code.compiled && code.compiled.init && (!this.inited || size !== this.size)) {
@@ -1010,8 +1009,7 @@ export class VideoDelay extends Component {
             return;
         }
         const gl = this.main.getRctx().getGl();
-        const frameBytes = Math.max(1, gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
-        const budget = Math.max(2, Math.floor((128 * 1024 * 1024) / frameBytes));
+        const budget = keptFrames(gl.drawingBufferWidth, gl.drawingBufferHeight);
         if (this.frameDelay > budget) {
             this.clearRing();
             this.decimated(this.frameDelay, budget);

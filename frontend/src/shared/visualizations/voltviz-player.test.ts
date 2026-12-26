@@ -13,10 +13,11 @@ stub(new URL("./voltviz/audio/AudioEngine.ts", import.meta.url), {
 const { failedPresets } = await import("./failed-presets.ts");
 const { DeviceLost } = await import("./voltviz/visualizers/lib/webgpu.ts");
 /** What the test's own visualizations do; the build would find them in vendor/voltviz-extra. */
-const does = { delay: 0, start: new Map<string, unknown>(), frame: new Map<string, unknown>(), made: [] as string[], closed: [] as string[], hang: "", empty: "" };
+const does = { delay: 0, start: new Map<string, unknown>(), frame: new Map<string, unknown>(), made: [] as string[], closed: [] as string[], hang: "", empty: "", frames: new Map<string, number>() };
 const extra = ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff"].map((name) => ({
   id: name.toLowerCase(),
   name,
+  ...(name === "Bb" ? { perFrame: true } : {}),
   async load() {
     if (does.hang === name) await new Promise(() => undefined);
     if (does.delay) await new Promise((resolve) => setTimeout(resolve, does.delay));
@@ -27,7 +28,7 @@ const extra = ["Aa", "Bb", "Cc", "Dd", "Ee", "Ff"].map((name) => ({
         if (does.start.has(name)) throw does.start.get(name);
         does.made.push(name);
         container.append(new FakeCanvas());
-        return { frame() { if (does.frame.has(name)) throw does.frame.get(name); }, dispose() { does.closed.push(name); } };
+        return { frame() { does.frames.set(name, (does.frames.get(name) ?? 0) + 1); if (does.frame.has(name)) throw does.frame.get(name); }, dispose() { does.closed.push(name); } };
       }
     };
   }
@@ -40,7 +41,7 @@ const own = extra.map((entry) => entry.id);
 beforeEach(() => {
   forget();
   failedPresets("voltviz").clear();
-  Object.assign(does, { delay: 0, start: new Map(), frame: new Map(), made: [], closed: [], hang: "", empty: "" });
+  Object.assign(does, { delay: 0, start: new Map(), frame: new Map(), made: [], closed: [], hang: "", empty: "", frames: new Map() });
 });
 
 /** VoltViz dealing only the test's visualizations. */
@@ -146,4 +147,16 @@ test("an adapter without a device counts as no WebGPU", async () => {
   assert.equal(closed, 1);
   delete (navigator as { gpu?: unknown }).gpu;
   await clock.pass(4000);
+});
+
+test("what moves by the frame gets sixty a second on a faster screen, and keeps its last picture meanwhile", async () => {
+  for (const [id, name, frames] of [["aa", "Aa", 144], ["bb", "Bb", 60]] as const) {
+    const voltviz = await open({ preset: id });
+    await play(voltviz, 1000, 1000 / 144);
+    does.frames.clear();
+    await play(voltviz, 2000, 1000 / 144);
+    const drawn = does.frames.get(name)! / 2;
+    assert.ok(Math.abs(drawn - frames) <= 2, `${id}: ${drawn}`);
+    assert.equal(voltviz.current(), id);
+  }
 });

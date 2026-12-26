@@ -168,3 +168,22 @@ test("buffers move frames as r_multidelay.cpp's MoveMemory/CopyMemory do, beats 
         }
     }
 });
+
+test("a delay counted in beats does not grow with the silence before one", () => {
+    const state = newMultiDelayState<number>();
+    const config = new Uint8Array(8 + 6 * 8);
+    const view = new DataView(config.buffer);
+    view.setInt32(0, 1, true); // input
+    view.setInt32(8, 1, true); // the first buffer counts in beats
+    loadMultiDelayConfig(state, config);
+    state.instances = 1;
+    let most = 0;
+    for (let frame = 0; frame < 5400; frame++) {
+        state.renderId = 1;
+        multiDelayFrameStart(state, "1280x720", frame % 1800 === 0, 36);
+        multiDelayStore(state, 1, 0, frame);
+        multiDelayFrameEnd(state);
+        most = Math.max(most, new Set(state.buffers[0]!.slots.filter((slot) => slot !== null)).size);
+    }
+    assert.ok(most > 30 && most <= 72, `${most} frames kept`);
+});

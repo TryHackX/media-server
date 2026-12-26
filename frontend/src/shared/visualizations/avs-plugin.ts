@@ -25,7 +25,8 @@ export const avsVisualizers: VisualizerPlugin[] = presetsInfo
   ? [{
       id: "avs",
       label: "AVS (Winamp)",
-      fftSize: 1024,
+      // The mscopes effects take every sample since the last frame, also at 12 frames a second.
+      fftSize: 4096,
       // Winamp handed AVS each frame's spectrum as it was, without smoothing.
       smoothing: 0,
       external: async (analyser, options) => (await import("./avs/index")).createAvs(analyser, options),

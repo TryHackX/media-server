@@ -1,19 +1,8 @@
 let installed = false;
 
 /**
- * One tooltip for the whole application, moved to whatever is being pointed at.
- *
- * Any element with `data-tooltip` gets it. It is shown for a mouse resting on
- * the element and for keyboard focus, and for nothing else:
- *
- * - **Not for a tap.** A finger has no "resting on"; it presses. The press used
- *   to leave the button focused, `focusin` showed the tooltip, and nothing ever
- *   took it down again — it sat over the player until something else was tapped.
- *   Focus counts only when the browser itself would draw a focus ring for it
- *   (`:focus-visible`), which is exactly "arrived by keyboard".
- * - **Where it can be seen.** An element shown full screen covers everything on
- *   <body>, the tooltip included, so the tooltip moves into the full-screen
- *   element while there is one (the visualizer's toolbar has tooltips).
+ * One tooltip for the whole application, moved to whatever `data-tooltip` is being pointed at. For a mouse resting
+ * on it and for keyboard focus (`:focus-visible`), never for a tap: nothing would take it down again.
  */
 export function installFloatingTooltips(): void {
   if (installed) return;
@@ -28,14 +17,7 @@ export function installFloatingTooltips(): void {
   let active: HTMLElement | null = null;
   let frame = 0;
 
-  /**
-   * A tooltip whose anchor is no longer reachable has nothing to explain.
-   *
-   * Opening a dialog makes the rest of the page `inert`, and an inert element
-   * never receives `pointerout` — so the tooltip of the button that opened the
-   * dialog stayed on screen, floating over it, and was still there after the
-   * dialog closed.
-   */
+  /** An element made `inert` (a dialog opened) never hears `pointerout`, so its tooltip is taken down by hand. */
   const stranded = (): boolean =>
     !active || !active.isConnected || active.closest("[inert]") !== null;
 
@@ -91,9 +73,7 @@ export function installFloatingTooltips(): void {
     if (!target || (event.relatedTarget instanceof Node && target.contains(event.relatedTarget))) return;
     hide(target);
   });
-  // Pressing the control is the end of the tooltip's usefulness: the reader has
-  // decided. This is also the only signal that arrives when the click opens a
-  // dialog, because from that moment the button is inert and silent.
+  // The only signal that arrives when the click opens a dialog: from that moment the button is inert.
   document.addEventListener("pointerdown", (event) => {
     const target = targetFor(event);
     if (target) hide(target);

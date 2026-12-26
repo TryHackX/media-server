@@ -35,8 +35,8 @@ export default class ResourceManager extends Model {
     private packs: IPack[];
     private uris: {[key: string]: string} = {};
     private images: {[key: string]: HTMLImageElement} = {};
-    private waitImages: {[key: string]: HTMLImageElement} = {};
-    private waitCount: number = 0;
+    /** Fork: the images on their way, each fetched once, with everyone who asked for it. */
+    private waitImages = new Map<string, { image: HTMLImageElement; asked: ((image: HTMLImageElement) => void)[] }>();
 
     constructor(packs: IPack | IPack[]) {
         super();
@@ -92,15 +92,11 @@ export default class ResourceManager extends Model {
      * @param keys the keys which should be cleared. Default clears everything.
      */
     public clear(keys: string[] = null) {
-        for (const fileName in this.waitImages) {
-            if (!this.waitImages.hasOwnProperty(fileName)) {
-                continue;
-            }
-            const image = this.waitImages[fileName];
+        for (const { image } of this.waitImages.values()) {
             image.onload = null;
             image.onerror = null;
         }
-        this.waitImages = {};
+        this.waitImages.clear();
         if (keys) {
             const pickPredicate = (val, key) => keys.indexOf(key) === -1;
             this.uris = pickBy(this.uris, pickPredicate);
@@ -109,72 +105,80 @@ export default class ResourceManager extends Model {
             this.uris = {};
             this.images = {};
         }
-        this.waitCount = 0;
         this.ready = true;
+    }
+
+    /** Fork: whether a bitmap of this name is known (getImage stands a sprite in otherwise). */
+    public hasImage(fileName: string): boolean {
+        return Boolean(this._getUri(fileName));
     }
 
     /**
      * Loads an Image resource.
      *
      * @param fileName fileName of the image to be returned
-     * @param success handler that'll be called on success
-     * @param error handler that'll be called on error
+     * @param success handler that'll be called with it, at once when it is here already
+     * @param keep Fork: false for one that goes to the graphics card and is not needed again; the
+     *             browser still has the file
      */
-    /** Fork: whether a bitmap of this name is known (getImage stands a sprite in otherwise). */
-    public hasImage(fileName: string): boolean {
-        return Boolean(this._getUri(fileName));
-    }
-
-    public getImage(fileName: string, success: (image: HTMLImageElement) => void, error?: () => void): void {
-        let image = this.images[fileName];
-        if (image) { // check in cache
-            if (success) {
-                success(image);
-            }
+    public getImage(fileName: string, success: (image: HTMLImageElement) => void, keep: boolean = true): void {
+        if (Object.hasOwn(this.images, fileName)) {
+            success(this.images[fileName]);
+            return;
+        }
+        const coming = this.waitImages.get(fileName);
+        if (coming) {
+            coming.asked.push(success);
             return;
         }
 
-        // load file
-        let uri = this._getUri(fileName);
-        if (!uri) {
-            // Fork: pack bitmaps are not shipped with the presets; a built-in sprite stands in.
-            uri = this._getUri("avsres_texer_circle_heavyblur_21x21.bmp");
-        }
+        // Fork: pack bitmaps are not shipped with the presets; a built-in sprite stands in.
+        const uri = this._getUri(fileName) || this._getUri("avsres_texer_circle_heavyblur_21x21.bmp");
         if (!uri) {
             throw new Error("Unknown image file " + fileName);
         }
-        image = new Image();
+        const image = new Image();
         if (uri.indexOf("data:") !== 0) {
             // add cross origin attribute for
             // remote images
             image.crossOrigin = "anonymous";
         }
-        image.onload = () => {
+        const asked = [success];
+        const end = (loaded: boolean) => {
             // Fork: the image stays cached for later presets, its handlers must not: they hold the
-            // component that asked (Texer II …), and with it that whole preset, for the page's life.
+            // components that asked (Texer II …), and with them that whole preset, for the page's life.
             image.onload = null;
             image.onerror = null;
-            delete this.waitImages[fileName];
-            this.images[fileName] = image;
-            if (success) {
-                success(image);
+            if (loaded) {
+                if (keep) {
+                    this.images[fileName] = image;
+                }
+                for (const each of asked) {
+                    try {
+                        each(image);
+                    } catch (error) {
+                        // tslint:disable-next-line:no-console
+                        console.warn("AVS: a bitmap could not be used", fileName, error);
+                    }
+                }
             }
-            this._loadEnd();
+            this.waitImages.delete(fileName);
+            if (!this.waitImages.size) {
+                this.ready = true;
+                this.emit("ready");
+            }
         };
+        image.onload = () => end(true);
         // Fork: a bitmap that fails to load (404, network) is left out and the
-        // frame goes on without it. Without an error callback the loader waited
-        // for it for ever, and the whole visualizer stood still on a black frame.
-        image.onerror = () => {
-            image.onload = null;
-            image.onerror = null;
-            delete this.waitImages[fileName];
-            if (!error || error()) {
-                this._loadEnd();
-            }
-        };
-        this._loadStart();
+        // frame goes on without it. Before, the loader waited for it for ever,
+        // and the whole visualizer stood still on a black frame.
+        image.onerror = () => end(false);
+        this.waitImages.set(fileName, { image, asked });
+        if (this.waitImages.size === 1) {
+            this.ready = false;
+            this.emit("wait");
+        }
         image.src = uri;
-        this.waitImages[fileName] = image;
         // Fork: a connection that hangs counts as a failure in the end.
         window.setTimeout(() => image.onerror?.(null), FILE_LIMIT_MS);
     }
@@ -188,9 +192,8 @@ export default class ResourceManager extends Model {
     }
 
     private _getUri(fileName: string): string {
-        const uri = this.uris[fileName];
-        if (uri) {
-            return uri;
+        if (Object.hasOwn(this.uris, fileName)) {
+            return this.uris[fileName];
         }
         // Fork: AVS opened its bitmaps on Windows, where file names ignore case
         // ("raz_sonic_01.BMP" finds Raz_sonic_01.bmp).
@@ -202,22 +205,6 @@ export default class ResourceManager extends Model {
             if (match) {
                 return uris[match];
             }
-        }
-    }
-
-    private _loadStart() {
-        this.waitCount++;
-        if (this.waitCount === 1) {
-            this.ready = false;
-            this.emit("wait");
-        }
-    }
-
-    private _loadEnd() {
-        this.waitCount--;
-        if (this.waitCount === 0) {
-            this.ready = true;
-            this.emit("ready");
         }
     }
 }

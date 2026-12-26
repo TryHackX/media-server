@@ -1,0 +1,1106 @@
+@layer pages {
+  /* The player's three surfaces: the dock (shared/player/dock.ts), the queue panel (queue-panel.ts) and the
+     visualizer panel (visualizer-panel.ts). */
+  html.has-audio-player .page-content {
+    padding-bottom: calc(var(--dock-height, 6rem) + var(--space-8));
+  }
+
+  /* --- The dock --- */
+  .audio-dock {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: var(--sidebar-width);
+    z-index: 55;
+    container: dock / inline-size;
+    border-top: 1px solid var(--color-border-strong);
+    /* The home indicator's strip (and a notch in landscape) as transparent borders: the dock's glass runs
+       under them, its controls stay clear of them — whatever padding a narrower layout gives it further down. */
+    border-right: var(--safe-right) solid transparent;
+    border-bottom: var(--safe-bottom) solid transparent;
+    border-left: var(--safe-left) solid transparent;
+    background: rgb(var(--color-canvas-rgb) / 60%);
+    box-shadow: 0 -1.25rem 3rem rgb(var(--color-shadow-rgb) / 35%);
+    -webkit-backdrop-filter: blur(1.25rem) saturate(140%);
+    backdrop-filter: blur(1.25rem) saturate(140%);
+    transition: translate var(--duration-slow) var(--ease-out);
+  }
+
+  /* The dock is see-through and counts on the blur behind it. */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .audio-dock {
+      background: rgb(var(--color-canvas-rgb) / 96%);
+    }
+  }
+
+  .audio-dock[aria-hidden="true"] {
+    display: none;
+  }
+
+  /* The first track of a visit: the dock comes up from the bottom edge. */
+  @starting-style {
+    .audio-dock {
+      translate: 0 100%;
+    }
+  }
+
+  /* Somebody is typing on a phone (shared/viewport.ts): the bar steps down out of the way — on a screen with a
+     keyboard on it there is no room to spare. */
+  html.has-keyboard .audio-dock:not(.is-sheet) {
+    translate: 0 calc(100% + 1rem);
+  }
+
+  /* Under a thumb (shared/sheet-gestures.ts) the sheet follows the finger, not a curve. */
+  .audio-dock.is-dragging {
+    transition: none;
+  }
+
+  /* Open as a sheet it takes the focus, so that Tab and Escape start from it. It is a region, not a control:
+     no ring around the whole screen. */
+  .audio-dock:focus {
+    outline: 0;
+  }
+
+  .audio-dock__ambient,
+  .audio-dock__line {
+    display: none;
+  }
+
+  .audio-dock__bar {
+    position: relative;
+    display: grid;
+    min-height: 5.75rem;
+    grid-template-areas: "track center right";
+    grid-template-columns: minmax(0, 1fr) minmax(20rem, 1.4fr) minmax(max-content, 1fr);
+    align-items: center;
+    gap: var(--space-5);
+    padding: var(--space-3) clamp(var(--space-4), 2cqi, var(--space-8));
+  }
+
+  .audio-dock__track,
+  .audio-dock__right,
+  .audio-dock__controls,
+  .audio-dock__timeline,
+  .audio-dock__extras,
+  .audio-dock__volume-group {
+    display: flex;
+    align-items: center;
+  }
+
+  .audio-dock__track {
+    min-width: 0;
+    grid-area: track;
+    gap: var(--space-3);
+  }
+
+  /* The cover's own cell exists for the phone's sheet, where the cover is as large as the cell allows;
+     everywhere else it is not there at all. */
+  .audio-dock__art-cell {
+    display: contents;
+  }
+
+  .audio-dock__artwork {
+    position: relative;
+    display: grid;
+    width: 3.5rem;
+    height: 3.5rem;
+    flex: 0 0 auto;
+    place-items: center;
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-accent-soft);
+    box-shadow: 0 0.4rem 1rem rgb(var(--color-shadow-rgb) / 30%);
+    color: var(--color-accent);
+  }
+
+  .audio-dock__artwork > .icon {
+    width: 1.35rem;
+    height: 1.35rem;
+  }
+
+  .audio-dock__artwork-image {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transition: opacity var(--duration-normal) var(--ease-standard);
+  }
+
+  .audio-dock__artwork.has-image .audio-dock__artwork-image {
+    opacity: 1;
+  }
+
+  .audio-dock__copy {
+    min-width: 0;
+  }
+
+  .audio-dock__title,
+  .audio-dock__subtitle,
+  .audio-dock__technical {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .audio-dock__subtitle {
+    color: var(--color-text-muted);
+    font-size: 0.78rem;
+  }
+
+  .audio-dock__technical {
+    max-width: 100%;
+    margin-top: 0.15rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-subtle);
+    cursor: pointer;
+    font-size: 0.72rem;
+    letter-spacing: 0.015em;
+    text-align: left;
+    transition: opacity 140ms ease, translate 140ms ease, color 160ms ease;
+  }
+
+  .audio-dock__technical:hover {
+    color: var(--color-text-muted);
+  }
+
+  .audio-dock__technical.is-switching {
+    opacity: 0;
+    translate: 0 0.2rem;
+  }
+
+  /* "Playing from": playlist, smart playlist, folder, search or the whole library — a link back to it. */
+  .audio-dock__source {
+    display: flex;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.3rem;
+    margin-bottom: 0.15rem;
+    overflow: hidden;
+    color: var(--color-accent);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-decoration: none;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .audio-dock__source .icon {
+    width: 0.9rem;
+    height: 0.9rem;
+    font-size: 0.72rem;
+  }
+
+  .audio-dock__source-kind {
+    flex: 0 0 auto;
+  }
+
+  .audio-dock__source-name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-overflow: ellipsis;
+    text-transform: none;
+    transition: color 160ms ease;
+  }
+
+  .audio-dock__source-name::before {
+    margin-right: 0.3rem;
+    color: var(--color-text-subtle);
+    content: "·";
+  }
+
+  .audio-dock__source:hover .audio-dock__source-name,
+  .audio-dock__source:focus-visible .audio-dock__source-name {
+    color: var(--color-text);
+  }
+
+  /* Three things a finger is meant to press, drawn at a mouse's size: the two small lines of the dock are
+     taller to the finger, not to the eye. */
+  @media (pointer: coarse) {
+    .audio-dock__technical {
+      padding-block: 0.875rem;
+      margin-block: calc(0.15rem - 0.875rem) -0.875rem;
+    }
+
+    .audio-dock__source {
+      padding-block: 0.9rem;
+      margin-block: -0.9rem calc(0.15rem - 0.9rem);
+    }
+  }
+
+  .audio-dock__center {
+    display: grid;
+    min-width: 0;
+    grid-area: center;
+    gap: var(--space-1);
+  }
+
+  .audio-dock__controls {
+    justify-content: center;
+    gap: var(--space-2);
+  }
+
+  .audio-dock__timeline {
+    gap: var(--space-3);
+  }
+
+  .audio-dock__progress {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .audio-dock__time {
+    min-width: 2.6rem;
+    color: var(--color-text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .audio-dock__time--elapsed {
+    text-align: right;
+  }
+
+  .audio-dock__right {
+    min-width: 0;
+    grid-area: right;
+    justify-content: flex-end;
+    gap: var(--space-2);
+  }
+
+  .audio-dock__volume-group {
+    position: relative;
+    gap: var(--space-1);
+  }
+
+  .audio-dock__volume {
+    width: clamp(4.5rem, 8cqi, 7rem);
+  }
+
+  .audio-dock__extras {
+    gap: 0.15rem;
+  }
+
+  /* The buttons of the extras are a group of their own only where they have to move as one (the phone's
+     sheet); everywhere else they stand in the row. */
+  .audio-dock__tools {
+    display: contents;
+  }
+
+  .now-rating {
+    flex: 0 0 auto;
+  }
+
+  .now-rating .rating-picker {
+    gap: var(--space-1);
+    margin-top: 0;
+  }
+
+  .now-rating .rating-picker__label {
+    width: 4.6rem;
+    min-width: 4.6rem;
+    max-width: 4.6rem;
+    flex: 0 0 4.6rem;
+  }
+
+  /* --- The transport's buttons --- */
+  /* A finger needs about 44 px; a mouse keeps the tighter, quieter row. The size has a name because the dock
+     leaves room for one of these (the fold control). */
+  :root {
+    --player-control-size: 2.35rem;
+  }
+
+  @media (pointer: coarse) {
+    :root {
+      --player-control-size: 2.75rem;
+    }
+  }
+
+  .player-control {
+    position: relative;
+    display: grid;
+    width: var(--player-control-size);
+    height: var(--player-control-size);
+    flex: 0 0 auto;
+    place-items: center;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--color-text-muted);
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard),
+      box-shadow var(--duration-normal) var(--ease-standard),
+      scale 90ms var(--ease-standard);
+  }
+
+  .player-control:hover,
+  .player-control.is-active {
+    background: var(--color-surface-hover);
+    color: var(--color-accent);
+  }
+
+  .player-control:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  .player-control:active:not(:disabled) {
+    scale: 0.92;
+  }
+
+  .player-control[data-badge]:not([data-badge=""])::after {
+    position: absolute;
+    right: -0.2rem;
+    bottom: -0.1rem;
+    display: grid;
+    min-width: 0.95rem;
+    height: 0.95rem;
+    place-items: center;
+    padding-inline: 0.16rem;
+    border: 1px solid var(--color-canvas-raised);
+    border-radius: 999px;
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    content: attr(data-badge);
+    /* One or two characters in a disc on the corner of a button: as large as the disc allows. */
+    font-size: 0.62rem;
+    font-weight: 900;
+    line-height: 1;
+  }
+
+  .player-control--primary {
+    width: 3rem;
+    height: 3rem;
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+
+  .player-control--primary:hover {
+    background: var(--color-accent-hover);
+    color: var(--color-on-accent);
+  }
+
+  .audio-dock.is-playing .player-control--primary {
+    box-shadow: var(--glow-accent);
+  }
+
+  /* The track is on its way (dock.ts, setBusy): a ring around the button. */
+  .audio-dock.is-busy .player-control--primary::before {
+    position: absolute;
+    border: 2px solid color-mix(in srgb, var(--color-accent) 25%, transparent);
+    border-top-color: var(--color-accent);
+    border-radius: 50%;
+    content: "";
+    inset: -0.35rem;
+    pointer-events: none;
+  }
+
+  @keyframes dock-busy {
+      to {
+        transform: rotate(1turn);
+      }
+    }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .audio-dock.is-busy .player-control--primary::before {
+      animation: dock-busy 900ms linear infinite;
+    }
+  }
+
+  /* A favourite keeps its own colour, in the dock as on a card. */
+  .audio-dock__favorite.is-active {
+    color: var(--color-favorite);
+  }
+
+  @media (pointer: coarse) {
+    .player-control--primary {
+      width: 3.25rem;
+      height: 3.25rem;
+    }
+  }
+
+  /* --- A slider drawn in the theme --- The timeline and the volume. */
+  .range {
+    --fill: 0%;
+    --range-track: 0.3rem;
+    --range-thumb: 0.9rem;
+    height: 1.4rem;
+    margin: 0;
+    padding: 0;
+    border-radius: 999px;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .range::-webkit-slider-runnable-track {
+    height: var(--range-track);
+    border-radius: 999px;
+    background: linear-gradient(to right, transparent var(--fill), var(--color-border-strong) var(--fill)),
+      var(--gradient-progress);
+  }
+
+  .range::-moz-range-track {
+    height: var(--range-track);
+    border-radius: 999px;
+    background: linear-gradient(to right, transparent var(--fill), var(--color-border-strong) var(--fill)),
+      var(--gradient-progress);
+  }
+
+  .range::-webkit-slider-thumb {
+    width: var(--range-thumb);
+    height: var(--range-thumb);
+    margin-top: calc((var(--range-track) - var(--range-thumb)) / 2);
+    border: 0;
+    border-radius: 50%;
+    appearance: none;
+    background: var(--color-text);
+    box-shadow: 0 0.1rem 0.4rem rgb(var(--color-shadow-rgb) / 50%);
+  }
+
+  .range::-moz-range-thumb {
+    width: var(--range-thumb);
+    height: var(--range-thumb);
+    border: 0;
+    border-radius: 50%;
+    background: var(--color-text);
+    box-shadow: 0 0.1rem 0.4rem rgb(var(--color-shadow-rgb) / 50%);
+  }
+
+  /* Under a mouse the handle is there when the slider is pointed at; under a finger it has to be seen to be
+     taken hold of. */
+  @media (hover: hover) and (pointer: fine) {
+    .range:not(:hover, :focus-visible, :active)::-webkit-slider-thumb {
+      opacity: 0;
+    }
+
+    .range:not(:hover, :focus-visible, :active)::-moz-range-thumb {
+      opacity: 0;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .range {
+      --range-track: 0.35rem;
+      --range-thumb: 1.1rem;
+      height: 2.75rem;
+    }
+  }
+
+  /* Folded, the technical line and the extras go — all but the queue, which stays one press away — and the
+     timeline stays: knowing where you are in a track is the point of the bar. */
+  .audio-dock__collapse {
+    display: none;
+    grid-area: right;
+    justify-self: end;
+  }
+
+  .audio-dock.is-foldable .audio-dock__collapse {
+    display: grid;
+  }
+
+  .audio-dock.is-foldable .audio-dock__right {
+    padding-right: calc(var(--player-control-size) + var(--space-1));
+  }
+
+  .audio-dock__collapse .icon {
+    rotate: 90deg;
+    transition: rotate var(--duration-normal) var(--ease-out);
+  }
+
+  .audio-dock.is-collapsed .audio-dock__collapse .icon {
+    rotate: -90deg;
+  }
+
+  .audio-dock.is-collapsed :is(.audio-dock__source, .audio-dock__technical, .audio-dock__volume-group, .now-rating),
+  .audio-dock.is-collapsed .audio-dock__tools > :not(.audio-dock__queue) {
+    display: none;
+  }
+
+  /* One row means one row: the transport stands beside the timeline, not over it. */
+  .audio-dock.is-collapsed .audio-dock__bar {
+    min-height: 0;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.6fr) auto;
+    padding-block: var(--space-2);
+  }
+
+  .audio-dock.is-collapsed .audio-dock__center {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .audio-dock.is-collapsed .audio-dock__timeline {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  /* A device whose volume is not the page's to set (an iPhone: the keys on its side are the only volume it has
+     — dock.ts asks) is not shown a slider that would do nothing. */
+  .audio-dock.has-fixed-volume .audio-dock__volume {
+    display: none;
+  }
+
+  /* --- One row, tightened --- */
+  @container dock (68rem < width <= 92rem) {
+    .now-rating .rating-picker__label {
+      display: none;
+    }
+
+    /* The slider waits behind its button and comes out when the button is pointed at or focused. */
+    .audio-dock__volume {
+      position: absolute;
+      right: 50%;
+      bottom: calc(100% + 0.35rem);
+      width: 8rem;
+      height: 2.2rem;
+      padding-inline: var(--space-3);
+      border: 1px solid var(--color-border-strong);
+      background: var(--color-canvas-raised);
+      box-shadow: var(--shadow-float);
+      opacity: 0;
+      pointer-events: none;
+      translate: 50% 0.35rem;
+      transition: opacity var(--duration-fast) var(--ease-standard), translate var(--duration-normal) var(--ease-out);
+    }
+
+    /* The way from the button up to the slider, so the pointer does not lose it on the way. */
+    .audio-dock__volume-group::before {
+      position: absolute;
+      right: 0;
+      bottom: 100%;
+      left: 0;
+      height: 0.6rem;
+      content: "";
+    }
+
+    .audio-dock__volume-group:is(:hover, :focus-within) .audio-dock__volume {
+      opacity: 1;
+      pointer-events: auto;
+      translate: 50% 0;
+    }
+  }
+
+  /* --- Two rows --- */
+  @container dock (width <= 68rem) {
+    .audio-dock__bar {
+      grid-template-areas: "track center"
+        "right right";
+      grid-template-columns: minmax(12rem, 0.9fr) minmax(18rem, 1.2fr);
+      row-gap: var(--space-2);
+    }
+
+    /* The extras (volume, stars, favourite, edit, download, visualizer, queue) on a row of their own. */
+    .audio-dock__right {
+      gap: var(--space-1);
+    }
+
+    .audio-dock__volume {
+      width: clamp(4.5rem, 14cqi, 7rem);
+    }
+
+    .audio-dock.is-collapsed .audio-dock__bar {
+      grid-template-areas: "track center right";
+    }
+
+    /* Folded and narrow: what there is no room for goes — the two modes, and the second of the two times. */
+    .audio-dock.is-collapsed :is(.audio-dock__shuffle, .audio-dock__repeat, .audio-dock__time--total) {
+      display: none;
+    }
+  }
+
+  @media (max-width: 64rem) {
+    .audio-dock {
+      left: 0;
+    }
+  }
+
+  /* --- A phone: the mini-player and its sheet --- */
+  /* "A phone" is a narrow screen, or a short one held sideways: on either, a dock of two rows would take a
+     third of what there is. dock.ts asks the same question in the same words (PHONE_PLAYER in
+     player/contracts.ts). */
+  @media (max-width: 46rem), (max-width: 64rem) and (max-height: 30rem) and (orientation: landscape) {
+    /* --- The mini-player: the cover, the title, play, next and the queue --- */
+    /* How far the track is, along the bar's top edge. Drawn by uncovering a line that is always whole
+       (`--progress`, 0 to 1, from dock.ts): no layout. */
+    .audio-dock__line {
+      position: absolute;
+      inset: 0 0 auto;
+      z-index: 1;
+      display: block;
+      height: 0.14rem;
+      background: rgb(var(--color-highlight-rgb) / 10%);
+    }
+
+    .audio-dock__line-fill {
+      display: block;
+      height: 100%;
+      background: var(--gradient-progress);
+      clip-path: inset(0 calc(100% - var(--progress, 0) * 100%) 0 0);
+    }
+
+    .audio-dock.is-collapsed .audio-dock__bar {
+      min-height: clamp(3.75rem, 17vmin, 4.6rem);
+      grid-template-areas: "track center right";
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: clamp(0.25rem, 2vmin, 0.75rem);
+      padding: clamp(0.7rem, 2.8vmin, 0.85rem) clamp(0.6rem, 3.5vw, 1rem) clamp(0.35rem, 1.8vmin, 0.55rem);
+    }
+
+    /* Pressed anywhere that is not a button, the bar opens (dock.ts). */
+    .audio-dock.is-collapsed .audio-dock__track {
+      gap: clamp(0.5rem, 2.6vw, 0.75rem);
+      cursor: pointer;
+    }
+
+    .audio-dock.is-collapsed .audio-dock__artwork {
+      width: clamp(2.6rem, 11.5vmin, 3.2rem);
+      height: clamp(2.6rem, 11.5vmin, 3.2rem);
+      border-radius: var(--radius-sm);
+    }
+
+    .audio-dock.is-collapsed .audio-dock__title {
+      font-size: clamp(0.9rem, 3.9vmin, 1rem);
+    }
+
+    .audio-dock.is-collapsed :is(.audio-dock__timeline, .audio-dock__shuffle, .audio-dock__previous, .audio-dock__repeat) {
+      display: none;
+    }
+
+    .audio-dock.is-collapsed .audio-dock__controls {
+      gap: clamp(0rem, 1vw, 0.35rem);
+    }
+
+    .audio-dock.is-collapsed .audio-dock__right {
+      padding-right: 0;
+    }
+
+    /* Held sideways there is room for one more: back to the previous track. */
+    @container dock (width >= 36rem) {
+      .audio-dock.is-collapsed .audio-dock__previous {
+        display: grid;
+      }
+    }
+
+    /* The grabber: says the bar can be opened, and — for a keyboard or a screen reader, which have no thumb to
+       push it up with — opens it. */
+    .audio-dock.is-collapsed .audio-dock__collapse {
+      position: absolute;
+      top: 0.14rem;
+      left: 50%;
+      display: grid;
+      width: 4.5rem;
+      height: 0.6rem;
+      grid-area: auto;
+      border-radius: 0.3rem;
+      background: transparent;
+      translate: -50% 0;
+    }
+
+    .audio-dock.is-collapsed .audio-dock__collapse .icon {
+      display: none;
+    }
+
+    .audio-dock.is-collapsed .audio-dock__collapse::after {
+      width: 2.25rem;
+      height: 0.2rem;
+      border-radius: 999px;
+      background: var(--color-border-contrast);
+      content: "";
+      opacity: 0.75;
+    }
+
+    /* --- The sheet: everything, over the whole screen --- */
+    .audio-dock.is-sheet {
+      top: 0;
+      z-index: 56;
+      overflow: hidden;
+      isolation: isolate;
+      border-top: var(--safe-top) solid transparent;
+      background: var(--color-canvas-raised);
+      box-shadow: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+
+    /* The cover again, enlarged and blurred until it is only colour: the sheet takes the mood of what is
+       playing. Drawn once; nothing moves it. */
+    .audio-dock.is-sheet .audio-dock__ambient {
+      position: absolute;
+      z-index: -1;
+      inset: -25%;
+      display: block;
+      width: 150%;
+      height: 150%;
+      object-fit: cover;
+      filter: blur(3.5rem) saturate(1.35);
+      opacity: 0.34;
+    }
+
+    .audio-dock.is-sheet .audio-dock__ambient:not([src]),
+    .audio-dock.is-sheet .audio-dock__ambient[src=""] {
+      display: none;
+    }
+
+    .audio-dock.is-sheet .audio-dock__line {
+      display: none;
+    }
+
+    .audio-dock.is-sheet .audio-dock__bar {
+      height: 100%;
+      min-height: 0;
+      grid-template-areas: "head"
+        "art"
+        "copy"
+        "extras"
+        "time"
+        "controls"
+        "volume";
+      grid-template-rows: auto minmax(0, 1fr) auto auto auto auto auto;
+      grid-template-columns: minmax(0, 1fr);
+      gap: clamp(0.5rem, 2dvh, 1.25rem);
+      padding: clamp(0.75rem, 1.8dvh, 1.1rem) clamp(0.9rem, 5vw, 2rem) clamp(1rem, 3dvh, 2rem);
+      background: linear-gradient(180deg, rgb(var(--color-canvas-rgb) / 20%), rgb(var(--color-canvas-rgb) / 72%));
+    }
+
+    .audio-dock.is-sheet :is(.audio-dock__track, .audio-dock__center, .audio-dock__right) {
+      display: contents;
+    }
+
+    /* A pill at the top, like every sheet's: it can be pulled down. */
+    .audio-dock.is-sheet .audio-dock__bar::before {
+      position: absolute;
+      top: 0.4rem;
+      left: 50%;
+      width: 2.5rem;
+      height: 0.25rem;
+      border-radius: 999px;
+      background: var(--color-border-contrast);
+      content: "";
+      opacity: 0.7;
+      translate: -50% 0;
+    }
+
+    .audio-dock.is-sheet .audio-dock__collapse {
+      display: grid;
+      width: 2.75rem;
+      height: 2.75rem;
+      grid-area: head;
+      justify-self: start;
+      background: rgb(var(--color-highlight-rgb) / 8%);
+      color: var(--color-text);
+    }
+
+    /* The cover is as large as its row and the screen's width allow, and square. */
+    .audio-dock.is-sheet .audio-dock__art-cell {
+      display: grid;
+      height: 100%;
+      min-height: 0;
+      grid-area: art;
+      place-items: center;
+      container-type: size;
+    }
+
+    .audio-dock.is-sheet .audio-dock__artwork {
+      width: min(100cqw, 100cqh, 26rem);
+      height: auto;
+      aspect-ratio: 1;
+      border-color: rgb(var(--color-highlight-rgb) / 14%);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-float);
+    }
+
+    .audio-dock.is-sheet .audio-dock__artwork > .icon {
+      width: 28%;
+      height: 28%;
+      font-size: clamp(2rem, 14cqw, 4rem);
+    }
+
+    .audio-dock.is-sheet .audio-dock__copy {
+      grid-area: copy;
+    }
+
+    .audio-dock.is-sheet .audio-dock__title {
+      display: -webkit-box;
+      overflow: hidden;
+      font-size: clamp(1.15rem, 5.4vmin, 1.6rem);
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      white-space: normal;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+    }
+
+    .audio-dock.is-sheet .audio-dock__subtitle {
+      margin-top: 0.2rem;
+      font-size: clamp(0.85rem, 3.6vmin, 1rem);
+    }
+
+    /* The stars to the left, the buttons to the right — and where the screen is too narrow for both on one
+       line (a 320 px phone, or a narrow one with every button there is), the buttons take the next line
+       together. */
+    .audio-dock.is-sheet .audio-dock__extras {
+      flex-wrap: wrap;
+      grid-area: extras;
+      justify-content: space-between;
+      gap: var(--space-1) var(--space-2);
+    }
+
+    .audio-dock.is-sheet .audio-dock__tools {
+      display: flex;
+      align-items: center;
+      gap: var(--space-1);
+      margin-left: auto;
+    }
+
+    .audio-dock.is-sheet .now-rating .rating-picker__label {
+      display: none;
+    }
+
+    /* Larger stars for a thumb: the place pressed along the row is the rating. */
+    .audio-dock.is-sheet .rating-picker__stars {
+      width: 7.5rem;
+      height: 2.75rem;
+      grid-template-columns: repeat(5, 1.5rem);
+    }
+
+    .audio-dock.is-sheet .rating-picker__stars > .rating-star-visual {
+      font-size: 1.35rem;
+    }
+
+    .audio-dock.is-sheet .audio-dock__timeline {
+      display: grid;
+      grid-area: time;
+      grid-template-areas: "bar bar"
+        "elapsed total";
+      grid-template-columns: 1fr 1fr;
+      gap: 0 var(--space-3);
+    }
+
+    .audio-dock.is-sheet .audio-dock__progress {
+      width: 100%;
+      grid-area: bar;
+    }
+
+    .audio-dock.is-sheet .audio-dock__time--elapsed {
+      grid-area: elapsed;
+      text-align: left;
+    }
+
+    .audio-dock.is-sheet .audio-dock__time--total {
+      grid-area: total;
+      text-align: right;
+    }
+
+    .audio-dock.is-sheet .audio-dock__controls {
+      width: min(100%, 24rem);
+      grid-area: controls;
+      justify-content: space-between;
+      justify-self: center;
+    }
+
+    .audio-dock.is-sheet .player-control--primary {
+      width: clamp(3.75rem, 18vmin, 4.75rem);
+      height: clamp(3.75rem, 18vmin, 4.75rem);
+    }
+
+    .audio-dock.is-sheet .player-control--primary .icon {
+      width: 1.5rem;
+      height: 1.5rem;
+      font-size: 1.35rem;
+    }
+
+    .audio-dock.is-sheet :is(.audio-dock__previous, .audio-dock__next) {
+      width: 3.25rem;
+      height: 3.25rem;
+    }
+
+    .audio-dock.is-sheet .audio-dock__volume-group {
+      grid-area: volume;
+      gap: var(--space-2);
+    }
+
+    .audio-dock.is-sheet .audio-dock__volume {
+      width: auto;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    /* The keys on the phone's side are its volume: no row for a button that only mutes. */
+    .audio-dock.is-sheet.has-fixed-volume .audio-dock__volume-group {
+      display: none;
+    }
+
+    /* A screen that is not tall: what a phone has keys for goes first, then the fine print. */
+    @media (max-height: 50rem) {
+      .audio-dock.is-sheet .audio-dock__volume-group {
+        display: none;
+      }
+    }
+
+    @media (max-height: 38rem) {
+      .audio-dock.is-sheet .audio-dock__technical {
+        display: none;
+      }
+
+      .audio-dock.is-sheet .audio-dock__bar {
+        gap: clamp(0.35rem, 1.4dvh, 0.75rem);
+      }
+    }
+
+    /* Held sideways: the cover beside the controls instead of over them, the button that closes the sheet in
+       the corner beside the title, and the timeline back on one line — height is what there is least of. */
+    @media (orientation: landscape) and (max-height: 32rem) {
+      .audio-dock.is-sheet .audio-dock__bar {
+        grid-template-areas: "art copy head"
+          "art extras extras"
+          "art time time"
+          "art controls controls";
+        grid-template-rows: minmax(0, 1fr) auto auto auto;
+        grid-template-columns: minmax(0, 38%) minmax(0, 1fr) auto;
+        gap: clamp(0.25rem, 1.6dvh, 0.6rem) clamp(0.75rem, 3vw, 1.5rem);
+        padding-block: clamp(0.5rem, 2dvh, 1rem);
+      }
+
+      .audio-dock.is-sheet .audio-dock__collapse {
+        align-self: start;
+        justify-self: end;
+      }
+
+      .audio-dock.is-sheet .audio-dock__copy {
+        align-self: end;
+      }
+
+      .audio-dock.is-sheet :is(.audio-dock__volume-group, .audio-dock__technical) {
+        display: none;
+      }
+
+      .audio-dock.is-sheet .audio-dock__title {
+        -webkit-line-clamp: 1;
+        line-clamp: 1;
+      }
+
+      .audio-dock.is-sheet .audio-dock__timeline {
+        display: flex;
+        gap: var(--space-3);
+      }
+
+      .audio-dock.is-sheet .audio-dock__time--elapsed {
+        text-align: right;
+      }
+
+      .audio-dock.is-sheet .audio-dock__time--total {
+        text-align: left;
+      }
+
+      .audio-dock.is-sheet .player-control--primary {
+        width: clamp(3.25rem, 15vmin, 4rem);
+        height: clamp(3.25rem, 15vmin, 4rem);
+      }
+
+      /* No pill: sideways, the sheet's top edge is the short way down. The button closes it. */
+      .audio-dock.is-sheet .audio-dock__bar::before {
+        content: none;
+      }
+
+      @media (max-height: 20rem) {
+        .audio-dock.is-sheet .audio-dock__source {
+          display: none;
+        }
+      }
+    }
+  }
+
+  /* --- What is playing moves with the music --- Three bars: on the playing row of the queue, and on the card of
+     the playing track in the library. */
+  .playing-bars {
+    display: none;
+    height: 0.85rem;
+    align-items: flex-end;
+    gap: 0.14rem;
+  }
+
+  .playing-bars > i {
+    width: 0.2rem;
+    height: 100%;
+    border-radius: 0.08rem;
+    background: var(--color-accent);
+    transform: scaleY(0.6);
+    transform-origin: 50% 100%;
+  }
+
+  .playing-bars > i:nth-child(2) {
+    transform: scaleY(1);
+  }
+
+  .playing-bars > i:nth-child(3) {
+    transform: scaleY(0.4);
+  }
+
+  @keyframes playing-bar {
+      0%,
+      100% {
+        transform: scaleY(0.3);
+      }
+
+      50% {
+        transform: scaleY(1);
+      }
+    }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .playing-bars > i {
+      animation: playing-bar 900ms ease-in-out infinite paused;
+    }
+
+    .playing-bars > i:nth-child(2) {
+      animation-duration: 700ms;
+      animation-delay: -220ms;
+    }
+
+    .playing-bars > i:nth-child(3) {
+      animation-duration: 1100ms;
+      animation-delay: -480ms;
+    }
+
+    html.is-audio-playing .playing-bars > i {
+      animation-play-state: running;
+    }
+  }
+
+  /* A phone: the queue is a sheet that comes up from behind the mini-player (it lies under the dock, above its
+     own backdrop) and can be pulled back down. */
+  @media (max-width: 46rem) {
+    /* Opened from the player's own sheet it rests on the screen's edge. */
+    html.has-player-sheet .queue-panel {
+      bottom: 0;
+      padding-bottom: var(--safe-bottom);
+    }
+  }
+
+  /* Opened from the player's own sheet, both panels lie over it. */
+  html.has-player-sheet :is(.queue-backdrop, .visualizer-backdrop) {
+    z-index: 57;
+  }
+
+  html.has-player-sheet :is(.queue-panel, .visualizer-panel) {
+    z-index: 58;
+  }
+
+  @media (max-width: 46rem) {
+    /* Opened from the player's own sheet: down to the screen's edge. */
+    html.has-player-sheet .visualizer-panel {
+      bottom: calc(var(--space-2) + var(--safe-bottom));
+    }
+  }
+}

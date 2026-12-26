@@ -1,30 +1,17 @@
-import type { RepeatMode, ShuffleMode } from "../player-state";
+import type { ShuffleMode } from "../player-state";
 import type { MediaItem, PlaybackQueueDevice, QueueDisplay, SessionResponse } from "../types";
 
-/**
- * What the player's parts ask of each other.
- *
- * The player used to be one class of 2 700 lines: the queue and its paging, the
- * dock, the queue panel and the visualizer panel all read and wrote the same
- * forty fields. It is four files now — the player itself (audio-player.ts: what
- * is playing, what comes next, what is remembered) and its three surfaces — and
- * these interfaces are everything that crosses between them. A surface draws and
- * reports what was pressed; it holds no playback state of its own.
- */
+/** What the player's parts ask of each other. A surface draws and reports what was pressed; it holds no playback state of its own. */
 
 export type QueueDirection = "before" | "after";
 
 /**
- * Where the player is a phone's: a mini-player along the bottom edge that opens
- * into a sheet (dock.ts), instead of a dock of one or two rows.
- *
- * A narrow screen — or a short one held sideways, where two rows would take a
- * third of what there is. The same words stand in styles/player.css; the two
- * must change together.
+ * Where the player is a phone's: a mini-player along the bottom edge that opens into a sheet (dock.ts), instead of
+ * a dock of one or two rows. The same words stand in styles/player-dock.css; the two must change together.
  */
 export const PHONE_PLAYER = "(max-width: 46rem), (max-width: 64rem) and (max-height: 30rem) and (orientation: landscape)";
 
-/** The dock stands in two rows up to this width of its own, in rem (`@container dock` in styles/player.css). */
+/** The dock stands in two rows up to this width of its own, in rem (`@container dock` in styles/player-dock.css). */
 export const DOCK_TWO_ROWS_REM = 68;
 
 /** How many rows of the queue are drawn at once, and by how many the window moves. */
@@ -89,5 +76,3 @@ export interface VisualizerHost {
   availabilityChanged(available: boolean): void;
   surfaces(): HTMLElement[];
 }
-
-export type { RepeatMode, ShuffleMode };

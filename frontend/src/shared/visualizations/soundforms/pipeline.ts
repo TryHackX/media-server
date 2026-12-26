@@ -59,7 +59,7 @@ in vec2 vUv;
 out vec4 color;
 uniform sampler2D uScene, uGlow, uPrevious;
 uniform float uAspect, uLens, uAberration, uZoom, uHorizon, uReflection, uReflectOnly;
-uniform float uBloom, uSoft, uTrails, uTrailZoom, uVignette, uExposure;
+uniform float uBloom, uSoft, uTrails, uTrailZoom, uTrailLoss, uVignette, uExposure;
 uniform vec3 uBackground;
 
 vec2 bend(vec2 uv, float k) {
@@ -120,7 +120,7 @@ void main() {
   }
   if (uTrails > 0.0) {
     vec3 earlier = texture(uPrevious, 0.5 + (uv - 0.5) / uTrailZoom).rgb * uTrails;
-    c = max(c, earlier - 1.5 / 255.0);
+    c = max(c, earlier - uTrailLoss);
   }
   color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`;
@@ -239,8 +239,8 @@ export class Pipeline {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  /** Finish the scene picture into the next of `outputs`. */
-  finish(post: PostSettings, background: Stops, outputs: Outputs): void {
+  /** Finish the scene picture into the next of `outputs`, `dt` seconds after the last one. */
+  finish(post: PostSettings, background: Stops, outputs: Outputs, dt: number): void {
     const gl = this.gl;
     const scene = this.scene;
     const glowA = this.glowA;
@@ -295,8 +295,10 @@ export class Pipeline {
       .f("uReflectOnly", post.reflectOnly ? 1 : 0)
       .f("uBloom", glow ? post.bloom ?? 0 : 0)
       .f("uSoft", glow ? post.soft ?? 0 : 0)
-      .f("uTrails", post.trails ?? 0)
-      .f("uTrailZoom", post.trailZoom ?? 1)
+      // The settings are for sixty frames a second.
+      .f("uTrails", (post.trails ?? 0) ** (dt * 60))
+      .f("uTrailZoom", (post.trailZoom ?? 1) ** (dt * 60))
+      .f("uTrailLoss", 1.5 / 255 * dt * 60)
       .f("uVignette", post.vignette ?? 0)
       .f("uExposure", post.exposure ?? 0)
       .f3("uBackground", back[0], back[1], back[2]);

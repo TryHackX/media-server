@@ -1,10 +1,8 @@
 /**
- * The arithmetic of the list picker (list-picker.ts), kept apart from the DOM so it can be tested
- * on its own: what a search leaves of the list, which rows a scrolled window shows, where a key
- * moves the highlight. No imports, so `node --test` runs it as it is.
- *
- * A list is a flat run of rows: options, and headings above the options of their group (what an
- * `<optgroup>` was). An option outside any group (`grouped` false) ends the group before it.
+ * The arithmetic of the list picker (list-picker.ts), kept apart from the DOM so it can be tested on its own: what
+ * a search leaves of the list, which rows a scrolled window shows, where a key moves the highlight. A list is a
+ * flat run of rows: options, and headings above the options of their group (what an `<optgroup>` was). An option
+ * outside any group (`grouped` false) ends the group before it.
  */
 
 export interface PickerOption {
@@ -61,7 +59,7 @@ export function queryWords(query: string): string[] {
   return foldText(query).split(/\s+/u).filter(Boolean);
 }
 
-export interface FilteredRows {
+interface FilteredRows {
   /** What the list shows: the matching options, each group's heading above its matches. */
   rows: readonly PickerRow[];
   /** Options among `rows`, the shortcuts (`aside`) left out. */
@@ -78,11 +76,9 @@ export function countOptions(rows: readonly PickerRow[]): number {
 }
 
 /**
- * The rows a query leaves. An option stays when each word of the query is in its label or in its
- * group's heading ("cream dancer" finds the presets of Dancer in Cream of the Crop, "dancer" all of
- * Dancer); a heading stays above the options of its group that stayed. An empty query leaves the
- * list as it is (the same array). `fold` gives a row's folded label — the picker keeps them, so a
- * long list is folded once, not at every key.
+ * The rows a query leaves. An option stays when each word of the query is in its label or in its group's heading
+ * ("cream dancer" finds the presets of Dancer in Cream of the Crop, "dancer" all of Dancer); a heading stays above
+ * the options of its group that stayed. An empty query leaves the list as it is (the same array).
  */
 export function filterRows(
   rows: readonly PickerRow[],
@@ -162,7 +158,7 @@ export function visibleRange(
   };
 }
 
-export interface RevealRequest {
+interface RevealRequest {
   index: number;
   rowHeight: number;
   scrollTop: number;
@@ -186,7 +182,7 @@ export function revealScrollTop({ index, rowHeight, scrollTop, viewport, count, 
   return Math.min(Math.max(0, Math.round(next)), limit);
 }
 
-export type MoveKey = "ArrowDown" | "ArrowUp" | "PageDown" | "PageUp" | "Home" | "End";
+type MoveKey = "ArrowDown" | "ArrowUp" | "PageDown" | "PageUp" | "Home" | "End";
 
 export function isMoveKey(key: string): key is MoveKey {
   return key === "ArrowDown" || key === "ArrowUp" || key === "PageDown" || key === "PageUp" || key === "Home" || key === "End";
@@ -198,9 +194,9 @@ function optionFrom(rows: readonly PickerRow[], from: number, step: 1 | -1): num
 }
 
 /**
- * Where a key moves the highlight: always onto an option (headings are skipped), never past
- * either end (no wrapping). Nothing highlighted yet: ↓ and Page Down take the first option, ↑ and
- * Page Up the last. `page` is how many rows the list shows. -1 when the list has no options.
+ * Where a key moves the highlight: always onto an option (headings are skipped), never past either end (no
+ * wrapping). Nothing highlighted yet: ↓ and Page Down take the first option, ↑ and Page Up the last. `page` is how
+ * many rows the list shows. -1 when the list has no options.
  */
 export function moveActive(rows: readonly PickerRow[], active: number, key: MoveKey, page: number): number {
   const first = optionFrom(rows, 0, 1);

@@ -1,13 +1,7 @@
 /**
- * The codecs of a fragmented MP4's header, named the way Media Source wants them.
- *
- * Compatibility mode sends a film as fragmented MP4 (stereo.py: FFmpeg with an
- * empty moov first, then a moof/mdat fragment every 2 s). Before a SourceBuffer
- * takes such a stream it has to be told the exact codecs —
- * `video/mp4; codecs="avc1.640028,mp4a.40.2"` — and the header (moov) carries
- * them: avcC, hvcC, av1C and vpcC in the video sample entry, esds in the audio
- * one. The names follow RFC 6381, ISO/IEC 14496-15 annex E (HEVC) and the AV1
- * and VP9 ISOBMFF bindings. Pure functions, tested on handmade boxes.
+ * The codecs of a fragmented MP4's header, named the way Media Source wants them (`video/mp4;
+ * codecs="avc1.640028,mp4a.40.2"`): RFC 6381, ISO/IEC 14496-15 annex E (HEVC) and the AV1 and VP9 ISOBMFF
+ * bindings.
  */
 
 interface Box {

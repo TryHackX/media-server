@@ -15,16 +15,16 @@ import { addBuiltinApe, ApeEffect } from "./apeHost";
  */
 addBuiltinApe({
     id: "Trans: Normalise",
-    create(config: Uint8Array): ApeEffect {
+    create(config: Uint8Array): ApeEffect | null {
         const enabled = config.length >= 4
             ? (config[0] | (config[1] << 8) | (config[2] << 16) | (config[3] << 24)) !== 0
             : false;
+        if (!enabled) {
+            return null;
+        }
         const table = new Int32Array(256);
         return {
             render(_ctx, framebuffer) {
-                if (!enabled) {
-                    return 0;
-                }
                 let max = 0;
                 let min = 255;
                 const n = framebuffer.length;
@@ -43,7 +43,7 @@ addBuiltinApe({
                     }
                 }
                 if (max === 255 && min === 0) {
-                    return 0;
+                    return -1;
                 }
                 table.fill(0);
                 if (max - min) {

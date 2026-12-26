@@ -100,5 +100,5 @@ def test_a_description_is_measured_in_letters(bridge_db, bridge_library, bridge_
          'one_letter' => $create('ż', ''), 'two_letters' => $create('żó', '')]);
     """)
     assert result["fits"] == {"ok": True, "value": True} and result["two_letters"]["ok"] is True
-    assert result["too_long"]["message"] == "Tekst jest za długi (najwyżej 500 znaków)."
+    assert result["too_long"]["message"] == "Tekst jest za długi."
     assert result["one_letter"]["ok"] is False

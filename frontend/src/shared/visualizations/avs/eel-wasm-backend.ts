@@ -1,5 +1,5 @@
 import { eelGettime } from "./eel-math";
-import { BUFFER, MATH, band, globalBuffer, localBuffers, type Scope } from "./eel";
+import { BUFFER, MATH, band, globalBuffer, localBuffers, weigh, workLeft, type Scope } from "./eel";
 import { eelRand } from "./webvs/avsRandom";
 import { AVS_SAMPLES, VISDATA_OFFSETS, avsGetvis, type AvsVisdata } from "./winamp-visdata";
 
@@ -68,8 +68,8 @@ const OP = {
   block: 0x02, loop: 0x03, if: 0x04, else: 0x05, end: 0x0b, br: 0x0c, brIf: 0x0d, return: 0x0f, call: 0x10,
   drop: 0x1a, select: 0x1b, localGet: 0x20, localSet: 0x21, localTee: 0x22, globalGet: 0x23, globalSet: 0x24,
   f64Load: 0x2b, i32Load8S: 0x2c, i32Load8U: 0x2d, f64Store: 0x39, i32Const: 0x41, i64Const: 0x42, f64Const: 0x44,
-  i32Eqz: 0x45, i32GeS: 0x4e, i32GeU: 0x4f, f64Eq: 0x61, f64Ne: 0x62, f64Lt: 0x63, f64Gt: 0x64, f64Ge: 0x66,
-  i32Add: 0x6a, i32And: 0x71, i32Or: 0x72, i32Shl: 0x74, i32ShrS: 0x75, i64RemU: 0x82, i64And: 0x83, i64Or: 0x84, i64Xor: 0x85,
+  i32Eqz: 0x45, i32GtS: 0x4a, i32GeS: 0x4e, i32GeU: 0x4f, f64Eq: 0x61, f64Ne: 0x62, f64Lt: 0x63, f64Gt: 0x64, f64Ge: 0x66,
+  i32Add: 0x6a, i32Sub: 0x6b, i32Mul: 0x6c, i32DivS: 0x6d, i32And: 0x71, i32Or: 0x72, i32Shl: 0x74, i32ShrS: 0x75, i64RemU: 0x82, i64And: 0x83, i64Or: 0x84, i64Xor: 0x85,
   f64Abs: 0x99, f64Neg: 0x9a, f64Ceil: 0x9b, f64Floor: 0x9c, f64Trunc: 0x9d, f64Nearest: 0x9e, f64Sqrt: 0x9f,
   f64Add: 0xa0, f64Sub: 0xa1, f64Mul: 0xa2, f64Div: 0xa3, f64Min: 0xa4, f64Max: 0xa5,
   f64ConvertI32S: 0xb7, f64ConvertI32U: 0xb8, f64ConvertI64S: 0xb9, f64ConvertI64U: 0xba,
@@ -98,9 +98,10 @@ const TYPE_SECTION = 6;
  */
 const HELPERS = ["mod", "and", "or", "xor", "shl", "shr", "osc", "spec"] as const;
 type HelperKind = (typeof HELPERS)[number];
-/** Globals: 0 = the instance's variables (byte offset, imported), 1 = its megabuf (0 until allocated). */
+/** Globals: 0 = the instance's variables (byte offset, imported), 1 = eel.ts's workLeft (imported), 2 = its megabuf (0 until allocated). */
 const VARS_BASE = 0;
-const MEGABUF_BASE = 1;
+const WORK_LEFT = 1;
+const MEGABUF_BASE = 2;
 /** Registers reg00…reg99 at the start of every memory. */
 const REGISTER_BYTES = 800;
 const MEGABUF_BYTES = BUFFER * 8;
@@ -662,13 +663,15 @@ class Generator {
         });
         return;
       case "loop": {
-        // count = min(BUFFER, max(0, floor(n))) — NaN runs no times; the last body's value, or 0.
+        // count = min(BUFFER, max(0, floor(n))), as many of them as the work left allows — NaN runs
+        // no times; the last body's value, or 0.
         const result = code.temp(F64);
         const count = code.temp(I32);
         const index = code.temp(I32);
         code.f64(0).set(result);
         this.expr(arg(0));
         code.op(OP.f64Floor).f64(0).op(OP.f64Max).f64(BUFFER).op(OP.f64Min).sat(SAT.i32TruncF64S).set(count);
+        this.take(count, weigh(arg(1)));
         code.i32(0).set(index).op(OP.block, VOID, OP.loop, VOID).get(index).get(count).op(OP.i32GeS, OP.brIf, 1);
         this.expr(arg(1));
         code.set(result).get(index).i32(1).op(OP.i32Add).set(index).op(OP.br, 0, OP.end, OP.end).get(result);
@@ -678,12 +681,16 @@ class Generator {
         return;
       }
       case "while": {
-        // The condition again while true, BUFFER times at most (it is evaluated once more then); 0.
+        // The condition again while true, BUFFER times and within the work left at most (it is
+        // evaluated once more then); 0.
         const guard = code.temp(I32);
+        const turn = code.temp(I32);
         code.i32(0).set(guard).op(OP.block, VOID, OP.loop, VOID);
         this.expr(arg(0));
-        truth(code).op(OP.i32Eqz, OP.brIf, 1).get(guard).i32(BUFFER).op(OP.i32GeS, OP.brIf, 1)
-          .get(guard).i32(1).op(OP.i32Add).set(guard).op(OP.br, 0, OP.end, OP.end).f64(0);
+        truth(code).op(OP.i32Eqz, OP.brIf, 1).get(guard).i32(BUFFER).op(OP.i32GeS, OP.brIf, 1).i32(1).set(turn);
+        this.take(turn, weigh(arg(0)));
+        code.get(turn).op(OP.i32Eqz, OP.brIf, 1).get(guard).i32(1).op(OP.i32Add).set(guard).op(OP.br, 0, OP.end, OP.end).f64(0);
+        code.release(I32, turn);
         code.release(I32, guard);
         return;
       }
@@ -840,6 +847,31 @@ class Generator {
     throw new Unsupported(`function ${name}`);
   }
 
+  /** eel.ts take(): `count` (i32) becomes the turns that fit in the work left, at `weight` each. */
+  private take(count: number, weight: number): void {
+    const code = this.code;
+    const fit = code.temp(I32);
+    const cut = code.temp(I32);
+    code.op(OP.globalGet).index(WORK_LEFT).i32(weight).op(OP.i32DivS).set(fit)
+      .get(count).get(fit).op(OP.i32GtS).set(cut)
+      .get(fit).get(count).get(cut).op(OP.select).set(count)
+      .i32(0).op(OP.globalGet).index(WORK_LEFT).get(count).i32(weight).op(OP.i32Mul, OP.i32Sub).get(cut).op(OP.select, OP.globalSet).index(WORK_LEFT);
+    code.release(I32, fit);
+    code.release(I32, cut);
+  }
+
+  /** eel.ts mayTouch() for the bytes on the stack (i32): opens an `if` that runs when they may be gone over. */
+  private ifMayTouch(): void {
+    const code = this.code;
+    const asked = code.temp(I32);
+    const steps = code.temp(I32);
+    code.i32(3).op(OP.i32ShrS).set(asked).get(asked).set(steps);
+    this.take(steps, 1);
+    code.get(steps).get(asked).op(OP.i32GeS, OP.if, VOID);
+    code.release(I32, asked);
+    code.release(I32, steps);
+  }
+
   /** nseel-ram.c memset as eel.ts has it: dest, then count, then value; fills, returns dest. */
   private memset(destination: Ast.Expression, value: Ast.Expression, count: Ast.Expression): void {
     const code = this.code;
@@ -863,9 +895,11 @@ class Generator {
     code.set(at);
     code.get(at).f64(BUFFER).get(offset).get(length).op(OP.f64Add, OP.f64Min).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl, OP.i32Add).set(end);
     code.get(at).get(offset).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl, OP.i32Add).set(at);
+    code.get(end).get(at).op(OP.i32Sub);
+    this.ifMayTouch();
     code.op(OP.block, VOID, OP.loop, VOID).get(at).get(end).op(OP.i32GeU, OP.brIf, 1)
       .get(at).get(fill).store(0).get(at).i32(8).op(OP.i32Add).set(at).op(OP.br, 0, OP.end, OP.end);
-    code.op(OP.end).get(dest);
+    code.op(OP.end, OP.end).get(dest);
     for (const local of [dest, offset, length, fill]) code.release(F64, local);
     code.release(I32, at);
     code.release(I32, end);
@@ -896,11 +930,13 @@ class Generator {
     code.get(length).f64(0).op(OP.f64Gt, OP.if, VOID);
     this.megabufBase();
     code.set(base);
+    code.get(length).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl);
+    this.ifMayTouch();
     code.get(base).get(to).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl, OP.i32Add)
       .get(base).get(from).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl, OP.i32Add)
       .get(length).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl)
       .sat(SAT.memoryCopy).op(0, 0);
-    code.op(OP.end).get(dest);
+    code.op(OP.end, OP.end).get(dest);
     for (const local of [dest, to, from, length]) code.release(F64, local);
     code.release(I32, base);
   }
@@ -916,10 +952,12 @@ class Generator {
       .f64(0).op(OP.f64Max).tee(start).f64(BUFFER).op(OP.f64Lt, OP.if, VOID);
     this.megabufBase();
     code.set(base);
+    code.i32(MEGABUF_BYTES).get(start).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl, OP.i32Sub);
+    this.ifMayTouch();
     code.get(base).get(start).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl, OP.i32Add).i32(0)
-      .i32(MEGABUF_BYTES).get(start).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl).op(0x6b) // i32.sub
+      .i32(MEGABUF_BYTES).get(start).sat(SAT.i32TruncF64U).i32(3).op(OP.i32Shl, OP.i32Sub)
       .sat(SAT.memoryFill).op(0);
-    code.op(OP.end).get(value);
+    code.op(OP.end, OP.end).get(value);
     code.release(F64, value);
     code.release(F64, start);
     code.release(I32, base);
@@ -949,7 +987,7 @@ function fixed(vis: boolean): { prefix: number[]; helpers: Map<HelperKind, numbe
   }
   section(1, types, prefix);
   const imports: number[] = [];
-  uleb(IMPORTS.length + (vis ? 3 : 2), imports);
+  uleb(IMPORTS.length + (vis ? 4 : 3), imports);
   for (const [field, type] of IMPORTS) {
     name("e", imports);
     name(field, imports);
@@ -967,6 +1005,9 @@ function fixed(vis: boolean): { prefix: number[]; helpers: Map<HelperKind, numbe
   name("e", imports);
   name("v", imports);
   imports.push(0x03, I32, 0x00); // immutable i32: the variables' base
+  name("e", imports);
+  name("l", imports);
+  imports.push(0x03, I32, 0x01); // mutable i32: workLeft
   section(2, imports, prefix);
   return (fixedParts[vis ? 1 : 0] = { prefix, helpers: new Map(HELPERS.map((kind) => [kind, helper(kind)])) });
 }
@@ -1295,6 +1336,8 @@ const sameList = (a: readonly string[], b: readonly string[]): boolean => a.leng
  */
 class Instance {
   mode = UNBUILT;
+  /** The first run compiles the module on the spot (compileAtOnce). */
+  atOnce = false;
   heap: Heap | null = null;
   /** Per section: its wasm function while the instance runs as wasm, else null (the wrappers read it). */
   readonly live: ((() => void) | null)[];
@@ -1363,7 +1406,7 @@ class Instance {
    */
   start(): void {
     this.mode = PENDING;
-    if (synchronous()) {
+    if (synchronous() || this.atOnce) {
       this.generate();
       if (this.module) this.build();
     } else schedule(this);
@@ -1388,7 +1431,7 @@ class Instance {
     this.vis = vis;
     const key = keyOf(bytes);
     const cached = cachedModule(key);
-    if (cached || synchronous()) {
+    if (cached || synchronous() || this.atOnce) {
       try {
         this.module = cached ?? remember(key, new WebAssembly.Module(bytes));
       } catch (error) {
@@ -1544,7 +1587,8 @@ class Instance {
       allocMb: () => (this.megabufAt = heap.megabuf()),
       m: heap.memory,
       ...(this.vis ? { vm: this.vis } : {}),
-      v: base
+      v: base,
+      l: workLeft as WebAssembly.Global
     };
   }
 
@@ -1626,6 +1670,15 @@ export class EelPort {
     if (wasm) wasm();
     else (this.scope![this.section] as (this: Scope) => void).call(this.scope!);
   }
+}
+
+/**
+ * For code run a million times in one go (Movement's table): its first run waits for the module, a
+ * few milliseconds, and all the others have it. In the background it would come when they are done.
+ */
+export function compileAtOnce(scope: Scope): void {
+  const state = instances.get(scope);
+  if (state) state.atOnce = true;
 }
 
 /** Whether this page may build wasm at all (and the switch the test pages use: __avsEelWasm = false). */

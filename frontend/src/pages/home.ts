@@ -19,22 +19,8 @@ import { showToast } from "../shared/toast";
 import type { HomeCard, HomeData, HomeLibrary, HomeSurprise, LibraryKind, MediaItem } from "../shared/types";
 
 /**
- * The start page.
- *
- * It used to be two doors — "Muzyka", "Filmy" — and, under them, whatever had
- * been left unfinished. What somebody opening the application wants to know is
- * what to play now, so that is what the page answers, top to bottom:
- *
- * 1. the title to carry on with, large (or a greeting, when there is none);
- * 2. the libraries, as two small tiles with what is in them;
- * 3. shelves: what was begun, what follows it, something at random for a quick
- *    start, what is new, what is recommended and why, what the household plays;
- * 4. "Zaskocz mnie": one album and one film, drawn again on request.
- *
- * All of it comes in one answer (`GET ?action=home`, shared/home-model.ts says
- * which shelves there are). The last answer is kept for the life of the tab and
- * painted at once on the way back to this page; a fresh one is asked for behind
- * it and replaces it only if it would draw something different.
+ * The start page answers one question, what to play now: the title to carry on with, the libraries, then the
+ * shelves (shared/home-model.ts) and "Zaskocz mnie".
  */
 
 /** The last answer, and whose it was: a tab can change accounts only by signing out, but nothing else may ever show. */
@@ -269,8 +255,8 @@ export async function mount(): Promise<void> {
   };
   /** A card that was pressed and did nothing is the worst answer there is: a failure is said. */
   const play = (card: HomeCard, shelf: VisibleShelf | null): void => {
-    void start(card, shelf).catch(() => {
-      showToast(t("Nie udało się rozpocząć odtwarzania. Spróbuj ponownie."), "error");
+    void start(card, shelf).catch((error: unknown) => {
+      showToast(failureText(error, t("Nie udało się rozpocząć odtwarzania. Spróbuj ponownie.")), "error");
     });
   };
 
@@ -336,7 +322,7 @@ export async function mount(): Promise<void> {
         },
         icon("close")
       );
-      remove.dataset.tooltip = forget ? t("To już obejrzałem — ukryj (historia odtwarzania zostaje)") : t("Nie proponuj");
+      remove.dataset.tooltip = forget ? t("Ukryj z listy (historia odtwarzania zostaje)") : t("Nie proponuj");
       remove.addEventListener("click", () => {
         remove.disabled = true;
         void dismiss(card)
@@ -508,8 +494,8 @@ export async function mount(): Promise<void> {
     open.addEventListener("click", () => play(card, null));
     const actions = el("div", { className: "home-hero__actions" }, resume);
     if (current?.can_dismiss) {
-      const remove = el("button", { className: "button button--quiet home-hero__dismiss", attrs: { type: "button" } }, t("Usuń z listy"));
-      remove.dataset.tooltip = t("To już obejrzałem — ukryj (historia odtwarzania zostaje)");
+      const remove = el("button", { className: "button button--quiet", attrs: { type: "button" } }, t("Usuń z listy"));
+      remove.dataset.tooltip = t("Ukryj z listy (historia odtwarzania zostaje)");
       remove.addEventListener("click", () => {
         remove.disabled = true;
         void dismiss(card)
@@ -542,7 +528,7 @@ export async function mount(): Promise<void> {
     );
   };
 
-  const greeting = (): HTMLElement => {
+  const greeting = (hint: string): HTMLElement => {
     const hour = new Date().getHours();
     const words = hour >= 18 || hour < 5 ? t("Dobry wieczór, {name}", { name: session.user.username }) : t("Dzień dobry, {name}", { name: session.user.username });
     return el(
@@ -550,7 +536,7 @@ export async function mount(): Promise<void> {
       { className: "home-greeting" },
       el("span", { className: "eyebrow", text: t("Start") }),
       el("h2", { className: "home-greeting__title", text: words }),
-      el("p", { className: "muted", text: t("Nic nie czeka na dokończenie. Wybierz bibliotekę albo coś z półek poniżej.") })
+      hint ? el("p", { className: "muted", text: hint }) : null
     );
   };
 
@@ -705,7 +691,7 @@ export async function mount(): Promise<void> {
   const paint = (data: HomeData, entering: boolean): void => {
     remember(data);
     root.removeAttribute("aria-busy");
-    top.replaceChildren(data.hero ? heroSection(data.hero) : greeting());
+    top.replaceChildren(data.hero ? heroSection(data.hero) : greeting(t("Nic nie czeka na dokończenie. Wybierz bibliotekę albo coś z półek poniżej.")));
     renderLibraries(data);
     shelfRows.length = 0;
     const visible = visibleShelves(data, access);
@@ -765,7 +751,7 @@ export async function mount(): Promise<void> {
       void load();
     });
     root.replaceChildren(
-      greeting(),
+      greeting(""),
       libraries,
       el("div", { className: "notice notice--error notice--action", attrs: { role: "alert" } },
         el("span", { text: failureText(error, t("Nie udało się wczytać propozycji na stronę startową.")) }), retry)
@@ -788,10 +774,9 @@ export async function mount(): Promise<void> {
   }
 
   /**
-   * Ask again behind a page that is already drawn, and draw it again only when
-   * the answer differs. What was drawn at random on this visit stays as it was
-   * drawn: a re-roll is the reader's choice, and the page's own request would
-   * bring back the draw of the day.
+   * Ask again behind a page that is already drawn, and draw it again only when the answer differs. What was drawn
+   * at random on this visit stays as it was drawn: a re-roll is the reader's choice, and the page's own request
+   * would bring back the draw of the day.
    */
   async function refresh(force = false): Promise<void> {
     try {

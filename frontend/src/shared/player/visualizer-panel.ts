@@ -1,19 +1,24 @@
 import { el } from "../dom";
+import { canFullscreen, requestFullscreen } from "../fullscreen";
 import { icon, type IconName } from "../icons";
-import { t, tn } from "../i18n";
+import { needWords, t, tn } from "../i18n";
 import { ListPicker, type PickerRow } from "../list-picker";
 import { openModal } from "../modal";
 import { showToast } from "../toast";
+import { calmMode, onCalmChange, setCalmMode } from "../visualizations/calm";
 import type { PresetState, VisualizerEngine, VisualizerProblem } from "../visualizations/engine";
-import { canonicalVisualizerId } from "../visualizations/internal-plugin";
 import type { PresetSearch } from "../visualizations/preset-catalogs";
 import { parseFoundValue } from "../visualizations/preset-search";
+import { readStored, writeStored } from "../visualizations/storage";
+import type { Track } from "../visualizations/track";
 import type { PresetPool, VisualizerPlugin } from "../visualizations/types";
 import type { VisualizerHost } from "./contracts";
 
 /** The preset list's values for "Auto, over the favourites only" and for its last row, the presets left out. */
 const AUTO_FAVORITES = "auto:favorites";
 const RESTORE_SKIPPED = "restore:skipped";
+/** Set once the listener has read that some visualizers flash. */
+const WARNED_KEY = "media-visualizer-flashes";
 
 /** What the panel says over a picture that is not there. */
 function problemText(problem: VisualizerProblem): string {
@@ -44,7 +49,7 @@ type VisualizerKit = typeof import("../visualizations/kit");
  * the page under it is inert, the focus is inside (on the panel itself — on a
  * control it would hold the toolbar on screen), Escape closes it and the focus
  * goes back to the button that opened it. It arrives by being uncovered from its
- * bottom edge and leaves the same way (styles/player.css).
+ * bottom edge and leaves the same way (styles/player-visualizer.css).
  */
 export class VisualizerPanel {
   public readonly element: HTMLElement;
@@ -72,6 +77,11 @@ export class VisualizerPanel {
   private readonly keep: HTMLButtonElement;
   /** The preset on screen into the favourites or out of them. */
   private readonly favorite: HTMLButtonElement;
+  /** The calm mode (visualizations/calm.ts). */
+  private readonly calm: HTMLButtonElement;
+  /** Asked before the first picture in this browser: as they are, or calm. Nothing is drawn until then. */
+  private warning: HTMLElement | null = null;
+  private warned = false;
   /** Why nothing plays, over the empty picture, and the button that tries again. */
   private readonly notice: HTMLElement;
   private readonly noticeText = el("p");
@@ -97,12 +107,15 @@ export class VisualizerPanel {
   /** What last woke the toolbar: "mouse", "touch" or "pen" (see rest). */
   private pointerType = "mouse";
   private analyser: AnalyserNode | null = null;
+  private track: Track | null = null;
   private engine: VisualizerEngine | null = null;
   private resizeFrame = 0;
   private resetPending = false;
   /** The visualizers this account is offered, and every one there is — both empty until the kit has loaded. */
   private plugins: VisualizerPlugin[] = [];
   private allPlugins: VisualizerPlugin[] = [];
+  /** The engine reads this very list, so a change of the settings reaches it too. */
+  private readonly offeredIds: string[] = [];
   private kit: Promise<VisualizerKit> | null = null;
   /** Undoes the panel's modality. */
   private releaseModal: (() => void) | null = null;
@@ -165,6 +178,10 @@ export class VisualizerPanel {
     this.keep.classList.add("visualizer-panel__keep", "hidden");
     this.favorite = this.control("star", t("Dodaj preset do ulubionych"), () => this.engine?.toggleFavoritePreset());
     this.favorite.classList.add("visualizer-panel__favorite", "hidden");
+    this.calm = this.control("leaf", t("Tryb łagodny"), () => setCalmMode(!calmMode()));
+    this.calm.classList.add("visualizer-panel__calm");
+    this.renderCalm();
+    onCalmChange(() => this.renderCalm());
     // AVS lists some 770 packs and folders.
     this.pack = new ListPicker({
       label: t("Paczka presetów"),
@@ -211,12 +228,11 @@ export class VisualizerPanel {
         this.keep,
         this.favorite,
         this.control("next", t("Następna wizualizacja"), () => shift(1)),
-        this.control("fullscreen", t("Pełny ekran"), () => {
-          const operation = document.fullscreenElement === this.element
-            ? document.exitFullscreen()
-            : this.element.requestFullscreen();
+        this.calm,
+        ...(canFullscreen(document.documentElement) ? [this.control("fullscreen", t("Pełny ekran"), () => {
+          const operation = document.fullscreenElement === this.element ? document.exitFullscreen() : requestFullscreen(this.element);
           void operation.catch(() => undefined);
-        }),
+        })] : []),
         this.control("close", t("Zamknij"), () => this.setOpen(false))
       )
     );
@@ -246,7 +262,7 @@ export class VisualizerPanel {
     // mode it brings the next change forward. Nothing happens for the others.
     this.element.addEventListener("dblclick", (event) => {
       // Not on the toolbar, nor on a visualization's own controls over the picture.
-      if ((event.target as Element | null)?.closest(".visualizer-panel__toolbar, .visualizer-panel__overlay, .visualizer-panel__notice")) return;
+      if (this.warning || (event.target as Element | null)?.closest(".visualizer-panel__toolbar, .visualizer-panel__overlay, .visualizer-panel__notice")) return;
       this.engine?.stepPresetForward();
     });
     document.addEventListener("fullscreenchange", () => this.scheduleResize(true));
@@ -266,14 +282,15 @@ export class VisualizerPanel {
 
   // --- What the player tells the panel ----------------------------------------------------
 
-  /** A new track: visualizers that show the title show this one. */
-  public announce(text: string): void {
-    this.engine?.announce(text);
+  /** A new track: visualizers that show the title show this one, also when they are opened later. */
+  public announce(track: Track): void {
+    this.track = track;
+    this.engine?.announce();
   }
 
   /** The music started (again): a panel that is open draws again. */
   public playbackStarted(): void {
-    if (this.isOpen()) this.engine?.start();
+    if (this.isOpen()) this.play();
   }
 
   /** The dock's button. */
@@ -288,7 +305,7 @@ export class VisualizerPanel {
       this.host.availabilityChanged(false);
       return;
     }
-    this.engine?.start();
+    this.play();
     this.scheduleResize(true);
   }
 
@@ -308,7 +325,45 @@ export class VisualizerPanel {
     this.mode.value = id;
     localStorage.setItem("media-visualizer-mode", id);
     this.engine?.select(id);
-    this.engine?.start();
+    this.play();
+  }
+
+  /** Draws, once the listener knows that some visualizers flash. */
+  private play(): void {
+    if (this.warning) return;
+    if (this.warned || readStored(WARNED_KEY) !== null) {
+      this.engine?.start();
+      return;
+    }
+    const answer = (label: string, calm: boolean): HTMLButtonElement => {
+      const button = el("button", { className: `button ${calm === calmMode() ? "button--primary" : "button--secondary"}`, attrs: { type: "button" }, text: label }) as HTMLButtonElement;
+      button.addEventListener("click", () => {
+        writeStored(WARNED_KEY, "1");
+        this.warned = true;
+        setCalmMode(calm);
+        this.warning?.remove();
+        this.warning = null;
+        this.element.focus({ preventScroll: true });
+        this.play();
+        this.scheduleResize(true);
+      });
+      return button;
+    };
+    this.warning = el(
+      "div", { className: "visualizer-panel__notice", attrs: { role: "alert" } },
+      el("p", { text: t("Niektóre wizualizacje szybko błyskają, co może zaszkodzić osobom z padaczką światłoczułą. Jak je pokazywać?") }),
+      el("div", { className: "visualizer-panel__answers" }, answer(t("Łagodnie, bez błysków"), true), answer(t("Tak jak są"), false))
+    );
+    this.notice.after(this.warning);
+  }
+
+  private renderCalm(): void {
+    const calm = calmMode();
+    this.calm.classList.toggle("is-active", calm);
+    this.calm.setAttribute("aria-pressed", String(calm));
+    this.calm.dataset.tooltip = calm
+      ? t("Tryb łagodny: włączony. Obraz nie błyska i zmienia się powoli.")
+      : t("Tryb łagodny: wyłączony. Włącz go, jeśli szybkie błyski Ci przeszkadzają.");
   }
 
   // --- The visualizers and the audio graph ---------------------------------------------------
@@ -319,17 +374,12 @@ export class VisualizerPanel {
    * point: none of it rides along with every page (visualizations/kit.ts).
    */
   private loadVisualizers(): Promise<VisualizerKit> {
-    this.kit ??= import("../visualizations/kit").then((kit) => {
-      const settings = this.host.session.settings;
-      this.allPlugins = kit.orderedVisualizerPlugins(settings.visualizer_order);
-      this.plugins = kit.orderedVisualizerPlugins(settings.visualizer_order, settings.visualizer_enabled);
+    this.kit ??= Promise.all([import("../visualizations/kit"), needWords("visualizers")]).then(([kit]) => {
+      this.offer(kit);
       this.search = new kit.PresetSearch(() => this.preset.refreshSearch());
-      this.mode.replaceChildren(
-        ...this.plugins.map((plugin) => el("option", { text: plugin.label, attrs: { value: plugin.id } }))
-      );
       this.mode.disabled = false;
       // A choice saved before Internal took the player's own visualizations over names one of them.
-      const saved = canonicalVisualizerId(localStorage.getItem("media-visualizer-mode") ?? "");
+      const saved = kit.canonicalVisualizerId(localStorage.getItem("media-visualizer-mode") ?? "");
       if (saved && this.plugins.some((plugin) => plugin.id === saved)) this.mode.value = saved;
       return kit;
     }).catch((error: unknown) => {
@@ -338,6 +388,23 @@ export class VisualizerPanel {
       throw error;
     });
     return this.kit;
+  }
+
+  /** Which visualizers there are to choose from and in what order, as the settings say. */
+  private offer(kit: VisualizerKit): void {
+    const settings = this.host.session.settings;
+    this.allPlugins = kit.orderedVisualizerPlugins(settings.visualizer_order);
+    this.plugins = kit.orderedVisualizerPlugins(settings.visualizer_order, settings.visualizer_enabled);
+    this.offeredIds.splice(0, this.offeredIds.length, ...this.plugins.map((plugin) => plugin.id));
+    this.mode.replaceChildren(...this.plugins.map((plugin) => el("option", { text: plugin.label, attrs: { value: plugin.id } })));
+  }
+
+  public settingsChanged(): void {
+    void this.kit?.then((kit) => {
+      const chosen = this.mode.value;
+      this.offer(kit);
+      if (this.plugins.some((plugin) => plugin.id === chosen)) this.mode.value = chosen;
+    });
   }
 
   private scheduleResize(reset = false): void {
@@ -392,15 +459,15 @@ export class VisualizerPanel {
       }
       // Two presses in a row wait for the same fetch; the first to come back builds the engine.
       if (!this.engine) {
-        this.engine = new kit.VisualizerEngine(
-          this.canvas, this.analyser, this.allPlugins, this.plugins.map((plugin) => plugin.id)
-        );
+        this.engine = new kit.VisualizerEngine(this.canvas, this.analyser, this.allPlugins, this.offeredIds);
         this.mode.value = this.engine.current()?.id ?? this.mode.value;
         this.engine.onPresets((state) => this.renderPresetChoice(state));
         // AVS presets read the track's position and length (Winamp gave them); a paused track
         // keeps its position, which is how some of them notice a pause.
         const audio = this.host.audio;
-        this.engine.setPlayback(() => ({ position: audio.currentTime, duration: audio.duration }));
+        this.engine.setPlayer({
+          playback: () => ({ position: audio.currentTime, duration: audio.duration }), track: () => this.track
+        });
       }
     }
     return this.isOpen();
@@ -624,7 +691,8 @@ export class VisualizerPanel {
     this.wake();
     if (open) {
       this.releaseModal ??= openModal(this.element, {
-        onEscape: () => this.setOpen(false),
+        // The dialog hears the key before its lists do, so it asks them first.
+        onEscape: () => { if (!this.preset.escape() && !this.pack.escape()) this.setOpen(false); },
         initialFocus: this.element,
         alsoActive: this.host.surfaces()
       });

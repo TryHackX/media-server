@@ -106,7 +106,7 @@ final class TwoFactor
             throw new BridgeRequestException('Konfiguracja weryfikacji dwuetapowej wygasła. Zacznij od nowa.');
         }
         $now = ($this->clock)();
-        $step = Totp::verify($this->decrypt($userId, (string) $row['secret_ciphertext']), $code, $now);
+        $step = Totp::verify($this->secretOf($userId, $row), $code, $now);
         if ($step === null) {
             return [];
         }
@@ -135,10 +135,11 @@ final class TwoFactor
         if ($row === null || $row['enabled_at'] === null) {
             return null;
         }
+        $secret = $this->secretOf($userId, $row);
         $trimmed = trim($code);
         if (preg_match('/\A[0-9]{6}\z/D', preg_replace('/\s+/', '', $trimmed) ?? '') === 1) {
             $lastStep = $row['last_step'] === null ? null : (int) $row['last_step'];
-            $step = Totp::verify($this->decrypt($userId, (string) $row['secret_ciphertext']), $trimmed, ($this->clock)(), $lastStep);
+            $step = Totp::verify($secret, $trimmed, ($this->clock)(), $lastStep);
             if ($step === null) {
                 return null;
             }
@@ -213,6 +214,21 @@ final class TwoFactor
             throw new RuntimeException('Nie można odszyfrować sekretu 2FA.');
         }
         return $plain;
+    }
+
+    /**
+     * Unreadable, it was encrypted under another transfer key, and no code can be right any more.
+     *
+     * @param array<string, mixed> $row
+     */
+    private function secretOf(int $userId, array $row): string
+    {
+        try {
+            return $this->decrypt($userId, (string) $row['secret_ciphertext']);
+        } catch (RuntimeException $error) {
+            error_log('TryHackX bridge: the second factor of account ' . $userId . ' cannot be read: ' . $error->getMessage());
+            throw new BridgeRequestException('Klucz serwera się zmienił. Administrator musi zresetować weryfikację dwuetapową tego konta.');
+        }
     }
 
     /** A recovery code as typed: case, spaces and dashes forgiven. */

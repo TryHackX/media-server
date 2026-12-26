@@ -40,7 +40,9 @@ param(
     [string] $LogFile = '',
     # -Preview: only these screenshots (names without .png).
     [string[]] $Only = @(),
-    [switch] $NoElevate
+    [switch] $NoElevate,
+    # The console belongs to the wizard: it was opened with the administrator rights the wizard asked for.
+    [switch] $OwnConsole
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,7 +89,7 @@ if ($PSVersionTable.PSVersion.Major -lt 5) {
 # A real run changes Apache, the firewall and the Task Scheduler. A preview or a dry run
 # changes nothing, so it asks for nothing.
 if (-not $Preview -and -not $DryRun -and -not $NoElevate -and -not (Test-SetupAdmin)) {
-    $arguments = @('-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Language', $Language)
+    $arguments = @('-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Language', $Language, '-OwnConsole')
     if ($LogFile) { $arguments += @('-LogFile', $LogFile) }
     try {
         Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WorkingDirectory $SourceRoot -ArgumentList (Join-NativeArguments $arguments) | Out-Null
@@ -162,8 +164,10 @@ if ($AnswerFile) {
         if (-not $state.InPlace) { $problems += @(Test-SetupTargetFolder -Path $state.TargetRoot -SourceRoot $SourceRoot -Wamp $environment.Wamp) }
         if (@($state.Roots).Count -eq 0) { $problems += (T 'media.error.none') }
         if ($state.Admin.Username -notmatch '^[A-Za-z0-9._-]{3,32}$') { $problems += (T 'admin.error.username') }
+        $problems += @(Test-SetupDatabaseNames $state.Database)
         if (-not $state.Database.AppPassword) { $state.Database.AppPassword = New-SetupPassword; Add-SetupSecret $state.Database.AppPassword }
     }
+    if ($flow -eq 'uninstall' -and $state.Uninstall.DropDatabase -and -not (Get-SetupUninstall $state).DatabaseIsOurs) { $problems += (T 'uninstall.database.notOurs' $state.Database.Name) }
     if (@('install', 'folders') -contains $flow) {
         $paths = @($state.Roots | ForEach-Object { [string] $_.Path })
         for ($i = 0; $i -lt $paths.Count; $i++) {
@@ -211,8 +215,8 @@ $form = New-SetupWindow
         [void] [System.Windows.Forms.MessageBox]::Show((Protect-SetupText $text) + "`n`n" + $script:SetupContext.LogFile, 'TryHackX Media Server', 'OK', 'Error')
     })
 $form.Add_Shown({
-        # The console that started us has nothing to show once the window is up.
-        if (-not $script:SetupContext.DryRun) { [TryHackX.Setup.NativeMethods]::ShowConsole($false) }
+        # Nothing to show there once the window is up. Somebody's own console stays where it is.
+        if ($OwnConsole) { [TryHackX.Setup.NativeMethods]::ShowConsole($false) }
         Set-SetupFlow (Get-SetupFlowPages 'boot')
     })
 Write-SetupLog ("TryHackX Media Server setup {0}  dry-run={1}  admin={2}" -f $state.Version, [bool] $DryRun, (Test-SetupAdmin))

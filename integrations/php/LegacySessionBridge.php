@@ -6,6 +6,7 @@ namespace TryHackX\Media\Integration;
 
 use PDO;
 
+require_once __DIR__ . '/SessionStore.php';
 require_once __DIR__ . '/TrustedProxy.php';
 
 final class LegacySessionBridge
@@ -26,6 +27,40 @@ final class LegacySessionBridge
 
     public function __construct(private readonly PDO $database)
     {
+    }
+
+    /**
+     * A session that opens nothing any more is emptied, or the sign-in page and the application would send the browser to each other for ever.
+     *
+     * @param array<string, mixed> $session
+     */
+    public function resume(array &$session, string $sessionId, string $userAgent, int $idleSeconds): LegacyIdentity
+    {
+        try {
+            $identity = $this->authenticate($session);
+            $this->assertBound($session, $identity);
+            $this->trackSession($session, $identity, $sessionId, $userAgent, $idleSeconds);
+        } catch (BridgeAuthenticationException $refused) {
+            if (($session['logged_in'] ?? null) === true) {
+                self::startAnew($session);
+            }
+            throw $refused;
+        }
+        return $identity;
+    }
+
+    /**
+     * Otherwise the list of open sessions would show, for two weeks, one that nobody can open.
+     *
+     * @param array<string, mixed> $session
+     */
+    public function leave(array &$session, string $sessionId): void
+    {
+        if (($session['logged_in'] ?? null) !== true) {
+            return;
+        }
+        $this->revokeCurrentSession($sessionId, (int) ($session['user_id'] ?? 0));
+        $session = array_intersect_key($session, [self::CSRF_KEY => true]);
     }
 
     /** @param array<string, mixed> $session */
@@ -107,7 +142,7 @@ final class LegacySessionBridge
     {
         $expected = $session[self::CSRF_KEY] ?? null;
         if (!is_string($expected) || !is_string($provided) || !hash_equals($expected, $provided)) {
-            throw new BridgeAuthorizationException('Nieprawidłowy token CSRF.');
+            throw new BridgeCsrfException('Nieprawidłowy token CSRF.');
         }
     }
 
@@ -121,8 +156,8 @@ final class LegacySessionBridge
      * request, because closing it any sooner would mean holding on to the
      * identifier that could reopen it.
      *
-     * A session whose row was pruned is inserted rather than refused. Being
-     * unknown is not evidence of anything.
+     * A session whose row was pruned is inserted rather than refused, unless it says itself that
+     * nobody has used it for longer than one is kept.
      *
      * @param array<string, mixed> $session
      */
@@ -131,50 +166,40 @@ final class LegacySessionBridge
         LegacyIdentity $identity,
         string $sessionId,
         string $userAgent,
-        string $clientAddress
+        int $idleSeconds
     ): void {
         if ($sessionId === '') {
             return;
         }
         $hash = hash('sha256', 'session|' . $sessionId, true);
         $statement = $this->database->prepare(
-            'SELECT id, user_id, revoked_at FROM user_sessions WHERE session_hash = :hash LIMIT 1'
+            'SELECT id, user_id, revoked_at, last_seen_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL :idle SECOND) AS is_stale
+               FROM user_sessions WHERE session_hash = :hash LIMIT 1'
         );
+        $statement->bindValue(':idle', $idleSeconds, PDO::PARAM_INT);
         $statement->bindValue(':hash', $hash, PDO::PARAM_LOB);
         $statement->execute();
         $row = $statement->fetch(PDO::FETCH_ASSOC);
+        $seenAt = $session[self::SEEN_KEY] ?? null;
+        $stale = is_array($row) ? (int) $row['is_stale'] === 1 : is_int($seenAt) && time() - $seenAt > $idleSeconds;
 
-        if (is_array($row) && $row['revoked_at'] !== null) {
-            $this->destroyCurrentSession($session);
+        if ($stale || (is_array($row) && ($row['revoked_at'] !== null || (int) $row['user_id'] !== $identity->userId))) {
             throw new BridgeAuthenticationException('Ta sesja została zamknięta.');
         }
         if (!is_array($row)) {
             $insert = $this->database->prepare(
-                'INSERT INTO user_sessions (user_id, session_hash, device_label, client_hash)
-                 VALUES (:user_id, :hash, :label, :client)
+                'INSERT INTO user_sessions (user_id, session_hash, device_label)
+                 VALUES (:user_id, :hash, :label)
                  ON DUPLICATE KEY UPDATE last_seen_at = CURRENT_TIMESTAMP(6)'
             );
             $insert->bindValue(':user_id', $identity->userId, PDO::PARAM_INT);
             $insert->bindValue(':hash', $hash, PDO::PARAM_LOB);
-            $insert->bindValue(':label', self::deviceLabel($userAgent), PDO::PARAM_STR);
-            $insert->bindValue(
-                ':client',
-                hash('sha256', 'auth|' . TrustedProxy::limitKey($clientAddress), true),
-                PDO::PARAM_LOB
-            );
+            $insert->bindValue(':label', self::deviceLabel($userAgent, ($session['touch'] ?? false) === true), PDO::PARAM_STR);
             $insert->execute();
             $session[self::SEEN_KEY] = time();
             $this->pruneSessions();
             return;
         }
-        // A session identifier belongs to whoever it was issued to. If the row
-        // says another account, this is not that session — refuse rather than
-        // quietly hand the row over.
-        if ((int) $row['user_id'] !== $identity->userId) {
-            $this->destroyCurrentSession($session);
-            throw new BridgeAuthenticationException('Ta sesja została zamknięta.');
-        }
-        $seenAt = $session[self::SEEN_KEY] ?? 0;
         if (is_int($seenAt) && time() - $seenAt < self::SEEN_INTERVAL_SECONDS) {
             return;
         }
@@ -240,43 +265,47 @@ final class LegacySessionBridge
      * user agent is not stored: it identifies a browser far more precisely than
      * anybody needs in order to say "that one, close it".
      */
-    public static function deviceLabel(string $agent): string
+    public static function deviceLabel(string $agent, bool $touch = false): string
     {
         $system = match (true) {
+            (bool) preg_match('/Tizen|Web0S|SMART-?TV|BRAVIA|Google ?TV|Android TV|CrKey|\bAFT[A-Z]/i', $agent) => 'Telewizor',
             (bool) preg_match('/Android/i', $agent) => 'Android',
-            (bool) preg_match('/iPhone|iPad|iPod/i', $agent) => 'iOS',
+            (bool) preg_match('/iPhone|iPod/i', $agent) => 'iPhone',
+            (bool) preg_match('/iPad/i', $agent) => 'iPad',
             (bool) preg_match('/Windows/i', $agent) => 'Windows',
-            (bool) preg_match('/Mac OS X/i', $agent) => 'macOS',
+            (bool) preg_match('/CrOS/', $agent) => 'Chromebook',
+            (bool) preg_match('/Mac OS X/i', $agent) => $touch ? 'iPad' : 'macOS',
             (bool) preg_match('/Linux/i', $agent) => 'Linux',
             default => 'Nieznane urządzenie',
         };
         $browser = match (true) {
-            (bool) preg_match('#Edg/#i', $agent) => 'Edge',
-            (bool) preg_match('#OPR/#i', $agent) => 'Opera',
-            (bool) preg_match('#Firefox/#i', $agent) => 'Firefox',
-            (bool) preg_match('#Chrome/#i', $agent) => 'Chrome',
-            (bool) preg_match('#Safari/#i', $agent) => 'Safari',
+            $system === 'Telewizor' => '',
+            (bool) preg_match('#Edg(A|iOS)?/#', $agent) => 'Edge',
+            (bool) preg_match('#OP[RT]/#', $agent) => 'Opera',
+            (bool) preg_match('#SamsungBrowser/#', $agent) => 'Samsung Internet',
+            (bool) preg_match('#(Firefox|FxiOS)/#', $agent) => 'Firefox',
+            (bool) preg_match('#(Chrome|CriOS)/#', $agent) => 'Chrome',
+            (bool) preg_match('#Safari/#', $agent) => 'Safari',
             default => '',
         };
-        return substr($browser === '' ? $system : $system . ' · ' . $browser, 0, 64);
+        return $browser === '' ? $system : $system . ' · ' . $browser;
     }
 
     /** @param array<string, mixed> $session */
-    private function destroyCurrentSession(array &$session): void
+    private static function startAnew(array &$session): void
     {
         $session = [];
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            @session_destroy();
+        if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
+            session_regenerate_id(true);
         }
     }
 
     /**
      * Rows for sessions that expired on their own.
      *
-     * A PHP session dies of inactivity long before anybody thinks to sign out,
-     * and a table full of dead rows would make "active sessions" a lie. Pruned
-     * opportunistically, like the audit trail, well past the point where the
-     * session itself could still be used.
+     * Few people sign out, and a table full of dead rows grows for ever. Pruned
+     * opportunistically, like the audit trail, well past the longest time a
+     * session may be left unused.
      */
     private function pruneSessions(): void
     {
@@ -285,7 +314,7 @@ final class LegacySessionBridge
         }
         $this->database->exec(
             'DELETE FROM user_sessions
-              WHERE last_seen_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 30 DAY)'
+              WHERE last_seen_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL ' . (SessionStore::MAXIMUM_DAYS + 30) . ' DAY)'
         );
     }
 

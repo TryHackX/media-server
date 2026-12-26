@@ -10,7 +10,7 @@
  * Plain functions with no imports, so Node's test runner can load it as-is.
  */
 
-export interface QrCode {
+interface QrCode {
   version: number;
   size: number;
   mask: number;

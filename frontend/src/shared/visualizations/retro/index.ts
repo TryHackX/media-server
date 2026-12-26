@@ -1,7 +1,9 @@
 import { t } from "../../i18n";
+import { calmMode } from "../calm";
 import { NothingToPlay, PresetChoice } from "../choice";
 import { Unavailable } from "../fetching";
 import { FadingStage, startedLayer, type StartedLayer } from "../stage";
+import { trackLine } from "../track";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup } from "../types";
 import { RetroAudioFeed } from "./audio";
 import { retroPresetGroups, retroPresets, type RetroPreset } from "./catalog";
@@ -24,12 +26,6 @@ const AUTO_SECONDS = 30;
 const FADE_MS = 1200;
 const STORAGE_KEY = "media-visualizer-preset:retro";
 
-/** The track as the browser's media session names it, for a visualizer opened mid-track. */
-function sessionTitle(): string {
-  const metadata = "mediaSession" in navigator ? navigator.mediaSession.metadata : null;
-  return [metadata?.title, metadata?.artist].filter(Boolean).join(" — ");
-}
-
 /** A scene and the canvas it is shown on. */
 interface Playing {
   scene: RetroScene;
@@ -46,11 +42,11 @@ export async function createRetro(analyser: AnalyserNode, options: ExternalOptio
   let width = 0;
   let height = 0;
   let audioTime = 0;
-  let announced = "";
   let destroyed = false;
 
   const choice = new PresetChoice({
-    visualizer: "retro", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, members: () => ids, doubtful: true, changed: () => listener?.()
+    visualizer: "retro", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, members: () => ids,
+    dealt: (id) => !(calmMode() && all.get(id)?.flashing), doubtful: true, changed: () => listener?.()
   });
   const stage = new FadingStage<StartedLayer<Playing>>("retro-stage", FADE_MS, (id, error) => {
     console.warn("Klasyka retro: preset unavailable", id, error);
@@ -60,8 +56,11 @@ export async function createRetro(analyser: AnalyserNode, options: ExternalOptio
 
   const track = (): RetroTrack => {
     const playback = options.playback?.() ?? null;
+    const playing = options.track?.() ?? { title: "", artist: "" };
     return {
-      title: announced || sessionTitle(),
+      title: trackLine(playing),
+      name: playing.title,
+      artist: playing.artist,
       position: playback && Number.isFinite(playback.position) ? playback.position : 0,
       duration: playback && Number.isFinite(playback.duration) ? playback.duration : 0
     };
@@ -99,6 +98,7 @@ export async function createRetro(analyser: AnalyserNode, options: ExternalOptio
 
   return {
     canvas: stage.element,
+    calmsItself: true,
     presets: () => choice.list(),
     presetGroups: (): readonly PresetGroup[] => retroPresetGroups(presets, (id) => choice.offers(id), t),
     chosen: () => choice.chosen,
@@ -109,9 +109,7 @@ export async function createRetro(analyser: AnalyserNode, options: ExternalOptio
     setAutoFilter: (favourites) => choice.setFavorites(favourites),
     choose: (id) => choice.choose(id),
     next: () => choice.next(),
-    announce(text: string): void {
-      announced = text;
-    },
+    announce: () => undefined,
     render(time: number): void {
       if (destroyed || !width) return;
       // The music is read once a frame, whichever presets are drawing.

@@ -12,8 +12,19 @@ require_once __DIR__ . '/EpisodeOrder.php';
 
 final class LibraryBrowser
 {
-    /** Token slots reserved in every search statement; extras fold into the phrase. */
-    private const SEARCH_TOKEN_SLOTS = 4;
+    /** How many words of a query are looked for one by one; the rest of a longer one is looked for as it stands. */
+    private const SEARCH_WORDS = 8;
+
+    /**
+     * What a search does not hear: the marks a letter is written with where they stand apart from it, as a Mac
+     * writes file names ("o" and an acute accent). Migration 056 folds the stored text alike.
+     */
+    private const COMBINING_MARKS = [
+        "\u{0300}", "\u{0301}", "\u{0302}", "\u{0303}", "\u{0307}", "\u{0308}", "\u{030A}", "\u{030B}", "\u{030C}", "\u{0327}", "\u{0328}",
+    ];
+
+    /** The longest genre a filter takes: what is longer is somebody's list of genres, not one. */
+    private const GENRE_LIMIT = 191;
 
     /**
      * What every listing selects of a file — a folder's, a queue's, a shelf's
@@ -80,9 +91,12 @@ final class LibraryBrowser
      * same way a search behaves. Without that, filtering from the library root
      * would find nothing at all.
      *
-     * @var array<int, int> label -> minimum height in pixels
+     * A class is reached by the longer side or by the shorter one, so a wide film (3840×1600) is 4K here as it is on
+     * its card (resolutionLabel() in library-labels.ts keeps the same numbers).
+     *
+     * @var array<string, array{0:int,1:int}> class -> the least longer side, the least shorter side
      */
-    public const RESOLUTION_FLOORS = ['uhd' => 1800, 'fhd' => 1000, 'hd' => 700];
+    private const PICTURE_CLASSES = ['uhd' => [3400, 1800], 'fhd' => [1800, 1000], 'hd' => [1200, 700]];
 
     /**
      * Containers that keep every sample. Read from the extension rather than from
@@ -101,7 +115,7 @@ final class LibraryBrowser
     {
     }
 
-    /** @return array<string, mixed> */
+    /** @return array<string, mixed> only `state` for a library with nothing to show yet: no source, or its first scan still going */
     public function browse(
         LegacyIdentity $identity,
         string $kind,
@@ -115,20 +129,27 @@ final class LibraryBrowser
     ): array {
         self::assertKind($kind);
         if ($page < 1 || $page > 10000 || $limit < 1 || $limit > 100) {
-            throw new BridgeRequestException('Nieprawidłowa paginacja.');
+            throw new BridgeRequestException();
         }
         $query = self::cleanQuery($query);
         $filters = self::normalizeFilters($filters);
         if (!in_array($sort, self::SORTS, true)) {
-            throw new BridgeRequestException('Invalid library sort.');
+            throw new BridgeRequestException();
         }
         // "random" shuffles the folder order with a client-chosen seed, so paging
         // through the same listing stays consistent; files keep the folder's order
         // (an album is still an album). Any seed works but must be well formed.
         if ($sort === 'random' && preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $randomSeed) !== 1) {
-            throw new BridgeRequestException('Invalid library seed.');
+            throw new BridgeRequestException();
         }
-        $directory = $this->directory($kind, $directoryId);
+        try {
+            $directory = $this->scope($kind, $directoryId);
+        } catch (CatalogItemNotFoundException $missing) {
+            if ($directoryId !== null) {
+                throw $missing;
+            }
+            return ['state' => $this->hasSource($kind) ? 'first_scan' : 'no_source'];
+        }
         $offset = ($page - 1) * $limit;
 
         // A filter asks about pictures, which folders do not have: filtering turns
@@ -152,8 +173,15 @@ final class LibraryBrowser
                 $items = array_slice($items, 0, $limit - count($directories));
             }
         }
-        if ($directoryId === null && $page === 1 && $query === '' && !$filtered) {
-            $directories = array_merge($this->otherSources($kind, $directory), $directories);
+        // Counted once, with the first part, and by the database only when there is more than fits in it.
+        $found = $page > 1 || ($query === '' && !$filtered) ? null
+            : $directoryCount + ($hasMore ? $this->itemCount($directory, $query, $filters) : count($items));
+        if ($page === 1 && $query === '' && !$filtered) {
+            $directories = array_merge($directory['others'], $directories);
+            foreach ($directory['others'] as $source) {
+                $directory['descendant_file_count'] += (int) $source['descendant_file_count'];
+                $directory['total_size_bytes'] += (int) $source['total_size_bytes'];
+            }
         }
         $ratedDirectories = $this->withDirectoryRatings(array_merge([$directory], $directories));
         $previewDirectories = $this->withDirectoryPreviews($ratedDirectories);
@@ -162,15 +190,48 @@ final class LibraryBrowser
 
         return [
             'directory' => self::publicDirectory($directory),
-            'breadcrumbs' => $this->breadcrumbs($directory),
+            'breadcrumbs' => $this->breadcrumbs($directory, $kind),
             'directories' => array_map([self::class, 'publicDirectory'], $directories),
             'items' => self::withSavedPositions($this->database, $identity, array_map([self::class, 'publicItem'], $items)),
             'page' => $page,
             'has_more' => $hasMore,
             'query' => $query,
             'filters' => $filters,
-            'filtered_total' => $filtered ? $this->itemCount($directory, $query, $filters) : null,
+            'found' => $found,
         ];
+    }
+
+    /**
+     * One file, as its card shows it, and the folder it lies in: what a link to a single title opens.
+     *
+     * @return array{item:array<string, mixed>,directory_id:int|null}
+     */
+    public function card(LegacyIdentity $identity, string $kind, int $itemId): array
+    {
+        self::assertKind($kind);
+        $statement = $this->database->prepare(
+            "SELECT mi.id
+             FROM media_items mi
+             INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
+             WHERE mi.id = :item_id
+               AND mi.deleted_at IS NULL
+               AND mi.catalog_status = 'ready'
+               AND (mr.media_kind = :kind OR (mr.media_kind = 'mixed' AND mi.media_kind <> :other_kind))"
+        );
+        $statement->execute([':item_id' => $itemId, ':kind' => $kind, ':other_kind' => $kind === 'music' ? 'video' : 'audio']);
+        if ($statement->fetchColumn() === false) {
+            throw new CatalogItemNotFoundException('Tej pozycji nie ma już w bibliotece.');
+        }
+        $card = $this->itemsById($identity, [$itemId])[$itemId];
+        $card['item'] = self::withSavedPositions($this->database, $identity, [$card['item']])[0];
+        return $card;
+    }
+
+    private function hasSource(string $kind): bool
+    {
+        $statement = $this->database->prepare("SELECT 1 FROM media_roots WHERE is_enabled = 1 AND media_kind IN (:kind, 'mixed') LIMIT 1");
+        $statement->execute([':kind' => $kind]);
+        return $statement->fetchColumn() !== false;
     }
 
     /**
@@ -258,13 +319,13 @@ final class LibraryBrowser
                    AND mi.catalog_status = 'ready'
                    AND mi.video_height IS NOT NULL
                    AND mr.media_kind IN (:root_kind, 'mixed')";
-        // Each film falls into the highest band its height reaches.
+        // Each film is counted in the highest class it reaches.
         $bands = [];
-        $ceiling = null;
-        foreach (self::RESOLUTION_FLOORS as $label => $floor) {
-            $bands[] = 'SUM(mi.video_height >= ' . $floor
-                . ($ceiling === null ? '' : ' AND mi.video_height < ' . $ceiling) . ") AS band_{$label}";
-            $ceiling = $floor;
+        $higher = null;
+        foreach (array_keys(self::PICTURE_CLASSES) as $label) {
+            $reaches = self::pictureSql($label);
+            $bands[] = 'SUM(' . $reaches . ($higher === null ? '' : " AND NOT {$higher}") . ") AS band_{$label}";
+            $higher = $reaches;
         }
         $totals = $this->database->prepare(
             'SELECT COUNT(*) AS probed, SUM(mi.is_hdr = 1) AS hdr, ' . implode(', ', $bands) . ' ' . $scope
@@ -273,7 +334,7 @@ final class LibraryBrowser
         $totals->execute();
         $row = $totals->fetch(PDO::FETCH_ASSOC) ?: [];
         $resolutions = [];
-        foreach (array_keys(self::RESOLUTION_FLOORS) as $label) {
+        foreach (array_keys(self::PICTURE_CLASSES) as $label) {
             if ((int) ($row["band_{$label}"] ?? 0) > 0) {
                 $resolutions[$label] = (int) $row["band_{$label}"];
             }
@@ -406,7 +467,7 @@ final class LibraryBrowser
                AND mi.deleted_at IS NULL
                AND mi.catalog_status = 'ready'
                AND mr.media_kind IN (:root_kind, 'mixed')
-               AND {$tag} IS NOT NULL AND {$tag} <> ''
+               AND {$tag} IS NOT NULL AND {$tag} <> '' AND CHAR_LENGTH({$tag}) <= " . self::GENRE_LIMIT . "
              GROUP BY genre
              HAVING tracks >= 3
              ORDER BY tracks DESC, genre ASC
@@ -530,15 +591,15 @@ final class LibraryBrowser
         $filters = [];
         $resolution = $raw['resolution'] ?? '';
         if (is_string($resolution) && $resolution !== '' && $resolution !== 'any') {
-            if (!array_key_exists($resolution, self::RESOLUTION_FLOORS)) {
-                throw new BridgeRequestException('Nieprawidłowy filtr rozdzielczości.');
+            if (!array_key_exists($resolution, self::PICTURE_CLASSES)) {
+                throw new BridgeRequestException();
             }
             $filters['resolution'] = $resolution;
         }
         $hdr = $raw['hdr'] ?? '';
         if (is_string($hdr) && $hdr !== '' && $hdr !== 'any') {
             if (!in_array($hdr, ['yes', 'no'], true)) {
-                throw new BridgeRequestException('Nieprawidłowy filtr HDR.');
+                throw new BridgeRequestException();
             }
             $filters['hdr'] = $hdr;
         }
@@ -546,7 +607,7 @@ final class LibraryBrowser
             $codec = $raw[$key] ?? '';
             if (is_string($codec) && $codec !== '' && $codec !== 'any') {
                 if (preg_match('/^[a-z0-9_.-]{1,32}$/D', $codec) !== 1) {
-                    throw new BridgeRequestException('Nieprawidłowy filtr kodeka.');
+                    throw new BridgeRequestException();
                 }
                 $filters[$key] = $codec;
             }
@@ -567,21 +628,21 @@ final class LibraryBrowser
         $genre = $raw['genre'] ?? '';
         if (is_string($genre) && $genre !== '' && $genre !== 'any') {
             if (preg_match('/^[a-z0-9-]{1,48}$/D', $genre) !== 1) {
-                throw new BridgeRequestException('Nieprawidłowy filtr gatunku.');
+                throw new BridgeRequestException();
             }
             $filters['genre'] = $genre;
         }
         $tagGenre = $raw['tag_genre'] ?? '';
         if (is_string($tagGenre) && $tagGenre !== '' && $tagGenre !== 'any') {
-            if (mb_strlen($tagGenre) > 64) {
-                throw new BridgeRequestException('Nieprawidłowy filtr gatunku.');
+            if (mb_strlen($tagGenre) > self::GENRE_LIMIT) {
+                throw new BridgeRequestException();
             }
             $filters['tag_genre'] = $tagGenre;
         }
         $decade = $raw['decade'] ?? '';
         if (is_string($decade) && $decade !== '' && $decade !== 'any') {
             if (preg_match('/^(1[89]|20)\d0$/D', $decade) !== 1) {
-                throw new BridgeRequestException('Nieprawidłowy filtr dekady.');
+                throw new BridgeRequestException();
             }
             $filters['decade'] = (int) $decade;
         }
@@ -590,25 +651,32 @@ final class LibraryBrowser
         $format = $raw['format'] ?? '';
         if (is_string($format) && $format !== '' && $format !== 'any') {
             if (preg_match('/^[a-z0-9]{1,8}$/D', $format) !== 1) {
-                throw new BridgeRequestException('Nieprawidłowy filtr formatu.');
+                throw new BridgeRequestException();
             }
             $filters['format'] = $format;
         }
         $quality = $raw['quality'] ?? '';
         if (is_string($quality) && $quality !== '' && $quality !== 'any') {
             if (!in_array($quality, ['lossless', 'high', 'standard'], true)) {
-                throw new BridgeRequestException('Nieprawidłowy filtr jakości.');
+                throw new BridgeRequestException();
             }
             $filters['quality'] = $quality;
         }
         $hires = $raw['hires'] ?? '';
         if (is_string($hires) && $hires !== '' && $hires !== 'any') {
             if (!in_array($hires, ['yes', 'no'], true)) {
-                throw new BridgeRequestException('Nieprawidłowy filtr hi-res.');
+                throw new BridgeRequestException();
             }
             $filters['hires'] = $hires;
         }
         return $filters;
+    }
+
+    /** Whether a film's picture reaches a class. One whose size is not known reaches none. */
+    private static function pictureSql(string $class): string
+    {
+        [$longer, $shorter] = self::PICTURE_CLASSES[$class];
+        return "(GREATEST(mi.video_width, mi.video_height) >= {$longer} OR LEAST(mi.video_width, mi.video_height) >= {$shorter})";
     }
 
     /** SQL for a numeric audio tag Mutagen wrote into metadata_json. */
@@ -637,10 +705,13 @@ final class LibraryBrowser
     {
         $conditions = [];
         if (isset($filters['resolution'])) {
-            $conditions[] = 'mi.video_height >= :filter_min_height';
+            $conditions[] = self::pictureSql((string) $filters['resolution']);
         }
         if (isset($filters['hdr'])) {
-            $conditions[] = $filters['hdr'] === 'yes' ? 'mi.is_hdr = 1' : 'mi.is_hdr = 0';
+            // The column says 0 of a poster and of a film nobody has read yet as well.
+            $conditions[] = $filters['hdr'] === 'yes'
+                ? 'mi.is_hdr = 1'
+                : "mi.media_kind = 'video' AND mi.video_height IS NOT NULL AND mi.is_hdr = 0";
         }
         if (isset($filters['video_codec'])) {
             $conditions[] = 'mi.video_codec = :filter_video_codec';
@@ -709,7 +780,7 @@ final class LibraryBrowser
         $subtree = $query !== '' || $filters !== [];
         $where = $subtree ? self::subtreeSql() : 'mi.directory_hash = :directory_hash';
         if ($query !== '') {
-            $where .= ' AND ' . self::itemSearchCondition();
+            $where .= ' AND ' . self::itemSearchCondition($query);
         }
         foreach (self::filterConditions($filters) as $condition) {
             $where .= ' AND ' . $condition;
@@ -730,17 +801,15 @@ final class LibraryBrowser
     private function itemCount(array $directory, string $query, array $filters): int
     {
         [$where, $subtree] = self::itemScopeSql($query, $filters);
-        $where .= self::mixedSourceSql($directory);
         $statement = $this->database->prepare(
-            "SELECT COUNT(*)
+            'SELECT COUNT(*)
              FROM media_items mi
              LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
-             WHERE mi.root_id = :root_id
+             WHERE ' . self::sourceSql($directory) . "
                AND mi.deleted_at IS NULL
                AND mi.catalog_status = 'ready'
                AND {$where}"
         );
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
         self::bindItemScope($statement, $directory, $subtree);
         if ($query !== '') {
             self::bindSearch($statement, $query);
@@ -753,9 +822,6 @@ final class LibraryBrowser
     /** @param array<string, string|int> $filters */
     private static function bindFilters(PDOStatement $statement, array $filters): void
     {
-        if (isset($filters['resolution'])) {
-            $statement->bindValue(':filter_min_height', self::RESOLUTION_FLOORS[$filters['resolution']], PDO::PARAM_INT);
-        }
         if (isset($filters['video_codec'])) {
             $statement->bindValue(':filter_video_codec', $filters['video_codec'], PDO::PARAM_STR);
         }
@@ -811,11 +877,11 @@ final class LibraryBrowser
             || !in_array($shuffleMode, self::SHUFFLE_MODES, true)
             || ($shuffleMode !== 'off' && preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $shuffleSeed) !== 1)
         ) {
-            throw new BridgeRequestException('Nieprawidłowa kolejka.');
+            throw new BridgeRequestException();
         }
-        $directory = $this->directory($kind, $directoryId);
         // The whole library, shuffled: whatever was searched for or filtered out.
         $wholeLibrary = $shuffleMode === 'all';
+        $directory = $this->scope($kind, $wholeLibrary ? null : $directoryId);
         $query = $wholeLibrary ? '' : self::cleanQuery($query);
         $filters = $wholeLibrary ? [] : self::normalizeFilters($filters);
 
@@ -823,9 +889,16 @@ final class LibraryBrowser
         if ($shuffleMode === 'off') {
             $order = self::itemOrderSql($sort);
             if ($query === '' && $filters === []) {
-                $order = 'mi.directory_hash = :own_folder,'
-                    . ' CASE WHEN mi.directory_hash = :own_folder_again THEN NULL ELSE mi.relative_path END, ' . $order;
-                $orderBinds = array_fill_keys([':own_folder', ':own_folder_again'], [(string) $directory['path_hash'], PDO::PARAM_LOB]);
+                // The other sources stand before the first one's folders.
+                if (count($directory['sources']) > 1) {
+                    $roots = implode(', ', array_column($directory['sources'], 0));
+                    $order = "FIELD(mi.root_id, {$roots}), LOCATE('/', mi.relative_path) = 0,"
+                        . " CASE WHEN LOCATE('/', mi.relative_path) = 0 THEN NULL ELSE mi.relative_path END, {$order}";
+                } else {
+                    $order = 'mi.directory_hash = :own_folder,'
+                        . ' CASE WHEN mi.directory_hash = :own_folder_again THEN NULL ELSE mi.relative_path END, ' . $order;
+                    $orderBinds = array_fill_keys([':own_folder', ':own_folder_again'], [(string) $directory['path_hash'], PDO::PARAM_LOB]);
+                }
             }
         } else {
             $order = $shuffleMode === 'folders'
@@ -834,12 +907,12 @@ final class LibraryBrowser
             $orderBinds = [':queue_seed' => [$shuffleSeed, PDO::PARAM_STR]];
         }
 
-        $where = ['mi.root_id = :root_id', "mi.media_kind = 'audio'", 'mi.deleted_at IS NULL', "mi.catalog_status = 'ready'"];
+        $where = [self::sourceSql($directory), "mi.media_kind = 'audio'", 'mi.deleted_at IS NULL', "mi.catalog_status = 'ready'"];
         if (!$wholeLibrary) {
             $where[] = self::subtreeSql();
         }
         if ($query !== '') {
-            $where[] = self::itemSearchCondition();
+            $where[] = self::itemSearchCondition($query);
         }
         array_push($where, ...self::filterConditions($filters));
         $from = 'FROM media_items mi LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id'
@@ -847,7 +920,6 @@ final class LibraryBrowser
             . ' WHERE ' . implode(' AND ', $where);
         $ask = function (string $sql, bool $ordered, array $numbers = []) use ($directory, $wholeLibrary, $query, $filters, $orderBinds): PDOStatement {
             $statement = $this->database->prepare($sql);
-            $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
             if (!$wholeLibrary) {
                 self::bindSubtree($statement, (string) $directory['relative_path']);
             }
@@ -980,7 +1052,7 @@ final class LibraryBrowser
     public function continueWatching(LegacyIdentity $identity, array $access, int $limit = 12): array
     {
         if ($limit < 1 || $limit > 50) {
-            throw new BridgeRequestException('Nieprawidłowy limit listy „Kontynuuj”.');
+            throw new BridgeRequestException();
         }
         // A guest has nothing to continue: playback() stops before writing history.
         if ($identity->isGuest) {
@@ -1021,7 +1093,7 @@ final class LibraryBrowser
     public function upNext(LegacyIdentity $identity, int $mediaItemId, int $limit = 8): array
     {
         if ($mediaItemId < 1 || $limit < 1 || $limit > 24) {
-            throw new BridgeRequestException('Nieprawidłowe parametry sugestii.');
+            throw new BridgeRequestException();
         }
         $statement = $this->database->prepare(
             "SELECT mi.id, mi.root_id, mi.directory_hash, mi.duration_ms, mr.media_kind AS root_kind
@@ -1608,15 +1680,14 @@ final class LibraryBrowser
         $query = self::cleanQuery($query);
         $filters = self::normalizeFilters($filters);
         if (($query === '' && $filters === []) || $maximum < 1 || $maximum > 1000) {
-            throw new BridgeRequestException('Nieprawidłowe wyniki wyszukiwania.');
+            throw new BridgeRequestException();
         }
-        $directory = $this->directory($kind, $directoryId);
+        $directory = $this->scope($kind, $directoryId);
         if ($filters !== []) {
             return $this->filteredItemIds($directory, $query, $filters, $maximum);
         }
-        $rootId = (int) $directory['root_id'];
         $prefix = (string) $directory['relative_path'];
-        $scope = $prefix === '' ? '%' : self::escapeLike($prefix) . '/%';
+        $sources = self::sourceSql($directory);
         // What a search shows is files that match and folders that match, and a
         // folder that matches brings everything under it. That used to be one
         // statement asking, for every file in scope, whether any matching folder
@@ -1639,33 +1710,26 @@ final class LibraryBrowser
             "SELECT mi.id
              FROM media_items mi
              LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
-             WHERE mi.root_id = :root_id
+             WHERE {$sources}
                AND mi.deleted_at IS NULL
                AND mi.catalog_status = 'ready'
                AND " . self::subtreeSql() . "
-               AND " . self::itemSearchCondition() . "
+               AND " . self::itemSearchCondition($query) . "
              ORDER BY mi.id
              LIMIT :row_limit"
         );
-        $own->bindValue(':root_id', $rootId, PDO::PARAM_INT);
         self::bindSubtree($own, $prefix);
         self::bindSearch($own, $query);
         $own->bindValue(':row_limit', $maximum + 1, PDO::PARAM_INT);
         $collect($own);
 
         $folders = $this->database->prepare(
-            "SELECT smd.relative_path, smd.path_hash
-             FROM media_directories smd
-             WHERE smd.root_id = :root_id
-               AND smd.deleted_at IS NULL
-               AND smd.id <> :current_directory_id
-               AND smd.relative_path LIKE :directory_scope ESCAPE '\\\\'
-               AND " . self::directorySearchCondition('smd') . "
-             ORDER BY smd.relative_path"
+            'SELECT md.root_id, md.relative_path
+             FROM media_directories md
+             WHERE ' . self::foundFoldersSql($directory, $query) . '
+             ORDER BY md.root_id, md.relative_path'
         );
-        $folders->bindValue(':root_id', $rootId, PDO::PARAM_INT);
-        $folders->bindValue(':current_directory_id', (int) $directory['id'], PDO::PARAM_INT);
-        $folders->bindValue(':directory_scope', $scope, PDO::PARAM_STR);
+        self::bindSubtree($folders, $prefix);
         self::bindSearch($folders, $query);
         $folders->execute();
         // A matching folder inside a matching folder adds nothing the outer one
@@ -1675,7 +1739,7 @@ final class LibraryBrowser
             $path = (string) $folder['relative_path'];
             $covered = false;
             foreach ($outermost as $kept) {
-                if (str_starts_with($path, $kept['relative_path'] . '/')) {
+                if ((int) $kept['root_id'] === (int) $folder['root_id'] && str_starts_with($path, $kept['relative_path'] . '/')) {
                     $covered = true;
                     break;
                 }
@@ -1686,20 +1750,19 @@ final class LibraryBrowser
         }
         foreach (array_chunk($outermost, 40) as $chunk) {
             $ranges = [];
-            foreach (array_keys($chunk) as $index) {
-                $ranges[] = self::subtreeSql('mi', "_folder_{$index}");
+            foreach ($chunk as $index => $folder) {
+                $ranges[] = 'mi.root_id = ' . (int) $folder['root_id'] . ' AND ' . self::subtreeSql('mi', "_folder_{$index}");
             }
             $under = $this->database->prepare(
                 "SELECT mi.id
                  FROM media_items mi
-                 WHERE mi.root_id = :root_id
+                 WHERE {$sources}
                    AND mi.deleted_at IS NULL
                    AND mi.catalog_status = 'ready'
                    AND (" . implode(' OR ', $ranges) . ")
                  ORDER BY mi.id
                  LIMIT :row_limit"
             );
-            $under->bindValue(':root_id', $rootId, PDO::PARAM_INT);
             foreach ($chunk as $index => $folder) {
                 self::bindSubtree($under, (string) $folder['relative_path'], "_folder_{$index}");
             }
@@ -1726,17 +1789,16 @@ final class LibraryBrowser
     {
         [$where, $subtree] = self::itemScopeSql($query, $filters);
         $statement = $this->database->prepare(
-            "SELECT mi.id
+            'SELECT mi.id
              FROM media_items mi
              LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
-             WHERE mi.root_id = :root_id
+             WHERE ' . self::sourceSql($directory) . "
                AND mi.deleted_at IS NULL
                AND mi.catalog_status = 'ready'
-               AND {$where}" . self::mixedSourceSql($directory) . "
+               AND {$where}
              ORDER BY mi.relative_path
              LIMIT :row_limit"
         );
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
         self::bindItemScope($statement, $directory, $subtree);
         if ($query !== '') {
             self::bindSearch($statement, $query);
@@ -1768,20 +1830,19 @@ final class LibraryBrowser
     {
         self::assertKind($kind);
         if ($maximum < 1 || $maximum > 1000) {
-            throw new BridgeRequestException('Nieprawidłowy limit archiwum.');
+            throw new BridgeRequestException();
         }
-        $directory = $this->directory($kind, $directoryId);
+        $directory = $this->scope($kind, $directoryId);
         $statement = $this->database->prepare(
-            "SELECT mi.id
+            'SELECT mi.id
              FROM media_items mi
-             WHERE mi.root_id = :root_id
+             WHERE ' . self::sourceSql($directory) . "
                AND mi.deleted_at IS NULL
                AND mi.catalog_status = 'ready'
                AND " . self::subtreeSql() . "
              ORDER BY mi.relative_path
              LIMIT :row_limit"
         );
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
         self::bindSubtree($statement, (string) $directory['relative_path']);
         $statement->bindValue(':row_limit', $maximum + 1, PDO::PARAM_INT);
         $statement->execute();
@@ -1796,7 +1857,7 @@ final class LibraryBrowser
     private function directory(string $kind, ?int $directoryId): array
     {
         if ($directoryId !== null && $directoryId < 1) {
-            throw new BridgeRequestException('Nieprawidłowy folder.');
+            throw new BridgeRequestException();
         }
         $where = $directoryId === null ? "md.relative_path = ''" : 'md.id = :directory_id';
         $statement = $this->database->prepare(
@@ -1825,7 +1886,30 @@ final class LibraryBrowser
         // Which library the folder was opened as: a mixed root holds both kinds
         // of file and shows each library its own.
         $row['library_kind'] = $kind;
+        $row['sources'] = [[(int) $row['root_id'], (string) $row['root_kind']]];
+        $row['others'] = [];
         return $row;
+    }
+
+    /**
+     * A folder to list, search, play or pack from. The top of a library is its first source's own folder, with the
+     * other sources beside its folders, so what is asked for from there is asked of all of them.
+     *
+     * @return array<string, mixed> the folder, with `others` (those sources, as folders) and `sources` (what is in scope)
+     */
+    private function scope(string $kind, ?int $directoryId): array
+    {
+        $directory = $this->directory($kind, $directoryId);
+        $isTop = (string) $directory['relative_path'] === ''
+            && ($directoryId === null || (int) $this->directory($kind, null)['id'] === (int) $directory['id']);
+        if ($isTop) {
+            $directory['others'] = $this->otherSources($kind, $directory);
+            $directory['sources'] = array_map(
+                static fn (array $source): array => [(int) $source['root_id'], (string) $source['root_kind']],
+                [...$directory['others'], $directory]
+            );
+        }
+        return $directory;
     }
 
     /**
@@ -1863,15 +1947,51 @@ final class LibraryBrowser
         );
     }
 
-    /** In a mixed source, the files of the library it was opened as (and the pictures and notes beside them). */
-    private static function mixedSourceSql(array $directory): string
+    /**
+     * The files of the sources in scope; of a mixed one those of the library it was opened as, and the pictures and
+     * notes beside them.
+     *
+     * @param array<string, mixed> $directory
+     */
+    private static function sourceSql(array $directory): string
     {
-        if (($directory['root_kind'] ?? null) !== 'mixed') {
-            return '';
+        $roots = ['whole' => [], 'mixed' => []];
+        foreach ($directory['sources'] as [$id, $kind]) {
+            $roots[$kind === 'mixed' ? 'mixed' : 'whole'][] = $id;
         }
-        return ($directory['library_kind'] ?? null) === 'music'
-            ? " AND mi.media_kind <> 'video'"
-            : " AND mi.media_kind <> 'audio'";
+        $foreign = $directory['library_kind'] === 'music' ? 'video' : 'audio';
+        $parts = array_filter([
+            $roots['whole'] === [] ? '' : 'mi.root_id IN (' . implode(', ', $roots['whole']) . ')',
+            $roots['mixed'] === [] ? '' : '(mi.root_id IN (' . implode(', ', $roots['mixed']) . ") AND mi.media_kind <> '{$foreign}')",
+        ]);
+        return count($parts) === 1 ? implode('', $parts) : '(' . implode(' OR ', $parts) . ')';
+    }
+
+    /** The folders in scope, below the one a search was started in, that a search finds. Binds what subtreeSql() does. */
+    private static function foundFoldersSql(array $directory, string $query): string
+    {
+        return 'md.root_id IN (' . implode(', ', array_column($directory['sources'], 0)) . ')'
+            . " AND md.relative_path <> '' AND md.deleted_at IS NULL"
+            . ' AND ' . self::subtreeSql('md') . ' AND ' . self::directorySearchCondition($query);
+    }
+
+    /** @param array<string, mixed> $directory */
+    private static function foldersSql(array $directory, string $query): string
+    {
+        return $query !== ''
+            ? self::foundFoldersSql($directory, $query)
+            : 'md.root_id = ' . (int) $directory['root_id'] . ' AND md.parent_path_hash = :parent_hash AND md.deleted_at IS NULL';
+    }
+
+    /** @param array<string, mixed> $directory */
+    private static function bindFolders(PDOStatement $statement, array $directory, string $query): void
+    {
+        if ($query === '') {
+            $statement->bindValue(':parent_hash', (string) $directory['path_hash'], PDO::PARAM_LOB);
+            return;
+        }
+        self::bindSubtree($statement, (string) $directory['relative_path']);
+        self::bindSearch($statement, $query);
     }
 
     /** The kind a folder's covers and totals are read as: the source's, or for a mixed source the library's. */
@@ -1884,32 +2004,8 @@ final class LibraryBrowser
     /** @param array<string, mixed> $directory */
     private function directoryCount(array $directory, string $query): int
     {
-        $recursive = $query !== '';
-        $scope = $recursive
-            ? "(md.relative_path LIKE :scope_prefix ESCAPE '\\\\')"
-            : 'md.parent_path_hash = :parent_hash';
-        $statement = $this->database->prepare(
-            "SELECT COUNT(*)
-             FROM media_directories md
-             WHERE md.root_id = :root_id
-               AND md.id <> :current_id
-               AND {$scope}
-               AND md.deleted_at IS NULL
-               AND " . self::directorySearchCondition()
-        );
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
-        $statement->bindValue(':current_id', (int) $directory['id'], PDO::PARAM_INT);
-        if ($recursive) {
-            $prefix = (string) $directory['relative_path'];
-            $statement->bindValue(
-                ':scope_prefix',
-                $prefix === '' ? '%' : self::escapeLike($prefix) . '/%',
-                PDO::PARAM_STR
-            );
-        } else {
-            $statement->bindValue(':parent_hash', (string) $directory['path_hash'], PDO::PARAM_LOB);
-        }
-        self::bindSearch($statement, $query);
+        $statement = $this->database->prepare('SELECT COUNT(*) FROM media_directories md WHERE ' . self::foldersSql($directory, $query));
+        self::bindFolders($statement, $directory, $query);
         $statement->execute();
         return (int) $statement->fetchColumn();
     }
@@ -1928,10 +2024,6 @@ final class LibraryBrowser
         if ($limit < 1) {
             return [];
         }
-        $recursive = $query !== '';
-        $scope = $recursive
-            ? "(md.relative_path LIKE :scope_prefix ESCAPE '\\\\')"
-            : 'md.parent_path_hash = :parent_hash';
         // A folder's rating and plays are those of everything below it. They
         // used to be a sub-query per folder in ORDER BY, each walking the whole
         // root (3 s for a page sorted by plays); now the totals of every folder
@@ -1951,40 +2043,21 @@ final class LibraryBrowser
             default => $byName,
         };
         $statement = $this->database->prepare(
-            ($byTotals ? self::folderTotalsSql(self::effectiveKind($directory), $sort === 'plays_desc') : '') .
+            ($byTotals ? self::folderTotalsSql([$directory, ...$directory['others']], $sort === 'plays_desc') : '') .
             "SELECT md.*, mr.slug AS root_slug, mr.display_name AS root_name, mr.media_kind AS root_kind,
                     pmi.media_kind AS preview_kind
              FROM media_directories md
              INNER JOIN media_roots mr ON mr.id = md.root_id
              LEFT JOIN media_items pmi ON pmi.id = md.preview_media_item_id AND pmi.deleted_at IS NULL
-             " . ($byTotals ? 'LEFT JOIN folder_totals totals ON totals.path_hash = md.path_hash' : '') . "
-             WHERE md.root_id = :root_id
-               AND md.id <> :current_id
-               AND {$scope}
-               AND md.deleted_at IS NULL
-               AND " . self::directorySearchCondition() . "
+             " . ($byTotals ? 'LEFT JOIN folder_totals totals ON totals.path_hash = md.path_hash' : '') . '
+             WHERE ' . self::foldersSql($directory, $query) . "
              ORDER BY {$order}
              LIMIT :row_limit OFFSET :row_offset"
         );
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
-        $statement->bindValue(':current_id', (int) $directory['id'], PDO::PARAM_INT);
-        if ($recursive) {
-            $prefix = (string) $directory['relative_path'];
-            $statement->bindValue(
-                ':scope_prefix',
-                $prefix === '' ? '%' : self::escapeLike($prefix) . '/%',
-                PDO::PARAM_STR
-            );
-        } else {
-            $statement->bindValue(':parent_hash', (string) $directory['path_hash'], PDO::PARAM_LOB);
-        }
+        self::bindFolders($statement, $directory, $query);
         if ($sort === 'random') {
             $statement->bindValue(':random_seed', $randomSeed, PDO::PARAM_STR);
         }
-        if ($byTotals) {
-            $statement->bindValue(':totals_root', (int) $directory['root_id'], PDO::PARAM_INT);
-        }
-        self::bindSearch($statement, $query);
         $statement->bindValue(':row_limit', $limit, PDO::PARAM_INT);
         $statement->bindValue(':row_offset', $offset, PDO::PARAM_INT);
         $statement->execute();
@@ -2008,19 +2081,23 @@ final class LibraryBrowser
 
     /**
      * `WITH … folder_totals (path_hash, amount, entries)`: for every folder of
-     * one root that has any, the ratings (sum and count) or the plays (sum) of
-     * the files in it and in every folder below it.
+     * the given folders' sources that has any, the ratings (sum and count) or the
+     * plays (sum) of the files in it and in every folder below it.
      *
      * Counted where the facts are and carried upwards: the ratings (or play
      * totals) are grouped by the folder their file sits in, and each of those
      * rows then climbs `parent_path_hash` to the root — a few indexed look-ups
      * per folder that has anything, instead of a walk of the root per folder
      * on the page. Hashes all the way, so no folder name is compared and none
-     * can be mistaken for its neighbour. Binds `:totals_root`.
+     * can be mistaken for its neighbour, nor for a folder of another source: the
+     * name of the source is part of what is hashed.
+     *
+     * @param array<int, array<string, mixed>> $directories folders of one library
      */
-    private static function folderTotalsSql(string $rootKind, bool $plays): string
+    private static function folderTotalsSql(array $directories, bool $plays): string
     {
-        $kinds = self::libraryKindSql($rootKind);
+        $kinds = self::libraryKindSql(self::effectiveKind($directories[array_key_first($directories)]));
+        $roots = implode(', ', array_unique(array_map(static fn (array $directory): int => (int) $directory['root_id'], $directories)));
         $facts = $plays
             ? "SELECT mi.root_id, mi.directory_hash AS path_hash,
                       SUM(mpt.play_count) AS amount, COUNT(*) AS entries
@@ -2032,7 +2109,7 @@ final class LibraryBrowser
                  INNER JOIN media_items mi ON mi.id = ur.media_item_id AND ur.rating IS NOT NULL";
         return "WITH RECURSIVE folder_direct AS (
                   {$facts}
-                  WHERE mi.root_id = :totals_root
+                  WHERE mi.root_id IN ({$roots})
                     AND mi.deleted_at IS NULL
                     AND mi.catalog_status = 'ready'
                     AND mi.directory_hash IS NOT NULL
@@ -2124,16 +2201,9 @@ final class LibraryBrowser
         if ($directories === []) {
             return [];
         }
-        // One listing is one root: the folder that is open and what it holds.
         // The same totals the "by rating" order reads, so a card and its place
         // in the order can never disagree.
-        $first = $directories[array_key_first($directories)];
-        $statement = $this->database->prepare(
-            self::folderTotalsSql(self::effectiveKind($first), false)
-            . 'SELECT path_hash, amount, entries FROM folder_totals'
-        );
-        $statement->bindValue(':totals_root', (int) $first['root_id'], PDO::PARAM_INT);
-        $statement->execute();
+        $statement = $this->database->query(self::folderTotalsSql($directories, false) . 'SELECT path_hash, amount, entries FROM folder_totals');
         $ratings = [];
         foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
             $entries = (int) $row['entries'];
@@ -2164,14 +2234,13 @@ final class LibraryBrowser
         array $filters = []
     ): array {
         [$where, $subtree] = self::itemScopeSql($query, $filters);
-        $where .= self::mixedSourceSql($directory);
         $kindOrder = self::effectiveKind($directory) === 'movies'
             ? "CASE mi.media_kind WHEN 'video' THEN 0 WHEN 'image' THEN 1 WHEN 'audio' THEN 2 ELSE 3 END"
             : "CASE mi.media_kind WHEN 'audio' THEN 0 WHEN 'video' THEN 1 WHEN 'image' THEN 2 ELSE 3 END";
         $itemOrder = self::itemOrderSql($sort);
         $statement = $this->database->prepare(
-            self::itemSelect() .
-            " WHERE mi.root_id = :root_id
+            self::itemSelect() . '
+              WHERE ' . self::sourceSql($directory) . "
                 AND mi.deleted_at IS NULL
                 AND mi.catalog_status = 'ready'
                 AND {$where}
@@ -2179,7 +2248,6 @@ final class LibraryBrowser
               LIMIT :row_limit OFFSET :row_offset"
         );
         self::bindIdentity($statement, $identity);
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
         self::bindItemScope($statement, $directory, $subtree);
         if ($query !== '') {
             self::bindSearch($statement, $query);
@@ -2218,10 +2286,13 @@ final class LibraryBrowser
         $statement->bindValue(':playback_user_id', $identity->userId, PDO::PARAM_INT);
     }
 
-    /** @param array<string, mixed> $directory
+    /**
+     * The way to a folder from the top of its library, which a source of its own is a step below.
+     *
+     * @param array<string, mixed> $directory
      * @return array<int, array<string, int|string>>
      */
-    private function breadcrumbs(array $directory): array
+    private function breadcrumbs(array $directory, string $kind): array
     {
         $rows = [];
         $current = $directory;
@@ -2248,6 +2319,10 @@ final class LibraryBrowser
                 break;
             }
             $current = $parent;
+        }
+        $top = $this->directory($kind, null);
+        if ((int) $top['root_id'] !== (int) $directory['root_id']) {
+            $rows[] = ['id' => (int) $top['id'], 'name' => (string) $top['root_name']];
         }
         return array_reverse($rows);
     }
@@ -2336,7 +2411,7 @@ final class LibraryBrowser
         $path = is_string($row['relative_path'] ?? null) ? $row['relative_path'] : '';
         $title = is_string($row['title'] ?? null) && trim($row['title']) !== ''
             ? trim($row['title'])
-            : basename(str_replace('\\', '/', $path));
+            : substr((string) strrchr('/' . $path, '/'), 1);
         return [
             'id' => (int) $row['id'],
             'relative_path' => $path,
@@ -2415,7 +2490,7 @@ final class LibraryBrowser
     private static function assertKind(string $kind): void
     {
         if (!in_array($kind, ['music', 'movies'], true)) {
-            throw new BridgeRequestException('Nieprawidłowy rodzaj biblioteki.');
+            throw new BridgeRequestException();
         }
     }
 
@@ -2423,7 +2498,7 @@ final class LibraryBrowser
     {
         $query = trim($query);
         if (preg_match('//u', $query) !== 1 || mb_strlen($query, 'UTF-8') > 191 || preg_match('/[\x00-\x1F\x7F]/u', $query) === 1) {
-            throw new BridgeRequestException('Nieprawidłowe wyszukiwanie.');
+            throw new BridgeRequestException();
         }
         return $query;
     }
@@ -2487,81 +2562,64 @@ final class LibraryBrowser
      */
     private static function searchable(string $expression): string
     {
-        return "LOWER(REPLACE(REPLACE(REPLACE(REPLACE({$expression}, '_', ' '), '-', ' '), '.', ' '), '/', ' '))";
-    }
-
-    private static function normalisedQuery(string $query): string
-    {
-        $folded = str_replace(['_', '-', '.', '/'], ' ', mb_strtolower($query, 'UTF-8'));
-        return trim((string) preg_replace('/\s+/u', ' ', $folded));
-    }
-
-    /** @return array<int, string> */
-    private static function queryTokens(string $query): array
-    {
-        $normalised = self::normalisedQuery($query);
-        if ($normalised === '') {
-            return [];
+        $folded = "LOWER({$expression})";
+        foreach (['_', '-', '.', '/'] as $separator) {
+            $folded = "REPLACE({$folded}, '{$separator}', ' ')";
         }
-        return array_slice(array_values(array_filter(explode(' ', $normalised), static fn (string $t): bool => $t !== '')), 0, self::SEARCH_TOKEN_SLOTS);
+        foreach (self::COMBINING_MARKS as $mark) {
+            $folded = "REPLACE({$folded}, '{$mark}', '')";
+        }
+        // The collation takes "ó" for "o" and "ż" for "z", and "ł" for a letter of its own.
+        return "REPLACE({$folded}, 'ł', 'l')";
     }
 
     /**
-     * Match the whole phrase, or every token in any order for looser queries.
-     * Unused token slots are bound to "%" so one prepared statement serves any
-     * query length. Native prepared statements forbid reusing a placeholder,
-     * so a statement that searches two tables gives each condition its own
-     * `$suffix`. `$folded` says the expression is already lower-cased with its
-     * separators turned into spaces (a stored `search_text`).
+     * The words of a query, folded as the text they are looked for in.
+     *
+     * @return array<int, string>
      */
-    private static function searchCondition(string $haystackExpression, string $suffix = '', bool $folded = false): string
+    private static function searchWords(string $query): array
     {
-        $haystack = $folded ? $haystackExpression : self::searchable($haystackExpression);
-        $tokens = [];
-        for ($slot = 0; $slot < self::SEARCH_TOKEN_SLOTS; $slot++) {
-            $tokens[] = "{$haystack} LIKE :search{$suffix}_tok{$slot} ESCAPE '\\\\'";
-        }
-        return "(:search{$suffix}_empty = 1
-                 OR {$haystack} LIKE :search{$suffix}_phrase ESCAPE '\\\\'
-                 OR (" . implode(' AND ', $tokens) . '))';
+        $folded = (string) preg_replace('/\p{Mn}+/u', '', mb_strtolower($query, 'UTF-8'));
+        $words = preg_split('/\s+/u', str_replace(['_', '-', '.', '/', 'ł'], [' ', ' ', ' ', ' ', 'l'], $folded), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        return count($words) <= self::SEARCH_WORDS
+            ? $words
+            : [...array_slice($words, 0, self::SEARCH_WORDS - 1), implode(' ', array_slice($words, self::SEARCH_WORDS - 1))];
+    }
+
+    /** Every word of the query, in any order. A query of separators alone finds everything. */
+    private static function searchCondition(string $haystack, string $query): string
+    {
+        $words = array_map(
+            static fn (int $place): string => "{$haystack} LIKE :search_word_{$place} ESCAPE '\\\\'",
+            array_keys(self::searchWords($query))
+        );
+        return $words === [] ? 'TRUE' : '(' . implode(' AND ', $words) . ')';
     }
 
     /**
      * Everything a media row can be found by: name, folder path and tags.
      *
-     * Both halves are stored already folded (`search_text`, migration 053): the
+     * Both halves are stored already folded (`search_text`, migration 056): the
      * file's own title, path, artist, album, genre and year, and — where a
      * person corrected them — the corrected ones. Reading both means a file is
      * found by its corrected tags and still by the ones it came with. The
      * statement must join `media_metadata_overrides mo`.
      */
-    private static function itemSearchCondition(string $suffix = ''): string
+    private static function itemSearchCondition(string $query): string
     {
-        return self::searchCondition("CONCAT_WS(' ', mi.search_text, mo.search_text)", $suffix, true);
+        return self::searchCondition("CONCAT_WS(' ', mi.search_text, mo.search_text)", $query);
     }
 
-    private static function directorySearchCondition(string $alias = 'md', string $suffix = ''): string
+    private static function directorySearchCondition(string $query): string
     {
-        return self::searchCondition("CONCAT_WS(' ', {$alias}.name, {$alias}.relative_path)", $suffix);
+        return self::searchCondition(self::searchable('md.relative_path'), $query);
     }
 
-    private static function bindSearch(PDOStatement $statement, string $query, string $suffix = ''): void
+    private static function bindSearch(PDOStatement $statement, string $query): void
     {
-        $tokens = self::queryTokens($query);
-        $normalised = self::normalisedQuery($query);
-        $statement->bindValue(":search{$suffix}_empty", $normalised === '' ? 1 : 0, PDO::PARAM_INT);
-        $statement->bindValue(
-            ":search{$suffix}_phrase",
-            $normalised === '' ? '%' : '%' . self::escapeLike($normalised) . '%',
-            PDO::PARAM_STR
-        );
-        for ($slot = 0; $slot < self::SEARCH_TOKEN_SLOTS; $slot++) {
-            $token = $tokens[$slot] ?? null;
-            $statement->bindValue(
-                ":search{$suffix}_tok" . $slot,
-                $token === null ? '%' : '%' . self::escapeLike($token) . '%',
-                PDO::PARAM_STR
-            );
+        foreach (self::searchWords($query) as $place => $word) {
+            $statement->bindValue(":search_word_{$place}", '%' . self::escapeLike($word) . '%', PDO::PARAM_STR);
         }
     }
 

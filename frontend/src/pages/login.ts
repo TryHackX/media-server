@@ -18,40 +18,30 @@ import type { SignInStep } from "../shared/types";
 import { appBase, appUrl } from "../shared/config";
 import { safeLanding } from "../shared/landing";
 import { el, requireRoot } from "../shared/dom";
-import { DEFAULT_LANGUAGE, isLanguage, loadLanguage, t } from "../shared/i18n";
+import { loadLanguage, t, visitorLanguage } from "../shared/i18n";
 import { icon, primeIconFont } from "../shared/icons";
+import { StreamRecovery } from "../shared/stream-recovery";
 
 type Mode = "login" | "register";
 
 primeIconFont();
 
-// Signing in happens before there is an account to read a preference from, so
-// this one page follows the browser instead. It cannot change anybody's stored
-// choice — that lives with the account and applies from the moment they are in.
-// English words are a chunk of their own (i18n-en.ts): nothing below is drawn
-// until they are here, and a Polish browser waits for nothing.
-const browserLanguage = navigator.language.slice(0, 2).toLowerCase();
-document.documentElement.lang = await loadLanguage(isLanguage(browserLanguage) ? browserLanguage : DEFAULT_LANGUAGE);
+// Signing in happens before there is an account to read a preference from, so this one page follows the browser instead.
+document.documentElement.lang = await loadLanguage(visitorLanguage());
 
 const root = requireRoot();
-// An error interrupts (`alert`), anything else waits its turn (`status`). It
-// used to be both at once — role="alert" with aria-live="polite" — which a
-// screen reader settles one way or the other, never the way the message needs.
+// An error interrupts (`alert`), anything else waits its turn (`status`).
 const notice = el("div", { className: "notice hidden", attrs: { role: "status" } });
 const card = el("div", { className: "login-card" });
 let authState: AuthState | null = null;
 let captcha: CaptchaWidget | null = null;
+let openResend: () => void = () => undefined;
 /** Sent before the server said what the form needs: it goes out once that is known. */
 let sending: "too early" | "once ready" | "at once" = "too early";
 
 /**
- * Where to land after signing in.
- *
- * api.ts sends an expired session here with `?next=` naming the page it was
- * thrown out of, so the trip back to sign in costs the reader their place only
- * once. Only same-application paths are honoured: `next` arrives in the address
- * bar, which anybody can write, and following it anywhere else would turn this
- * page into an open redirect.
+ * Where to land after signing in. api.ts sends an expired session here with `?next=` naming the page it was thrown
+ * out of, so the trip back to sign in costs the reader their place only once.
  */
 function landingUrl(): string {
   return safeLanding(new URLSearchParams(window.location.search).get("next"), window.location.origin, appBase, appUrl("login/"), appUrl());
@@ -81,20 +71,13 @@ function clearNotice(): void {
 
 /** Turn a bridge failure into something a person can act on. */
 function explain(error: unknown, fallback: string): string {
-  const status = (error as { status?: number } | null)?.status;
-  const message = error instanceof Error ? error.message : "";
-  if (status === 401) return t("Nieprawidłowy login lub hasło.");
-  if (status === 403) return t("Sesja wygasła. Odśwież stronę i spróbuj ponownie.");
+  if (!(error instanceof ApiError)) return t("Serwer nie odpowiada. Spróbuj za chwilę.");
+  if (error.status === 401) return t("Nieprawidłowy login lub hasło.");
   // The challenge was closed without being solved (the request layer asked for it).
-  if (status === 428) return t("Potwierdź, że nie jesteś robotem.");
-  const antiBot = t("Weryfikacja antybotowa nie powiodła się. Spróbuj ponownie.");
-  if (status === 422 && message === antiBot) return antiBot;
-  // An unknown activation or confirmation link answers 404, a used or expired one 422.
-  if (status === 404 || status === 422) return fallback;
-  // The bridge says which limit it was — a pause or a block — and for how long to wait.
-  if (status === 429) return message || t("Zbyt wiele prób. Odczekaj chwilę.");
-  if (status === 503 && error instanceof ApiError && error.fromServer) return message;
-  return t("Usługa jest chwilowo niedostępna.");
+  if (error.status === 428) return t("Potwierdź, że nie jesteś robotem.");
+  // Of a link the bridge says only that it is wrong; the page's own sentence says more.
+  if (error.fromServer && error.status !== 404) return error.message;
+  return error.status < 500 ? fallback : t("Usługa jest chwilowo niedostępna.");
 }
 
 function render(mode: Mode): void {
@@ -105,6 +88,7 @@ function render(mode: Mode): void {
     ? t("Po wysłaniu formularza potwierdź adres e-mail linkiem, który do Ciebie wyślemy.")
     : t("Użyj obecnego konta. Hasło nie jest zapisywane w przeglądarce.");
 
+  document.title = `${registering ? t("Rejestracja") : t("Logowanie")} · TryHackX Media`;
   const username = field("username", t("Użytkownik"), {
     type: "text",
     autocomplete: "username",
@@ -120,13 +104,18 @@ function render(mode: Mode): void {
     ...(registering ? { minlength: 12 } : {})
   });
 
+  const borrowed = el("input", { attrs: { type: "checkbox", id: "borrowed", name: "borrowed" } });
+  const device = el("label", { className: "login-form__device", attrs: { for: "borrowed" } }, borrowed,
+    el("span", { text: t("To nie jest moje urządzenie. Wyloguj mnie po zamknięciu przeglądarki.") }));
+
   const submit = el("button", { className: "button button--primary", attrs: { type: "submit" } },
     registering ? t("Załóż konto") : t("Zaloguj się")) as HTMLButtonElement;
 
   const form = el("form", { className: "login-form", attrs: { novalidate: true } },
     username.wrap,
     ...(registering ? [email.wrap] : []),
-    password.wrap
+    password.wrap,
+    ...(registering ? [] : [device])
   );
 
   captcha = authState && (registering ? authState.captcha.register : authState.captcha.login)
@@ -139,14 +128,17 @@ function render(mode: Mode): void {
   if (authState?.registration_enabled) {
     const swap = el("button", { className: "button button--ghost", attrs: { type: "button" } },
       registering ? t("Mam już konto") : t("Nie masz konta? Załóż je"));
-    swap.addEventListener("click", () => render(registering ? "login" : "register"));
+    swap.addEventListener("click", () => {
+      render(registering ? "login" : "register");
+      card.querySelector<HTMLInputElement>("#username")?.focus();
+    });
     footer.append(swap);
   }
   if (!registering) footer.append(activationResend());
 
   card.replaceChildren(
     el("div", { className: "stack" },
-      el("span", { className: "status-pill", text: t("Bezpieczna sesja") }),
+      el("span", { className: "status-pill status-pill--success", text: t("Bezpieczna sesja") }),
       el("h2", { text: heading, attrs: { id: "login-title" } }),
       el("p", { className: "muted", text: lead })
     ),
@@ -169,7 +161,7 @@ function render(mode: Mode): void {
       // Asynchronous for every provider: v3 runs here, proof of work may still be searching.
       const token = captcha ? await captcha.token(registering ? "register" : "login") : "";
       if (captcha && token === "") {
-        say(t("Potwierdź, że nie jesteś robotem."));
+        say(captcha.trouble() || t("Potwierdź, że nie jesteś robotem."));
         return;
       }
       if (registering) {
@@ -183,7 +175,7 @@ function render(mode: Mode): void {
         );
         return;
       }
-      const step = await signIn(username.input.value.trim(), password.input.value, token);
+      const step = await signIn(username.input.value.trim(), password.input.value, token, borrowed.checked);
       if (step.two_factor) {
         renderSecondFactor(step);
         return;
@@ -194,8 +186,9 @@ function render(mode: Mode): void {
       say(explain(error, registering
         ? t("Sprawdź dane: nazwa 3-32 znaki, poprawny adres i hasło min. 12 znaków. Nazwa lub adres mogą być zajęte.")
         : t("Nieprawidłowy login lub hasło.")));
-      password.input.value = "";
-      password.input.focus();
+      if (error instanceof ApiError && error.status === 401) password.input.value = "";
+      if (error instanceof ApiError && error.code === "account_pending") openResend();
+      else password.input.focus();
       captcha?.reset();
     } finally {
       submit.disabled = false;
@@ -205,11 +198,10 @@ function render(mode: Mode): void {
 }
 
 /**
- * The second step of signing in, when the account has two-factor sign-in on
- * (a code from the app, or a recovery code) or an operator requires it of
- * administrators and this one has none yet (set it up here, then the code).
- * The server holds a ticket for a few minutes between the steps; the session
- * itself only opens once the code is accepted.
+ * The second step of signing in, when the account has two-factor sign-in on (a code from the app, or a recovery
+ * code) or an operator requires it of administrators and this one has none yet (set it up here, then the code).
+ * The server holds a ticket for a few minutes between the steps; the session itself only opens once the code is
+ * accepted.
  */
 function renderSecondFactor(step: SignInStep): void {
   clearNotice();
@@ -248,7 +240,7 @@ function renderSecondFactor(step: SignInStep): void {
   }
   card.replaceChildren(
     el("div", { className: "stack" },
-      el("span", { className: "status-pill", text: t("Bezpieczna sesja") }),
+      el("span", { className: "status-pill status-pill--success", text: t("Bezpieczna sesja") }),
       el("h2", { text: t("Weryfikacja dwuetapowa"), attrs: { id: "login-title" } }),
       el("p", { className: "muted", text: setup
         ? t("Administrator wymaga weryfikacji dwuetapowej od kont administratorów. Dodaj konto w aplikacji uwierzytelniającej i wpisz pokazany kod.")
@@ -281,20 +273,12 @@ function renderSecondFactor(step: SignInStep): void {
       await getSession();
       window.location.assign(landingUrl());
     } catch (error) {
-      const status = (error as { status?: number } | null)?.status;
-      const message = error instanceof Error ? error.message : "";
-      if (status === 422 && message === t("Logowanie wygasło. Zaloguj się ponownie.")) {
-        render("login");
-        say(message);
-        return;
-      }
-      if (status === 429) {
-        // Too many wrong codes: the ticket is gone, the password comes first again.
-        render("login");
-        say(message || t("Zbyt wiele prób. Odczekaj chwilę."));
-        return;
-      }
-      say(status === 422 ? message || t("Nieprawidłowy kod.") : explain(error, t("Nieprawidłowy kod.")));
+      const message = explain(error, t("Nieprawidłowy kod."));
+      const over = error instanceof ApiError
+        && (error.status === 429 || error.status === 403 || message === t("Logowanie wygasło. Zaloguj się ponownie."));
+      if (over) render("login");
+      say(message);
+      if (over) return;
       input.value = "";
       input.focus();
     } finally {
@@ -303,14 +287,7 @@ function renderSecondFactor(step: SignInStep): void {
   });
 }
 
-/**
- * "The activation link never arrived": a link that opens a field for the address
- * right where it stands.
- *
- * It used to be `window.prompt` — a system box with the server's address in its
- * title, no e-mail keyboard on a phone, no validation, and no way to paste on
- * some of them. A real field gets all of that from the browser.
- */
+/** "The activation link never arrived": opens a field for the address right where it stands. */
 function activationResend(): HTMLElement {
   const host = el("div", { className: "login-resend" });
   const open = el("button", { className: "link-button", attrs: { type: "button", "aria-expanded": "false" } },
@@ -321,20 +298,20 @@ function activationResend(): HTMLElement {
   }) as HTMLInputElement;
   const send = el("button", { className: "button button--secondary", attrs: { type: "submit" } }, t("Wyślij link ponownie")) as HTMLButtonElement;
   const form = el("form", { className: "login-resend__form hidden", attrs: { novalidate: true } }, address, send);
-  open.addEventListener("click", () => {
-    const show = form.classList.contains("hidden");
-    form.classList.toggle("hidden", !show);
-    open.setAttribute("aria-expanded", String(show));
-    if (show) address.focus();
-  });
+  const show = (visible: boolean): void => {
+    form.classList.toggle("hidden", !visible);
+    open.setAttribute("aria-expanded", String(visible));
+    if (visible) address.focus();
+  };
+  open.addEventListener("click", () => show(form.classList.contains("hidden")));
+  openResend = () => show(true);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!form.reportValidity()) return;
     send.disabled = true;
     void resendActivation(address.value.trim())
       .then(() => {
-        form.classList.add("hidden");
-        open.setAttribute("aria-expanded", "false");
+        show(false);
         address.value = "";
         // Deliberately the same answer either way: whether an address is registered
         // is not something this form should reveal.
@@ -379,10 +356,10 @@ root.replaceChildren(
     el("section", { className: "login-visual", attrs: { "aria-label": "TryHackX Media" } },
       el("a", { className: "brand", attrs: { href: appUrl() } },
         el("span", { className: "brand__mark" }, icon("server")),
-        el("span", { className: "brand__copy" }, "TryHackX Media", el("small", { text: t("Home server") }))
+        el("span", { className: "brand__copy" }, "TryHackX Media", el("small", { text: t("Serwer domowy") }))
       ),
       el("div", { className: "login-visual__copy" },
-        el("span", { className: "status-pill", text: t("Prywatna biblioteka") }),
+        el("span", { className: "status-pill status-pill--success", text: t("Prywatna biblioteka") }),
         el("h1", { text: t("Muzyka i filmy. Jedno miejsce.") }),
         el("p", { className: "muted",
           text: t("Wspólny, lekki interfejs oraz transfer przygotowany do dużych plików i wznawiania.") })
@@ -394,33 +371,49 @@ root.replaceChildren(
 );
 
 void (async () => {
-  // The form first. It needs nothing from the server to be drawn; what the
-  // server adds — the anti-bot widget, the link to registration — is laid in
-  // when the answer comes. Both requests used to finish before anything showed.
+  // The form first. It needs nothing from the server to be drawn; what the server adds — the anti-bot widget, the
+  // link to registration — is laid in when the answer comes.
   render("login");
   // A mailed link must be consumed even when a session is already open, so the
   // signed-in redirect waits until we know no token is in the address bar.
   const params = new URLSearchParams(window.location.search);
   const hasMailToken = params.has("activate") || params.has("email_change");
-  // One question answers both "is somebody signed in" and "what does the form
-  // need". Asking for the session to find out meant a 401 on every visit by
-  // somebody not signed in — the normal case here — which the browser writes to
-  // the console as an error whether or not anything is wrong.
-  let state: AuthState | null = null;
-  try {
-    state = await getAuthState();
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 503 && error.fromServer) say(error.message, "info");
-  }
-  if (state?.authenticated && !hasMailToken) {
+  if (params.has("logged_out")) say(t("Wylogowano."), "success");
+  // One question answers both "is somebody signed in" and "what does the form need": asking for the session would
+  // be a 401 in the console on every ordinary visit.
+  const state = await askUntilAnswered();
+  if (state.authenticated && !hasMailToken) {
     window.location.replace(landingUrl());
     return;
   }
-  authState = state;
-  redrawKeepingInput();
+  if (state.authenticated) {
+    // Signed in, and here only for a link from a letter: no form to fill in, just the answer and the way on.
+    card.replaceChildren(
+      el("div", { className: "stack" }, el("h2", { text: t("Potwierdzanie adresu"), attrs: { id: "login-title" } })),
+      notice,
+      el("a", { className: "button button--primary", attrs: { href: landingUrl() } }, t("Przejdź do biblioteki"))
+    );
+  } else {
+    authState = state;
+    redrawKeepingInput();
+  }
   await consumeActivation();
   await consumeEmailChange();
 })();
+
+async function askUntilAnswered(): Promise<AuthState> {
+  const recovery = new StreamRecovery();
+  for (;;) {
+    try {
+      const state = await getAuthState();
+      if (recovery.unanswered) clearNotice();
+      return state;
+    } catch (error) {
+      say(error instanceof ApiError && error.fromServer ? error.message : t("Serwer nie odpowiada. Próbuję ponownie…"), "info");
+      await recovery.pause();
+    }
+  }
+}
 
 /**
  * Draw the form again with what the server said it needs, without taking away
@@ -428,7 +421,7 @@ void (async () => {
  */
 function redrawKeepingInput(): void {
   const typed = new Map<string, string>();
-  for (const input of Array.from(card.querySelectorAll<HTMLInputElement>("input[id]"))) typed.set(input.id, input.value);
+  for (const input of Array.from(card.querySelectorAll<HTMLInputElement>("input[id]"))) typed.set(input.id, input.type === "checkbox" ? String(input.checked) : input.value);
   const focused = document.activeElement instanceof HTMLInputElement ? document.activeElement.id : "";
   const kept = notice.className;
   const keptText = notice.textContent ?? "";
@@ -436,7 +429,8 @@ function redrawKeepingInput(): void {
   render("login");
   for (const [id, value] of typed) {
     const input = card.querySelector<HTMLInputElement>(`#${CSS.escape(id)}`);
-    if (input) input.value = value;
+    if (input?.type === "checkbox") input.checked = value === "true";
+    else if (input) input.value = value;
   }
   if (focused) card.querySelector<HTMLInputElement>(`#${CSS.escape(focused)}`)?.focus();
   notice.className = kept;

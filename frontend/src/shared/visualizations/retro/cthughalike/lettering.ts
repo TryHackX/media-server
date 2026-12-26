@@ -1,5 +1,7 @@
+import { spelled } from "../spelling";
 import { BLOCK_HEIGHT, BLOCK_WIDTH, blockGlyph } from "./font-block";
-import { markStrokes, serifs, strokeGlyph, strokeMarks } from "./font-stroke";
+import { markStrokes, serifs, strokeChar, strokeGlyph, strokeMarks } from "./font-stroke";
+import { browserText, type BrowserText } from "./local-font";
 import { fillContours, line, penStroke, stamp, type Picture } from "./raster";
 
 /**
@@ -40,11 +42,20 @@ export interface TextMask {
   height: number;
 }
 
+/** A text most of whose letters the stroke font does not have, in the browser's own font; null for any other. */
+function foreign(text: string): BrowserText | null {
+  const letters = [...text].filter((char) => char.trim());
+  return letters.filter((char) => !strokeChar(char)).length * 2 > letters.length ? browserText(text) : null;
+}
+
 /** The width a text takes in grid units in a face. */
 export function textUnits(text: string, face: TextFace): number {
   const style = FACES[face];
+  const written = spelled(text);
+  const own = foreign(written);
+  if (own) return own.width * 10;
   let units = 0;
-  for (const char of text) {
+  for (const char of written) {
     if (style.pitch) {
       units += style.pitch;
       continue;
@@ -63,7 +74,10 @@ export function textMask(text: string, face: TextFace, cap: number): TextMask {
   const style = FACES[face];
   const scale = cap / 10;
   const margin = 2;
-  const units = textUnits(text, face) + Math.abs(style.shear) * 13;
+  const written = spelled(text);
+  const own = foreign(written)?.mask(cap, margin, margin + Math.round(11 * scale), Math.ceil(15 * scale + margin * 2));
+  if (own) return own;
+  const units = textUnits(written, face) + Math.abs(style.shear) * 13;
   const width = Math.max(1, Math.ceil(units * scale + margin * 2 + style.pen * 2 * scale));
   const height = Math.max(1, Math.ceil(15 * scale + margin * 2));
   const mask = new Uint8Array(width * height);
@@ -74,7 +88,7 @@ export function textMask(text: string, face: TextFace, cap: number): TextMask {
     margin + radius + (x + style.shear * (y + 1)) * scale,
     baseline - y * scale
   ];
-  for (const char of text) {
+  for (const char of written) {
     const glyph = strokeGlyph(char);
     if (!glyph) {
       cursor += style.pitch || 4.5;

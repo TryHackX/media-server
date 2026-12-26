@@ -1,0 +1,190 @@
+import { failureText, saveUserPreferences } from "../../shared/api";
+import { deviceName, ownDeviceLabel, setDeviceLabel } from "../../shared/device-label";
+import { el } from "../../shared/dom";
+import { checkbox, choice, field, toggle } from "../../shared/fields";
+import { LANGUAGES, t, type Language } from "../../shared/i18n";
+import { icon } from "../../shared/icons";
+import { viewTransition } from "../../shared/motion";
+import { defaultDeviceLabel } from "../../shared/queue-sync";
+import { THEMES, applyTheme, currentTheme, rememberTheme, type Theme } from "../../shared/theme";
+import { defaultUserPreferences, type SessionResponse, type UserPreferences } from "../../shared/types";
+
+/** A panel with a few fields and one button that saves them; `save` answers with what to say. */
+function settingsPanel(title: string, copy: string, fields: HTMLElement[], save: () => string | Promise<string>): HTMLElement {
+  const submit = el("button", { className: "button button--primary", attrs: { type: "submit" } }, icon("check"), t("Zapisz"));
+  const status = el("p", { className: "form-status", attrs: { role: "status" } });
+  const form = el("form", { className: "account-preferences" },
+    el("div", { className: "account-preferences__options" }, ...fields),
+    el("div", { className: "account-panel__actions" }, submit, status));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    status.textContent = t("Zapisywanie…");
+    Promise.resolve().then(save)
+      .then((said) => { status.textContent = said; }, (error: unknown) => { status.textContent = failureText(error, t("Nie udało się zapisać ustawień.")); })
+      .finally(() => { submit.disabled = false; });
+  });
+  return el("article", { className: "panel account-panel" },
+    el("div", { className: "account-panel__heading" }, el("h2", { text: title })),
+    el("p", { className: "muted", text: copy }),
+    form);
+}
+
+/**
+ * The colour theme: a sample of each, drawn in its own colours. Pressing one
+ * changes the page at once and saves it with the account; it is kept in this
+ * browser too, for the first frame of the next visit (public/theme-boot.js).
+ */
+export function themePanel(session: SessionResponse): HTMLElement {
+  const described: Record<Theme, { name: string; hint: string }> = {
+    emerald: { name: t("Szmaragd"), hint: t("Grafit i zielony akcent — motyw, od którego wszystko się zaczęło.") },
+    blue: { name: t("Estoril Blue"), hint: t("Głęboki granat, błękitny akcent i światło ambient.") }
+  };
+  const status = el("p", { className: "form-status", attrs: { role: "status" } });
+  const options = new Map<Theme, HTMLButtonElement>();
+  const mark = (active: Theme): void => {
+    for (const [theme, button] of options) {
+      button.setAttribute("aria-checked", String(theme === active));
+      // One stop for Tab; the arrows move inside the group, as in any set of radio buttons.
+      button.tabIndex = theme === active ? 0 : -1;
+    }
+  };
+  let request = 0;
+  const choose = (theme: Theme): void => {
+    if (theme === currentTheme() && session.preferences?.theme === theme) return;
+    const current = ++request;
+    void viewTransition(() => {
+      applyTheme(theme);
+      mark(theme);
+    }, "theme");
+    rememberTheme(theme, true);
+    status.textContent = t("Zapisywanie…");
+    void saveUserPreferences({ theme })
+      .then((saved) => {
+        session.preferences = saved;
+        if (current !== request) return;
+        const kept = saved.theme === theme;
+        rememberTheme(theme, !kept);
+        status.textContent = kept
+          ? t("Zapisano — motyw należy do konta i obowiązuje na każdym urządzeniu.")
+          : t("Zapisano na tym urządzeniu.");
+      })
+      .catch((error: unknown) => {
+        if (current === request) status.textContent = failureText(error, t("Nie udało się zapisać motywu na koncie — zostaje na tym urządzeniu."));
+      });
+  };
+  const group = el("div", { className: "theme-picker", attrs: { role: "radiogroup", "aria-label": t("Motyw interfejsu") } });
+  for (const theme of THEMES) {
+    const copy = described[theme];
+    const button = el(
+      "button",
+      { className: "theme-option", attrs: { type: "button", role: "radio" }, dataset: { themeOption: theme } },
+      // A miniature of the interface, in this theme's own tokens whatever the page is in.
+      el(
+        "span",
+        { className: "theme-option__preview", attrs: { "aria-hidden": "true" }, dataset: { theme } },
+        el("span", { className: "theme-option__line" }),
+        el("span", { className: "theme-option__side" }, el("span", {}), el("span", {}), el("span", {})),
+        el(
+          "span",
+          { className: "theme-option__main" },
+          el("span", { className: "theme-option__card" }),
+          el("span", { className: "theme-option__card" }),
+          el("span", { className: "theme-option__card" }),
+          el("span", { className: "theme-option__dock" }, el("span", { className: "theme-option__play" }), el("span", { className: "theme-option__progress" }))
+        )
+      ),
+      el(
+        "span",
+        { className: "theme-option__copy" },
+        el("strong", { text: copy.name }),
+        el("small", { text: copy.hint })
+      ),
+      el("span", { className: "theme-option__check", attrs: { "aria-hidden": "true" } }, icon("check"))
+    ) as HTMLButtonElement;
+    button.addEventListener("click", () => choose(theme));
+    options.set(theme, button);
+    group.append(button);
+  }
+  group.addEventListener("keydown", (event) => {
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const order = [...THEMES];
+    const from = order.indexOf(currentTheme());
+    const next = order[(from + step + order.length) % order.length] ?? order[0]!;
+    choose(next);
+    options.get(next)?.focus();
+  });
+  mark(currentTheme());
+  return el("article", { className: "panel account-panel account-panel--theme" },
+    el("div", { className: "account-panel__heading" }, el("h2", { text: t("Motyw") })),
+    el("p", { className: "muted", text: t("Kolory interfejsu. Zmiana działa od razu i jest zapisywana na koncie.") }),
+    group,
+    status
+  );
+}
+
+/** Kept with the account. The page is loaded again: every word is put in place when its part is built. */
+export function languagePanel(session: SessionResponse): HTMLElement {
+  const names: Record<Language, string> = { pl: t("Polski"), en: t("Angielski") };
+  const language = choice(LANGUAGES.map((code) => [code, names[code]] as const), session.preferences?.language ?? defaultUserPreferences.language);
+  return settingsPanel(
+    t("Język interfejsu"),
+    t("Wybierz język menu i komunikatów. Ustawienie należy do konta, więc obowiązuje na każdym urządzeniu."),
+    [field(t("Język"), language)],
+    async () => {
+      await saveUserPreferences({ language: language.value as Language });
+      window.location.reload();
+      return t("Zapisano — interfejs używa nowego języka.");
+    });
+}
+
+/** What this browser is called on the account's other devices. The name belongs to the device, so it stays in this browser. */
+export function devicePanel(): HTMLElement {
+  const recognised = deviceName(defaultDeviceLabel());
+  const name = el("input", { className: "input", attrs: { type: "text", maxlength: 64, autocomplete: "off", spellcheck: "false", placeholder: recognised, value: ownDeviceLabel() } });
+  return settingsPanel(
+    t("To urządzenie"),
+    t("Pod tą nazwą widzą je Twoje pozostałe urządzenia w kolejce, na liście „Na innych urządzeniach”. Nazwa zostaje w tej przeglądarce; puste pole przywraca nazwę rozpoznaną z przeglądarki: {name}.", { name: recognised }),
+    [field(t("Nazwa tego urządzenia"), name)],
+    () => {
+      // Shown back as stored: one line, at most what the server keeps.
+      name.value = setDeviceLabel(name.value);
+      return name.value
+        ? t("Zapisano. Inne urządzenia widzą teraz „{name}”.", { name: name.value })
+        : t("Przywrócono nazwę rozpoznaną z przeglądarki: {name}.", { name: recognised });
+    });
+}
+
+/** What the others of the house are shown. */
+export function privacyPanel(session: SessionResponse): HTMLElement {
+  const uncounted = checkbox(session.preferences?.uncounted === true);
+  return settingsPanel(
+    t("Prywatność"),
+    t("Półka „Popularne w domu” i listy według odtworzeń innych pokazują, co ostatnio grało w domu, bez podawania, kto. Możesz się z nich wypisać. Wspólny licznik odtworzeń przy tytule dalej je liczy."),
+    [toggle(uncounted, t("Nie uwzględniaj mnie w popularnych i statystykach innych"))],
+    async () => {
+      session.preferences = await saveUserPreferences({ uncounted: uncounted.checked });
+      return uncounted.checked ? t("Zapisano. Inni nie zobaczą już Twoich odtworzeń.") : t("Zapisano. Twoje odtworzenia znów się liczą.");
+    });
+}
+
+/** What the queue shows beside a track. Kept with the account, so the phone and the computer agree. */
+export function queuePanel(session: SessionResponse, onSaved: () => void): HTMLElement {
+  const current = { ...defaultUserPreferences.queue, ...session.preferences?.queue };
+  const index = checkbox(current.index);
+  const favorite = checkbox(current.favorite);
+  const rating = choice([["own", t("Moja ocena")], ["average", t("Średnia ocena")], ["none", t("Bez oceny")]], current.rating);
+  return settingsPanel(
+    t("Kolejka odtwarzania"),
+    t("Wybierz, co pokazuje lista kolejki obok tytułu utworu."),
+    [toggle(index, t("Numer pozycji")), toggle(favorite, t("Znacznik ulubionych")), field(t("Ocena"), rating)],
+    async () => {
+      session.preferences = await saveUserPreferences({
+        queue: { index: index.checked, favorite: favorite.checked, rating: rating.value as UserPreferences["queue"]["rating"] }
+      });
+      onSaved();
+      return t("Zapisano — kolejka używa nowych ustawień.");
+    });
+}

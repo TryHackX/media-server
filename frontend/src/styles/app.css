@@ -1,22 +1,21 @@
-/* The application's own styles, on top of core.css. Not loaded by the sign-in
-   page or the guest page.
-
-   All of it is `@layer pages`, where a later rule wins at equal specificity:
-   the order of these lines is part of the styles. */
+/* The application's own styles, one file for each part of the screen. The administrator's come with the panel
+   (pages/admin/panel.ts). All of it is `@layer pages`, where a later rule wins at equal specificity: the order of
+   these lines is part of the styles. */
 @layer tokens, reset, base, components, utilities, pages;
 
-@import "./pages.css";
+@import "./controls.css";
+@import "./shell.css";
 @import "./library.css";
-@import "./metadata-editor.css";
-@import "./player.css";
-@import "./admin.css";
+@import "./cover-editor.css";
+@import "./player-dock.css";
+@import "./player-queue.css";
+@import "./player-visualizer.css";
+@import "./sections.css";
+@import "./account.css";
 @import "./collections.css";
-@import "./video-viewer.css";
+@import "./viewer.css";
 @import "./cards.css";
 @import "./action-menu.css";
 @import "./home.css";
 @import "./motion.css";
-
-@import "./refinements.css";
 @import "./list-picker.css";
-@import "./panels.css";

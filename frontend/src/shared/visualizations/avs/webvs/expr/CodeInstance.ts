@@ -10,6 +10,7 @@ import map from "lodash-es/map";
 import take from "lodash-es/take";
 import times from "lodash-es/times";
 import AnalyserAdapter from "../analyser/AnalyserAdapter";
+import { avsFrame } from "../avsWindow";
 import { IContainer } from "../Component";
 import IMain from "../IMain";
 import { WebGLVarType } from "../utils";
@@ -137,7 +138,7 @@ export default class CodeInstance {
         // Fork: read when the code asks, so a player attached later still counts.
         (this as any).playback = () => ((main as any).getPlayback ? (main as any).getPlayback() : null);
         this.analyser = main.getAnalyser();
-        this.updateDimVars(main.getRctx().getGl());
+        this.updateDimVars(main);
 
         // clear all used registers
         each(this.registerUsages, (name) => {
@@ -147,8 +148,10 @@ export default class CodeInstance {
         });
     }
 
-    public updateDimVars(gl: WebGLRenderingContext) {
-        this.w = gl.drawingBufferWidth;
-        this.h = gl.drawingBufferHeight;
+    // Fork: the size of AVS's window (avsWindow.ts).
+    public updateDimVars(main: IMain) {
+        const { avsW, avsH } = avsFrame(main);
+        this.w = avsW;
+        this.h = avsH;
     }
 }

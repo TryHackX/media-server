@@ -1,4 +1,4 @@
-import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
+import { decimate, rateFactor, scaledFftSize, stereoTap, type StereoTap } from "../audio-rate";
 import type { AudioName, MvAudioOptions } from "./types";
 
 /**
@@ -69,7 +69,7 @@ export class ShaderAudio {
   private readonly context: BaseAudioContext;
   private smoothed: Tap | null = null;
   private raw: Tap | null = null;
-  private stereo: { splitter: ChannelSplitterNode; left: Tap; right: Tap } | null = null;
+  private stereo: { tap: StereoTap; raw: Float32Array<ArrayBuffer> } | null = null;
   private readonly textures = new Map<AudioName, WebGLTexture>();
   /** The 2-row Shadertoy texture, RGBA floats. */
   private readonly shadertoy = new Float32Array(EYECANDY_WIDTH * 2 * 4);
@@ -180,22 +180,14 @@ export class ShaderAudio {
 
   private readStereo(): void {
     if (!this.stereo) {
-      const splitter = this.context.createChannelSplitter(2);
-      this.source.connect(splitter);
-      const make = (channel: number): Tap => {
-        const node = this.context.createAnalyser();
-        node.fftSize = scaledFftSize(8192, this.factor);
-        node.smoothingTimeConstant = 0;
-        splitter.connect(node, channel);
-        return { node, rawFrequency: new Float32Array(new ArrayBuffer(4)), rawTime: new Float32Array(new ArrayBuffer(node.fftSize * 4)) };
-      };
-      this.stereo = { splitter, left: make(0), right: make(1) };
+      const span = scaledFftSize(8192, this.factor);
+      this.stereo = { tap: stereoTap(this.source, span), raw: new Float32Array(new ArrayBuffer(span * 4)) };
     }
-    const { left, right } = this.stereo;
-    left.node.getFloatTimeDomainData(left.rawTime);
-    right.node.getFloatTimeDomainData(right.rawTime);
-    decimate(left.rawTime, this.factor, this.left);
-    decimate(right.rawTime, this.factor, this.right);
+    const { tap, raw } = this.stereo;
+    tap.left.getFloatTimeDomainData(raw);
+    decimate(raw, this.factor, this.left);
+    tap.right.getFloatTimeDomainData(raw);
+    decimate(raw, this.factor, this.right);
     this.writer = Math.round(this.context.currentTime * this.nominalRate);
   }
 
@@ -205,12 +197,7 @@ export class ShaderAudio {
         if (tap) this.source.disconnect(tap.node);
       } catch { /* już odłączony */ }
     }
-    if (this.stereo) {
-      try {
-        this.source.disconnect(this.stereo.splitter);
-        this.stereo.splitter.disconnect();
-      } catch { /* już odłączony */ }
-    }
+    this.stereo?.tap.disconnect();
     this.smoothed = null;
     this.raw = null;
     this.stereo = null;

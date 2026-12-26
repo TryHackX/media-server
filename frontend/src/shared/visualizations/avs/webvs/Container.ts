@@ -43,8 +43,8 @@ export default abstract class Container extends Component implements IContainer 
      */
     public init() {
         const components = [];
-        if (this.opts.components) {
-            for (const opts of this.opts.components) {
+        try {
+            for (const opts of this.opts.components || []) {
                 // Fork: a vendor port of an APE replaces the engine's stand-in for it (apeHost.ts).
                 const componentClass = this.main.getComponentRegistry().getComponentClass(apeComponentType(opts));
                 if (!componentClass) {
@@ -52,9 +52,14 @@ export default abstract class Container extends Component implements IContainer 
                     console.warn(`Unknown ComponentClass: ${opts.type}. Skipping.`);
                     continue;
                 }
-                const component = new componentClass(this.main, this, fromConverter(opts));
-                components.push(component);
+                components.push(new componentClass(this.main, this, fromConverter(opts)));
             }
+        } catch (error) {
+            // Fork: one that cannot be built takes those before it along, with their textures.
+            for (const component of components) {
+                component.destroy();
+            }
+            throw error;
         }
         this.components = components;
         this.tsm = this.parent && this.parent.getTSM();

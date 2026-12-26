@@ -53,6 +53,18 @@ def test_our_own_hops_are_skipped_from_the_right() -> None:
     assert _client_address("198.51.100.8", chain, "198.51.100.7 198.51.100.8") == "203.0.113.9"
 
 
+def test_an_address_written_as_a_range_of_one_is_that_address_and_a_slip_is_named() -> None:
+    """203.0.113.10/32 was left out without a word, and everybody behind the proxy was one visitor to the limits."""
+    assert _client_address("198.51.100.7", "203.0.113.9", "198.51.100.7/32") == "203.0.113.9"
+    assert _client_address("2001:db8::7", "203.0.113.9", "2001:db8::7/128") == "203.0.113.9"
+    assert _client_address("2001:db8::7", "203.0.113.9", "2001:db8::/32") == "2001:db8::7", "a whole range is trusted by nobody"
+    php = shutil.which("php")
+    listed = "198.51.100.7/32, 203.0.113.l0 vps.example.org 10.0.0.0/8 ::1"
+    body = (f"require {json.dumps(str(PHP_INTEGRATION / 'TrustedProxy.php'))};"
+            f"echo json_encode(TryHackX\\Media\\Integration\\TrustedProxy::unreadable({json.dumps(listed)}));")
+    assert json.loads(subprocess.run([php, "-r", body], capture_output=True, text=True, check=True).stdout) == ["203.0.113.l0", "vps.example.org", "10.0.0.0/8"]
+
+
 def test_a_spoofed_prefix_cannot_reach_past_a_hop_we_cannot_read() -> None:
     """Everything left of an unreadable hop could have been invented by the
     client, so the chain stops being evidence there."""

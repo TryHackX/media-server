@@ -86,6 +86,9 @@ final class CatalogActions
     /** Library listing orders accepted as defaults and by the browser (mirrors LibraryBrowser). */
     public const LIBRARY_SORTS = LibraryBrowser::SORTS;
 
+    /** The accounts that asked to be left out of what others are shown about plays. */
+    public const UNCOUNTED_LISTENERS_SQL = "SELECT id FROM users WHERE JSON_UNQUOTE(JSON_EXTRACT(preferences_json, '$.uncounted')) = 'true'";
+
     /**
      * Orders a playlist (collection) can be read in.
      *
@@ -132,7 +135,7 @@ final class CatalogActions
             return null;
         }
         if (!is_int($value) && !is_float($value)) {
-            throw new BridgeRequestException('Nieprawidłowa ocena.');
+            throw new BridgeRequestException();
         }
         $rating = (float) $value;
         if ($rating < 0.5 || $rating > 5 || abs($rating * 2 - round($rating * 2)) > 0.0001) {
@@ -161,7 +164,7 @@ final class CatalogActions
         $rating = $hasRating ? self::ratingValue($payload['rating']) : null;
         $favorite = $hasFavorite ? $payload['favorite'] : null;
         if ($hasFavorite && !is_bool($favorite)) {
-            throw new BridgeRequestException('Nieprawidłowa wartość ulubionego.');
+            throw new BridgeRequestException();
         }
         $this->assertItem($identity, $itemId);
 
@@ -205,10 +208,10 @@ final class CatalogActions
         $event = $payload['event'] ?? null;
         $position = $payload['position_ms'] ?? 0;
         if (!is_string($event) || !in_array($event, ['start', 'progress', 'complete'], true)) {
-            throw new BridgeRequestException('Nieprawidłowe zdarzenie odtwarzania.');
+            throw new BridgeRequestException();
         }
         if (!is_int($position) || $position < 0 || $position > 31_536_000_000) {
-            throw new BridgeRequestException('Nieprawidłowa pozycja odtwarzania.');
+            throw new BridgeRequestException();
         }
         $this->assertItem($identity, $itemId);
         if ($identity->isGuest) {
@@ -270,7 +273,7 @@ final class CatalogActions
         $itemId = self::positiveId($payload['media_item_id'] ?? null);
         $hidden = $payload['hidden'] ?? true;
         if (!is_bool($hidden)) {
-            throw new BridgeRequestException('Nieprawidłowa wartość ukrycia.');
+            throw new BridgeRequestException();
         }
         $this->assertItem($identity, $itemId);
         if ($identity->isGuest) {
@@ -303,7 +306,7 @@ final class CatalogActions
      *
      * @return array<int, array<string, mixed>>
      */
-    public function playbackQueues(LegacyIdentity $identity, string $deviceId = '', int $lifetimeSeconds = 1440): array
+    public function playbackQueues(LegacyIdentity $identity, string $deviceId, int $lifetimeSeconds): array
     {
         if ($identity->isGuest) {
             return [];
@@ -333,7 +336,7 @@ final class CatalogActions
               LIMIT 24"
         );
         $statement->bindValue(':user_id', $identity->userId, PDO::PARAM_INT);
-        $statement->bindValue(':lifetime', max(300, min(30 * 24 * 3600, $lifetimeSeconds)), PDO::PARAM_INT);
+        $statement->bindValue(':lifetime', $lifetimeSeconds, PDO::PARAM_INT);
         $statement->execute();
         return array_map(
             fn (array $row): array => self::publicPlaybackQueue($this->reachableQueueRow($identity, $row), $deviceId),
@@ -642,17 +645,17 @@ final class CatalogActions
         $visualizerId = $payload['visualizer_id'] ?? null;
         // "Ulubione" lists the favourites of the others; it has none of its own.
         if (!is_string($visualizerId) || !in_array($visualizerId, self::VISUALIZER_IDS, true) || $visualizerId === 'favorites') {
-            throw new BridgeRequestException('Nieznana wizualizacja.');
+            throw new BridgeRequestException();
         }
         $presets = $payload['presets'] ?? null;
         if (!is_array($presets) || !array_is_list($presets) || $presets === []
             || count($presets) > self::VISUALIZER_FAVORITES_LIMIT) {
-            throw new BridgeRequestException('Nieprawidłowa lista presetów.');
+            throw new BridgeRequestException();
         }
         $changes = [];
         foreach ($presets as $preset) {
             if (!is_array($preset) || !is_bool($preset['favorite'] ?? null)) {
-                throw new BridgeRequestException('Nieprawidłowa lista presetów.');
+                throw new BridgeRequestException();
             }
             $changes[] = [
                 'id' => self::presetText($preset['id'] ?? null, false),
@@ -734,7 +737,7 @@ final class CatalogActions
         if (!is_string($value) || ($value === '' && !$mayBeEmpty)
             || preg_match('//u', $value) !== 1 || preg_match('/[\x00-\x1F\x7F]/u', $value) === 1
             || mb_strlen($value, 'UTF-8') > 255) {
-            throw new BridgeRequestException('Nieprawidłowy preset.');
+            throw new BridgeRequestException();
         }
         return $value;
     }
@@ -743,7 +746,7 @@ final class CatalogActions
     private static function deviceIdentifier(mixed $value): string
     {
         if (!is_string($value) || preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $value) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator urządzenia.');
+            throw new BridgeRequestException();
         }
         return $value;
     }
@@ -840,10 +843,8 @@ final class CatalogActions
     /**
      * Sessions that are open right now.
      *
-     * "Open" is measured, not assumed: a PHP session dies of inactivity, so a
-     * row is only listed while it has been seen inside that lifetime. Without
-     * that, the panel would show a browser somebody closed last week and offer
-     * to sign it out.
+     * "Open" is what trackSession() would still let in: seen inside the time an
+     * unused session is kept.
      *
      * An administrator sees every account's sessions, anybody else sees their
      * own — the same rule the activity log follows. The identifier the client
@@ -854,13 +855,12 @@ final class CatalogActions
      */
     public function activeSessions(
         LegacyIdentity $identity,
-        ?int $userId = null,
-        string $currentFingerprint = '',
-        int $lifetimeSeconds = 1440
+        ?int $userId,
+        string $currentFingerprint,
+        int $lifetimeSeconds
     ): array {
         $isAdmin = $identity->isOperator();
         $subject = $isAdmin ? $userId : $identity->userId;
-        $lifetime = max(300, min(30 * 24 * 3600, $lifetimeSeconds));
         $sql =
             'SELECT LOWER(HEX(us.session_hash)) AS fingerprint, us.user_id, u.username,
                     us.device_label, us.created_at, us.last_seen_at
@@ -868,15 +868,19 @@ final class CatalogActions
                INNER JOIN users u ON u.id = us.user_id
               WHERE us.revoked_at IS NULL
                 AND us.last_seen_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL :lifetime SECOND)';
-        $params = ['lifetime' => $lifetime];
+        $params = ['lifetime' => $lifetimeSeconds];
         if ($subject !== null) {
             $sql .= ' AND us.user_id = :subject';
             $params['subject'] = $subject;
         }
+        if ($identity->isGuest) {
+            $sql .= ' AND us.session_hash = UNHEX(:current)';
+            $params['current'] = $currentFingerprint;
+        }
         $sql .= ' ORDER BY us.last_seen_at DESC LIMIT 100';
         $statement = $this->database->prepare($sql);
         foreach ($params as $key => $value) {
-            $statement->bindValue(':' . $key, $value, PDO::PARAM_INT);
+            $statement->bindValue(':' . $key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
         }
         $statement->execute();
         return array_map(static fn (array $row): array => [
@@ -912,11 +916,14 @@ final class CatalogActions
         $keep = self::optionalText($payload['keep_fingerprint'] ?? null, 64);
         $all = ($payload['others'] ?? false) === true;
         if (($fingerprint === null && !$all) || ($fingerprint !== null && $all)) {
-            throw new BridgeRequestException('Wskaż jedną sesję albo poproś o pozostałe.');
+            throw new BridgeRequestException();
+        }
+        if ($identity->isGuest && $fingerprint !== $keep) {
+            throw new BridgeAuthorizationException('To konto jest wspólne. Pozostałe sesje zamyka administrator.');
         }
         foreach ([$fingerprint, $keep] as $value) {
             if ($value !== null && preg_match('/^[0-9a-f]{64}$/D', $value) !== 1) {
-                throw new BridgeRequestException('Nieprawidłowy identyfikator sesji.');
+                throw new BridgeRequestException();
             }
         }
         $isAdmin = $identity->isOperator();
@@ -1015,42 +1022,11 @@ final class CatalogActions
         ]);
         $counts = $summary->fetch(PDO::FETCH_ASSOC) ?: [];
 
-        // What the *reader* may see, not what the subject played: a profile is
-        // read by somebody else as often as by its owner, and a film title on a
-        // list is no less a film title because it is somebody's history.
-        $reachable = $this->accessibleRootSql($identity);
-        $recent = $this->database->prepare(
-            "SELECT mi.id, COALESCE(mo.title, mi.title) AS title, mi.media_kind,
-                    ps.play_count, ps.last_position_ms, ps.last_played_at,
-                    ur.rating, COALESCE(ur.favorite, 0) AS favorite
-             FROM playback_stats ps
-             INNER JOIN media_items mi ON mi.id = ps.media_item_id AND mi.deleted_at IS NULL
-             INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
-             LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
-             LEFT JOIN user_ratings ur ON ur.user_id = ps.user_id AND ur.media_item_id = ps.media_item_id
-             WHERE ps.user_id = :user_id AND {$reachable}
-             ORDER BY ps.last_played_at DESC
-             LIMIT 30"
-        );
-        $recent->execute(['user_id' => $subjectId]);
-        $favorites = $this->database->prepare(
-            "SELECT mi.id, COALESCE(mo.title, mi.title) AS title, mi.media_kind,
-                    ur.rating, ur.updated_at
-             FROM user_ratings ur
-             INNER JOIN media_items mi ON mi.id = ur.media_item_id AND mi.deleted_at IS NULL
-             INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
-             LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
-             WHERE ur.user_id = :user_id AND ur.favorite = 1 AND {$reachable}
-             ORDER BY ur.updated_at DESC
-             LIMIT 50"
-        );
-        $favorites->execute(['user_id' => $subjectId]);
-        $collections = $subjectId === $identity->userId
-            ? $this->collections($identity, null, 'mine', 'all', false)
-            : array_values(array_filter(
-                $this->collections($identity, null, 'all', 'public', false),
-                static fn (array $collection): bool => (int) $collection['owner_id'] === $subjectId
-            ));
+        $collections = match (true) {
+            $subjectId === $identity->userId => $this->collections($identity, enforcePermission: false, namesOnly: true),
+            $identity->isOperator() || ($this->effectivePermissionsFor($identity)['can_browse_collections'] ?? false) === true => $this->collections($identity, null, 'all', 'public', false, ownerId: $subjectId),
+            default => [],
+        };
         return [
             'profile' => [
                 'id' => $subjectId,
@@ -1064,8 +1040,6 @@ final class CatalogActions
                 'plays' => (int) ($counts['plays'] ?? 0),
                 'collections' => count($collections),
             ],
-            'recent' => $recent->fetchAll(PDO::FETCH_ASSOC),
-            'favorites' => $favorites->fetchAll(PDO::FETCH_ASSOC),
             'collections' => $collections,
         ];
     }
@@ -1086,19 +1060,21 @@ final class CatalogActions
         $sections = ['recent', 'favorites', 'rated'];
         $kinds = ['all', 'music', 'movies'];
         $sorts = [
-            'newest' => $section === 'recent' ? 'ps.last_played_at DESC' : 'ur.updated_at DESC',
-            'oldest' => $section === 'recent' ? 'ps.last_played_at ASC' : 'ur.updated_at ASC',
+            // The last key leaves no ties: the database sorts equal rows anew for every page, and a title seen on
+            // one page came back on the next while another was on neither.
+            'newest' => ($section === 'recent' ? 'ps.last_played_at' : 'ur.updated_at') . ' DESC, mi.id DESC',
+            'oldest' => ($section === 'recent' ? 'ps.last_played_at' : 'ur.updated_at') . ' ASC, mi.id ASC',
             'title_asc' => 'COALESCE(mo.title, mi.title) ASC, mi.id ASC',
-            'own_rating_desc' => 'COALESCE(ur.rating, 0) DESC, COALESCE(mo.title, mi.title) ASC',
-            'average_rating_desc' => 'COALESCE(ra.avg_rating, 0) DESC, COALESCE(ra.rating_count, 0) DESC',
-            'own_plays_desc' => 'COALESCE(ps.play_count, 0) DESC, ps.last_played_at DESC',
-            'all_plays_desc' => 'COALESCE(mpt.play_count, 0) DESC, COALESCE(mo.title, mi.title) ASC',
+            'own_rating_desc' => 'COALESCE(ur.rating, 0) DESC, COALESCE(mo.title, mi.title) ASC, mi.id',
+            'average_rating_desc' => 'COALESCE(ra.avg_rating, 0) DESC, COALESCE(ra.rating_count, 0) DESC, mi.id',
+            'own_plays_desc' => 'COALESCE(ps.play_count, 0) DESC, ps.last_played_at DESC, mi.id',
+            'all_plays_desc' => 'COALESCE(mpt.play_count, 0) DESC, COALESCE(mo.title, mi.title) ASC, mi.id',
             'random' => "SHA2(CONCAT(:random_seed, ':', mi.id), 256)",
         ];
         if (!in_array($section, $sections, true) || !in_array($kind, $kinds, true)
             || !isset($sorts[$sort]) || $page < 1 || $page > 10000 || $limit < 1 || $limit > 100
             || ($sort === 'random' && preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $randomSeed) !== 1)) {
-            throw new BridgeRequestException('Invalid account list parameters.');
+            throw new BridgeRequestException();
         }
         $kind = $this->narrowLibraryKind($identity, $kind === 'all' ? null : $kind) ?? 'all';
         if ($kind === '') {
@@ -1201,8 +1177,8 @@ final class CatalogActions
             ];
         }
         $this->assertPermission($identity, 'can_browse_profiles');
-        if (mb_strlen($username) > 191 || preg_match('/[\x00-\x1F\x7F\\\/]/u', $username) === 1) {
-            throw new BridgeRequestException('Invalid profile name.');
+        if (mb_strlen($username) > 191 || preg_match('~[\x00-\x1F\x7F\\\\/]~u', $username) === 1) {
+            throw new CatalogItemNotFoundException('Ten profil nie istnieje albo jest prywatny.');
         }
         $isAdministrator = in_array($identity->role, ['admin', 'super_admin'], true);
         $statement = $this->database->prepare(
@@ -1213,7 +1189,7 @@ final class CatalogActions
         $statement->execute(['username' => $username]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
         if (!is_array($row)) {
-            throw new CatalogItemNotFoundException('Profile not found.');
+            throw new CatalogItemNotFoundException('Ten profil nie istnieje albo jest prywatny.');
         }
         return [
             'id' => (int) $row['id'],
@@ -1252,6 +1228,7 @@ final class CatalogActions
                 'favorite' => ($queue['favorite'] ?? true) === true,
                 'rating' => in_array($rating, ['own', 'average', 'none'], true) ? $rating : 'own',
             ],
+            'uncounted' => is_array($stored) && ($stored['uncounted'] ?? false) === true,
         ];
     }
 
@@ -1263,25 +1240,46 @@ final class CatalogActions
         return self::normalizePreferences($statement->fetchColumn());
     }
 
-    /** @param array<string, mixed> $payload */
+    /**
+     * Only what the request names is changed. A page open since last week knows
+     * the other settings as they were last week, and somebody may have changed
+     * them on another device since.
+     *
+     * @param array<string, mixed> $payload
+     */
     public function savePreferences(LegacyIdentity $identity, array $payload): array
     {
-        $preferences = self::normalizePreferences($payload['preferences'] ?? null);
-        $statement = $this->database->prepare(
-            'UPDATE users SET preferences_json = :preferences WHERE id = :user_id AND is_active = 1'
-        );
-        $statement->execute([
-            'preferences' => json_encode($preferences, JSON_THROW_ON_ERROR),
-            'user_id' => $identity->userId,
-        ]);
+        $changed = is_array($payload['preferences'] ?? null) ? $payload['preferences'] : [];
+        $queue = is_array($changed['queue'] ?? null) ? $changed['queue'] : [];
+        $over = static fn (array $stored): array => self::normalizePreferences(['queue' => $queue + $stored['queue']] + $changed + $stored);
+        if ($identity->isGuest) {
+            return ['success' => true, 'preferences' => $over($this->preferences($identity))];
+        }
+        $this->database->beginTransaction();
+        try {
+            $statement = $this->database->prepare('SELECT preferences_json FROM users WHERE id = :user_id AND is_active = 1 FOR UPDATE');
+            $statement->execute(['user_id' => $identity->userId]);
+            $preferences = $over(self::normalizePreferences($statement->fetchColumn()));
+            $this->database->prepare('UPDATE users SET preferences_json = :preferences WHERE id = :user_id AND is_active = 1')->execute([
+                'preferences' => json_encode($preferences, JSON_THROW_ON_ERROR),
+                'user_id' => $identity->userId,
+            ]);
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
+        }
         return ['success' => true, 'preferences' => $preferences];
     }
 
     public function setProfileVisibility(LegacyIdentity $identity, array $payload): array
     {
+        if ($identity->isGuest) {
+            throw new BridgeAuthorizationException('To konto jest wspólne. Jego profilu nie można udostępnić.');
+        }
         $isPublic = $payload['is_public'] ?? null;
         if (!is_bool($isPublic)) {
-            throw new BridgeRequestException('Invalid profile visibility.');
+            throw new BridgeRequestException();
         }
         $statement = $this->database->prepare(
             'UPDATE users SET profile_public = :profile_public WHERE id = :user_id AND is_active = 1'
@@ -1305,11 +1303,13 @@ final class CatalogActions
         string $owner = 'mine',
         string $visibility = 'all',
         bool $enforcePermission = true,
-        string $sort = 'updated_desc'
+        string $sort = 'updated_desc',
+        ?int $ownerId = null,
+        bool $namesOnly = false
     ): array
     {
         if ($kind !== null && !in_array($kind, ['music', 'movies'], true)) {
-            throw new BridgeRequestException('Nieprawidłowy rodzaj kolekcji.');
+            throw new BridgeRequestException();
         }
         // A group without one library sees only the other library's collections.
         $kind = $this->narrowLibraryKind($identity, $kind);
@@ -1318,10 +1318,10 @@ final class CatalogActions
         }
         if (!in_array($owner, ['mine', 'others', 'all'], true)
             || !in_array($visibility, ['private', 'public', 'all'], true)) {
-            throw new BridgeRequestException('Nieprawidłowe filtry kolekcji.');
+            throw new BridgeRequestException();
         }
         if (!in_array($sort, ['updated_desc', 'name_asc', 'name_desc', 'rating_desc', 'plays_desc', 'items_desc'], true)) {
-            throw new BridgeRequestException('Nieprawidłowe sortowanie kolekcji.');
+            throw new BridgeRequestException();
         }
         if ($enforcePermission && $owner !== 'mine') {
             $this->assertPermission($identity, 'can_browse_collections');
@@ -1335,6 +1335,10 @@ final class CatalogActions
             $where[] = 'uc.user_id <> :others_user';
             $where[] = 'uc.is_shared = 1';
             $params['others_user'] = $identity->userId;
+        }
+        if ($ownerId !== null) {
+            $where[] = 'uc.user_id = :owner_id';
+            $params['owner_id'] = $ownerId;
         }
         if ($visibility === 'private') {
             $where[] = 'uc.user_id = :private_user';
@@ -1378,7 +1382,8 @@ final class CatalogActions
                 // account reading it, which is what every list starts out as.
                 'queue_rating' => (string) ($row['queue_rating'] ?? 'inherit'),
                 'queue_favorite' => (string) ($row['queue_favorite'] ?? 'inherit'),
-                'item_count' => (int) $row['item_count'],
+                // A smart list has no items of its own: how many it finds is counted below.
+                'item_count' => is_array($rules) ? null : (int) $row['item_count'],
                 // Two different facts, and the names say which is which: the
                 // list's own stars, and the average of the stars its tracks got.
                 'rating' => null,
@@ -1394,6 +1399,11 @@ final class CatalogActions
                 'updated_at' => (string) $row['updated_at'],
             ];
         }, $statement->fetchAll(PDO::FETCH_ASSOC));
+        // Counting what a smart list finds reads the whole library, so a page
+        // that needs the names first asks for just them.
+        if ($namesOnly) {
+            return $collections;
+        }
         // Manual lists share one shape, so their statistics and cover candidates
         // come from a single grouped query instead of one query per list.
         // Rule-based (smart) lists each carry their own filter and still need an
@@ -1463,7 +1473,7 @@ final class CatalogActions
         }
         $kind = $payload['media_kind'] ?? null;
         if (!is_string($kind) || !in_array($kind, ['music', 'movies'], true)) {
-            throw new BridgeRequestException('Nieprawidłowy rodzaj kolekcji.');
+            throw new BridgeRequestException();
         }
         $rules = self::collectionRules($payload['rules'] ?? null);
         $description = self::optionalText($payload['description'] ?? null, 500) ?? '';
@@ -1603,12 +1613,12 @@ final class CatalogActions
         }
         $order = $payload['media_item_ids'] ?? null;
         if (!is_array($order) || !array_is_list($order) || $order === [] || count($order) > 1000) {
-            throw new BridgeRequestException('Nieprawidłowa kolejność kolekcji.');
+            throw new BridgeRequestException();
         }
         $ids = [];
         foreach ($order as $value) {
             if (!is_int($value) || $value < 1 || isset($ids[$value])) {
-                throw new BridgeRequestException('Nieprawidłowa kolejność kolekcji.');
+                throw new BridgeRequestException();
             }
             $ids[$value] = $value;
         }
@@ -1662,7 +1672,7 @@ final class CatalogActions
         $itemId = self::positiveId($payload['media_item_id'] ?? null);
         $direction = $payload['direction'] ?? null;
         if (!in_array($direction, ['up', 'down'], true)) {
-            throw new BridgeRequestException('Nieprawidłowy kierunek przeniesienia.');
+            throw new BridgeRequestException();
         }
         $collection = $this->ownedCollection($identity, $id);
         if ($collection['rules_json'] !== null) {
@@ -1735,7 +1745,7 @@ final class CatalogActions
         $id = self::positiveId($payload['collection_id'] ?? null);
         $shared = $payload['shared'] ?? null;
         if (!is_bool($shared)) {
-            throw new BridgeRequestException('Nieprawidłowy stan udostępnienia.');
+            throw new BridgeRequestException();
         }
         $statement = $this->database->prepare(
             'UPDATE user_collections SET is_shared = :shared, updated_at = CURRENT_TIMESTAMP(6)
@@ -1774,7 +1784,7 @@ final class CatalogActions
         $this->assertPermission($identity, 'can_rate');
         $collectionId = self::positiveId($payload['collection_id'] ?? null);
         if (!array_key_exists('rating', $payload)) {
-            throw new BridgeRequestException('Brak oceny.');
+            throw new BridgeRequestException();
         }
         $rating = self::ratingValue($payload['rating']);
         // Reading the row is the access check: an own list, or one shared with us.
@@ -1812,7 +1822,7 @@ final class CatalogActions
         $itemId = self::positiveId($payload['media_item_id'] ?? null);
         $included = $payload['included'] ?? true;
         if (!is_bool($included)) {
-            throw new BridgeRequestException('Nieprawidłowy stan elementu kolekcji.');
+            throw new BridgeRequestException();
         }
         $statement = $this->database->prepare(
             'SELECT media_kind, rules_json FROM user_collections
@@ -1884,7 +1894,7 @@ final class CatalogActions
             || ($shuffleSeed !== '' && preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $shuffleSeed) !== 1)
             || ($sort === 'random' && $shuffleSeed === '')
         ) {
-            throw new BridgeRequestException('Nieprawidłowa paginacja playlisty.');
+            throw new BridgeRequestException();
         }
         $collection = $this->accessibleCollection($identity, $collectionId);
         $this->assertLibraryAccess($identity, (string) $collection['media_kind']);
@@ -2024,7 +2034,7 @@ final class CatalogActions
     public function archiveCollectionItemIds(LegacyIdentity $identity, int $collectionId, int $maximum = 1000): array
     {
         if ($maximum < 1 || $maximum > 1000) {
-            throw new BridgeRequestException('Nieprawidłowy limit archiwum.');
+            throw new BridgeRequestException();
         }
         $collection = $this->accessibleCollection($identity, $collectionId);
         $this->assertLibraryAccess($identity, (string) $collection['media_kind']);
@@ -2087,7 +2097,7 @@ final class CatalogActions
             $title = is_string($row['title'] ?? null) ? trim($row['title']) : '';
             return [
                 'id' => (int) $row['id'],
-                'title' => $title !== '' ? $title : basename(str_replace('\\', '/', $path)),
+                'title' => $title !== '' ? $title : substr((string) strrchr('/' . $path, '/'), 1),
                 'artist' => self::optionalString($row['artist'] ?? null),
                 'media_kind' => (string) $row['media_kind'],
                 'duration_ms' => $row['duration_ms'] === null ? null : (int) $row['duration_ms'],
@@ -2357,7 +2367,18 @@ final class CatalogActions
              FROM users ORDER BY username'
         )->fetchAll(PDO::FETCH_ASSOC);
         return ['users' => $users] + $this->indexingStatus($identity)
-            + ['settings' => $this->settingsSnapshot(true), 'schema' => $this->schemaVersions()];
+            + ['settings' => $this->settingsSnapshot(true), 'schema' => $this->schemaVersions(), 'cache_cleaning' => $this->lastCleaning()];
+    }
+
+    /**
+     * How the last weekly cleaning of the caches went (maintenance.py writes it), null before the first.
+     *
+     * @return array{at:string,removed:bool,entries:int,bytes:int,refused:bool}|null
+     */
+    private function lastCleaning(): ?array
+    {
+        $last = json_decode($this->storedSetting('cache_cleaning_last', ''), true);
+        return is_array($last) ? $last : null;
     }
 
     /**
@@ -2403,10 +2424,16 @@ final class CatalogActions
              GROUP BY mr.id ORDER BY mr.id"
         )->fetchAll(PDO::FETCH_ASSOC);
         $scans = $this->database->query(
-            'SELECT cs.id, mr.slug, cs.status, cs.discovered_count, cs.error_count, cs.started_at, cs.finished_at
+            'SELECT cs.id, mr.slug, cs.status, cs.discovered_count, cs.new_count, cs.missing_count, cs.error_count,
+                    cs.error_text, cs.started_at, cs.finished_at
              FROM catalog_scans cs INNER JOIN media_roots mr ON mr.id = cs.root_id
              ORDER BY cs.id DESC LIMIT 12'
         )->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($scans as &$scan) {
+            $scan['notes'] = array_map(self::toldNote(...), array_values(array_filter(explode("\n", (string) $scan['error_text']))));
+            unset($scan['error_text']);
+        }
+        unset($scan);
         // What the metadata worker still has to read. Without this the operator
         // had no way of knowing a scan had queued thousands of files.
         $metadata = ['queued' => 0, 'running' => 0, 'failed' => 0, 'done' => 0];
@@ -2444,7 +2471,7 @@ final class CatalogActions
                    mi.relative_path, mi.media_kind, mi.deleted_at, mr.slug AS root_slug
               FROM (
                   SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.media_item_id')) AS UNSIGNED) AS media_item_id,
-                         MAX(id) AS last_id, COUNT(*) AS failures
+                         MAX(id) AS last_id, SUM(GREATEST(attempts, 1)) AS failures
                     FROM background_jobs
                    WHERE job_type = 'metadata' AND status = 'failed'
                    GROUP BY media_item_id
@@ -2481,11 +2508,22 @@ final class CatalogActions
             'path' => $row['relative_path'] === null ? null : (string) $row['relative_path'],
             'media_kind' => $row['media_kind'] === null ? null : (string) $row['media_kind'],
             'missing' => $row['relative_path'] === null || $row['deleted_at'] !== null,
-            'reason' => mb_substr(trim((string) ($row['last_error'] ?? '')), 0, 500),
+            'reason' => self::toldNote(mb_substr(trim((string) ($row['last_error'] ?? '')), 0, 500)),
             'failures' => (int) $row['failures'],
             'failed_at' => (string) $row['failed_at'],
             'resolved' => ($readSince[(int) $row['media_item_id']] ?? 0) > (int) $row['last_id'],
         ], $rows);
+    }
+
+    /**
+     * What the service wrote down about a failure (told.py): a sentence the page can translate and, after a tab, what it is about.
+     *
+     * @return array{text:string,detail:string}
+     */
+    private static function toldNote(string $note): array
+    {
+        [$text, $detail] = explode("\t", $note, 2) + [1 => ''];
+        return ['text' => $text, 'detail' => $detail];
     }
 
     /**
@@ -2842,7 +2880,7 @@ final class CatalogActions
     ): array {
         self::assertAdmin($identity);
         if (trim($folder) === '' || mb_strlen($folder) > 512) {
-            throw new BridgeRequestException('Nieprawidłowy folder.');
+            throw new BridgeRequestException();
         }
         $status = self::enumValue($status, ['review', 'none', 'failed', 'pending']);
         $statement = $this->database->prepare(
@@ -2906,7 +2944,7 @@ final class CatalogActions
         self::assertAdmin($identity);
         $folder = $payload['folder'] ?? null;
         if (!is_string($folder) || trim($folder) === '' || mb_strlen($folder) > 512) {
-            throw new BridgeRequestException('Nieprawidłowy folder.');
+            throw new BridgeRequestException();
         }
         $status = self::enumValue($payload['status'] ?? 'review', ['review', 'none', 'failed', 'pending']);
         $genreIds = self::genreIdList($payload['genres'] ?? null);
@@ -3053,7 +3091,7 @@ final class CatalogActions
     ): array {
         self::assertAdmin($identity);
         if ($page < 1 || $page > 10000 || $limit < 1 || $limit > 100) {
-            throw new BridgeRequestException('Nieprawidłowa paginacja.');
+            throw new BridgeRequestException();
         }
         $status = self::enumValue($status, ['review', 'none', 'failed', 'matched', 'pending', 'skipped', 'all']);
         $where = $status === 'all' ? '1 = 1' : 'mtl.status = :status';
@@ -3147,7 +3185,7 @@ final class CatalogActions
                     'item_count' => (int) $row['item_count'],
                     'reasons' => is_array($reasons) ? $reasons : [],
                     'candidates' => is_array($candidates) ? $candidates : [],
-                    'last_error' => $row['last_error'],
+                    'last_error' => $row['last_error'] === null ? null : self::toldNote((string) $row['last_error']),
                     'checked_at' => $row['checked_at'],
                     'decided_at' => $row['decided_at'],
                     'decided_by' => $row['decided_by'],
@@ -3186,7 +3224,7 @@ final class CatalogActions
         self::assertAdmin($identity);
         $id = filter_var($payload['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($id)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator dopasowania.');
+            throw new BridgeRequestException();
         }
         $decision = self::enumValue($payload['decision'] ?? 'confirm', ['confirm', 'skip', 'manual']);
 
@@ -3377,10 +3415,10 @@ final class CatalogActions
     ): array {
         self::assertAdmin($identity);
         if ($page < 1 || $page > 10000 || $limit < 1 || $limit > 100) {
-            throw new BridgeRequestException('Nieprawidłowa paginacja dziennika.');
+            throw new BridgeRequestException();
         }
         if ($action !== '' && preg_match('/^[a-z_]+\.[a-z_]+$/D', $action) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowy rodzaj zdarzenia.');
+            throw new BridgeRequestException();
         }
         $where = [];
         $params = [];
@@ -3390,7 +3428,7 @@ final class CatalogActions
         }
         if ($actorId !== null) {
             if ($actorId < 1) {
-                throw new BridgeRequestException('Nieprawidłowe konto w filtrze.');
+                throw new BridgeRequestException();
             }
             $where[] = 'al.actor_user_id = :actor_id';
             $params['actor_id'] = $actorId;
@@ -3452,8 +3490,11 @@ final class CatalogActions
         ];
     }
 
-    /** @param array<string, mixed> $payload */
-    public function saveAdminSettings(LegacyIdentity $identity, array $payload): array
+    /**
+     * @param array<string, mixed> $payload
+     * @param (callable(): void)|null $beforeSecurity called before a change of who may come in and how
+     */
+    public function saveAdminSettings(LegacyIdentity $identity, array $payload, ?callable $beforeSecurity = null): array
     {
         self::assertAdmin($identity);
         // Every setting is optional: absent means "leave as it is". The panel has
@@ -3491,6 +3532,23 @@ final class CatalogActions
             // leaves it to the browser (a few seconds) as before.
             $libraryUpdates['video_buffer_seconds'] = (string) self::boundedNumber($payload['video_buffer_seconds'], 0, 600, true);
         }
+        foreach (['title_lookup_enabled', 'cache_cleaning'] as $key) {
+            if (array_key_exists($key, $payload)) {
+                if (!is_bool($payload[$key])) {
+                    throw new BridgeRequestException();
+                }
+                $libraryUpdates[$key] = $payload[$key] ? '1' : '0';
+            }
+        }
+        if (array_key_exists('dock_collapse_desktop', $payload)) {
+            if (!is_bool($payload['dock_collapse_desktop'])) {
+                throw new BridgeRequestException();
+            }
+            $libraryUpdates['dock_collapse_desktop'] = $payload['dock_collapse_desktop'] ? '1' : '0';
+        }
+        if (array_key_exists('audio_cache_gb', $payload)) {
+            $libraryUpdates['audio_cache_gb'] = (string) self::boundedNumber($payload['audio_cache_gb'], 0, 1000, true);
+        }
         if (array_key_exists('icon_pack', $payload)) {
             $libraryUpdates['icon_pack'] = self::enumValue($payload['icon_pack'], self::ICON_PACKS);
         }
@@ -3510,7 +3568,7 @@ final class CatalogActions
             if (!is_array($visualizerOrder) || !array_is_list($visualizerOrder)
                 || count(array_unique($visualizerOrder)) !== count($visualizerOrder)
                 || array_diff($visualizerOrder, $visualizerIds) !== []) {
-                throw new BridgeRequestException('Invalid visualizer order.');
+                throw new BridgeRequestException();
             }
             $clientKnew = $visualizerOrder;
             foreach ($visualizerIds as $knownId) {
@@ -3522,7 +3580,7 @@ final class CatalogActions
             if (!is_array($visualizerEnabled) || !array_is_list($visualizerEnabled)
                 || count(array_unique($visualizerEnabled)) !== count($visualizerEnabled)
                 || array_diff($visualizerEnabled, $visualizerIds) !== []) {
-                throw new BridgeRequestException('Invalid enabled visualizers.');
+                throw new BridgeRequestException();
             }
             // A plugin the client never heard of stays enabled instead of being
             // switched off by an older panel that simply could not list it.
@@ -3539,30 +3597,20 @@ final class CatalogActions
         // every time somebody saves an unrelated setting.
         $securityUpdates = [];
         foreach (['registration_enabled', 'registration_requires_activation',
-            'captcha_protect_login', 'captcha_protect_registration', 'dock_collapse_desktop',
-            'guest_links_enabled'] as $key) {
+            'captcha_protect_login', 'captcha_protect_registration', 'guest_links_enabled'] as $key) {
             if (array_key_exists($key, $payload)) {
                 if (!is_bool($payload[$key])) {
-                    throw new BridgeRequestException("Invalid flag: {$key}.");
+                    throw new BridgeRequestException();
                 }
                 $securityUpdates[$key] = $payload[$key] ? '1' : '0';
             }
         }
-        if (array_key_exists('registration_default_role', $payload)) {
-            if (!in_array($payload['registration_default_role'], ['user', 'admin', 'super_admin'], true)) {
-                throw new BridgeRequestException('Invalid registration role.');
-            }
-            // Minting privileged accounts is a super_admin-only capability
-            // (see createUser). Registration would otherwise let a plain admin
-            // set the default role to super_admin and self-register into it.
-            if ($payload['registration_default_role'] !== 'user' && $identity->role !== 'super_admin') {
-                throw new BridgeAuthorizationException('Tylko superadministrator może ustawić rolę wyższą niż użytkownik.');
-            }
-            $securityUpdates['registration_default_role'] = (string) $payload['registration_default_role'];
+        if (array_key_exists(SessionStore::SETTING, $payload)) {
+            $securityUpdates[SessionStore::SETTING] = (string) self::boundedNumber($payload[SessionStore::SETTING], 1, SessionStore::MAXIMUM_DAYS, true);
         }
         if (array_key_exists('captcha_provider', $payload)) {
             if (!in_array($payload['captcha_provider'], CaptchaGuard::providers(), true)) {
-                throw new BridgeRequestException('Invalid captcha provider.');
+                throw new BridgeRequestException();
             }
             $securityUpdates['captcha_provider'] = (string) $payload['captcha_provider'];
         }
@@ -3573,7 +3621,7 @@ final class CatalogActions
             foreach ([CaptchaGuard::siteKeySetting($keyed), CaptchaGuard::secretSetting($keyed)] as $key) {
                 if (array_key_exists($key, $payload)) {
                     if (!is_string($payload[$key]) || strlen($payload[$key]) > 191) {
-                        throw new BridgeRequestException('Invalid captcha key.');
+                        throw new BridgeRequestException('Klucz ochrony przed robotami zawiera niedozwolone znaki.');
                     }
                     $securityUpdates[$key] = trim($payload[$key]);
                 }
@@ -3601,7 +3649,7 @@ final class CatalogActions
         foreach (['stepup_enabled', 'stepup_staff_exempt', 'twofa_require_admins'] as $key) {
             if (array_key_exists($key, $payload)) {
                 if (!is_bool($payload[$key])) {
-                    throw new BridgeRequestException("Invalid flag: {$key}.");
+                    throw new BridgeRequestException();
                 }
                 $securityUpdates[$key] = $payload[$key] ? '1' : '0';
             }
@@ -3616,6 +3664,9 @@ final class CatalogActions
             if (array_key_exists($key, $payload)) {
                 $securityUpdates[$key] = (string) self::boundedNumber($payload[$key], $minimum, $maximum, true);
             }
+        }
+        if ($beforeSecurity !== null && $securityUpdates !== [] && $this->changesSettings($securityUpdates)) {
+            $beforeSecurity();
         }
         // Global download quota: a count inside a rolling window of N minutes.
         if (array_key_exists('download_rate_limit', $payload)) {
@@ -3654,6 +3705,37 @@ final class CatalogActions
             throw $error;
         }
         return ['success' => true, 'settings' => $this->settingsSnapshot(true)];
+    }
+
+    /**
+     * Whether these would change what is in force. A setting nobody has saved yet works by its default.
+     *
+     * @param array<string, string> $updates
+     */
+    private function changesSettings(array $updates): bool
+    {
+        $marks = implode(', ', array_fill(0, count($updates), '?'));
+        $statement = $this->database->prepare("SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ({$marks})");
+        $statement->execute(array_keys($updates));
+        $stored = $statement->fetchAll(PDO::FETCH_KEY_PAIR);
+        $inForce = $this->settingsSnapshot(true);
+        foreach ($inForce['stepup_thresholds'] as $context => $numbers) {
+            foreach ($numbers as $name => $number) {
+                $inForce["stepup_{$context}_{$name}"] = $number;
+            }
+        }
+        foreach ($updates as $key => $value) {
+            $default = $inForce[$key] ?? '';
+            $current = $stored[$key] ?? match (true) {
+                is_bool($default) => $default ? '1' : '0',
+                is_float($default) => number_format($default, 2, '.', ''),
+                default => (string) $default,
+            };
+            if ($current !== $value) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function storedSetting(string $key, string $fallback): string
@@ -3731,7 +3813,7 @@ final class CatalogActions
             'visualizer_order' => $defaultVisualizerOrder,
             'visualizer_enabled' => $defaultVisualizerOrder,
             'registration_enabled' => false, 'registration_requires_activation' => true,
-            'registration_default_role' => 'user',
+            SessionStore::SETTING => SessionStore::DEFAULT_DAYS,
             'captcha_provider' => 'none', 'captcha_site_key' => '',
             'captcha_protect_login' => false, 'captcha_protect_registration' => true,
             // Never the secret itself: every signed-in client can read this.
@@ -3744,6 +3826,11 @@ final class CatalogActions
             // them on: the safe default for anything that reaches outside the
             // house is "not yet".
             'guest_links_enabled' => false,
+            // Genres and years come from there, so it is on until somebody minds.
+            'title_lookup_enabled' => true,
+            'cache_cleaning' => true,
+            // Room for music turned into what browsers play (src/media_server/audio.py); 0 turns nothing.
+            'audio_cache_gb' => 10,
             // Font Awesome Free unless an administrator picks an installed Pro style.
             'icon_pack' => 'free', 'icon_style' => 'classic-solid'];
         $securityRows = [];
@@ -3768,6 +3855,8 @@ final class CatalogActions
                 $settings[$key] = max(1, min(100, (int) $row['setting_value']));
             } elseif ($key === 'video_buffer_seconds') {
                 $settings[$key] = max(0, min(600, (int) $row['setting_value']));
+            } elseif ($key === 'audio_cache_gb') {
+                $settings[$key] = max(0, min(1000, (int) $row['setting_value']));
             } elseif ($key === 'compatibility_audio_profile') {
                 $candidate = (string) $row['setting_value'];
                 if (in_array($candidate, ['stereo_low', 'stereo_standard', 'stereo_high', 'surround_aac'], true)) {
@@ -3795,7 +3884,7 @@ final class CatalogActions
                 $storedEnabled = true;
             } elseif (in_array($key, ['registration_enabled', 'registration_requires_activation',
                 'captcha_protect_registration', 'dock_collapse_desktop',
-                'guest_links_enabled'], true)) {
+                'guest_links_enabled', 'title_lookup_enabled', 'cache_cleaning'], true)) {
                 $settings[$key] = (string) $row['setting_value'] === '1';
             } elseif ($key === 'download_rate_limit') {
                 $settings[$key] = max(0, min(10000, (int) $row['setting_value']));
@@ -3806,11 +3895,8 @@ final class CatalogActions
                 if (in_array($candidate, CaptchaGuard::providers(), true)) {
                     $settings[$key] = $candidate;
                 }
-            } elseif ($key === 'registration_default_role') {
-                $candidate = (string) $row['setting_value'];
-                if (in_array($candidate, ['user', 'admin', 'super_admin'], true)) {
-                    $settings[$key] = $candidate;
-                }
+            } elseif ($key === SessionStore::SETTING) {
+                $settings[$key] = SessionStore::days($row['setting_value']);
             } elseif ($key === 'icon_pack' || $key === 'icon_style') {
                 $candidate = (string) $row['setting_value'];
                 if (in_array($candidate, $key === 'icon_pack' ? self::ICON_PACKS : self::ICON_STYLES, true)) {
@@ -3873,7 +3959,7 @@ final class CatalogActions
         $password = self::password($payload['password'] ?? null);
         $passwordConfirm = $payload['password_confirm'] ?? null;
         if (!is_string($passwordConfirm) || !hash_equals($password, $passwordConfirm)) {
-            throw new BridgeRequestException('Password confirmation does not match.');
+            throw new BridgeRequestException('Hasła nie są identyczne.');
         }
         $role = self::role($payload['role'] ?? 'user');
         if ($role !== 'user' && $identity->role !== 'super_admin') {
@@ -3896,18 +3982,64 @@ final class CatalogActions
             'INSERT INTO users (username, password_hash, role, is_guest, is_active, permission_group_id, email_verified_at)
              VALUES (:username, :password_hash, :role, :is_guest, 1, :permission_group_id, CURRENT_TIMESTAMP(6))'
         );
-        $statement->execute([
-            'username' => $username,
-            'password_hash' => password_hash($password, PASSWORD_DEFAULT),
-            'role' => $role,
-            'is_guest' => (int) $isGuest,
-            'permission_group_id' => $groupId,
-        ]);
+        try {
+            $statement->execute([
+                'username' => $username,
+                'password_hash' => password_hash($password, PASSWORD_DEFAULT),
+                'role' => $role,
+                'is_guest' => (int) $isGuest,
+                'permission_group_id' => $groupId,
+            ]);
+        } catch (\PDOException $error) {
+            if (($error->errorInfo[1] ?? null) === 1062) {
+                throw new BridgeRequestException('Konto o tej nazwie już istnieje.');
+            }
+            throw $error;
+        }
         $id = (int) $this->database->lastInsertId();
         $this->audit($identity->userId, 'user.create', 'user', (string) $id, [
             'username' => $username, 'role' => $role, 'permission_group_id' => $groupId,
         ]);
         return ['success' => true, 'id' => $id];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{success:true,id:int,groups:array<int, array<string, mixed>>}
+     */
+    public function saveGroup(LegacyIdentity $identity, array $payload): array
+    {
+        self::assertAdmin($identity);
+        $groups = new PermissionGroups($this->database);
+        $before = array_column($groups->all(), null, 'id');
+        $id = $groups->save($payload);
+        $all = $groups->all();
+        $saved = array_column($all, null, 'id')[$id];
+        $was = $before[$id] ?? [];
+        unset($saved['members'], $was['members']);
+        $changes = [];
+        foreach ($saved as $name => $value) {
+            if (($was[$name] ?? null) !== $value) {
+                $changes[$name] = $was === [] ? $value : ['from' => $was[$name] ?? null, 'to' => $value];
+            }
+        }
+        if ($changes !== []) {
+            $this->audit($identity->userId, $was === [] ? 'group.create' : 'group.update', 'group', (string) $id, $was === [] ? ['name' => $saved['name']] : $changes);
+        }
+        return ['success' => true, 'id' => $id, 'groups' => $all];
+    }
+
+    /** @return array{success:true,groups:array<int, array<string, mixed>>} */
+    public function deleteGroup(LegacyIdentity $identity, int $id, ?int $replacementId): array
+    {
+        self::assertAdmin($identity);
+        $groups = new PermissionGroups($this->database);
+        $group = array_column($groups->all(), null, 'id')[$id] ?? null;
+        $groups->delete($id, $replacementId);
+        $this->audit($identity->userId, 'group.delete', 'group', (string) $id, [
+            'name' => $group['name'] ?? '', 'members_moved' => $group['members'] ?? 0, 'moved_to' => $replacementId,
+        ]);
+        return ['success' => true, 'groups' => $groups->all()];
     }
 
     /**
@@ -4009,11 +4141,11 @@ final class CatalogActions
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
-    public function deleteUser(LegacyIdentity $identity, array $payload): array
+    public function deleteUser(LegacyIdentity $identity, array $payload, ?callable $forgetMail = null): array
     {
         self::assertAdmin($identity);
         $userId = self::positiveId($payload['user_id'] ?? null);
-        $statement = $this->database->prepare('SELECT id, username, role FROM users WHERE id = :id LIMIT 1');
+        $statement = $this->database->prepare('SELECT id, username, email, role FROM users WHERE id = :id LIMIT 1');
         $statement->execute(['id' => $userId]);
         $target = $statement->fetch(PDO::FETCH_ASSOC);
         if (!is_array($target)) {
@@ -4048,14 +4180,17 @@ final class CatalogActions
                 ->execute(['subject' => 'u:' . $userId]);
             $this->database->prepare('DELETE FROM stepup_subjects WHERE subject = :subject OR user_id = :user_id')
                 ->execute(['subject' => 'u:' . $userId, 'user_id' => $userId]);
-            $this->database->prepare('DELETE FROM auth_attempts WHERE identifier IN (:username, :user_key)')
-                ->execute(['username' => $username, 'user_key' => 'user:' . $userId]);
+            $this->database->prepare('DELETE FROM auth_attempts WHERE identifier IN (:username, :user_key, :email)')
+                ->execute(['username' => $username, 'user_key' => 'user:' . $userId, 'email' => (string) $target['email']]);
             // Everything else that is the account's own follows it by its keys.
             $this->database->prepare('DELETE FROM users WHERE id = :user_id')->execute(['user_id' => $userId]);
             $this->database->commit();
         } catch (\Throwable $error) {
             $this->database->rollBack();
             throw $error;
+        }
+        if ($forgetMail !== null && is_string($target['email']) && $target['email'] !== '') {
+            $forgetMail($target['email']);
         }
         $this->audit($identity->userId, 'user.delete', 'user', (string) $userId, [
             'username' => $username,
@@ -4151,8 +4286,11 @@ final class CatalogActions
         return ['success' => true];
     }
 
-    /** @param array<string, mixed> $payload */
-    public function updateUser(LegacyIdentity $identity, array $payload): array
+    /**
+     * @param array<string, mixed> $payload
+     * @param (callable(): void)|null $beforeAccess called before a change of the role or the password
+     */
+    public function updateUser(LegacyIdentity $identity, array $payload, ?callable $beforeAccess = null): array
     {
         self::assertAdmin($identity);
         $userId = self::positiveId($payload['user_id'] ?? null);
@@ -4200,8 +4338,11 @@ final class CatalogActions
             $password = self::password($password);
             $passwordConfirm = $payload['password_confirm'] ?? null;
             if (!is_string($passwordConfirm) || !hash_equals($password, $passwordConfirm)) {
-                throw new BridgeRequestException('Password confirmation does not match.');
+                throw new BridgeRequestException('Hasła nie są identyczne.');
             }
+        }
+        if ($beforeAccess !== null && ($password !== null || $role !== $currentRole)) {
+            $beforeAccess();
         }
         $groups = new PermissionGroups($this->database);
         // Absent leaves the assignment alone; an explicit null puts the account
@@ -4226,29 +4367,25 @@ final class CatalogActions
             $params['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
         }
         $sql .= ' WHERE id = :id';
-        $this->database->prepare($sql)->execute($params);
-        if ($newlyDisabled) {
-            // Links already in the mailbox die with the block rather than wait
-            // for activate() to refuse them.
-            $this->database->prepare(
-                'UPDATE user_activation_tokens SET consumed_at = CURRENT_TIMESTAMP(6)
-                  WHERE user_id = :id AND purpose = :purpose AND consumed_at IS NULL'
-            )->execute(['id' => $userId, 'purpose' => 'activation']);
+        $this->database->beginTransaction();
+        try {
+            $this->database->prepare($sql)->execute($params);
+            if ($password !== null || $newlyDisabled) {
+                AccountGateway::voidMailedLinks($this->database, $userId);
+                $this->database->prepare(
+                    'UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP(6), revoked_by = :actor
+                      WHERE user_id = :user AND revoked_at IS NULL'
+                )->execute(['actor' => $identity->userId, 'user' => $userId]);
+            }
+            $this->audit($identity->userId, 'user.update', 'user', (string) $userId, [
+                'role' => $role, 'is_active' => $active, 'disabled' => $disabled, 'permission_group_id' => $groupId,
+                'password_changed' => $password !== null,
+            ]);
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
         }
-        // A password reset by an administrator closes every session of that
-        // account: whoever held one should have to sign in with the new password.
-        // Before this the reset changed nothing for a browser already signed in.
-        // Disabling closes them too, so the panel stops listing them as open.
-        if (isset($params['password_hash']) || $newlyDisabled) {
-            $this->database->prepare(
-                'UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP(6), revoked_by = :actor
-                  WHERE user_id = :user AND revoked_at IS NULL'
-            )->execute(['actor' => $identity->userId, 'user' => $userId]);
-        }
-        $this->audit($identity->userId, 'user.update', 'user', (string) $userId, [
-            'role' => $role, 'is_active' => $active, 'disabled' => $disabled, 'permission_group_id' => $groupId,
-            'password_changed' => $password !== null,
-        ]);
         return ['success' => true, 'is_active' => $active, 'disabled' => $disabled];
     }
 
@@ -4273,7 +4410,7 @@ final class CatalogActions
         $active = $payload['is_active'] ?? null;
         $disable = $payload['disabled'] ?? null;
         if (($active !== null && !is_bool($active)) || ($disable !== null && !is_bool($disable))) {
-            throw new BridgeRequestException('Nieprawidłowy stan konta.');
+            throw new BridgeRequestException();
         }
         $wasDisabled = $target['disabled_at'] !== null;
         $wasActive = (int) $target['is_active'] === 1;
@@ -4604,7 +4741,7 @@ final class CatalogActions
         $playScope = $rules['play_scope'] ?? 'total';
         $playColumn = match ($playScope) {
             'own', 'unplayed' => 'COALESCE(ps.play_count, 0)',
-            'others' => 'GREATEST(COALESCE(mpt.play_count, 0) - COALESCE(ps.play_count, 0), 0)',
+            'others' => 'GREATEST(COALESCE(mpt.play_count, 0) - COALESCE(ps.play_count, 0) - COALESCE(ups.play_count, 0), 0)',
             default => 'COALESCE(mpt.play_count, 0)',
         };
         if ($playScope === 'unplayed') {
@@ -4756,8 +4893,15 @@ final class CatalogActions
             . ($uses('opa') ? '
                 LEFT JOIN (
                   SELECT media_item_id, MAX(last_played_at) AS last_played_at
-                  FROM playback_stats WHERE user_id <> :other_playback_user_id GROUP BY media_item_id
+                  FROM playback_stats WHERE user_id <> :other_playback_user_id AND user_id NOT IN (' . self::UNCOUNTED_LISTENERS_SQL . ')
+                  GROUP BY media_item_id
                 ) opa ON opa.media_item_id = mi.id' : '')
+            . ($uses('ups') ? '
+                LEFT JOIN (
+                  SELECT media_item_id, SUM(play_count) AS play_count
+                  FROM playback_stats WHERE user_id <> :uncounted_playback_user_id AND user_id IN (' . self::UNCOUNTED_LISTENERS_SQL . ')
+                  GROUP BY media_item_id
+                ) ups ON ups.media_item_id = mi.id' : '')
             . ($uses('ra') ? '
                 LEFT JOIN (
                   SELECT media_item_id, AVG(rating) AS avg_rating, COUNT(rating) AS rating_count,
@@ -4823,7 +4967,7 @@ final class CatalogActions
     /** Binds the reader wherever the statement names them (see collectionItemFrom: joins come and go). */
     private static function bindIdentity(PDOStatement $statement, LegacyIdentity $identity): void
     {
-        foreach ([':rating_user_id', ':playback_user_id', ':other_playback_user_id'] as $placeholder) {
+        foreach ([':rating_user_id', ':playback_user_id', ':other_playback_user_id', ':uncounted_playback_user_id'] as $placeholder) {
             if (str_contains($statement->queryString, $placeholder)) {
                 $statement->bindValue($placeholder, $identity->userId, PDO::PARAM_INT);
             }
@@ -4859,7 +5003,7 @@ final class CatalogActions
     private static function enumValue(mixed $value, array $allowed): string
     {
         if (!is_string($value) || !in_array($value, $allowed, true)) {
-            throw new BridgeRequestException('Nieprawidłowa wartość reguły.');
+            throw new BridgeRequestException('Nieprawidłowe reguły playlisty.');
         }
         return $value;
     }
@@ -4867,7 +5011,7 @@ final class CatalogActions
     private static function boundedNumber(mixed $value, float $minimum, float $maximum, bool $integer): int|float
     {
         if (!is_int($value) && !is_float($value)) {
-            throw new BridgeRequestException('Nieprawidłowa wartość liczbowa reguły.');
+            throw new BridgeRequestException('Nieprawidłowe reguły playlisty.');
         }
         $number = (float) $value;
         if (!is_finite($number) || $number < $minimum || $number > $maximum || ($integer && floor($number) !== $number)) {
@@ -4883,7 +5027,7 @@ final class CatalogActions
         }
         if (!is_string($value) || preg_match('/\A(\d{4})-(\d{2})-(\d{2})\z/D', $value, $parts) !== 1
             || !checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])) {
-            throw new BridgeRequestException('Invalid rule date.');
+            throw new BridgeRequestException('Nieprawidłowe reguły playlisty.');
         }
         return $value;
     }
@@ -5228,7 +5372,7 @@ final class CatalogActions
         if (is_int($value) && $value > 0) {
             return $value;
         }
-        throw new BridgeRequestException('Nieprawidłowy identyfikator.');
+        throw new BridgeRequestException();
     }
 
     /** @param int $maximum in characters, as the form and the column count them */
@@ -5238,14 +5382,14 @@ final class CatalogActions
             return null;
         }
         if (!is_string($value) || preg_match('//u', $value) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowe dane tekstowe.');
+            throw new BridgeRequestException();
         }
         $value = trim($value);
         if (preg_match('/[\x00-\x1F\x7F]/u', $value) === 1) {
             throw new BridgeRequestException('Tekst zawiera niedozwolone znaki, na przykład nową linię.');
         }
         if (mb_strlen($value, 'UTF-8') > $maximum) {
-            throw new BridgeRequestException("Tekst jest za długi (najwyżej {$maximum} znaków).");
+            throw new BridgeRequestException('Tekst jest za długi.');
         }
         return $value === '' ? null : $value;
     }
@@ -5273,9 +5417,7 @@ final class CatalogActions
     private static function password(mixed $value): string
     {
         if (!is_string($value)) {
-            throw new BridgeRequestException(
-                'Hasło musi mieć co najmniej ' . AccountGateway::MINIMUM_PASSWORD_LENGTH . ' znaków.'
-            );
+            throw new BridgeRequestException('Hasło musi mieć co najmniej 12 znaków.');
         }
         AccountGateway::assertPassword($value);
         return $value;
@@ -5284,7 +5426,7 @@ final class CatalogActions
     private static function role(mixed $value): string
     {
         if (!is_string($value) || !in_array($value, ['user', 'admin', 'super_admin'], true)) {
-            throw new BridgeRequestException('Nieprawidłowa rola.');
+            throw new BridgeRequestException();
         }
         return $value;
     }

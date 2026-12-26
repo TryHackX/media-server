@@ -37,6 +37,7 @@ from typing import Any
 
 from . import naming
 from .apacheconf import MODES, ApacheConfError, normalise_addresses, normalise_host_name
+from .texts import say
 from .vpsbundle import BundleError, home_target
 
 FLOWS = ("install", "folders", "access", "admin", "update", "migrate", "vps", "rotate", "uninstall")
@@ -58,6 +59,9 @@ MODE_ALIASES: dict[str, str] = {
 _DB_NAME = re.compile(r"[A-Za-z0-9_]{1,64}")
 # Four characters are kept for the suffix of the migration account (see debian.migrate_user).
 _DB_USER = re.compile(r"[A-Za-z0-9_]{1,28}")
+# What a database server keeps for itself: no password, no rights and no end for these from here.
+SYSTEM_ACCOUNTS = frozenset({"root", "mysql"})
+SYSTEM_DATABASES = frozenset({"mysql", "sys", "information_schema", "performance_schema", "phpmyadmin"})
 _USERNAME = re.compile(r"[A-Za-z0-9._-]{3,32}")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _PORT_RULE = re.compile(r"([0-9]{1,5})/(tcp|udp)")
@@ -83,18 +87,18 @@ def load(path: str | Path) -> dict[str, Any]:
     try:
         raw = file.read_bytes()
     except OSError as exc:
-        raise AnswersError(f"Nie można odczytać pliku odpowiedzi: {exc}") from exc
+        raise AnswersError(say("Nie można odczytać pliku odpowiedzi: {exc}", exc=exc)) from exc
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise AnswersError("Plik odpowiedzi musi być zapisany w UTF-8") from exc
+        raise AnswersError(say("Plik odpowiedzi musi być zapisany w UTF-8")) from exc
     try:
         data = json.loads(text) if file.suffix.lower() == ".json" else tomllib.loads(text)
     except (json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
         kind = "JSON" if file.suffix.lower() == ".json" else "TOML"
-        raise AnswersError(f"Plik odpowiedzi nie jest poprawnym {kind}: {exc}") from exc
+        raise AnswersError(say("Plik odpowiedzi nie jest poprawnym {kind}: {exc}", kind=kind, exc=exc)) from exc
     if not isinstance(data, dict):
-        raise AnswersError("Plik odpowiedzi musi być obiektem (tabelą)")
+        raise AnswersError(say("Plik odpowiedzi musi być obiektem (tabelą)"))
     return data
 
 
@@ -343,6 +347,11 @@ def normalise(
     if _DB_USER.fullmatch(database_user) is None:
         problems.append(problem("answers.db_user", database_user))
         database_user = "media_server"
+    # Only where they would be created: an installation that runs under such a name is still updated.
+    if flow == "install" and database_name.lower() in SYSTEM_DATABASES:
+        problems.append(problem("answers.db_system", database_name))
+    if flow == "install" and database_user.lower() in SYSTEM_ACCOUNTS:
+        problems.append(problem("answers.db_account", database_user))
 
     # ---- folders ----------------------------------------------------------------------------
     folders: list[dict[str, str]] = []
@@ -417,6 +426,7 @@ def normalise(
     options = {
         "fail2ban": options_reader.flag("fail2ban", mode == "direct"),
         "start_scan": options_reader.flag("start_scan", True),
+        "title_lookup": options_reader.flag("title_lookup", True),
         "build_frontend": options_reader.flag("build_frontend", False),
         "allow_unsupported_os": options_reader.flag("allow_unsupported_os", False),
         "service_port": options_reader.number("service_port", 0, 1024, 65535),
@@ -467,6 +477,7 @@ def normalise(
         "drop_database": uninstall_reader.flag("drop_database", False),
         "confirm_database": uninstall_reader.text("confirm_database"),
         "remove_data": uninstall_reader.flag("remove_data", False),
+        "remove_copies": uninstall_reader.flag("remove_copies", False),
         "remove_config": uninstall_reader.flag("remove_config", False),
         "disable_firewall": uninstall_reader.flag("disable_firewall", False),
     }

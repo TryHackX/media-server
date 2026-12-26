@@ -1,12 +1,15 @@
+import { CalmPicture } from "./calm-picture";
 import type { PresetChoice } from "./choice";
+
+type Painted = boolean | "same";
 
 /** One preset's picture on a fading stage: a canvas, or a box a visualization draws into. */
 export interface StageLayer {
   /** The preset it shows. */
   readonly id: string;
   readonly element: HTMLElement;
-  /** Draws a frame; false while there is nothing to see yet. Throws when it cannot. */
-  paint(time: number): boolean;
+  /** Draws a frame, or leaves the last one standing ("same"); false while there is nothing to see yet. Throws when it cannot. */
+  paint(time: number): Painted;
   /** Lets go of what it holds; the stage takes the element away. */
   drop(): void;
 }
@@ -24,7 +27,7 @@ export function startedLayer<T>(
   id: string,
   element: HTMLElement,
   start: Promise<T>,
-  use: { paint(made: T, time: number): boolean | void; close(made: T): void }
+  use: { paint(made: T, time: number): Painted | void; close(made: T): void }
 ): StartedLayer<T> {
   let made: T | null = null;
   let problem: { error: unknown } | null = null;
@@ -41,9 +44,9 @@ export function startedLayer<T>(
     get made(): T | null {
       return made;
     },
-    paint(time): boolean {
+    paint(time): Painted {
       if (problem) throw problem.error;
-      return made !== null && use.paint(made, time) !== false;
+      return made !== null && (use.paint(made, time) ?? true);
     },
     drop(): void {
       dropped = true;
@@ -58,6 +61,9 @@ const BAD_FRAMES = 30;
 
 interface Place<L> {
   layer: L;
+  /** What fades: the element, and in the calm mode the picture that follows it. */
+  box: HTMLDivElement;
+  calm: CalmPicture | null;
   drawnAt: number;
   fadeAt: number;
   bad: number;
@@ -67,8 +73,9 @@ interface Place<L> {
 
 /**
  * The stage of a visualizer whose presets each draw on an element of their own. The next preset
- * draws above the one on screen, unseen, and fades in (player.css, .fading-stage). A change made
+ * draws above the one on screen, unseen, and fades in (player-visualizer.css, .fading-stage). A change made
  * while one is still coming in starts at once: the pictures under it stay, still, until it covers them.
+ * Each picture is made calm on its own (calm-picture.ts), unless what draws it does so (`calms` off).
  */
 export class FadingStage<L extends StageLayer> {
   public readonly element: HTMLDivElement;
@@ -81,7 +88,8 @@ export class FadingStage<L extends StageLayer> {
     className: string,
     private readonly fadeMs: number,
     private readonly failed: (id: string, error: unknown) => void,
-    private readonly warmupMs = 0
+    private readonly warmupMs = 0,
+    private readonly calms: (layer: L) => boolean = () => true
   ) {
     this.element = document.createElement("div");
     this.element.className = `visualizer-panel__canvas visualizer-panel__canvas--webgl fading-stage ${className}`;
@@ -128,9 +136,11 @@ export class FadingStage<L extends StageLayer> {
       this.incoming = null;
     }
     this.cancel();
-    layer.element.classList.add("fading-stage__layer");
-    this.element.append(layer.element);
-    this.incoming = { layer, drawnAt: 0, fadeAt: 0, bad: 0, dead: false };
+    const box = document.createElement("div");
+    box.className = "fading-stage__layer";
+    box.append(layer.element);
+    this.element.append(box);
+    this.incoming = { layer, box, calm: null, drawnAt: 0, fadeAt: 0, bad: 0, dead: false };
   }
 
   /** Nobody waits for the unseen preset any more. */
@@ -168,10 +178,10 @@ export class FadingStage<L extends StageLayer> {
       // A frame after its first at the soonest: made visible in the same task, it would cut in.
       if (time === coming.drawnAt || time - coming.drawnAt < this.warmupMs) return;
       coming.fadeAt = time;
-      coming.layer.element.classList.add("is-visible");
+      coming.box.classList.add("is-visible");
       return;
     }
-    coming.layer.element.classList.add("is-visible");
+    coming.box.classList.add("is-visible");
     this.base = coming;
     this.incoming = null;
   }
@@ -185,7 +195,9 @@ export class FadingStage<L extends StageLayer> {
 
   private frame(place: Place<L>, time: number): void {
     try {
-      if (place.layer.paint(time)) place.drawnAt ||= time;
+      const painted = place.layer.paint(time);
+      if (painted) place.drawnAt ||= time;
+      if (painted === true && this.calms(place.layer)) (place.calm ??= new CalmPicture(place.box)).follow(time);
       place.bad = 0;
     } catch (error) {
       place.bad += 1;
@@ -202,7 +214,9 @@ export class FadingStage<L extends StageLayer> {
     } catch (error) {
       console.warn("Closing a visualization failed", place.layer.id, error);
     }
-    place.layer.element.classList.remove("is-visible");
+    // The element may be used again (Internal's Fable canvas), as it was.
+    place.calm?.leave();
     place.layer.element.remove();
+    place.box.remove();
   }
 }

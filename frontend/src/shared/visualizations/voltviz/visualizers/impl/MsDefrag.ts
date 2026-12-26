@@ -148,7 +148,7 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
   // --- Layout ---
   const PAD = 28;
   const HEADER_H = 44;
-  const LEGEND_H = 28;
+  const LEGEND_ROW = 16;
   const STATUS_H = 38;
 
   let cells: Cell[] = [];
@@ -162,14 +162,64 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
   let gridW = 0;
   let gridH = 0;
   let totalClusters = 0;
+  // Fork: a narrow window (a phone) has room for less in the header and at the bottom, and for the
+  // legend in two rows.
+  let narrow = false;
+  let legendH = 28;
+
+  const LEGEND: { state: CellState; label: string; letter?: string }[] = [
+    { state: 'empty', label: 'Empty' },
+    { state: 'used', label: 'Used' },
+    { state: 'reading', label: 'Reading' },
+    { state: 'writing', label: 'Writing' },
+    { state: 'optimizing', label: 'Moving' },
+    { state: 'bad', label: 'Bad', letter: 'B' },
+    { state: 'unmovable', label: 'Unmovable', letter: 'X' },
+  ];
+  /** Where each entry of the legend stands, and in which row. */
+  const placeLegend = (w: number) => {
+    ctx.font = '12px ui-monospace, "Courier New", monospace';
+    let x = PAD + 16;
+    let row = 0;
+    return LEGEND.map((item) => {
+      const width = 20 + ctx.measureText(item.label).width;
+      if (x + width > w - PAD - 12 && x > PAD + 16) {
+        x = PAD + 16;
+        row += 1;
+      }
+      const place = { item, x, row };
+      x += width + 18;
+      return place;
+    });
+  };
+  let legend = placeLegend(1280);
+
+  let empties = 0;
+  const seed = () => {
+    empties = 0;
+    for (let i = 0; i < cells.length; i++) {
+      const r = Math.random();
+      let base: CellBase;
+      if (r < 0.025) base = 'unmovable';
+      else if (r < 0.045) base = 'bad';
+      else if (r < 0.70) base = 'used';
+      else base = 'empty';
+      if (base === 'empty') empties++;
+      cells[i] = { base, state: base, timer: 0 };
+    }
+  };
 
   const layout = () => {
     const w = lw || canvas.width;
     const h = lh || canvas.height;
     const cur = latestSettings;
 
+    narrow = w < 640;
+    legend = placeLegend(w);
+    legendH = 12 + (legend[legend.length - 1].row + 1) * LEGEND_ROW;
+
     gridX = PAD + 12;
-    gridY = PAD + HEADER_H + LEGEND_H + 8;
+    gridY = PAD + HEADER_H + legendH + 8;
     gridW = w - 2 * (PAD + 12);
     gridH = h - gridY - PAD - STATUS_H - 8;
 
@@ -187,22 +237,14 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
     // Re-seed if size changed
     if (cells.length !== total) {
       cells = new Array(total);
-      for (let i = 0; i < total; i++) {
-        const r = Math.random();
-        let base: CellBase;
-        if (r < 0.025) base = 'unmovable';
-        else if (r < 0.045) base = 'bad';
-        else if (r < 0.70) base = 'used';
-        else base = 'empty';
-        cells[i] = { base, state: base, timer: 0 };
-      }
+      seed();
     }
 
     // Center the grid
     const usedW = cols * blockW + (cols - 1) * gap;
     gridX = Math.round((w - usedW) / 2);
     const usedH = rows * blockH + (rows - 1) * gap;
-    gridY = Math.round(PAD + HEADER_H + LEGEND_H + 8 + (gridH - usedH) / 2);
+    gridY = Math.round(PAD + HEADER_H + legendH + 8 + (gridH - usedH) / 2);
   };
 
   // --- Helpers ---
@@ -218,6 +260,21 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
     }
   };
 
+  /**
+   * Fork: with less than a quarter of the disk free, a block written is one moved from elsewhere. It
+   * used to fill up in half a minute, and then the beat had nowhere to write.
+   */
+  const moveAway = (): boolean => {
+    for (let tries = 0; tries < 40; tries++) {
+      const c = cells[(Math.random() * cells.length) | 0];
+      if (c.base === 'used' && c.timer <= 0) {
+        c.base = c.state = 'empty';
+        return true;
+      }
+    }
+    return false;
+  };
+
   const tickCells = (dt: number) => {
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i];
@@ -228,6 +285,7 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
           // After writing, an empty cell becomes used (defrag converged a bit)
           if (c.state === 'writing' && c.base === 'empty' && Math.random() < 0.55) {
             c.base = 'used';
+            if (empties > cells.length / 4 || !moveAway()) empties--;
           }
           c.state = c.base;
         }
@@ -354,7 +412,11 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
       tickCells(dt);
 
       // --- Progress / elapsed ---
-      progress = (progress + sEnergy * 0.04 * speed * sens) % 100;
+      progress += sEnergy * 0.04 * speed * sens;
+      if (progress >= 100) {
+        progress %= 100;
+        seed();
+      }
       elapsedSec += dt * speed;
       blink = (blink + dt * speed * 4) % 1;
 
@@ -366,21 +428,21 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
       ctx.fillStyle = palette.bg;
       ctx.fillRect(PAD + 8, headerY, w - 2 * (PAD + 8), HEADER_H);
       ctx.fillStyle = palette.text;
-      ctx.font = 'bold 22px ui-monospace, "Courier New", monospace';
-      ctx.textAlign = 'center';
+      ctx.font = `bold ${narrow ? 16 : 22}px ui-monospace, "Courier New", monospace`;
+      ctx.textAlign = narrow ? 'left' : 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('Microsoft Defrag', w / 2, headerY + HEADER_H / 2);
+      ctx.fillText('Microsoft Defrag', narrow ? PAD + 16 : w / 2, headerY + HEADER_H / 2);
 
       // Progress percent in top right
       ctx.font = '14px ui-monospace, "Courier New", monospace';
       ctx.textAlign = 'right';
       ctx.fillStyle = palette.textDim;
-      ctx.fillText(`${progress.toFixed(1).padStart(5, ' ')}%  Complete`, w - PAD - 16, headerY + HEADER_H / 2);
+      ctx.fillText(`${progress.toFixed(1).padStart(5, ' ')}%${narrow ? '' : '  Complete'}`, w - PAD - 16, headerY + HEADER_H / 2);
 
       // Drive letter top left
       ctx.textAlign = 'left';
       ctx.fillStyle = palette.textDim;
-      ctx.fillText('Drive C:', PAD + 16, headerY + HEADER_H / 2);
+      if (!narrow) ctx.fillText('Drive C:', PAD + 16, headerY + HEADER_H / 2);
 
       // Header divider line
       ctx.strokeStyle = palette.border;
@@ -396,24 +458,14 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
       ctx.font = '12px ui-monospace, "Courier New", monospace';
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'left';
-      const legendItems: { color: string; label: string; letter?: string }[] = [
-        { color: emptyPattern ? '' : palette.emptyDark, label: 'Empty' },
-        { color: palette.used, label: 'Used' },
-        { color: palette.reading, label: 'Reading' },
-        { color: palette.writing, label: 'Writing' },
-        { color: palette.optimizing, label: 'Moving' },
-        { color: palette.bad, label: 'Bad', letter: 'B' },
-        { color: palette.unmovable, label: 'Unmovable', letter: 'X' },
-      ];
-      let lx = PAD + 16;
-      const ly = legendY + LEGEND_H / 2;
-      for (const item of legendItems) {
+      const shades: Record<CellState, string> = {
+        empty: palette.emptyDark, used: palette.used, reading: palette.reading, writing: palette.writing,
+        optimizing: palette.optimizing, bad: palette.bad, unmovable: palette.unmovable,
+      };
+      for (const { item, x: lx, row } of legend) {
+        const ly = legendY + 14 + row * LEGEND_ROW;
         const sw = 14, sh = 12;
-        if (item.label === 'Empty' && emptyPattern) {
-          ctx.fillStyle = emptyPattern;
-        } else {
-          ctx.fillStyle = item.color || palette.emptyDark;
-        }
+        ctx.fillStyle = item.state === 'empty' && emptyPattern ? emptyPattern : shades[item.state];
         ctx.fillRect(lx, ly - sh / 2, sw, sh);
         if (item.letter) {
           ctx.fillStyle = palette.bg;
@@ -425,7 +477,6 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
         ctx.fillStyle = palette.text;
         ctx.textAlign = 'left';
         ctx.fillText(item.label, lx + sw + 6, ly);
-        lx += sw + 6 + ctx.measureText(item.label).width + 18;
       }
 
       // --- Cells ---
@@ -465,7 +516,7 @@ const MsDefrag: VisualizerFactory = ({ container, settings: initialSettings }) =
       const elapsed = `${hh}:${mm.toString().padStart(2, '0')}:${ss.toString().padStart(2, '0')}`;
       ctx.textAlign = 'right';
       ctx.fillStyle = palette.textDim;
-      ctx.fillText(`Cluster size: 4,096 bytes    Elapsed: ${elapsed}`, w - PAD - 16, sy);
+      ctx.fillText(narrow ? elapsed : `Cluster size: 4,096 bytes    Elapsed: ${elapsed}`, w - PAD - 16, sy);
     },
     dispose() {
       cells = [];

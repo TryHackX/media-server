@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { english } from "../i18n-en.ts";
+import english from "../i18n-en/visualizers.ts";
 import { provideDictionary, setLanguage, t } from "../i18n.ts";
 import { autoGain, bandEdges, bandValue, envelope, triggerIndex } from "./soundforms/analysis.ts";
 import { GROUPS, PRESETS } from "./soundforms/catalog.ts";

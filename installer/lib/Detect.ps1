@@ -15,6 +15,7 @@ $script:SetupNames = @{
     StateFile       = 'config\installer.local.json'
     PendingFile     = 'config\installer.pending.json'
     UpdateFile      = 'config\installer.update.json'
+    LongPaths       = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
     WingetPython    = 'Python.Python.3.14'
     WingetFfmpeg    = 'Gyan.FFmpeg'
     WingetNode      = 'OpenJS.NodeJS.LTS'
@@ -41,6 +42,44 @@ function Get-SetupRequiredModules {
     $modules = @('alias_module', 'authz_core_module', 'authz_host_module', 'dir_module', 'env_module', 'headers_module', 'mime_module', 'proxy_module', 'proxy_http_module')
     if ($Mode -eq 'vps' -or $Mode -eq 'direct') { $modules += @('ssl_module', 'socache_shmcb_module') }
     return $modules
+}
+
+# Compression of the site's own files. WampServer ships both switched off, and the site works without them.
+$script:SetupWantedModules = @{ deflate_module = 'mod_deflate.so'; filter_module = 'mod_filter.so' }
+
+function Get-SetupMissingModules {
+    <# The Apache modules a mode needs and WampServer has not switched on, and the wanted ones it could switch on. #>
+    param([string] $Mode, $Apache)
+    $missing = @(Get-SetupRequiredModules $Mode | Where-Object { $Apache.Modules -notcontains $_ })
+    foreach ($name in @($script:SetupWantedModules.Keys | Sort-Object)) {
+        if ($Apache.Modules -contains $name -or $Apache.Available -notcontains $name) { continue }
+        if (Test-Path -LiteralPath (Join-Path $Apache.Dir ('modules\' + $script:SetupWantedModules[$name])) -PathType Leaf) { $missing += $name }
+    }
+    return $missing
+}
+
+function Read-SetupHttpsHosts {
+    <# The hosts on port 443 in one of Apache's files, with their certificates; Off: switched off by this wizard. #>
+    param([string] $Path)
+    $marker = '#TRYHACKX-OFF# '
+    $hosts = @()
+    $current = $null
+    foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
+        $off = $line.StartsWith($marker)
+        if ($off) { $line = $line.Substring($marker.Length) }
+        if ($line -match '^\s*#') { continue }
+        if ($line -match '^\s*<VirtualHost\s+[^>]*:443\s*>') {
+            $current = @{ File = $Path; Host = '(443)'; Certificate = ''; Key = ''; Off = $off }
+            $hosts += $current
+            continue
+        }
+        if ($line -match '^\s*</VirtualHost>') { $current = $null; continue }
+        if (-not $current) { continue }
+        if ($line -match '^\s*ServerName\s+(\S+)') { $current.Host = $Matches[1] }
+        elseif ($line -match '^\s*SSLCertificateFile\s+"?([^"]+?)"?\s*$') { $current.Certificate = $Matches[1].Replace('/', '\') }
+        elseif ($line -match '^\s*SSLCertificateKeyFile\s+"?([^"]+?)"?\s*$') { $current.Key = $Matches[1].Replace('/', '\') }
+    }
+    return @($hosts)
 }
 
 function Read-SetupIni {
@@ -121,11 +160,31 @@ function Get-SetupServiceInfo {
     return @{ Name = $Name; Exists = $true; Running = ($service.State -eq 'Running'); StartMode = [string] $service.StartMode; PathName = [string] $service.PathName }
 }
 
+function Test-SetupOpenFolder {
+    <# Whether accounts without administrator rights may change what is in a folder. #>
+    param([string] $Path)
+    try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { return $false }
+    $write = [int] [System.Security.AccessControl.FileSystemRights] 'WriteData, AppendData, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        if ([string] $rule.AccessControlType -ne 'Allow' -or @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4') -notcontains $rule.IdentityReference.Value) { continue }
+        if (([int] $rule.FileSystemRights -band $write) -ne 0) { return $true }
+    }
+    return $false
+}
+
+function Test-SetupSharedComputer {
+    <# Whether anybody else has an account here, besides whoever runs the wizard and those Windows keeps for itself. #>
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $accounts = @(Get-CimInstance -ClassName Win32_UserAccount -Filter 'LocalAccount=True AND Disabled=False' -ErrorAction SilentlyContinue)
+    return (@($accounts | Where-Object { $_.SID -ne $me -and $_.SID -notmatch '-50[0-4]$' }).Count -gt 0)
+}
+
 function Get-SetupWamp {
     $root = Find-SetupWampRoot
     $wamp = @{ Found = $false; InstallDir = $root; Version = ''; Apache = $null; Php = $null; Databases = @() }
     if (-not $root) { return $wamp }
     $wamp.Found = $true
+    $wamp.OpenToOthers = (Test-SetupOpenFolder $root) -and (Test-SetupSharedComputer)
     $ini = Read-SetupIni (Join-Path $root 'wampmanager.conf')
     $main = if ($ini['main']) { $ini['main'] } else { @{} }
     $services = if ($ini['service']) { $ini['service'] } else { @{} }
@@ -174,29 +233,14 @@ function Get-SetupWamp {
                     if ($_ -match '^\s*Listen\s+(?:\S*:)?(\d+)\s*$') { [int] $Matches[1] }
                 } | Select-Object -Unique)
         }
-        # HTTPS hosts somebody already wrote into WampServer's own file: the access page
-        # has to ask about them before the wizard adds its own.
-        # Each host's certificate files too: a self-signed one made by hand for a VPS is
-        # taken over instead of replaced (Step-Certificate), or the VPS loses the pin.
-        $apache.HttpsHosts = @()
-        $apache.HttpsCertificates = @()
-        if (Test-Path -LiteralPath $apache.VhostsConf) {
-            $inside = $false
-            $current = $null
-            foreach ($line in [System.IO.File]::ReadAllLines($apache.VhostsConf)) {
-                if ($line -match '^\s*#') { continue }
-                if ($line -match '^\s*<VirtualHost\s+[^>]*:443\s*>') {
-                    $inside = $true; $apache.HttpsHosts += '(443)'
-                    $current = @{ Host = '(443)'; Certificate = ''; Key = '' }; $apache.HttpsCertificates += $current
-                    continue
-                }
-                if ($line -match '^\s*</VirtualHost>') { $inside = $false; $current = $null; continue }
-                if (-not $inside) { continue }
-                if ($line -match '^\s*ServerName\s+(\S+)') { $apache.HttpsHosts[$apache.HttpsHosts.Count - 1] = $Matches[1]; $current.Host = $Matches[1] }
-                elseif ($line -match '^\s*SSLCertificateFile\s+"?([^"]+?)"?\s*$') { $current.Certificate = $Matches[1].Replace('/', '\') }
-                elseif ($line -match '^\s*SSLCertificateKeyFile\s+"?([^"]+?)"?\s*$') { $current.Key = $Matches[1].Replace('/', '\') }
-            }
-        }
+        # Every file Apache reads, as it says itself: HTTPS switched on in conf\extra\httpd-ssl.conf is as
+        # much in the way as a host in httpd-vhosts.conf. The access page asks about all of them before the
+        # wizard adds its own. Their certificates too: a self-signed one made by hand for a VPS is taken
+        # over instead of replaced (Step-Certificate), or the VPS loses the pin.
+        $included = Invoke-SetupProbe -File $httpd -Arguments @('-t', '-D', 'DUMP_INCLUDES') -Oem
+        $apache.Files = @(@($apache.Conf, $apache.VhostsConf) + @($included.Lines | ForEach-Object { if ($_ -match '^\s*\((?:\*|\d+)\)\s+(.+?)\s*$') { $Matches[1].Replace('/', '\') } }) |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Sort-Object -Unique)
+        Set-SetupHttpsHosts $apache
         # Modules that are present on disk but commented out: the wizard can switch them on.
         $apache.Available = @()
         if (Test-Path -LiteralPath $apache.Conf) {
@@ -271,6 +315,19 @@ function Get-SetupWamp {
     }
     $wamp.Databases = @($databases)
     return $wamp
+}
+
+function Set-SetupHttpsHosts {
+    <# Fills in the hosts on port 443 that are not this program's: HttpsEntries are on, HttpsOff are the ones the wizard switched off. #>
+    param([hashtable] $Apache)
+    $entries = @()
+    foreach ($file in @($Apache.Files)) {
+        if ([System.IO.File]::ReadAllText($file).Contains('TRYHACKX_MEDIA_ROOT')) { continue }
+        $entries += @(Read-SetupHttpsHosts $file)
+    }
+    $Apache.HttpsEntries = @($entries | Where-Object { -not $_.Off })
+    $Apache.HttpsOff = @($entries | Where-Object { $_.Off })
+    $Apache.HttpsHosts = @($Apache.HttpsEntries | ForEach-Object { $_.Host })
 }
 
 function Select-SetupDatabase {
@@ -368,6 +425,13 @@ function Test-SetupFfmpeg {
     return $result
 }
 
+function Test-SetupPassingFile {
+    <# Whether a program lies where people tidy up: Downloads, or a folder for temporary files. #>
+    param([string] $Path)
+    if ($Path -match '\\Downloads\\') { return $true }
+    return $Path.StartsWith([System.IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Find-SetupFfmpeg {
     param([string] $Root, [string] $Preferred = '')
     $candidates = New-Object System.Collections.ArrayList
@@ -438,16 +502,34 @@ function Get-SetupDisk {
     try {
         $root = [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path))
         $drive = New-Object System.IO.DriveInfo $root
-        return @{ Drive = $root; FreeBytes = [long] $drive.AvailableFreeSpace; Ready = $drive.IsReady; Type = [string] $drive.DriveType }
+        return @{ Drive = $root; FreeBytes = [long] $drive.AvailableFreeSpace; Ready = $drive.IsReady; Type = [string] $drive.DriveType; Format = [string] $drive.DriveFormat }
     } catch {
-        return @{ Drive = ''; FreeBytes = [long] 0; Ready = $false; Type = '' }
+        return @{ Drive = ''; FreeBytes = [long] 0; Ready = $false; Type = ''; Format = '' }
     }
 }
 
+function Test-SetupWebPort {
+    <# Whether a firewall rule's port list names 80 or 443; "Any" is not a rule about them. #>
+    param($Ports)
+    foreach ($part in @($Ports)) {
+        if ([string] $part -match '^(\d+)(?:-(\d+))?$') {
+            $from = [int] $Matches[1]; $to = if ($Matches[2]) { [int] $Matches[2] } else { $from }
+            if (($from -le 80 -and $to -ge 80) -or ($from -le 443 -and $to -ge 443)) { return $true }
+        }
+    }
+    return $false
+}
+
 function Get-SetupFirewall {
-    <# Our own rules, and the catch-all rules Windows created for httpd.exe the first time it listened. #>
+    <#
+        Our own rules, and those of others that decide who reaches Apache: Generic let everybody in (the
+        rule Windows made for httpd.exe, or one for the port alone), Blocking keep everybody out ("Cancel"
+        in the question Windows asks about a new program) - and a blocking rule beats every other.
+    #>
     param([string] $Httpd)
-    $result = @{ Available = $true; Ours = @(); Generic = @() }
+    $result = @{ Available = [bool] (Get-SetupServiceInfo 'MpsSvc').Running; Ours = @(); Generic = @(); Blocking = @() }
+    if (-not $result.Available) { return $result }
+    $describe = { param($rule) @{ Name = [string] $rule.Name; DisplayName = [string] $rule.DisplayName; Enabled = ([string] $rule.Enabled -eq 'True'); Profile = [string] $rule.Profile } }
     try {
         $result.Ours = @(Get-NetFirewallRule -Group $script:SetupNames.FirewallGroup -ErrorAction SilentlyContinue | ForEach-Object {
                 @{ Name = [string] $_.Name; DisplayName = [string] $_.DisplayName; Enabled = ([string] $_.Enabled -eq 'True') }
@@ -456,10 +538,17 @@ function Get-SetupFirewall {
             $filters = @(Get-NetFirewallApplicationFilter -Program $Httpd -ErrorAction SilentlyContinue)
             foreach ($filter in $filters) {
                 $rule = $filter | Get-NetFirewallRule -ErrorAction SilentlyContinue
-                if ($rule -and [string] $rule.Direction -eq 'Inbound' -and [string] $rule.Action -eq 'Allow' -and [string] $rule.Group -ne $script:SetupNames.FirewallGroup) {
-                    $result.Generic += @{ Name = [string] $rule.Name; DisplayName = [string] $rule.DisplayName; Enabled = ([string] $rule.Enabled -eq 'True'); Profile = [string] $rule.Profile }
-                }
+                if (-not $rule -or [string] $rule.Direction -ne 'Inbound' -or [string] $rule.Group -eq $script:SetupNames.FirewallGroup) { continue }
+                if ([string] $rule.Action -eq 'Block') { $result.Blocking += (& $describe $rule) } else { $result.Generic += (& $describe $rule) }
             }
+        }
+        foreach ($filter in @(Get-NetFirewallPortFilter -Protocol TCP -ErrorAction SilentlyContinue | Where-Object { Test-SetupWebPort $_.LocalPort })) {
+            $rule = $filter | Get-NetFirewallRule -ErrorAction SilentlyContinue
+            if (-not $rule -or [string] $rule.Direction -ne 'Inbound' -or [string] $rule.Action -ne 'Allow' -or [string] $rule.Group -eq $script:SetupNames.FirewallGroup) { continue }
+            if (@($result.Generic | Where-Object { $_.Name -eq [string] $rule.Name }).Count -gt 0) { continue }
+            # For every program and from everywhere; a rule for one program or one address is somebody's decision.
+            if ([string] ($rule | Get-NetFirewallApplicationFilter).Program -ne 'Any' -or @(($rule | Get-NetFirewallAddressFilter).RemoteAddress) -notcontains 'Any') { continue }
+            $result.Generic += (& $describe $rule)
         }
     } catch {
         $result.Available = $false
@@ -518,8 +607,38 @@ function Test-SetupPrivateFile {
     return $true
 }
 
+$script:SetupRegistryKey = 'HKLM:\SOFTWARE\TryHackX\MediaServer'
+
+function Get-SetupInstallRoot { return [string] (Get-ItemProperty -Path $script:SetupRegistryKey -Name 'InstallRoot' -ErrorAction SilentlyContinue).InstallRoot }
+
+function Get-SetupDefaultRoot { return (Join-Path $env:SystemDrive '\TryHackX\MediaServer') }
+
+function Get-SetupLeftovers {
+    <# What a server whose folder was deleted by hand left in WampServer and the Task Scheduler; $null when there is nothing. #>
+    param([hashtable] $Existing, $Wamp)
+    $names = @()
+    $root = ''
+    $alias = @($Existing.Aliases | Where-Object { $_.Managed } | Select-Object -First 1)
+    if ($alias.Count -gt 0) { $names += [System.IO.Path]::GetFileName($alias[0].File); $root = [string] $alias[0].Root }
+    $tasks = @(@($Existing.ServiceTask, $Existing.MaintenanceTask) | Where-Object { $_.Exists -and $_.Root -and -not (Test-Path -LiteralPath $_.Root) })
+    foreach ($task in $tasks) { $names += [string] $task.Name; if (-not $root) { $root = [string] $task.Root } }
+    $vhosts = if ($Wamp -and $Wamp.Found -and $Wamp.Apache) { [string] $Wamp.Apache.VhostsConf } else { '' }
+    if ($vhosts -and (Test-Path -LiteralPath $vhosts -PathType Leaf)) {
+        $text = [System.IO.File]::ReadAllText($vhosts, [System.Text.Encoding]::GetEncoding(28591))
+        if ($text -match '(?m)^\s*#TRYHACKX-PREVIOUS#[^\n]*\n\s*DocumentRoot\s+"?([^"\r\n]+?)/public/assets/build') {
+            $names += [System.IO.Path]::GetFileName($vhosts)
+            if (-not $root) { $root = $Matches[1].Replace('/', '\') }
+        }
+    }
+    if ($names.Count -eq 0) { return $null }
+    return @{ Root = [System.IO.Path]::GetFullPath($root).TrimEnd('\'); Names = $names; Tasks = ($tasks.Count -gt 0) }
+}
+
 function Find-SetupExisting {
-    <# An installation on this machine: the tree the wizard was started from, or the one the tasks and Apache point at. #>
+    <#
+        An installation on this machine: the tree the wizard was started from, or the one the tasks and
+        Apache point at. One that stopped before it had either is where the registry says it was begun.
+    #>
     param([string] $SourceRoot, $Wamp)
     $serviceTask = Get-SetupTaskInfo $script:SetupNames.ServiceTask 'run-stage-supervisor-windows.ps1'
     $maintenanceTask = Get-SetupTaskInfo $script:SetupNames.MaintenanceTask 'run-maintenance-windows.ps1'
@@ -538,12 +657,15 @@ function Find-SetupExisting {
     [void] $roots.Add($SourceRoot)
     if ($serviceTask.Root) { [void] $roots.Add($serviceTask.Root) }
     foreach ($alias in $aliases) { [void] $roots.Add($alias.Root) }
+    foreach ($known in @((Get-SetupInstallRoot), (Get-SetupDefaultRoot))) { [void] $roots.Add($known) }
     $root = $null
     foreach ($candidate in $roots) {
-        if ($candidate -and (Test-Path -LiteralPath (Join-Path $candidate 'config\config.local.toml'))) { $root = [System.IO.Path]::GetFullPath($candidate).TrimEnd('\'); break }
+        if (-not $candidate) { continue }
+        $signs = @(@('config\config.local.toml', $script:SetupNames.PendingFile) | Where-Object { Test-Path -LiteralPath (Join-Path $candidate $_) })
+        if ($signs.Count -gt 0) { $root = [System.IO.Path]::GetFullPath($candidate).TrimEnd('\'); break }
     }
     $existing = @{ Found = [bool] $root; Root = $root; Aliases = @($aliases); ServiceTask = $serviceTask; MaintenanceTask = $maintenanceTask }
-    if ($root) { Add-SetupInstallation $existing $SourceRoot }
+    if ($root) { Add-SetupInstallation $existing $SourceRoot } else { $existing.Leftovers = Get-SetupLeftovers $existing $Wamp }
     return $existing
 }
 
@@ -565,6 +687,9 @@ function Add-SetupInstallation {
     $existing.VenvWorks = $existing.HasVenv -and (Test-SetupPythonStarts $existing.VenvPython)
     $existing.Version = Get-SetupVersion $root
     $existing.State = Read-SetupJsonFile (Join-Path $root $script:SetupNames.StateFile)
+    # A configuration nothing uses: no task and no Apache file point here, and no record says who made it.
+    $pointed = @(@($existing.ServiceTask, $existing.MaintenanceTask) + @($existing.Aliases) | Where-Object { $_ -and $_.Root -and [System.IO.Path]::GetFullPath($_.Root).TrimEnd('\') -ieq $root })
+    $existing.Leftover = ($pointed.Count -eq 0 -and -not $existing.State -and -not $existing.Unfinished)
     $existing.OpenSecrets = @(Get-SetupSecretFiles $root | Where-Object { -not (Test-SetupPrivateFile $_) })
     $existing.SameTree = ([System.IO.Path]::GetFullPath($SourceRoot).TrimEnd('\') -ieq $root)
     $alias = @($existing.Aliases | Where-Object { $_ -and [System.IO.Path]::GetFullPath($_.Root).TrimEnd('\') -ieq $root } | Select-Object -First 1)
@@ -572,7 +697,8 @@ function Add-SetupInstallation {
     # The service port, read the same way the start script reads it.
     $port = 8765
     $inServer = $false
-    foreach ($line in [System.IO.File]::ReadAllLines($existing.Config)) {
+    # Stopped before the configuration was written, there is only the marker.
+    foreach ($line in @(if (Test-Path -LiteralPath $existing.Config) { [System.IO.File]::ReadAllLines($existing.Config) })) {
         if ($line -match '^\s*\[([^\]]+)\]\s*$') { $inServer = ($Matches[1] -eq 'server'); continue }
         if ($inServer -and $line -match '^\s*port\s*=\s*([0-9]{1,5})\s*$') { $port = [int] $Matches[1] }
     }
@@ -618,13 +744,9 @@ function Get-SetupInstalledDetails {
             $listed = Invoke-SetupProcess -File $existing.VenvPython -WorkingDirectory $existing.Root -Quiet -TimeoutSeconds 30 `
                 -Environment @{ PYTHONIOENCODING = 'utf-8' } -Arguments @('-m', 'media_server', '--config', $existing.Config, 'roots', 'list')
             if ($listed.ExitCode -eq 0) {
-                $catalog = New-Object System.Collections.ArrayList
-                foreach ($entry in @((ConvertFrom-Json -InputObject (@($listed.Output) -join "`n")).roots)) {
-                    if ($entry.kind) { $kinds[[string] $entry.id] = [string] $entry.kind }
-                    # Switched-off roots too: their identifiers stay taken (audit P3-2).
-                    if ($entry.id) { [void] $catalog.Add([string] $entry.id) }
-                }
-                $details.CatalogIds = @($catalog)
+                $roots = @((ConvertFrom-Json -InputObject (@($listed.Output) -join "`n")).roots | Where-Object { $_.id })
+                foreach ($entry in $roots) { if ($entry.kind) { $kinds[[string] $entry.id] = [string] $entry.kind } }
+                $details.Recorded = @($roots | ForEach-Object { @{ id = [string] $_.id; path = [string] $_.recorded_path } })
             }
         } catch { }
     }
@@ -701,6 +823,12 @@ function Get-SetupFrontend {
 
 # -- everything at once ------------------------------------------------------------------------
 
+function Test-SetupLongPaths {
+    <# Whether Windows opens paths longer than 260 characters. #>
+    $value = Get-ItemProperty -LiteralPath $script:SetupNames.LongPaths -Name 'LongPathsEnabled' -ErrorAction SilentlyContinue
+    return [bool] ($value -and [int] $value.LongPathsEnabled -eq 1)
+}
+
 function Get-SetupEnvironment {
     param([string] $SourceRoot, [string] $TargetRoot = '', [string] $FfmpegHint = '', [switch] $AssumeFresh)
     $os = Get-CimInstance -ClassName Win32_OperatingSystem
@@ -709,6 +837,7 @@ function Get-SetupEnvironment {
         Os = @{ Caption = [string] $os.Caption; Build = $build; Is64 = [Environment]::Is64BitOperatingSystem; Ok = ([Environment]::Is64BitOperatingSystem -and $build -ge 17763) }
         Admin = Test-SetupAdmin
         Winget = [bool] (Get-Command winget.exe -ErrorAction SilentlyContinue)
+        LongPaths = Test-SetupLongPaths
     }
     $environment.Wamp = Get-SetupWamp
     $environment.Database = Select-SetupDatabase $environment.Wamp.Databases
@@ -764,6 +893,7 @@ function Get-SetupRequirements {
         & $add 'wamp' 'error' (T 'req.wamp') (T 'req.wamp.missing') @(@{ Id = 'open-wamp'; Label = (T 'req.action.wampSite') }, @{ Id = 'open-vcredist'; Label = (T 'req.action.vcredist') })
     } else {
         & $add 'wamp' 'ok' (T 'req.wamp') (T 'req.wamp.ok' $wamp.Version $wamp.InstallDir) @()
+        if ($wamp.OpenToOthers) { & $add 'wamp-open' 'warn' (T 'req.wamp.openTitle') (T 'req.wamp.open' $wamp.InstallDir) @() }
 
         $apache = $wamp.Apache
         if (-not $apache.Found) { & $add 'apache' 'error' (T 'req.apache') (T 'req.apache.missing') @() }
@@ -775,8 +905,7 @@ function Get-SetupRequirements {
             & $add 'apache' 'error' (T 'req.apache') (T 'req.apache.port' (@($apache.ListenPorts | Where-Object { $_ }) -join ', ')) @()
         }
         else {
-            $needed = @(Get-SetupRequiredModules $AccessMode)
-            $missing = @($needed | Where-Object { $apache.Modules -notcontains $_ })
+            $missing = @(Get-SetupRequiredModules $AccessMode | Where-Object { $apache.Modules -notcontains $_ })
             $impossible = @($missing | Where-Object { $apache.Available -notcontains $_ })
             $running = if ($apache.Service.Running) { T 'req.running' } else { T 'req.stopped' }
             if ($impossible.Count -gt 0) { & $add 'apache' 'error' (T 'req.apache') (T 'req.apache.noModule' ($impossible -join ', ')) @() }
@@ -799,7 +928,7 @@ function Get-SetupRequirements {
         $database = $Environment.Database
         if (-not $database) {
             $found = @($wamp.Databases | ForEach-Object { $_.Label }) -join ', '
-            & $add 'database' 'error' (T 'req.database') (T 'req.database.missing' $found) @()
+            & $add 'database' 'error' (T 'req.database') (T 'req.database.missing' $(if ($found) { $found } else { T 'req.database.none' })) @()
         } elseif (-not $database.Service.Running) {
             & $add 'database' 'error' (T 'req.database') (T 'req.database.stopped' $database.Label) @(@{ Id = 'start-services'; Label = (T 'req.action.startServices') })
         } else {
@@ -821,6 +950,7 @@ function Get-SetupRequirements {
     if ($Environment.Winget) { $ffmpegActions += @{ Id = 'winget-ffmpeg'; Label = (T 'req.action.winget') } }
     $ffmpegActions += @(@{ Id = 'browse-ffmpeg'; Label = (T 'req.action.browse') }, @{ Id = 'open-ffmpeg'; Label = (T 'req.action.site') })
     if (-not $ffmpeg.Found) { & $add 'ffmpeg' 'warn' (T 'req.ffmpeg') (T 'req.ffmpeg.missing') $ffmpegActions }
+    elseif (Test-SetupPassingFile $ffmpeg.Path) { & $add 'ffmpeg' 'warn' (T 'req.ffmpeg') (T 'req.ffmpeg.passing' $ffmpeg.Path) $ffmpegActions }
     elseif (-not $ffmpeg.HasProbe) { & $add 'ffmpeg' 'warn' (T 'req.ffmpeg') (T 'req.ffmpeg.noProbe' $ffmpeg.Path) $ffmpegActions }
     else { & $add 'ffmpeg' 'ok' (T 'req.ffmpeg') (T 'req.ffmpeg.ok' $ffmpeg.Version $ffmpeg.Path) @(@{ Id = 'browse-ffmpeg'; Label = (T 'req.action.change') }) }
 
@@ -855,6 +985,8 @@ function Get-SetupRequirements {
     if ($ports.Https -and -not (Test-SetupOwnedByApache $ports.Https $Environment)) {
         & $add 'https-port' 'warn' (T 'req.ports.httpsTitle') (T 'req.ports.https' $ports.Https.Process) @()
     }
+
+    if ($Environment.Firewall -and -not $Environment.Firewall.Available) { & $add 'firewall' 'warn' (T 'req.firewall') (T 'req.firewall.off') @() }
 
     $disk = $Environment.Disk
     $freeGb = [Math]::Round($disk.FreeBytes / 1GB, 1)

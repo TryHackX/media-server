@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pymysql
@@ -115,6 +116,23 @@ def bridge_http(bridge_db, bridge_php, _bridge_server_session):
     return _bridge_server_session
 
 
+@pytest.fixture(scope="session")
+def _bridge_proxied_session(_bridge_database_session, _bridge_runner_session, tmp_path_factory: pytest.TempPathFactory):
+    from bridge_harness import BridgeServer
+
+    server = BridgeServer(_bridge_runner_session, _bridge_database_session, tmp_path_factory.mktemp("bridge-proxied"), behind_proxy=True)
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+@pytest.fixture
+def bridge_behind_proxy(bridge_db, bridge_php, _bridge_proxied_session):
+    """The same behind a reverse proxy: ``bridge_behind_proxy.client(proto="https", address="203.0.113.1")``."""
+    return _bridge_proxied_session
+
+
 # -- a real browser in front of all of it (tests/test_browser_*.py, see tests/browser_harness.py) --
 
 
@@ -159,6 +177,27 @@ def viewer(site, _browser_session, request: pytest.FixtureRequest):
     yield Viewer(page, site)
     context.close()
     assert faults == [], "błędy na stronie"
+
+
+@pytest.fixture(scope="session")
+def _songs_session(_site_session) -> None:
+    """An album of eight; the titles run against the order of the file names, and every other file is lossless."""
+    from browser_harness import ffmpeg_binary
+
+    folder = _site_session.media / "music" / "Album"
+    folder.mkdir(parents=True, exist_ok=True)
+    for number in range(1, 9):
+        subprocess.run([ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"sine=frequency={200 + number * 40}:duration=40",
+                        "-metadata", f"title=Utwór {9 - number}", str(folder / f"{number:02} - Plik.{'flac' if number % 2 else 'mp3'}")], check=True)
+
+
+@pytest.fixture
+def listener(_songs_session, site, viewer):
+    """Signed in, with the album in the library."""
+    site.catalogue()
+    site.database.user("sluchacz", group=site.database.group("sluchacze", can_access_music=1, can_download_selection=1, can_edit_metadata=1, can_create_collections=1))
+    viewer.sign_in("sluchacz")
+    return viewer
 
 
 @pytest.fixture

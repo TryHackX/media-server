@@ -117,6 +117,8 @@ def test_a_step_back_and_a_closed_page_are_remembered(household: Viewer) -> None
     household.wait(lambda: 25 < place(household, LONG) < 45, "cofnięcie nie zostało zapisane")
     household.hurry()
     household.page.wait_for_timeout(2500)
+    # At its own speed again: on a busy machine the page takes a moment to close, and the film runs on.
+    household.hurry(1)
     left = household.clock()
     household.page.goto("about:blank")
     household.wait_until(lambda: abs(place(household, LONG) - left) < 7, "zamknięta strona nie zapisała miejsca")
@@ -143,6 +145,7 @@ def test_a_film_that_keeps_breaking_in_one_place_says_so_and_waits_for_a_person(
         household.hurry(8)
         asked = len(household.site.streams())
         household.wait(lambda: len(household.site.streams()) > asked or "urwał się" in note(household), "nic się nie stało", 60)
+        household.hurry(1)
     household.wait(lambda: "Film urwał się w tym miejscu" in note(household), "nie ma komunikatu", 60)
     asked = len(household.site.streams())
     household.page.wait_for_timeout(5000)
@@ -277,3 +280,121 @@ def test_subtitles_chosen_after_the_ticket_ran_out_still_come(household: Viewer)
     household.page.get_by_role("combobox", name="Napisy").select_option(index=1)
     household.wait(lambda: household.caption() >= 0, "napisy się nie pokazały")
     household.assert_in_step(captions=True)
+
+
+FULL = "Boolean(document.fullscreenElement)"
+MUSIC = "document.documentElement.classList.contains('is-audio-playing')"
+
+
+@pytest.mark.parametrize("name", [LONG, PLAIN])
+def test_a_film_in_full_screen_answers_the_keyboard(household: Viewer, name: str) -> None:
+    page = household.page
+
+    def video(what: str):
+        return page.evaluate(f"document.querySelector('video.viewer__video').{what}")
+
+    household.open_film(name)
+    if name == LONG:
+        page.get_by_role("button", name="Pełny ekran").click()
+    else:
+        page.keyboard.press("f")
+    household.wait(lambda: page.evaluate(FULL), "nie ma pełnego ekranu")
+    page.wait_for_timeout(500)
+    page.keyboard.press("Space")
+    household.wait(lambda: video("paused"), "spacja nie wstrzymała filmu")
+    page.keyboard.press("k")
+    household.wait(lambda: not video("paused"), "K nie wznowiło filmu")
+    start = household.clock()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    household.wait(lambda: start + 18 < household.clock() < start + 30, "strzałki nie przewinęły o 20 sekund")
+    before = video("volume")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("m")
+    household.wait(lambda: video("muted") and before - 0.06 < video("volume") < before - 0.04, "głośność albo wyciszenie nie działa")
+    page.keyboard.press("f")
+    household.wait(lambda: not page.evaluate(FULL), "F nie zamknęło pełnego ekranu")
+
+
+def test_headphones_reach_the_film_and_after_it_the_music(_songs_session: None, household: Viewer) -> None:
+    page = household.page
+    page.context.add_init_script("""
+      window.keys = {};
+      const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+      navigator.mediaSession.setActionHandler = (action, handler) => { window.keys[action] = handler; set(action, handler); };
+    """)
+    page.goto(f"{household.site.url}/music/?directory={household.site.database.directory_id('Album', 'music')}")
+    page.locator(".media-card__open").first.click()
+    household.wait(lambda: page.evaluate(MUSIC), "muzyka nie ruszyła")
+    page.evaluate("keys.pause()")
+    household.wait(lambda: not page.evaluate(MUSIC), "muzyka nie stanęła")
+    household.open_film(LONG)
+    named = "navigator.mediaSession.metadata.title"
+    assert page.evaluate(named) == "Zgodny"
+    page.evaluate("keys.pause()")
+    household.wait(lambda: household.state()["video"]["paused"], "pauza ze słuchawek nie zatrzymała filmu")
+    page.evaluate("keys.play()")
+    household.wait(lambda: not household.state()["video"]["paused"], "film nie ruszył ze słuchawek")
+    start = household.clock()
+    page.evaluate("keys.seekforward({})")
+    household.wait(lambda: household.clock() > start + 9, "słuchawki nie przewinęły filmu")
+    assert not page.evaluate(MUSIC)
+    page.keyboard.press("Escape")
+    household.wait(lambda: page.evaluate(named) == "Utwór 8", "system dalej pokazuje film")
+    page.evaluate("keys.play()")
+    household.wait(lambda: page.evaluate(MUSIC), "muzyka nie wróciła do słuchawek")
+
+
+def test_subtitles_are_chosen_without_leaving_full_screen(household: Viewer) -> None:
+    page = household.page
+    household.open_film(LONG)
+    page.get_by_role("button", name="Pełny ekran").click()
+    household.wait(lambda: page.evaluate(FULL), "nie ma pełnego ekranu")
+    page.mouse.move(600, 300)
+    page.get_by_role("button", name="Napisy i dźwięk").click()
+    page.get_by_role("combobox", name="Napisy").select_option(index=1)
+    household.wait(lambda: household.caption() >= 0, "napisy się nie pokazały")
+    assert page.evaluate(FULL)
+    assert page.evaluate("document.querySelector('.viewer__video-frame').getBoundingClientRect().width === screen.width || innerWidth - document.querySelector('.viewer__video-frame').getBoundingClientRect().width < 1")
+    household.assert_in_step(captions=True)
+
+
+def test_n_is_the_next_episode_and_back_closes_the_film_over_the_same_folder(household: Viewer) -> None:
+    page = household.page
+    page.goto(f"{household.site.url}/movies/")
+    page.locator(".media-card", has_text="Serial").first.locator(".media-card__open").click()
+    household.wait(lambda: page.locator(".media-card--film").count() == 2, "folder się nie otworzył")
+    folder = page.url
+    page.locator(".media-card--film .media-card__open").first.click()
+    household.wait_for_picture()
+    page.keyboard.press("n")
+    household.wait(lambda: "S01E02" in page.locator(".viewer h2").first.inner_text(), "N nie włączyło następnego odcinka")
+    household.wait_for_picture()
+    page.keyboard.press("n")
+    page.locator(".toast", has_text="Nie ma następnego odcinka.").wait_for()
+    page.go_back()
+    household.wait(lambda: not page.locator(".viewer").first.is_visible(), "Wstecz nie zamknęło filmu")
+    assert page.url == folder and page.locator(".media-card--film").count() == 2
+    page.wait_for_timeout(300)
+    page.go_back()
+    household.wait(lambda: page.url == f"{household.site.url}/movies/", "drugie Wstecz nie wyszło z folderu")
+
+
+@pytest.mark.parametrize("viewer", [{"viewport": {"width": width, "height": height}} for width, height in ((2560, 1300), (1500, 900), (1366, 768), (390, 844))], indirect=True)
+def test_the_controls_are_always_on_the_screen(household: Viewer) -> None:
+    household.open_film(LONG)
+    box = household.page.locator(".viewer-controls__primary").bounding_box()
+    size = household.page.viewport_size
+    assert box["x"] >= 0 and box["x"] + box["width"] <= size["width"] and box["y"] + box["height"] <= size["height"]
+    if size["width"] == 2560:
+        assert household.page.locator(".viewer__video-frame").bounding_box()["width"] > 1700
+
+
+def test_the_loudness_set_in_the_browsers_own_player_is_kept(household: Viewer) -> None:
+    """Only the page's own slider was remembered: an mp4 started at the old loudness every time (M06-33)."""
+    page = household.page
+    household.open_film(PLAIN)
+    page.evaluate("document.querySelector('video.viewer__video').volume = 0.3")
+    page.wait_for_timeout(300)
+    household.open_film(LONG)
+    assert page.evaluate("document.querySelector('video.viewer__video').volume") == 0.3

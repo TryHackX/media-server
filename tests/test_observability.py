@@ -53,7 +53,10 @@ def test_runtime_metrics_classifies_requests_and_transfers() -> None:
     metrics.record_request(404)
     metrics.record_request(503)
     metrics.start_transfer()
-    metrics.finish_transfer("cancelled", 1024)
+    metrics.add_bytes(1000)
+    assert metrics.snapshot(max_concurrent_transfers=4)["bytes_streamed"] == 1000, "counted while it is still going out"
+    metrics.add_bytes(24)
+    metrics.finish_transfer("cancelled")
     snapshot = metrics.snapshot(max_concurrent_transfers=8)
     assert snapshot["requests_total"] == 3
     assert snapshot["responses_4xx"] == 1

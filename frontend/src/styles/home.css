@@ -1,11 +1,5 @@
 @layer pages {
-  /* The start page (pages/home.ts): the title to carry on with, the libraries,
-     shelves, and "Zaskocz mnie".
-
-     Sizes are fluid — `clamp()` between what a 320 px phone can hold and what a
-     wide desktop should not exceed — so there is one layout that stretches, with
-     two real switches: below 48rem a shelf is a row that scrolls sideways, above
-     it one line of a grid; below 40rem the hero stands its picture on its text. */
+  /* The start page (pages/home.ts): the title to carry on with, the libraries, shelves, and "Zaskocz mnie". */
   .home {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -17,10 +11,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* --- The title to carry on with ------------------------------------------------
-     A wide card: what it is and how far in, on the left; its picture, sharp, on
-     the right; the same picture again behind both, enlarged and blurred until it
-     is only colour. The blur is drawn once — nothing here moves it. */
+  /* --- The title to carry on with --- A wide card: what it is and how far in, on the left; its picture, sharp, on
+     the right; the same picture again behind both, enlarged and blurred until it is only colour. */
   .home-hero {
     --hero-cover: clamp(14rem, 36%, 30rem);
     position: relative;
@@ -122,9 +114,9 @@
     border-radius: 999px;
   }
 
-  /* How far in: the line is whole and is uncovered from the left — `clip-path`,
-     so it is never laid out again — and its far end, in the second theme the red
-     of the signature, is reached only by something nearly finished. */
+  /* How far in: the line is whole and is uncovered from the left — `clip-path`, so it is never laid out again
+     — and its far end, in the second theme the red of the signature, is reached only by something nearly
+     finished. */
   .home-hero__progress-fill,
   .shelf-card__progress-fill {
     display: block;
@@ -174,8 +166,7 @@
     overflow: hidden;
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
-    background:
-      radial-gradient(circle at 78% 22%, rgb(var(--color-accent-rgb) / 10%), transparent 46%),
+    background: radial-gradient(circle at 78% 22%, rgb(var(--color-accent-rgb) / 10%), transparent 46%),
       var(--color-canvas-raised);
     color: var(--color-text-subtle);
   }
@@ -192,9 +183,8 @@
     transition: translate var(--duration-normal) var(--ease-out), box-shadow var(--duration-normal) var(--ease-standard);
   }
 
-  /* No artwork: the kind's glyph on one of five quiet tints (the picture's own
-     id chooses — `data-tone`), so a row of tracks without covers is a row of
-     different cards and not the same grey square twelve times. */
+  /* No artwork: the kind's glyph on one of five quiet tints (the picture's own id chooses — `data-tone`), so a
+     row of tracks without covers is a row of different cards and not the same grey square twelve times. */
   :is(.home-hero__cover, .home-pick__cover, .shelf-card__cover)[data-tone="1"] {
     background: radial-gradient(circle at 22% 78%, rgb(var(--color-info-rgb) / 14%), transparent 52%), var(--color-canvas-raised);
   }
@@ -221,8 +211,8 @@
     display: none;
   }
 
-  /* The picture fades in over the placeholder colour once it has loaded, and
-     grows a little inside its frame while the card is pointed at. */
+  /* The picture fades in over the placeholder colour once it has loaded, and grows a little inside its frame
+     while the card is pointed at. */
   .home-hero__cover-image,
   .home-pick__cover-image,
   .shelf-card__cover-image {
@@ -256,7 +246,7 @@
     font-size: 1.15rem;
   }
 
-  /* --- A greeting, when nothing waits to be finished ------------------------------ */
+  /* --- A greeting, when nothing waits to be finished --- */
   .home-greeting {
     display: grid;
     gap: var(--space-2);
@@ -268,7 +258,7 @@
     letter-spacing: -0.03em;
   }
 
-  /* --- The libraries: two doors, with what is behind each --------------------------- */
+  /* --- The libraries: two doors, with what is behind each --- */
   .home-libraries {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
@@ -284,11 +274,9 @@
     padding: var(--space-3) var(--space-4);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
-    background:
-      radial-gradient(circle at 100% 0, rgb(var(--color-accent-rgb) / 9%), transparent 55%),
+    background: radial-gradient(circle at 100% 0, rgb(var(--color-accent-rgb) / 9%), transparent 55%),
       var(--color-surface);
-    transition:
-      border-color var(--duration-normal) var(--ease-standard),
+    transition: border-color var(--duration-normal) var(--ease-standard),
       box-shadow var(--duration-normal) var(--ease-standard),
       translate var(--duration-normal) var(--ease-out);
   }
@@ -318,9 +306,6 @@
     font-size: 1.05rem;
   }
 
-  /* The counts are words of their own that wrap whole, rather than one line
-     ending in an ellipsis: on a phone the last of them ("4856 odcinków") was the
-     one cut off. */
   .home-library__facts {
     display: flex;
     flex-wrap: wrap;
@@ -350,7 +335,7 @@
     transition: translate var(--duration-normal) var(--ease-out);
   }
 
-  /* --- Shelves ------------------------------------------------------------------------- */
+  /* --- Shelves --- */
   .home-shelves {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -415,19 +400,19 @@
     rotate: -90deg;
   }
 
-  /* The dice turn while a draw is on its way. */
-  .is-rolling > .icon {
-    animation: dice-roll 700ms linear infinite;
-  }
-
   @keyframes dice-roll {
     to {
       rotate: 1turn;
     }
   }
 
-  /* One line of a grid: as many cards as the window has columns for, and
-     home.ts puts away the rest (`is-beyond-row`) until "Zobacz wszystkie". */
+  /* The dice turn while a draw is on its way. */
+  .is-rolling > .icon {
+    animation: dice-roll 700ms linear infinite;
+  }
+
+  /* One line of a grid: as many cards as the window has columns for, and home.ts puts away the rest
+     (`is-beyond-row`) until "Zobacz wszystkie". */
   .shelf__row {
     --card-min: 15rem;
     display: grid;
@@ -444,7 +429,7 @@
     display: none;
   }
 
-  /* --- A card of a shelf: a picture that plays, and what it is under it --------------- */
+  /* --- A card of a shelf: a picture that plays, and what it is under it --- */
   .shelf-card {
     position: relative;
     display: grid;
@@ -465,8 +450,7 @@
 
   .shelf-card__cover {
     box-shadow: var(--shadow-card);
-    transition:
-      border-color var(--duration-normal) var(--ease-standard),
+    transition: border-color var(--duration-normal) var(--ease-standard),
       box-shadow var(--duration-normal) var(--ease-standard),
       translate var(--duration-normal) var(--ease-out),
       scale var(--duration-fast) var(--ease-standard);
@@ -533,8 +517,8 @@
     background: rgb(var(--color-overlay-rgb) / 62%);
   }
 
-  /* The play disc: there for a finger always, for a mouse when the card is
-     pointed at — and always on the shelves that exist for a quick start. */
+  /* The play disc: there for a finger always, for a mouse when the card is pointed at — and always on the
+     shelves that exist for a quick start. */
   .shelf-card__play {
     position: absolute;
     right: var(--space-2);
@@ -624,9 +608,7 @@
     white-space: nowrap;
   }
 
-  /* "Nie proponuj": a quiet disc in the corner of the picture. Written against
-     the card, because `.icon-button[data-tooltip]` (library.css) claims
-     position: relative and would otherwise drop it back into the flow. */
+  /* "Nie proponuj": a quiet disc in the corner of the picture. */
   .shelf-card .shelf-card__dismiss {
     position: absolute;
     top: var(--space-2);
@@ -698,11 +680,7 @@
     }
   }
 
-  /* Nothing hovers under a finger, so nothing can be revealed by hovering. The
-     picture itself is the play button there — a disc on every one of thirty
-     covers said so thirty times — except on the shelves made for a quick start,
-     where the disc is the point, and on a pick. The control that removes stays,
-     small and quiet in its corner, and as large to the touch as any button. */
+  /* Nothing hovers under a finger, so nothing can be revealed by hovering. */
   @media (hover: none) {
     .home-pick .shelf-card__play {
       opacity: 1;
@@ -729,13 +707,13 @@
     }
   }
 
-  /* A card added by "Zobacz wszystkie" fades in where it stands; only a new
-     listing arrives card by card (motion.css). */
+  /* A card added by "Zobacz wszystkie" fades in where it stands; only a new listing arrives card by card
+     (motion.css). */
   .shelf-card[data-appended] {
     animation: surface-fade 180ms var(--ease-standard) both;
   }
 
-  /* --- "Zaskocz mnie" ---------------------------------------------------------------------- */
+  /* --- "Zaskocz mnie" --- */
   .home-surprise__picks {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
@@ -755,8 +733,7 @@
     padding: var(--space-3);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-xl);
-    background:
-      radial-gradient(circle at 100% 0, rgb(var(--color-accent-rgb) / 9%), transparent 55%),
+    background: radial-gradient(circle at 100% 0, rgb(var(--color-accent-rgb) / 9%), transparent 55%),
       var(--color-surface);
     box-shadow: var(--shadow-card);
   }
@@ -776,8 +753,7 @@
   }
 
   .home-pick__cover {
-    transition:
-      border-color var(--duration-normal) var(--ease-standard),
+    transition: border-color var(--duration-normal) var(--ease-standard),
       box-shadow var(--duration-normal) var(--ease-standard),
       translate var(--duration-normal) var(--ease-out);
   }
@@ -805,7 +781,7 @@
     font-size: 0.86rem;
   }
 
-  /* --- What was hidden, and the way back ---------------------------------------------------- */
+  /* --- What was hidden, and the way back --- */
   .home-footer {
     display: flex;
     flex-wrap: wrap;
@@ -816,21 +792,19 @@
     font-size: 0.86rem;
   }
 
-  /* --- Placeholders ----------------------------------------------------------------------------
-     In the shape of the page, and not at once: an answer that comes within a
-     moment replaces nothing that was seen. The delay is the animation's, so a
-     page change that shows this as its new page fades it in with everything else. */
+  @keyframes skeleton-appear {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* --- Placeholders --- In the shape of the page, and not at once: an answer that comes within a moment replaces
+     nothing that was seen. */
   .home-skeleton {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: clamp(var(--space-5), 3vw, var(--space-8));
     animation: skeleton-appear 200ms var(--ease-standard) 150ms backwards;
-  }
-
-  @keyframes skeleton-appear {
-    from {
-      opacity: 0;
-    }
   }
 
   .home-hero--skeleton {
@@ -860,7 +834,7 @@
     margin-top: var(--space-1);
   }
 
-  /* --- A phone: the hero stands its picture on its words ------------------------------------- */
+  /* --- A phone: the hero stands its picture on its words --- */
   @media (max-width: 40rem) {
     .home-hero {
       min-height: 0;
@@ -872,8 +846,8 @@
       order: -1;
     }
 
-    /* A record cover beside nothing would be a square of half the screen: it
-       keeps a size a thumb covers, left-aligned over the title. */
+    /* A record cover beside nothing would be a square of half the screen: it keeps a size a thumb covers,
+       left-aligned over the title. */
     .home-hero--music .home-hero__open {
       width: clamp(7rem, 42%, 11rem);
     }
@@ -904,12 +878,8 @@
     }
   }
 
-  /* --- A phone and a small tablet: a shelf scrolls sideways ---------------------------------
-     Every card of the shelf in one row, a card and a half (films) or two and a
-     half (covers) in view so that there is always more to see, snapping to card
-     edges. The row runs to both edges of the screen — the page's own gutter is
-     taken back as padding — so a card being scrolled is cut by the screen and
-     not by an invisible line. */
+  /* --- A phone and a small tablet: a shelf scrolls sideways --- Every card of the shelf in one row, a card and a
+     half (films) or two and a half (covers) in view so that there is always more to see, snapping to card edges. */
   @media (max-width: 48rem) {
     .shelf__row {
       grid-template-columns: none;

@@ -1,0 +1,14 @@
+# Plik odpowiedzi: odinstalowanie.
+#
+#   sudo bash zainstaluj-debian.sh --odinstaluj --answers installer/debian/examples/answers-odinstaluj.toml
+#        bash zainstaluj-debian.sh --dry-run --odinstaluj --answers installer/debian/examples/answers-odinstaluj.toml
+#
+# Bez tego pliku instalator pyta o każdą z tych rzeczy osobno. Plików z mediami nie dotyka nigdy.
+
+[uninstall]
+remove_data = false                   # miniatury, napisy, statystyki, dzienniki, kopie podmienionych plików
+remove_copies = false                 # kopie bazy zrobione przed aktualizacjami
+remove_config = false                 # konfiguracja i klucze; zostawione przydadzą się przy ponownej instalacji
+drop_database = false                 # baza z kontami, ocenami i playlistami
+# confirm_database = "media_server"   # przy drop_database = true: nazwa bazy, dla pewności
+disable_firewall = false              # wyłącz ufw, jeśli włączył je instalator

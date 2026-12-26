@@ -1,21 +1,8 @@
 /**
- * The interface's colour themes: which exist, which one a visit shows, and how
- * a choice travels between this browser and the account.
- *
- * A theme is a block of `styles/tokens.css` switched on by `data-theme` on
- * `<html>`. Three places have to agree about it, and this file is the one they
- * are checked against:
- *
- * - `public/theme-boot.js`, a few lines of classic script every page loads
- *   before its stylesheet, so the first frame is already in the right colours
- *   (the pages allow no inline script, and a module would run after the first
- *   paint). It cannot import this file, so `theme.test.ts` runs it and compares;
- * - the shell, which takes the account's choice once the session has answered;
- * - "Moje konto", where the choice is made.
- *
- * No imports and nothing run on load: the rules below are plain functions, so
- * they can be tested in Node, and the ones that touch the page do so only when
- * called.
+ * The interface's colour themes: which exist, which one a visit shows, and how a choice travels between this
+ * browser and the account. A theme is a block of `styles/tokens.css` switched on by `data-theme` on `<html>`;
+ * `public/theme-boot.js` sets it before the first paint and cannot import this file, so `theme.test.ts` runs it
+ * and compares.
  */
 
 export const THEMES = ["emerald", "blue"] as const;
@@ -31,13 +18,9 @@ export const THEME_STORAGE_KEY = "media-theme";
  * of the day had nowhere to keep it. The first session that does carry a theme
  * gets that choice saved, so nobody has to choose twice.
  */
-export const THEME_UNSAVED_KEY = "media-theme-unsaved";
+const THEME_UNSAVED_KEY = "media-theme-unsaved";
 
-/**
- * The page's canvas colour per theme, for `<meta name="theme-color">`: what a
- * phone paints its status bar and the task switcher with. The same two values
- * as `--color-canvas` in tokens.css (theme.test.ts reads the stylesheet).
- */
+/** The page's canvas colour per theme, for `<meta name="theme-color">`: what a phone paints its status bar and the task switcher with. */
 export const THEME_COLORS: Record<Theme, string> = {
   emerald: "#0b0f14",
   blue: "#060a14"
@@ -52,7 +35,7 @@ export function normalizeTheme(value: unknown): Theme {
   return isTheme(value) ? value : DEFAULT_THEME;
 }
 
-export interface ThemeDecision {
+interface ThemeDecision {
   /** The theme to show. */
   theme: Theme;
   /** The browser holds a choice the account has not got: save it there. */
@@ -119,12 +102,7 @@ export function applyTheme(theme: Theme): void {
   if (meta && meta.content !== THEME_COLORS[theme]) meta.content = THEME_COLORS[theme];
 }
 
-/**
- * The theme of the last visit, applied as the script starts. `theme-boot.js`
- * has normally done this already, before the first paint; this is for the visit
- * on which that file did not arrive (offline, with the page served from the
- * service worker's copy).
- */
+/** The theme of the last visit, applied as the script starts. */
 export function primeTheme(): void {
   applyTheme(storedTheme() ?? DEFAULT_THEME);
 }

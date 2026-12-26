@@ -42,6 +42,7 @@ LOG_DIR="/var/log/tryhackx-media-server"
 CACHE_DIR="/var/cache/tryhackx-media-server"
 # Copies of every system file the installer replaced or removed, by date.
 BACKUP_ROOT="/var/backups/tryhackx-media-server"
+DATABASE_COPIES="$BACKUP_ROOT/database"
 ACME_WEBROOT="/var/www/tryhackx-media"
 SITES_AVAILABLE="/etc/apache2/sites-available"
 # Public shapes: Apache stops naming its version (Debian's security.conf says "ServerTokens OS").
@@ -58,6 +59,7 @@ TIMERS=(tryhackx-media-maintenance.timer tryhackx-media-digest.timer)
 FAIL2BAN_FILTER="/etc/fail2ban/filter.d/tryhackx-media-auth.conf"
 FAIL2BAN_JAIL="/etc/fail2ban/jail.d/tryhackx-media.conf"
 RENEW_HOOK="/etc/letsencrypt/renewal-hooks/deploy/tryhackx-media-reload.sh"
+COMMAND="/usr/local/sbin/media-server"
 SERVICE_USER="www-data"
 SERVICE_GROUP="www-data"
 

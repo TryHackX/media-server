@@ -50,6 +50,10 @@
     padding: 0.5rem;
   }
 
+  .fable-overlay__round[hidden] {
+    display: none;
+  }
+
   .fable-overlay__pill:hover,
   .fable-overlay__round:hover {
     background-color: color-mix(in oklab, var(--color-white) 20%, transparent);
