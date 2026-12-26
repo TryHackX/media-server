@@ -501,4 +501,4 @@ precision highp sampler2D;
 precision highp samplerCube;
 `;
 
-export { isCode, splitTopLevel, constantMacros, BUILTIN_FUNCTIONS, VECTORS, MATRICES, SAMPLERS, STORAGE };
+export { isCode };

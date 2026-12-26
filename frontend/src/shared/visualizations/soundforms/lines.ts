@@ -256,7 +256,7 @@ export function createLines(pipeline: Pipeline, settings: LineSettings): Scene {
         .f2("uMix", settings.spectrum, settings.wave)
         .f4("uA", settings.a[0], settings.a[1], settings.a[2], settings.a[3])
         .f4("uB", b[0], b[1], b[2], b[3])
-        .stops(settings.colors, (settings.hueSpeed ?? 0) * frame.time);
+        .stops(settings.colors);
       if (settings.points) gl.drawArraysInstanced(gl.POINTS, 0, settings.samples, settings.lines);
       else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, settings.samples * 2, settings.lines);
       gl.disable(gl.BLEND);

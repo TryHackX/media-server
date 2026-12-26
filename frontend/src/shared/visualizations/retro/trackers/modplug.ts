@@ -2,7 +2,7 @@ import type { PixelImage, RetroFrame, RetroScene } from "../types";
 import { MPT, WIN } from "./fonts-gui";
 import { clock, decimal, letterEffect, noteText } from "./notation";
 import { measure, mix, printable, rgb, sheet, Surface, Target, type Font } from "./raster";
-import { emptyCell, NOTE_CUT, NOTE_NONE, NOTE_OFF, ROWS, Song, type Cell, type SongSpec } from "./song";
+import { emptyCell, NOTE_NONE, NOTE_OFF, ROWS, Song, type Cell, type SongSpec } from "./song";
 
 /**
  * ModPlug Tracker 1.16 (Windows, 2004; Olivier Lapicque) playing along: its window maximized on
@@ -35,7 +35,6 @@ const DOTS = rgb(0xe0e040);
 const NOTES = rgb(0xe0e040);
 const INSTRUMENT = rgb(0xffff00);
 const VOLUME = rgb(0x00ff00);
-const PANNING = rgb(0x00ffff);
 const GLOBAL = rgb(0xff6060);
 const BEAT = rgb(0x2e2e58);
 const BAR = rgb(0x404080);
@@ -546,16 +545,11 @@ function drawPatternTab(s: Surface): void {
   arrowButton(s, ORDER_LEFT + ORDER_CELLS * ORDER_CELL - 16, orders + 22, 16, 16, ARROW_RIGHT);
 }
 
-/** The colour of an effect as ModPlug sorts them: volume, panning, pitch, or the song's. */
+/** The colour of an effect as ModPlug sorts them: volume, pitch, or the song's. */
 function effectColor(cell: Cell): number {
   switch (cell.effect) {
     case "volumeSlide":
-    case "volume":
-    case "retrigger":
-    case "cut":
       return VOLUME;
-    case "panning":
-      return PANNING;
     case "speed":
     case "tempo":
       return GLOBAL;
@@ -599,7 +593,7 @@ export function createModPlug(): RetroScene {
     const dot = (at: number): void => s.fill(at + 1, y + 7, 2, 1, dots);
     if (cell.note === NOTE_NONE) for (let index = 0; index < 3; index += 1) dot(x + 2 + index * 5);
     else {
-      const text = cell.note === NOTE_OFF ? "===" : cell.note === NOTE_CUT ? "^^^" : noteText(cell.note);
+      const text = cell.note === NOTE_OFF ? "===" : noteText(cell.note);
       s.text(pattern, x + 2, y + 1, text, NOTES);
     }
     if (cell.instrument > 0) s.text(pattern, x + 21, y + 1, decimal(cell.instrument, 2), INSTRUMENT);

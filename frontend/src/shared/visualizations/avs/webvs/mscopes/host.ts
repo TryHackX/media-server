@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * What mscopes' EffectHost gave its effects, for one webvs engine:
  *
@@ -28,13 +28,11 @@ export class MscopesHost {
     public dt: number;
     public frame: number;
     public readonly audio;
-    private readonly main;
     private readonly gl: WebGLRenderingContext;
     private readonly snapshots: Map<any, Snapshot>;
     private copy: Program | null;
 
     constructor(main) {
-        this.main = main;
         this.gl = main.getRctx().getGl();
         this.time = 0;
         this.dt = 1 / 60;

@@ -630,6 +630,22 @@ Check 'back: the settings and what somebody added stay' ((& $file 'config\config
 Check 'back: the tasks are written again by the scripts of the former version' ($run.Programs -match 'register-stage-task' -and $run.Programs -match 'register-maintenance-task')
 Check 'back: the database is not touched' (-not $run.Sql.Trim() -and $run.Programs -notmatch 'migrate')
 Check 'back: the record names the former version, and there is nothing to go back to any more' ((Read-Json (Join-Path $root 'config\installer.local.json')).product_version -eq '1.0.0' -and -not (Test-Path -LiteralPath $kept) -and -not (Test-Path -LiteralPath (Join-Path $root 'config\installer.update.json')))
+$state = New-Installed 'packs' 'lan' -ByHand
+$template = Join-Path $package 'deploy\apache\media-next-stage-wamp.conf.example'; $before = [System.IO.File]::ReadAllText($template)
+$alias = Join-Path $Work 'packs.conf'
+[System.IO.File]::WriteAllText($template, $before + "`nDefine TRYHACKX_PACKS_KEY `"x`"`n"); [System.IO.File]::WriteAllText($alias, '# by hand')
+$state.Env.Existing.Alias = @{ File = $alias; Root = $state.TargetRoot }
+$run = Invoke-Action $state 'update'
+Check 'packs: a site without any of its own says nothing' ($run.Result.Ok -and -not ($run.Text -match 'TRYHACKX_PACKS_KEY')) ([string] $run.Result.Error)
+New-Item -ItemType Directory -Path (Join-Path $package 'public\assets\build\assets\avs\mscopes'), (Join-Path $package 'public\assets\build\assets\avs\my-pack') -Force | Out-Null
+& $write (Join-Path $package 'public\assets\build\assets\avs\my-pack\a.json') '{}'
+$run = Invoke-Action $state 'update'
+Check 'packs: an Apache file made by hand that hands them to anybody is named' ($run.Result.Ok -and @($state.Results.Warnings | Where-Object { $_.Contains($alias) }).Count -eq 1)
+[System.IO.File]::WriteAllText($alias, 'Define TRYHACKX_PACKS_KEY "x"')
+$run = Invoke-Action $state 'update'
+Check 'packs: nothing more is said once the block is there' ($run.Result.Ok -and @($state.Results.Warnings | Where-Object { $_.Contains($alias) }).Count -eq 0)
+Remove-Item -LiteralPath (Join-Path $package 'public\assets\build\assets') -Recurse -Force
+[System.IO.File]::WriteAllText($template, $before)
 $state = New-Installed 'no-way-back' 'lan'
 $state.Options.KeepPrevious = $false
 $run = Invoke-Action $state 'update'
@@ -657,6 +673,9 @@ New-Item -ItemType Directory -Path $venv -Force | Out-Null
 try { Step-PythonEnvironment $state } catch { }
 Check 'an empty environment folder too' (-not (Test-Path -LiteralPath $venv))
 
+# One of the checks closes a folder to everybody but administrators.
+& (Join-Path $env:SystemRoot 'System32\icacls.exe') $Work /reset /T /C /Q 2>&1 | Out-Null
 Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
+Check 'the test leaves nothing behind' (-not (Test-Path -LiteralPath $Work))
 Write-Output ("checks: {0}, failed: {1}" -f $script:Checks, $script:Failures.Count)
 exit $script:Failures.Count

@@ -60,26 +60,22 @@ const LAMPS = 71;
 const NAME_CELLS = 20;
 
 /** A sample number or a command as Oktalyzer writes them: one character, 0–9 then A–Z. */
-export function base36(value: number): string {
+function base36(value: number): string {
   const n = Math.max(0, Math.min(35, Math.round(value)));
   return n < 10 ? String(n) : String.fromCharCode(55 + n);
 }
 
 /**
  * A cell's command in Oktalyzer's notation: a letter or digit and two hex digits ("A37", "V20").
- * Arpeggio is A, the slides 1 (up) and 2 (down), volume and its slides V, speed S; what the
+ * Arpeggio is A, volume and its slides V, speed S; what the
  * program has no command for is left out ("000"). A note not at full volume sets it with V.
  */
-export function oktEffect(cell: Cell): string {
+function oktEffect(cell: Cell): string {
   const p = cell.param & 255;
   switch (cell.effect) {
     case "arpeggio": return `A${hex(p, 2)}`;
-    case "slideUp": return `1${hex(p, 2)}`;
-    case "slideDown": return `2${hex(p, 2)}`;
-    case "volume": return `V${hex(Math.min(64, p), 2)}`;
     case "volumeSlide": return `V${hex(0x40 + Math.min(16, Math.max(1, p & 15)), 2)}`;
     case "speed": return `S${hex(Math.min(31, p), 2)}`;
-    case "cut": return "V00";
     default:
       if (cell.volume >= 0 && cell.volume < 0x38 && cell.note >= 0) return `V${hex(cell.volume, 2)}`;
       return "000";

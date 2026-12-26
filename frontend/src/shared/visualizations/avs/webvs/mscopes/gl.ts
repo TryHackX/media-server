@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * A small WebGL toolkit for the mscopes effects: programs, render targets, a
  * full-screen quad, and what the engine's context can store (half-float and float
@@ -10,6 +10,7 @@
  * GLSL ES 1.00 — the dialect of the WebGL 1 context webvs renders with (loops over a
  * constant bound with a `break`, no integer bit operations).
  */
+import { unsmoothed } from "../webgl/textures";
 
 export const QUAD_VERTEX = `
 attribute vec2 a_position;
@@ -125,7 +126,7 @@ export function frameTextureType(main, opts, parent): number | undefined {
     while (root && root.parent) {
         root = root.parent;
     }
-    const wanted = root ? root.get("floatFrame") : opts && opts.floatFrame;
+    const wanted = root ? root.opts.floatFrame : opts && opts.floatFrame;
     if (!wanted) {
         return undefined;
     }
@@ -289,10 +290,7 @@ export class Target {
         this.texture = gl.createTexture();
         this.framebuffer = gl.createFramebuffer();
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        unsmoothed(gl);
         this.resize(width, height);
     }
 
@@ -361,10 +359,7 @@ export class DataTexture {
         this.type = type;
         this.texture = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        unsmoothed(gl);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, type, null);
     }
 

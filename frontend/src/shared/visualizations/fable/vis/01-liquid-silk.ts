@@ -201,7 +201,7 @@ void main() { fragColor = vec4(thinFilm(vUv.x * 1400.0, vUv.y), 1.0); }
 const SHADE = COMMON + BICUBIC + /* glsl */ `
 uniform sampler2D uDye, uVel, uFilm;
 uniform vec2 uDyeSize, uVelSize;
-uniform float uAspect, uThickBase, uThickRange, uFilmAmount, uVivid, uBump, uSparkle, uT, uPulse, uThinDim;
+uniform float uAspect, uThickBase, uThickRange, uFilmAmount, uVivid, uBump, uSparkle, uPulse, uThinDim;
 uniform vec3 uBase, uGlow, uEnvLow, uEnvHigh, uKey, uKeyDir;
 vec3 environment(vec3 r) {
   vec3 sky = mix(uEnvLow, uEnvHigh, smoothstep(-0.5, 0.7, r.y));
@@ -358,7 +358,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         uDye: dye.read, uVel: velocity.read, uFilm: film, uDyeSize: [workWidth, workHeight], uVelSize: [simWidth, simHeight],
         uAspect: aspect, uThickBase: look.thickBase + thickShift + 60 * Math.sin(f.flow * 0.05), uThickRange: look.thickRange,
         uFilmAmount: look.film, uVivid: look.vivid, uBump: look.bump * (0.85 + 0.5 * f.bass), uSparkle: 0.35 + 0.9 * f.high + 0.6 * f.hat,
-        uT: f.time, uPulse: frame.gentle ? 0 : f.kick, uBase: look.base, uGlow: look.glow, uEnvLow: look.envLow, uEnvHigh: look.envHigh,
+        uPulse: frame.gentle ? 0 : f.kick, uBase: look.base, uGlow: look.glow, uEnvLow: look.envLow, uEnvHigh: look.envHigh,
         uThinDim: look.thinDim, uKey: look.key, uKeyDir: keyDir.map((value) => value / keyLength)
       });
       environment.post.render(scene, frame.out, frame.dt, {
@@ -372,20 +372,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "liquid-silk",
-  order: 1,
-  kind: "vivid",
-  labelPl: "Płynny jedwab",
-  labelEn: "Liquid Silk",
-  descriptionPl: "Ciecz, którą muzyka maluje opalizującym filmem — bas wstrzykuje pasma, a światło ślizga się po fałdach jak po jedwabiu.",
-  usesSource: false,
-  gentleByDefault: false,
-  presets: [
-    { id: "oil", labelPl: "Oliwa na wodzie", labelEn: "Oil on Water" },
-    { id: "opal", labelPl: "Opal", labelEn: "Opal" },
-    { id: "ember", labelPl: "Żar", labelEn: "Ember" },
-    { id: "abyss", labelPl: "Głębia", labelEn: "Abyss" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "liquid-silk", presets: ["oil", "opal", "ember", "abyss"], create };

@@ -143,7 +143,7 @@ test("a star pressed while the account could not be read is saved there, not in 
 function source(id: string, presets: string[], opens: () => Promise<void> = async () => undefined) {
   const made = { opened: 0, closed: 0, frames: 0, playing: "", plugin: null as never as VisualizerPlugin };
   made.plugin = {
-    id, label: id.toUpperCase(), render: () => undefined,
+    id, label: id.toUpperCase(),
     external: async (_node, options = {}) => {
       made.opened += 1;
       await opens();
@@ -211,7 +211,7 @@ test("a visualizer that never opens is passed over, and closed if it opens after
   let arrive: (() => void) | null = null;
   const slow = source("two", ["x"], () => new Promise((resolve) => { arrive = resolve; }));
   const { visualizer } = await open(source("one", ["a"]), slow, source("three", ["p"]));
-  const seen = new Set(await play(visualizer, 200_000, 100));
+  const seen = new Set(await play(visualizer, 200_000, 40));
   assert.equal(seen.size, 2);
   arrive!();
   await settled(5);

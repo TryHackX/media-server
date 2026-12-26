@@ -4,14 +4,14 @@
  * Preset packs are the work of their authors and come with no licence that
  * would let a public repository carry them, so — like Font Awesome Pro — they
  * live in `frontend/vendor/avs-presets/` (git-ignored) and only on the server
- * that uses them. Without the folder the build has only mscopes' own presets
- * (see mscopesPresets below).
+ * that uses them. Without the folder the build has only the packs of the repository
+ * itself (ownPacks below).
  *
  * Every folder there is a pack, as MilkDrop's packs are (milkdrop-presets.mjs):
  * an author's folder from the VISBOT archive holding their packs
  * (`<author>/<pack>/…`), or one pack on its own (AVSociety's). Its first level of
  * folders are the categories the panel offers, deeper ones the headings of its
- * list. mscopes' presets are one more pack.
+ * list.
  *
  * Each `.avs` file is converted by avs-convert.mjs into the JSON webvs reads —
  * once: results are kept in .cache/avs-presets by the file's content, so a
@@ -203,15 +203,23 @@ export function videoResolver(videos, presetsDirectory, videosDirectory, prefix,
   return { resolve, served, missing };
 }
 
+const AVS_FOLDER = new URL("../src/shared/visualizations/avs/", import.meta.url);
+
 /**
- * mscopes' own presets (GarAlex/mscopes, BSD-3), converted by hand from its
- * core/effects/Presets.cpp into the JSON webvs reads: they can live in the
- * repository (src/shared/visualizations/avs/webvs/mscopes/presets.json), so every
- * build has them, as the pack "mscopes".
+ * The packs of the repository itself, which every build has: "Starter", made for this project, and mscopes' own
+ * presets (GarAlex/mscopes, BSD-3), converted by hand from its core/effects/Presets.cpp into the JSON webvs reads.
  */
-function mscopesPresets() {
-  const file = new URL("../src/shared/visualizations/avs/webvs/mscopes/presets.json", import.meta.url);
-  return JSON.parse(readFileSync(file, "utf8"));
+function ownPacks(converted) {
+  const read = (file) => JSON.parse(readFileSync(new URL(file, AVS_FOLDER), "utf8"));
+  const pack = (id, name, source) => ({
+    id, name,
+    presets: Object.entries(source).map(([title, { category = "", ...preset }]) => {
+      const entry = { name: title, category, group: "", folder: category };
+      converted.set(entry, preset);
+      return entry;
+    })
+  });
+  return [pack("starter", "Starter", read("starter.json").presets), pack("mscopes", "mscopes", read("webvs/mscopes/presets.json"))];
 }
 
 /**
@@ -231,7 +239,7 @@ export function presetId(name, pack, folder = "") {
 export function findAvsPacks(directory, left = []) {
   if (!existsSync(directory)) return [];
   const packs = [];
-  const taken = new Set(["mscopes"]);
+  const taken = new Set(["starter", "mscopes"]);
   const folders = readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
   for (const folder of folders.map((entry) => entry.name).sort()) {
     const root = join(directory, folder);
@@ -309,14 +317,8 @@ export async function buildAvsPacks({
   const images = packImages(builtin, findAllImages(directory), prefix, base, failures);
   // The AVI effects' clips (vendor/avs-videos), the nearest copy of each name.
   const videos = videoResolver(findVideos(videoDirectory, failures), directory, videoDirectory ?? directory, prefix, base);
-  // mscopes' presets: converted by hand, in the repository, the same in every build.
-  const mscopes = mscopesPresets();
-  const mscopesPack = {
-    id: "mscopes",
-    name: "mscopes",
-    presets: Object.keys(mscopes).map((name) => ({ name, category: "", group: "", folder: "" }))
-  };
-  const converted = new Map(mscopesPack.presets.map((preset) => [preset, mscopes[preset.name]]));
+  const converted = new Map();
+  const own = ownPacks(converted);
   let withImages = 0;
   let withVideo = 0;
   for (const [preset, key] of keys) {
@@ -344,7 +346,7 @@ export async function buildAvsPacks({
   const index = { packs: {} };
   const info = [];
   let count = 0;
-  for (const pack of [...vendorPacks, mscopesPack]) {
+  for (const pack of [...vendorPacks, ...own]) {
     const assets = packAssets(pack.presets, converted, `${prefix}${pack.id}/`, limits);
     if (assets.count === 0) continue;
     const packIndex = JSON.parse(assets.files.get(assets.indexName));

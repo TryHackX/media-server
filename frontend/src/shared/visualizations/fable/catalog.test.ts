@@ -70,23 +70,13 @@ test("every name has its English, save the ones that are the same in both", () =
   assert.equal(fablePresetGroups(t)[9]?.label, "Tunel hiperprzestrzeni");
 });
 
-test("each visualization's module says of itself what the list says of it", async () => {
+test("each visualization's module has the presets the list says it has", async () => {
   assert.equal(readdirSync(new URL("./vis/", import.meta.url)).filter((name) => name.endsWith(".ts")).length, FABLE.length);
-  for (const [index, entry] of FABLE.entries()) {
-    const { definition } = await entry.load();
-    assert.deepEqual(presetMismatch(entry, definition), []);
-    assert.deepEqual(
-      { id: definition.id, order: definition.order, usesSource: definition.usesSource, gentle: definition.gentleByDefault, label: definition.labelPl },
-      { id: entry.id, order: index + 1, usesSource: entry.usesSource, gentle: entry.gentle, label: entry.label }
-    );
-    assert.deepEqual(definition.presets.map((preset) => preset.labelPl), entry.presets.map((preset) => preset.label));
-  }
+  for (const entry of FABLE) assert.deepEqual(presetMismatch(entry, (await entry.load()).definition), []);
 });
 
 test("a module that disagrees with the list is told apart", () => {
   const entry = FABLE[0]!;
-  assert.deepEqual(presetMismatch(entry, { id: entry.id, presets: entry.presets.map((preset) => ({ id: preset.id, labelPl: "", labelEn: "" })) }), []);
-  assert.deepEqual(presetMismatch(entry, { id: "other", presets: [{ id: "oil", labelPl: "", labelEn: "" }, { id: "new", labelPl: "", labelEn: "" }] }),
-    ["id:other", "opal", "ember", "abyss", "new"]);
+  assert.deepEqual(presetMismatch(entry, { id: entry.id, presets: entry.presets.map((preset) => preset.id) }), []);
+  assert.deepEqual(presetMismatch(entry, { id: "other", presets: ["oil", "new"] }), ["id:other", "opal", "ember", "abyss", "new"]);
 });
-

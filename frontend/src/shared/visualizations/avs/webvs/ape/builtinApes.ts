@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Plug-ins whose source is published under a licence this repository can carry, ported into the
  * engine's plug-in host (apeHost.ts). A port of the same id in vendor/avs-apes replaces these.

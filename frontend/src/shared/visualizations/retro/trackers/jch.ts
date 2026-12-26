@@ -84,8 +84,6 @@ function drawChrome(): Surface {
 function command(cell: Cell): string | null {
   switch (cell.effect) {
     case "tonePorta": return `S${hex(1 + ((cell.param >> 4) & 3), 2)}`;
-    case "slideUp": return "S10";
-    case "slideDown": return "S11";
     default: return null;
   }
 }

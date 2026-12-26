@@ -1,7 +1,7 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import Component, { IContainer } from "../Component";
 import IMain from "../IMain";
-import { avsBlend, BlendMode, WebGLVarType } from "../utils";
+import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { blendTwoGlsl, bufferBlendName, HIGH_PRECISION } from "../avsSupport";
 
@@ -24,6 +24,8 @@ export interface IBufferSaveOpts {
      * BlendMode when restoring
      */
     blendMode: string;
+    /** Fork: the level of the adjustable blend, 0…255 */
+    adjustBlend?: number;
 }
 
 /**
@@ -43,11 +45,6 @@ enum BufferSaveAction {
 export default class BufferSave extends Component {
     public static componentName: string = "BufferSave";
     public static componentTag: string = "misc";
-    protected static optUpdateHandlers = {
-        action: "updateAction",
-        blendMode: "updateBlendMode",
-        bufferId: "updateBuffer",
-    };
     protected static defaultOptions: IBufferSaveOpts = {
         action: "SAVE",
         blendMode: "REPLACE",
@@ -57,7 +54,6 @@ export default class BufferSave extends Component {
     protected opts: IBufferSaveOpts;
     private action: BufferSaveAction;
     private nextAction: BufferSaveAction;
-    private blendMode: BlendMode;
     private blendName: string;
     private program: ShaderProgram;
 
@@ -162,21 +158,16 @@ export default class BufferSave extends Component {
         }
     }
 
-    public updateBuffer(value?, key?, oldValue?) {
+    public updateBuffer() {
         // buffer names in TextureSetManager have to be string
         // converting to string to maintain backward compatibility
         this.opts.bufferId = this.opts.bufferId + "";
-        // Fork: the old buffer stays (see destroy).
         this.main.getTempTSM().addTexture(this.opts.bufferId);
     }
 
     public updateBlendMode() {
-        this.blendMode = (BlendMode[avsBlend(this.opts.blendMode)] ?? BlendMode.REPLACE);
         // Fork: AVS's own blend for both directions (see draw).
         this.blendName = bufferBlendName(this.opts.blendMode);
-        if (this.program) {
-            this.program.destroy();
-        }
         this.program = new ShaderProgram(this.main.getRctx(), {
             bindings: {
                 uniforms: {

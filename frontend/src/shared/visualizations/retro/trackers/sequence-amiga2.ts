@@ -1,13 +1,12 @@
 /**
  * The song positions of trackers that build a song from patterns of one voice each (Future
- * Composer, SidMon II): every step of the song names, for each voice, a pattern, a note
+ * Composer, SidMon 1.0 and II): every step of the song names, for each voice, a pattern, a note
  * transpose and an instrument transpose. Patterns come back, moved to the chord of the moment,
  * so a voice's rows are numbered as patterns by their shape: where its notes fall (a beat or so
  * at a time: what was heard is never quite on the row it was played on) and with which of its
  * instruments; the note it plays most says how far the pattern is transposed. Rows that share
  * most of their shape with a pattern heard before are taken for it.
- * Without imports, so the tests run it as it is (trackers-amiga2.test.ts); futurecomposer.ts and
- * sidmon.ts feed it song.ts's cells.
+ * futurecomposer.ts, sidmon.ts and sidmon1.ts feed it song.ts's cells.
  */
 
 /** One voice at one step: its pattern (0 is the empty one), note transpose and instrument transpose. */
@@ -17,7 +16,7 @@ export interface StepEntry {
   sound: number;
 }
 
-export const EMPTY_ENTRY: StepEntry = { pattern: 0, transpose: 0, sound: 0 };
+const EMPTY_ENTRY: StepEntry = { pattern: 0, transpose: 0, sound: 0 };
 
 /** A voice's rows at a step: notes (any negative is none) and instruments, row by row. */
 export interface StepRows {
@@ -82,16 +81,14 @@ export class StepSequence {
   /** The shapes heard, the newest last, and the next pattern number free. */
   private readonly shapes: Shape[] = [];
   private next = 1;
-  private readonly limit: number;
   /** Rows a note may move and still be heard on the same beat of a pattern. */
   readonly grain: number;
   /** Steps played to their end, as they were heard. */
   private readonly played = new Map<number, StepEntry[]>();
 
-  constructor(voices: number, grain = 1, limit = 255) {
+  constructor(voices: number, grain = 1) {
     this.voices = voices;
     this.grain = Math.max(1, grain);
-    this.limit = limit;
   }
 
   /**
@@ -123,7 +120,7 @@ export class StepSequence {
       }
       if (best) return { pattern: best.pattern, transpose: shape.base - best.base, sound: shape.sound };
       const made: Shape = { tokens: shape.tokens, base: shape.base, pattern: next, voice };
-      next = next >= this.limit ? 1 : next + 1;
+      next = next >= 255 ? 1 : next + 1;
       if (keep) {
         this.shapes.push(made);
         if (this.shapes.length > 512) this.shapes.shift();

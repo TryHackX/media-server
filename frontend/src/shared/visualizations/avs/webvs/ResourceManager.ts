@@ -1,7 +1,5 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
-import clone from "lodash-es/clone";
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import extend from "lodash-es/extend";
-import isArray from "lodash-es/isArray";
 import pickBy from "lodash-es/pickBy";
 import { FILE_LIMIT_MS } from "../../fetching";
 import Model from "./Model";
@@ -40,14 +38,7 @@ export default class ResourceManager extends Model {
 
     constructor(packs: IPack | IPack[]) {
         super();
-        if (packs) {
-            if (!isArray(packs)) {
-                packs = [packs];
-            }
-            this.packs = packs;
-        } else {
-            this.packs = [];
-        }
+        this.packs = Array.isArray(packs) ? packs : packs ? [packs] : [];
         this.clear();
     }
 
@@ -67,26 +58,6 @@ export default class ResourceManager extends Model {
     }
 
     /**
-     * Returns the attributes for this ResourceManager
-     *
-     * @param key the name of the attribute. Only `"uris"` is acceptable.
-     */
-    public get(key: string) {
-        if (key === "uris") {
-            return this.uris;
-        }
-    }
-
-    /**
-     * Returns JSON representation of the resource manager
-     */
-    public toJSON() {
-        return {
-            uris: clone(this.uris),
-        };
-    }
-
-    /**
      * Clears state, uri mappings and caches. Browser caches still apply.
      *
      * @param keys the keys which should be cleared. Default clears everything.
@@ -98,7 +69,7 @@ export default class ResourceManager extends Model {
         }
         this.waitImages.clear();
         if (keys) {
-            const pickPredicate = (val, key) => keys.indexOf(key) === -1;
+            const pickPredicate = (_val, key) => keys.indexOf(key) === -1;
             this.uris = pickBy(this.uris, pickPredicate);
             this.images = pickBy(this.images, pickPredicate);
         } else {
@@ -181,14 +152,6 @@ export default class ResourceManager extends Model {
         image.src = uri;
         // Fork: a connection that hangs counts as a failure in the end.
         window.setTimeout(() => image.onerror?.(null), FILE_LIMIT_MS);
-    }
-
-    protected setAttribute(key: string, value: any, options: any) {
-        if (key === "uris") {
-            this.uris = value;
-            return true;
-        }
-        return false;
     }
 
     private _getUri(fileName: string): string {

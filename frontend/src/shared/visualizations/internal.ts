@@ -16,8 +16,8 @@ import { radialVisualizers } from "./radial";
 import { showcaseVisualizers } from "./showcase";
 import { spectrumVisualizers } from "./spectrum";
 import { FadingStage, type StageLayer } from "./stage";
-import { readStored } from "./storage";
-import type { ExternalOptions, ExternalVisualizer, PresetGroup, VisualizerPlugin } from "./types";
+import { readStored, VISUALIZER_KEY } from "./storage";
+import type { ExternalOptions, ExternalVisualizer, PresetGroup, FlatVisualization } from "./types";
 
 /**
  * Internal: the player's own visualizations as the presets of one visualizer.
@@ -40,8 +40,6 @@ const AUTO_SECONDS = 30;
 /** The fade between two visualizations, on the stage and in the Fable host's mix. */
 const FADE_MS = 1200;
 const STORAGE_KEY = "media-visualizer-preset:internal";
-/** Where the panel kept its choice when these were visualizers of their own. */
-const FORMER_CHOICE_KEY = "media-visualizer-mode";
 
 /** What is laid out for one size starts again at another. */
 interface Layer extends StageLayer {
@@ -49,8 +47,8 @@ interface Layer extends StageLayer {
 }
 
 /** The player's own 2D visualizations, by id. */
-function visualizations(): Map<string, VisualizerPlugin> {
-  const all = new Map<string, VisualizerPlugin>();
+function visualizations(): Map<string, FlatVisualization> {
+  const all = new Map<string, FlatVisualization>();
   for (const plugin of [
     ...spectrumVisualizers, ...radialVisualizers, ...fieldVisualizers,
     ...classicVisualizers, ...psychedelicVisualizers, ...showcaseVisualizers
@@ -64,7 +62,7 @@ function visualizations(): Map<string, VisualizerPlugin> {
  * INTERNAL_ORDER under their own names, without a heading, then the Fable visualizations, a
  * heading each with its presets, where the browser can draw them.
  */
-export function internalPresetGroups(all: ReadonlyMap<string, VisualizerPlugin> = visualizations(), fable = fableSupported()): PresetGroup[] {
+export function internalPresetGroups(all: ReadonlyMap<string, FlatVisualization> = visualizations(), fable = fableSupported()): PresetGroup[] {
   const flat: PresetGroup = { label: "", presets: INTERNAL_ORDER.filter((id) => all.has(id)).map((id) => ({ id, label: all.get(id)?.label ?? id })) };
   return fable ? [flat, ...fablePresetGroups(t)] : [flat];
 }
@@ -82,7 +80,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
   let listener: (() => void) | null = null;
   // The choice: this visualizer's own, else the one the panel had when these were separate.
   const choice = new PresetChoice({
-    visualizer: "internal", key: STORAGE_KEY, fallback: readStored(FORMER_CHOICE_KEY), options, seconds: AUTO_SECONDS,
+    visualizer: "internal", key: STORAGE_KEY, fallback: readStored(VISUALIZER_KEY), options, seconds: AUTO_SECONDS,
     members: () => ids, dealt: (id) => compilesInBackground() || !fablePreset(id)?.entry.heavy, doubtful: true, changed: () => listener?.()
   });
   const stage = new FadingStage<Layer>("internal-stage", FADE_MS, (id, error) => {
@@ -99,7 +97,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
   let preparing = false;
 
   /** A 2D visualization, read and drawn as the engine drew them. */
-  const flatLayer = (plugin: VisualizerPlugin): Layer => {
+  const flatLayer = (plugin: FlatVisualization): Layer => {
     const canvas = document.createElement("canvas");
     // An alpha channel, as on the engine's own canvas: several visualizations fade old frames
     // out with "destination-out" and paint their backdrop themselves.

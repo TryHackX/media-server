@@ -116,7 +116,7 @@ function drawChrome(view: ProTrackerView): Surface {
   const s = new Surface(WIDTH, HEIGHT);
   s.fill(0, 0, WIDTH, HEIGHT, GREY);
   // The fields on the left: POS with its insert and delete buttons, then the rest.
-  const top = ["POS", "PATTERN", "LENGTH", "FINETUNE"];
+  const top = ["PATTERN", "LENGTH", "FINETUNE"];
   for (let row = 0; row < 4; row += 1) {
     const y = row * ROW_HEIGHT;
     if (row === 0) {
@@ -124,7 +124,7 @@ function drawChrome(view: ProTrackerView): Surface {
       button(s, 40, y, 11, "I");
       button(s, 51, y, 11, "D");
     } else {
-      button(s, 0, y, 62, top[row]!);
+      button(s, 0, y, 62, top[row - 1]!);
     }
     panel(s, 62, y, 36, ROW_HEIGHT);
     arrows(s, 98, y);

@@ -150,7 +150,7 @@ export function fablePresetGroups(translate: (text: string) => string, entries: 
  */
 export function presetMismatch(entry: FableEntry, definition: Pick<FvDefinition, "id" | "presets">): string[] {
   const listed = new Set(entry.presets.map((preset) => preset.id));
-  const defined = new Set(definition.presets.map((preset) => preset.id));
+  const defined = new Set(definition.presets);
   const odd = [...listed].filter((id) => !defined.has(id)).concat([...defined].filter((id) => !listed.has(id)));
   return definition.id === entry.id ? odd : [`id:${definition.id}`, ...odd];
 }

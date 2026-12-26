@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import Component from "./Component";
 import Container from "./Container";
 import CodeInstance from "./expr/CodeInstance";
@@ -17,26 +17,6 @@ const EXACT = ["EVERY_OTHER_LINE", "EVERY_OTHER_PIXEL", "ADJUSTABLE", "MULTIPLY"
 
 // Fork: AVS's "Buffer" blend — mixed by the brightness of a saved buffer.
 const BUFFER_BLEND = -1;
-
-/**
- * BlendModes supported by Effectlist
- */
-export enum ELBlendMode {
-    REPLACE = 1,
-    MAXIMUM,
-    AVERAGE,
-    ADDITIVE,
-    SUBTRACTIVE1,
-    SUBTRACTIVE2,
-    MULTIPLY,
-    MULTIPLY2,
-    ADJUSTABLE,
-    ALPHA,
-    IGNORE,
-    // Fork: same values as BlendMode's additions.
-    MINIMUM = 12,
-    XOR = 13,
-}
 
 /**
  * Options for EffectList
@@ -60,6 +40,10 @@ export interface IEffectListOpts {
          * EEL that will be run per frame
          */
         perFrame: string,
+        /**
+         * Fork: AVS's "use code" switch
+         */
+        enabled?: boolean,
     };
     /**
      * The output blend mode. Default: "REPLACE"
@@ -82,12 +66,21 @@ export interface IEffectListOpts {
      * counted before the Effectlist is enabled. Default: 1
      */
     enableOnBeatFor: number;
+    /** Fork: the levels of the adjustable blends, 0…255, and the saved buffers the "Buffer" blend goes by */
+    inAdjustBlend?: number;
+    outAdjustBlend?: number;
+    inBuffer?: string | number;
+    inBufferInvert?: boolean;
+    outBuffer?: string | number;
+    outBufferInvert?: boolean;
 }
 
 interface IELCodeInstance extends CodeInstance {
     beat: number;
     enabled: number;
     clear: number;
+    alphain: number;
+    alphaout: number;
     init: () => void;
     perFrame: () => void;
 }
@@ -112,11 +105,6 @@ export default class EffectList extends Container {
         input: "IGNORE",
         output: "REPLACE",
     };
-    protected static optUpdateHandlers = {
-        code: "updateCode",
-        input: "updateBlendMode",
-        output: "updateBlendMode",
-    };
 
     protected opts: IEffectListOpts;
     private frameCounter: number;
@@ -125,8 +113,8 @@ export default class EffectList extends Container {
     private hasFrame: boolean = false;
     private inited: boolean = false;
     private code: IELCodeInstance;
-    private input: ELBlendMode;
-    private output: ELBlendMode;
+    private input: BlendMode | typeof BUFFER_BLEND;
+    private output: BlendMode | typeof BUFFER_BLEND;
     private bufferBlend: ShaderProgram;
     private inputExact: string;
     private outputExact: string;
@@ -218,7 +206,7 @@ export default class EffectList extends Container {
             const gl = this.main.getRctx().getGl();
             // Fork: the root's first frame starts on the picture the preset before left
             // (Main.loadPreset with carryFrame), unless the preset clears every frame anyway.
-            const carried = !isRoot ? null : (this.main as any).avsCarried as WebGLTexture | null;
+            const carried = !isRoot ? null : this.main.avsCarried;
             if (this.first && carried && !clear) {
                 this.main.getCopier().run(null, { srcTexture: carried });
             } else {
@@ -226,20 +214,20 @@ export default class EffectList extends Container {
                 gl.clear(gl.COLOR_BUFFER_BIT);
             }
             if (isRoot && this.first) {
-                (this.main as any).dropCarried();
+                this.main.dropCarried();
             }
             this.first = false;
         }
 
         // blend input texture onto internal texture
-        if (this.input !== ELBlendMode.IGNORE) {
+        if (this.input !== BlendMode.IGNORE) {
             const inputTexture = this.parent.getTSM().getCurrentTexture();
             if (this.input === BUFFER_BLEND) {
                 this.blendByBuffer(this.getTSM(), inputTexture, opts.inBuffer, opts.inBufferInvert);
             } else if (this.inputExact === "ADJUSTABLE" && inAdjust >= 255) {
                 // r_list.cpp: "if (use_blendin == 10 && use_inblendval >= 255) use_blendin=1" —
                 // adjustable at 255 is a copy, not BLEND_ADJ's (s·255 + d·0) >> 8 one level darker.
-                this.main.getCopier().run(this.getTSM(), { srcTexture: inputTexture }, ELBlendMode.REPLACE, 1);
+                this.main.getCopier().run(this.getTSM(), { srcTexture: inputTexture }, BlendMode.REPLACE, 1);
             } else if (this.inputExact) {
                 this.blendExactly(this.inputExact, this.getTSM(), inputTexture, inAdjust);
             } else {
@@ -287,12 +275,12 @@ export default class EffectList extends Container {
         this.getTSM().unsetAsRenderTarget();
 
         // blend current texture to the output framebuffer
-        if (this.output !== ELBlendMode.IGNORE) {
+        if (this.output !== BlendMode.IGNORE) {
             if (this.parent && this.output === BUFFER_BLEND) {
                 this.blendByBuffer(this.parent.getTSM(), this.getTSM().getCurrentTexture(), opts.outBuffer, opts.outBufferInvert);
             } else if (this.parent && this.outputExact === "ADJUSTABLE" && outAdjust >= 255) {
                 // r_list.cpp, likewise for the output: use_blendout=1.
-                this.main.getCopier().run(this.parent.getTSM(), { srcTexture: this.getTSM().getCurrentTexture() }, ELBlendMode.REPLACE, 1);
+                this.main.getCopier().run(this.parent.getTSM(), { srcTexture: this.getTSM().getCurrentTexture() }, BlendMode.REPLACE, 1);
             } else if (this.parent && this.outputExact) {
                 this.blendExactly(this.outputExact, this.parent.getTSM(), this.getTSM().getCurrentTexture(), outAdjust);
             } else if (this.parent) {
@@ -340,7 +328,7 @@ export default class EffectList extends Container {
     }
 
     private updateCode() {
-        this.code = compileExpr(this.opts.code, ["init", "perFrame"]).codeInst as IELCodeInstance;
+        this.code = compileExpr(this.opts.code, ["init", "perFrame"]) as IELCodeInstance;
         this.code.setup(this.main);
         this.inited = false;
     }
@@ -348,7 +336,7 @@ export default class EffectList extends Container {
     private updateBlendMode(value: string, name: "input" | "output") {
         const mode = String(value || "").toUpperCase() === "BUFFER"
             ? BUFFER_BLEND
-            : ELBlendMode[avsBlend(value)] ?? ELBlendMode.REPLACE;
+            : BlendMode[avsBlend(value)] ?? BlendMode.REPLACE;
         const exact = EXACT.indexOf(String(value || "").toUpperCase()) >= 0 ? String(value).toUpperCase() : null;
         if (name === "input") {
             this.input = mode;
@@ -400,7 +388,6 @@ export default class EffectList extends Container {
         });
     }
 
-    /** Fork: AVS's adjustable blend slider (0…255) as the 0…1 webvs passes to GL. */
     /** An adjustable blend's value in whole levels, 0…255 (128 when unreadable). */
     private adjustLevel(value): number {
         const number = Math.trunc(Number(value));
@@ -435,9 +422,8 @@ export default class EffectList extends Container {
                 // AVS (r_list.cpp): BLEND_ADJ(list, frame, v) with v the buffer
                 // pixel's brightest channel (255 - v inverted), in whole levels. Winamp's
                 // AVS 2.81 ran the MMX BLEND_ADJ (r_defs.h): (s·v + d·(255 − v)) >> 8, so
-                // what the buffer leaves dark fades by 255/256 a frame; until 09.11 this was
-                // the C table (s·v/255 + d·(255 − v)/255), which kept it forever (Atero —
-                // Neon Dreams: trails that never faded).
+                // what the buffer leaves dark fades by 255/256 a frame. The C table
+                // (s·v/255 + d·(255 − v)/255) would keep it for ever.
                 fragmentShader: `
                     uniform sampler2D u_source;
                     uniform sampler2D u_mask;
@@ -463,7 +449,7 @@ export default class EffectList extends Container {
         // kept from the preset before has the old size, so it goes too.
         if (!this.parent) {
             this.hasFrame = false;
-            (this.main as any).dropCarried();
+            this.main.dropCarried();
         }
         this.code.updateDimVars(this.main);
     }

@@ -655,16 +655,42 @@ def test_a_long_list_of_an_account_shows_everything_once(bridge_db, bridge_libra
     $seen = [];
     foreach (['newest', 'oldest', 'title_asc', 'own_rating_desc', 'average_rating_desc', 'own_plays_desc', 'all_plays_desc', 'random'] as $sort) {
         $ids = [];
-        for ($page = 1, $more = true; $more; $page++) {
-            $answer = $actions->accountEntries($me, 'SECTION', 'all', $sort, $page, 7, null, 'seedseed1');
+        $page = 0;
+        do {
+            $answer = $actions->accountEntries($me, 'SECTION', 'all', $sort, ++$page, 7, null, 'seedseed1');
             array_push($ids, ...array_column($answer['items'], 'id'));
-            $more = $answer['has_more'];
-        }
+        } while ($page * 7 < $answer['total']);
         $seen[$sort] = [count($ids), count(array_unique($ids))];
     }
     out($seen);
     """.replace("SECTION", section))
     assert set(map(tuple, seen.values())) == {(90, 90)}, seen
+
+
+def test_the_lists_of_an_account_are_searched_narrowed_and_counted(bridge_db, bridge_library, bridge_http) -> None:
+    films = ["Żółw (2001).mkv", "Dom (2002).mkv", "Las (2003).mkv", "Rzeka (2004).mkv"]
+    bridge_library.scan("movies", "movies", films)
+    user = bridge_db.user("listener")
+    bridge_db.execute("UPDATE media_items SET duration_ms = 6000000")
+    # Half-way through and unrated; at its end and rated; barely begun and loved; the last nobody played.
+    for film, position in zip(films, (3_000_000, 5_990_000, 10_000)):
+        bridge_db.insert("playback_stats", user_id=user, media_item_id=bridge_db.item_id(film), play_count=1, last_position_ms=position, last_played_at="2026-01-02 03:04:05")
+    bridge_db.insert("user_ratings", user_id=user, media_item_id=bridge_db.item_id(films[1]), rating=4)
+    bridge_db.insert("user_ratings", user_id=user, media_item_id=bridge_db.item_id(films[2]), favorite=1)
+    client = bridge_http.client()
+    client.sign_in("listener")
+
+    def found(**wanted: object) -> tuple[list[str], int]:
+        entries = client.get("account_entries", **{"section": "recent", "kind": "movies", "sort": "title_asc", "limit": 2, **wanted}).json["entries"]
+        return [str(row["title"]).split(" ")[0] for row in entries["items"]], entries["total"]
+
+    assert found() == (["Dom", "Las"], 3) and found(page=2) == (["Żółw"], 3)
+    assert found(filter="unfinished") == (["Żółw"], 1) and found(filter="rated") == (["Dom"], 1)
+    assert found(filter="unrated") == (["Las", "Żółw"], 2) and found(filter="favorites") == (["Las"], 1)
+    assert found(query="zolw") == (["Żółw"], 1) and found(query="zolw", filter="rated") == ([], 0)
+    assert found(section="rated", filter="favorites") == ([], 0)
+    for wrong in ({"filter": "best"}, {"query": "x" * 192}):
+        assert client.get("account_entries", section="recent", **wrong).status == 422
 
 
 def test_behind_the_credits_a_series_is_offered_in_order(bridge_db, bridge_library, bridge_php) -> None:

@@ -49,13 +49,18 @@ async function play(factory: (context: never) => unknown, { width, height, dpr }
       });
     }
   };
+  const onCard = (): number => canvases.reduce((sum, { gl }) => sum + (gl?.state.draws ?? 0), 0);
+  let before = onCard();
   let time = 0;
   return {
     container, instance,
     counted: (name: string): number => calls.get(name) ?? 0,
+    /** What the last frame drew, on canvases and on the graphics card. */
+    drawn: (): number => [...calls.values()].reduce((sum, count) => sum + count, 0) + onCard() - before,
     frame(level: number, dt = 1 / 60): void {
       watch();
       calls.clear();
+      before = onCard();
       time += dt;
       const spectrum = ({ fftSize = 2048 } = {}): Uint8Array => new Uint8Array(fftSize / 2).fill(level);
       instance.frame({ audio: voltvizFrame({ spectrum }), settings, metadata: TRACK, time, dt, width, height, dpr } as never);
@@ -63,10 +68,18 @@ async function play(factory: (context: never) => unknown, { width, height, dpr }
   };
 }
 
-test("on a 4K screen no scene paints more than a 1440p picture", async () => {
-  for (const { id, load } of voltvizCatalog) {
-    const { container, frame, instance } = await play((await load()).default as never, LARGE);
-    frame(200);
+test("every scene draws, and on a 4K screen none paints more than a 1440p picture", async () => {
+  // Your Logo is on the list only where the owner has put logos.
+  const all = [...voltvizCatalog, { id: "yourlogo", load: () => import("./voltviz/visualizers/impl/YourLogo.ts") }];
+  for (const { id, load } of all) {
+    const { container, drawn, frame, instance } = await play((await load()).default as never, LARGE);
+    (instance as { api?: { loadPaths?(paths: object[]): void } }).api?.loadPaths?.([{ path: [[-1, -1], [1, -1], [1, 1], [-1, -1]], colorHex: null }]);
+    // One that shows a picture has to have it first.
+    for (let turn = 0; turn < 60 && !drawn(); turn += 1) {
+      await clock.pass(16, 16);
+      frame(200);
+    }
+    assert.ok(drawn() > 0, `${id} drew nothing`);
     const areas = (container.querySelectorAll("canvas") as unknown as FakeCanvas[]).map(({ width, height }) => width * height);
     assert.ok(areas.length > 0 && Math.max(...areas) <= 2560 * 1440 * 1.01, `${id}: ${Math.max(...areas)} pixels`);
     instance.dispose();

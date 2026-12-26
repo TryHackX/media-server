@@ -91,8 +91,6 @@ export interface SphereSettings {
   alpha: number;
   /** Radians a second around x, y and z. */
   spin: Vec3;
-  /** Radians a second the colours turn round the colour wheel. */
-  hueSpeed?: number;
   camera: CameraSettings;
 }
 
@@ -128,7 +126,6 @@ export interface LineSettings {
   seam?: number;
   /** Stars behind (how many). */
   stars?: number;
-  hueSpeed?: number;
   camera: CameraSettings;
 }
 
@@ -163,6 +160,7 @@ export interface MeshSettings {
   /** Depth of field: the distance in focus and how strongly the rest blurs. */
   focus?: number;
   blur?: number;
+  /** Radians a second the colours turn round the colour wheel. */
   hueSpeed?: number;
   camera: CameraSettings;
 }

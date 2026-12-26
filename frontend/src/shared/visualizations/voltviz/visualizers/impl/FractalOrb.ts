@@ -204,7 +204,7 @@ const ChromaticAberrationShader = {
 };
 
 const FractalOrb: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
-  // Kick state (driven by predicted beats)
+  // Kick state (driven by beats)
   let kickEnergy = 0;
 
   // Renderer

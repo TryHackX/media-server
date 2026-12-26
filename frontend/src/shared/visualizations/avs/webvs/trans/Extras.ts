@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Components AVS presets use that webvs never had, or has under another name.
  *
@@ -11,43 +11,18 @@
  *   skipped component by component with a warning each. Picture II lives in
  *   render/AvsPicture.ts.
  * - GridDistanceModifier: Dynamic Distance Modifier on a Dynamic Movement grid,
- *   the fallback of DistanceModifier.ts; GlobalVariables is webvs's GlobalVar.
+ *   the fallback of DistanceModifier.ts.
  */
 import { skipCRand } from "../avsRandom";
 import Component from "../Component";
-import GlobalVar from "../misc/GlobalVar";
+import compileExpr from "../expr/compileExpr";
 import { HIGH_PRECISION, simpleBlend } from "../avsSupport";
 import { avsBlend, WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import Convolution from "./Convolution";
 import CpuDynamicMovement from "./CpuDynamicMovement";
-
-const BUILTIN_MOVEMENT: { [name: string]: { code: string; rect: boolean } } = {
-    "none": { code: "", rect: false },
-    "slight fuzzify": { code: "x = x + (rand(3) - 2) * 0.004; y = y + (rand(3) - 2) * 0.004;", rect: true },
-    "shift rotate left": { code: "x=x+1/32;", rect: true },
-    "big swirl out": { code: "r = r + (0.1 - (0.2 * d));\nd = d * 0.96;", rect: false },
-    "medium swirl": { code: "d = d * (0.99 * (1.0 - sin(r-$PI*0.5) / 32.0));\nr = r + (0.03 * sin(d * $PI * 4));", rect: false },
-    "sunburster": { code: "d = d * (0.94 + (cos((r-$PI*0.5) * 32.0) * 0.06));", rect: false },
-    "swirl to center": { code: "d = d * (1.01 + (cos((r-$PI*0.5) * 4) * 0.04));\nr = r + (0.03 * sin(d * $PI * 4));", rect: false },
-    "blocky partial out": { code: "x = x * 0.985; y = y * 0.985;", rect: true },
-    "swirling around both ways at once": { code: "r = r + (0.1 * sin(d * $PI * 5));", rect: false },
-    "bubbling outward": { code: "t = sin(d * $PI);\nd = d - (8*t*t*t*t*t)/sqrt((w*w+h*h)/4);", rect: false },
-    "bubbling outward with swirl": { code: "t = sin(d * $PI);\nd = d - (8*t*t*t*t*t)/sqrt((w*w+h*h)/4);\nt=cos(d*$PI/2.0);\nr= r + 0.1*t*t*t;", rect: false },
-    "5 pointed distro": { code: "d = d * (0.95 + (cos(((r-$PI*0.5) * 5.0) - ($PI / 2.50)) * 0.03));", rect: false },
-    "tunneling": { code: "r = r + 0.04;\nd = d * (0.96 + cos(d * $PI) * 0.05);", rect: false },
-    "bleedin'": { code: "t = cos(d * $PI);\nr = r + (0.07 * t);\nd = d * (0.98 + t * 0.10);", rect: false },
-    "shifted big swirl out": { code: "d=sqrt(x*x+y*y); r=atan2(y,x);\nr=r+0.1-0.2*d; d=d*0.96;\nx=cos(r)*d + 8/128; y=sin(r)*d;", rect: true },
-    "psychotic beaming outward": { code: "d = 0.15", rect: false },
-    "cosine radial 3-way": { code: "r = cos(r * 3)", rect: false },
-    "spinny tube": { code: "d = d * (1 - ((d - .35) * .5));\nr = r + .1;", rect: false },
-    "radial swirlies": { code: "d = d * (1 - (sin((r-$PI*0.5) * 7) * .03));\nr = r + (cos(d * 12) * .03);", rect: false },
-    "swill": { code: "d = d * (1 - (sin((r - $PI*0.5) * 12) * .05));\nr = r + (cos(d * 18) * .05);\nd = d * (1-((d - .4) * .03));\nr = r + ((d - .4) * .13)", rect: false },
-    "gridley": { code: "x = x + (cos(y * 18) * .02);\ny = y + (sin(x * 14) * .03);", rect: true },
-    "grapevine": { code: "x = x + (cos(abs(y-.5) * 8) * .02);\ny = y + (sin(abs(x-.5) * 8) * .05);\nx = x * .95;\ny = y * .95;", rect: true },
-    "quadrant": { code: "y = y * ( 1 + (sin(r + $PI/2) * .3) );\nx = x * ( 1 + (cos(r + $PI/2) * .3) );\nx = x * .995;\ny = y * .995;", rect: true },
-    "6-way kaleida (use wrap!)": { code: "y = (r*6)/($PI); x = d;", rect: true },
-};
+import { BUILTIN_EFFECTS, CUSTOM, movementEffectId } from "./movementTable";
+import { unsmoothed } from "../webgl/textures";
 
 /**
  * Movement approximated on a fine Dynamic Movement grid: what trans/Movement.ts
@@ -62,13 +37,13 @@ export class GridMovement extends CpuDynamicMovement {
     }
 
     public static translate(opts) {
-        const builtinName = String(opts.builtinEffect || "").toLowerCase();
-        const builtin = BUILTIN_MOVEMENT[builtinName];
-        const source = builtin ? builtin.code : String(opts.code || "");
+        const effect = movementEffectId(opts);
+        const own = effect === CUSTOM;
+        const source = own ? String(opts.code || "") : BUILTIN_EFFECTS[effect][1];
         // AVS Movement calls the screen size sw/sh; DynamicMovement calls it w/h.
         const code = source.replace(/\bsw\b/gi, "w").replace(/\bsh\b/gi, "h");
         const coordinates = String(opts.coordinates || "").toUpperCase();
-        const rect = builtin ? builtin.rect : coordinates === "CARTESIAN" || coordinates === "RECT" || coordinates === "RECTANGULAR";
+        const rect = own ? coordinates === "CARTESIAN" || coordinates === "RECT" || coordinates === "RECTANGULAR" : BUILTIN_EFFECTS[effect][2];
         return {
             id: opts.id,
             enabled: opts.enabled,
@@ -82,8 +57,6 @@ export class GridMovement extends CpuDynamicMovement {
             // A static warp is computed per pixel in AVS; a finer grid comes close.
             gridW: 48,
             gridH: 36,
-            compat: false,
-            noGrid: false,
         };
     }
 }
@@ -104,7 +77,6 @@ export class ConvolutionFilter extends Convolution {
             id: opts.id,
             enabled: opts.enabled,
             kernel,
-            edgeMode: "EXTEND",
             avsEdges: true,
             wrap: opts.edgeMode === "WRAP" && !opts.absolute,
             absolute: Boolean(opts.absolute),
@@ -169,7 +141,7 @@ function quiet(name: string, tag: string) {
         public static componentName: string = name;
         public static componentTag: string = tag;
         public init() { /* nothing to prepare */ }
-        public draw() { /* not drawn yet */ }
+        public draw() { /* it draws nothing: what it does happens elsewhere */ }
     };
 }
 
@@ -215,7 +187,7 @@ export class CustomBPM extends Component {
         const mode = String(opts.mode || "").toUpperCase();
         if (mode === "ARBITRARY") {
             // GetTickCount() in AVS: milliseconds since this effect's first frame here.
-            const clock = Number((this.main as any).avsFrameTime);
+            const clock = Number(this.main.avsFrameTime);
             const time = Number.isFinite(clock) ? clock : performance.now();
             if (this.start === null) {
                 this.start = time;
@@ -288,7 +260,6 @@ const rgb = (hex: string) => {
  * frame, truncated to whole pixels. The row and column masks are worked out on
  * the processor exactly like the original's loops, in AVS's window pixels; the
  * shader blends level for level: replace, saturating add, or (a >> 1) + (b >> 1).
- * (The fork's first version drew fixed stripes and missed the beat entirely.)
  */
 export class Interleave extends Component {
     public static componentName: string = "Interleave";
@@ -406,10 +377,7 @@ export class Interleave extends Component {
         if (!texture) {
             texture = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
         } else {
             gl.bindTexture(gl.TEXTURE_2D, texture);
         }
@@ -474,9 +442,6 @@ export class FramerateLimiter extends Component {
     public static componentTag: string = "misc";
     public init() { /* nothing to prepare */ }
     public draw() {
-        if (this.opts.enabled === false) {
-            return;
-        }
         const limit = Math.trunc(Number(this.opts.limit));
         if (!(limit > 0)) {
             return;
@@ -487,23 +452,41 @@ export class FramerateLimiter extends Component {
 }
 
 /** Jheriko's Global Variables APE: code with no picture, for the registers. */
-export class GlobalVariables extends GlobalVar {
+export class GlobalVariables extends Component {
     public static componentName: string = "GlobalVariables";
     public static componentTag: string = "misc";
+    private code;
+    private inited: boolean;
 
     public init() {
         // AVS names the variables file with ten draws of rand() (e_globalvariables.cpp).
         skipCRand(10);
-        super.init();
+        this.code = compileExpr(this.opts.code || {}, ["init", "onBeat", "perFrame"]);
+        this.code.setup(this.main);
+        this.inited = false;
+        this.listenTo(this.main, "resize", () => this.code.updateDimVars(this.main));
+    }
+
+    public draw() {
+        const code = this.code;
+        const beat = this.main.getAnalyser().isBeat();
+        code.b = beat ? 1 : 0;
+        if (!this.inited) {
+            code.init();
+            this.inited = true;
+        }
+        if (beat) {
+            code.onBeat();
+        }
+        code.perFrame();
     }
 }
 
 /**
- * Dynamic Distance Modifier: the code gets each pixel's distance from the
- * centre as d (1 at a corner) and returns a new one; the pixel is taken from
- * that distance in the same direction.
+ * Dynamic Distance Modifier on a Dynamic Movement grid, DistanceModifier.ts's fallback: the code
+ * gets each pixel's distance from the centre as d (1 at a corner) and returns a new one; the pixel
+ * is taken from that distance in the same direction.
  */
-/** Dynamic Distance Modifier on a Dynamic Movement grid: DistanceModifier.ts's fallback. */
 export class GridDistanceModifier extends CpuDynamicMovement {
     public static componentName: string = "GridDistanceModifier";
     public static componentTag: string = "trans";
@@ -530,8 +513,6 @@ export class GridDistanceModifier extends CpuDynamicMovement {
             averageBlend: true,
             gridW: 64,
             gridH: 48,
-            compat: false,
-            noGrid: false,
             wrap: false,
         });
     }

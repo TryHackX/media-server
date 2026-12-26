@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Ports of AVS's own colour and pixel effects, after Nullsoft's vis_avs source
  * (BSD licence; r_fadeout.cpp, r_bright.cpp, r_colorfade.cpp, r_grain.cpp,
@@ -11,18 +11,28 @@
  * frame) or without Brightness, whatever a preset adds every frame piled up
  * until the picture was white.
  */
-import { cRand, grainRand, grainRandState, setGrainRandState, skipGrainRand } from "../avsRandom";
-import { cpuFrameRun } from "../cpuFrameRun";
-import { GRAIN_ADDITIVE, GRAIN_AVERAGE, GRAIN_REPLACE, GrainDice, grainMoving, grainMovingWasm } from "./grainDice";
-import { GrainMask } from "./grainMask";
+import { cRand, grainRand, skipGrainRand } from "../avsRandom";
+import type { GrainWalk } from "./grainWalk";
 import Component from "../Component";
 import compileExpr from "../expr/compileExpr";
 import { parseColorNorm, WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
-import { avsBilinearGlsl, avsBlend4Glsl, blendGlsl, HIGH_PRECISION, IKeptFrame, keepFrame, keptFrames, LookupTexture, RANDOM_GLSL, simpleBlend } from "../avsSupport";
+import {
+    avsBlend4Glsl,
+    blendGlsl,
+    HIGH_PRECISION,
+    IKeptFrame,
+    keepFrame,
+    keptFrames,
+    levelAtGlsl,
+    LookupTexture,
+    RANDOM_GLSL,
+    simpleBlend
+} from "../avsSupport";
 import { DelayRing, newDelayRing, resizeDelayRing, stepDelayRing, trimDelayRing } from "./videoDelayRing";
 import { addBorderPixels } from "./addBorders";
 import { AVS_BLEND_GLSL, avsLineMode } from "../avsDraw";
+import { unsmoothed } from "../webgl/textures";
 
 const glslFloat = (value: number) => {
     const number = Number.isFinite(value) ? value : 0;
@@ -225,47 +235,45 @@ export class ColorReduction extends ShaderEffect {
     }
 }
 
+/** The exact Grain (grainWalk.ts), once somebody has asked for it. */
+let exact: typeof import("./grainWalk") | null = null;
+
+/** Every Grain made from now on draws what AVS's own dice give: for comparing with the real AVS. */
+export async function loadExactGrain() {
+    exact = await import("./grainWalk");
+}
+
 /**
  * Grain (r_grain.cpp): a lit pixel (any channel above 0) gets, with some chance, itself scaled by
  * s/256 in every channel, rounded down — added, averaged or put in its place. Moving grain takes
  * a byte for the chance (below amount·255/100) and one for s from the plug-in's table of 491
- * random bytes, walked through the lit pixels in their order (grainDice.ts): over a bitmask of the
- * lit pixels that the GPU packs and a shader that applies the bytes (grainMask.ts), or over the
- * frame itself when the processor holds it (a user of the frame run, cpuFrameRun.ts, after a
- * Super Scope or Texer II). Static grain uses a table made once for the frame's
- * size, two numbers per pixel: rand() % 255 for s and rand() % 100 for the chance, so from an
- * amount of 40 on every lit pixel gets its grain; a fragment shader applies it.
+ * random bytes, walked through the lit pixels in their order. Static grain uses a table made once
+ * for the frame's size, two numbers per pixel: rand() % 255 for s and rand() % 100 for the chance,
+ * so from an amount of 40 on every lit pixel gets its grain; a fragment shader applies it.
  *
- * The walk is exact where the result must be the reference's: on the comparison page (its
- * generator) or with __avsGrainExact = true. AVS 2.81 seeds rand() from the time at every start
- * (main.cpp), so the walk draws another pattern in every session: in the player a fragment shader
- * rolls the same two bytes per pixel, without the read-back the walk needs (5–10 ms a Grain at
- * 1280×720).
+ * AVS 2.81 seeds rand() from the time at every start (main.cpp), so the walk draws another pattern
+ * in every session: here a fragment shader rolls the same two bytes per pixel. The walk itself
+ * (grainWalk.ts) is only for comparing with the reference.
  */
 export class Grain extends ShaderEffect {
     public static componentName: string = "Grain";
     public static componentTag: string = "trans";
     private table: WebGLTexture | null;
     private tableSize: string;
-    private dice: GrainDice;
-    private mask: GrainMask | null;
-    private exact: boolean;
+    private walk: GrainWalk | null;
 
     public init() {
-        this.exact = grainRandState() !== null || (globalThis as any).__avsGrainExact === true;
-        // AVS's constructor: a table of 491 random bytes and a position in it.
-        this.dice = new GrainDice(grainRand);
+        this.walk = exact && new exact.GrainWalk(this.main, this.opts);
         this.table = null;
         this.tableSize = "";
-        this.mask = null;
-        if (this.opts.static || !this.exact) {
+        if (this.opts.static || !this.walk) {
             super.init();
         }
     }
 
     /** Moving grain is a user of the frame run (cpuFrameRun.ts kind()): it walks a frame the run holds. */
     public get avsCpuFrameUser(): boolean {
-        return !this.opts.static && this.exact;
+        return !this.opts.static && Boolean(this.walk);
     }
 
     public draw() {
@@ -291,53 +299,21 @@ export class Grain extends ShaderEffect {
                     this.table = gl.createTexture();
                 }
                 gl.bindTexture(gl.TEXTURE_2D, this.table);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                unsmoothed(gl);
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
             } else {
                 skipGrainRand(2 * width * height);
             }
         }
         // The table position moves on every frame (rand() % 300); moving grain draws more as it goes.
-        this.dice.frame(grainRand);
-        if (!this.opts.static && !this.exact) {
+        this.walk?.frame();
+        if (!this.opts.static && !this.walk) {
             // The player's moving grain: the chance and s rolled per pixel in the shader.
             this.program.run(tsm, { seed: [Math.random() * 512, Math.random() * 512], table: null });
             return;
         }
         if (!this.opts.static) {
-            const run = cpuFrameRun(this.main);
-            try {
-                const amount = Math.max(0, Math.min(100, Math.trunc(Number(this.opts.amount) || 0)));
-                const mode = simpleBlend(this.opts.blendMode);
-                const blend = mode === "ADDITIVE" ? GRAIN_ADDITIVE : mode === "AVERAGE" ? GRAIN_AVERAGE : GRAIN_REPLACE;
-                const limit = Math.floor((amount * 255) / 100);
-                // rand() inside WebAssembly: the comparison page's Grain generator (its state handed
-                // over and back), otherwise any seed; grainRand itself in JavaScript.
-                const state = grainRandState();
-                const seed = state === null ? (Math.random() * 4294967296) >>> 0 : state;
-                let after: number;
-                if (run.holds(tsm, width, height)) {
-                    after = grainMovingWasm(run.pixels32, width * height, this.dice, seed, limit, blend);
-                    if (after < 0) {
-                        grainMoving(run.pixels32, width * height, this.dice, grainRand, limit, blend);
-                    }
-                    run.changed();
-                } else {
-                    run.flush();
-                    if (!this.mask) {
-                        this.mask = new GrainMask(this.main.getRctx(), mode);
-                    }
-                    after = this.mask.draw(tsm, width, height, this.dice, limit, seed, grainRand);
-                }
-                if (after >= 0 && state !== null) {
-                    setGrainRandState(after);
-                }
-            } finally {
-                run.finish(this.main);
-            }
+            this.walk.draw(tsm, width, height);
             return;
         }
         this.program.run(tsm, { seed: [0, 0], table: this.table });
@@ -349,10 +325,7 @@ export class Grain extends ShaderEffect {
             this.main.getRctx().getGl().deleteTexture(this.table);
             this.table = null;
         }
-        if (this.mask) {
-            this.mask.destroy();
-            this.mask = null;
-        }
+        this.walk?.destroy();
     }
 
     protected uniforms() {
@@ -421,7 +394,7 @@ export class Scatter extends ShaderEffect {
     }
 
     protected values() {
-        return { seed: [Math.random() * 512, Math.random() * 512], scale: this.main.avsScale || 1 };
+        return { seed: [Math.random() * 512, Math.random() * 512], scale: this.main.avsScale };
     }
 }
 
@@ -507,7 +480,7 @@ export class DynamicShift extends ShaderEffect {
 
     public init() {
         super.init();
-        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat"]).codeInst;
+        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat"]);
         code.setup(this.main);
         for (const name of ["x", "y", "b", "alpha"]) {
             if (code[name] === undefined) {
@@ -596,7 +569,7 @@ export class DynamicShift extends ShaderEffect {
             }
         }
         // Pixels of AVS's window, scaled to this one.
-        const scale = this.main.avsScale || 1;
+        const scale = this.main.avsScale;
         const vx = Number(code.x) * scale;
         const vy = Number(code.y) * scale;
         let xa = cInt(vx);
@@ -638,7 +611,7 @@ export class ColorModifier extends ShaderEffect {
 
     public init() {
         super.init();
-        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat", "perPoint"]).codeInst;
+        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat", "perPoint"]);
         code.setup(this.main);
         for (const name of ["red", "green", "blue", "beat"]) {
             if (code[name] === undefined) {
@@ -722,7 +695,7 @@ export class Bump extends ShaderEffect {
 
     public init() {
         super.init();
-        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat"]).codeInst;
+        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat"]);
         code.setup(this.main);
         for (const name of ["x", "y", "isbeat", "islbeat"]) {
             if (code[name] === undefined) {
@@ -932,9 +905,6 @@ export class AddBorders extends ShaderEffect {
     }
 
     protected values() {
-        if (this.opts.enabled === false) {
-            return null;
-        }
         const gl = this.main.getRctx().getGl();
         return addBorderPixels(gl.drawingBufferWidth, gl.drawingBufferHeight, this.opts.size);
     }
@@ -1005,7 +975,7 @@ export class VideoDelay extends Component {
             }
             this.sinceBeat++;
         }
-        if (opts.enabled === false || this.frameDelay <= 0) {
+        if (this.frameDelay <= 0) {
             return;
         }
         const gl = this.main.getRctx().getGl();
@@ -1105,15 +1075,6 @@ export class VideoDelay extends Component {
     }
 }
 
-/** Sampling the frame at a pixel position (y down); smooth is AVS's integer bilinear. */
-const PIXEL_SAMPLING = `
-    ${HIGH_PRECISION}
-    vec3 pixelAt(vec2 pixel) {
-        vec2 uv = (pixel + 0.5) / u_resolution;
-        return getSrcColorAtPos(vec2(uv.x, 1.0 - uv.y)).rgb;
-    }
-    ${avsBilinearGlsl("pixelSmooth", "u_srcTexture")}`;
-
 /**
  * Roto Blitter as r_rotblit.cpp: each row walks the frame in 16.16 fixed point from
  * sstart + row·ds_dy by ds_dx a pixel (and t likewise), folded into [0, (w − 1) << 16) at
@@ -1153,10 +1114,7 @@ export class RotoBlitter extends ShaderEffect {
             uniform vec4 u_start; // s, t: high part (>> 8), low byte
             uniform vec4 u_stepX; // ds_dx, dt_dx: the same
             uniform vec4 u_stepY; // ds_dy, dt_dy: the same
-            vec3 levelAt(vec2 pixel) {
-                vec2 uv = (pixel + 0.5) / u_resolution;
-                return floor(getSrcColorAtPos(vec2(uv.x, 1.0 - uv.y)).rgb * 255.0 + 0.5);
-            }
+            ${levelAtGlsl()}
             void main() {
                 vec2 frag = floor(gl_FragCoord.xy);
                 float x = frag.x;
@@ -1274,10 +1232,7 @@ export class BlitterFeedback extends ShaderEffect {
             uniform vec4 u_start; // s_x, s_y: high part (>> 8), low byte
             uniform vec2 u_step;  // ds_x: high part, low byte
             uniform vec4 u_box;   // zoom out: start_x, start_y, x_len, y_len
-            vec3 levelAt(vec2 pixel) {
-                vec2 uv = (pixel + 0.5) / u_resolution;
-                return floor(getSrcColorAtPos(vec2(uv.x, 1.0 - uv.y)).rgb * 255.0 + 0.5);
-            }
+            ${levelAtGlsl()}
             void main() {
                 vec2 frag = floor(gl_FragCoord.xy);
                 vec2 at = vec2(frag.x, u_resolution.y - 1.0 - frag.y);
@@ -1440,7 +1395,7 @@ export class MovingParticle extends ShaderEffect {
         const size = Math.min(128, this.size);
         this.size = Math.trunc((this.size + (Number(opts.particleSize) || 0)) / 2);
         // Pixels of AVS's window, scaled to this one.
-        const scale = this.main.avsScale || 1;
+        const scale = this.main.avsScale;
         const line = avsLineMode(this.main);
         return {
             adjust: line.adjust,

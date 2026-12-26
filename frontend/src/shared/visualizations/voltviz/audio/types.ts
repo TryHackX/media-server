@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /**
  * Public types of the audio engine. Visualizers only ever see {@link AudioFrame}: they never
  * touch Web Audio themselves.
@@ -26,15 +26,10 @@ export interface BeatInfo {
   /** Running count of fired beats. */
   count: number;
   /**
-   * Position of the last fired beat in the bar (0-3, 0 = the "1"). With AI Beat Tracking the
-   * network's downbeats place it (`barKnown`); otherwise it counts fired beats in groups of four
-   * from an arbitrary start. On a half-time pulse the fired beats are bar beats 0 and 2.
+   * Position of the last fired beat in the bar (0-3): fired beats counted in groups of four from
+   * an arbitrary start.
    */
   barBeat: number;
-  /** Whether `barBeat` comes from detected downbeats. */
-  barKnown: boolean;
-  /** True in the frame in which a beat on the "1" of the bar fires (only when `barKnown`). */
-  downbeat: boolean;
   /** Tempo of the pulse (tempo / divisor). */
   bpm: number;
   /** Tracked tempo (BPM), e.g. 140 for dubstep while the pulse is 70. */
@@ -120,24 +115,12 @@ export interface AudioFrame {
 
 export interface EngineDiagnostics {
   host: 'worklet' | 'scriptprocessor';
-  /** Beat model status. */
-  neural: 'off' | 'loading' | 'ready' | 'error' | 'unsupported';
-  neuralMs: number;
   /** Seconds between an analysis message's audio and its arrival (0 when unknown). */
   latency: number;
   /** Recent onset-function history for plots (newest last). */
   history: { phase: Float32Array; kick: Float32Array; threshold: Float32Array; beats: Uint8Array };
 }
 
-/** Anything that can feed the engine. */
-export type AudioInput =
-  | { kind: 'stream'; stream: MediaStream }
-  | { kind: 'element'; element: HTMLMediaElement };
-
 export interface EngineOptions {
   autoGain: boolean;
-  /** AI beat tracking (neural phase arbitration). */
-  neural: boolean;
-  /** Music style (default auto). */
-  style?: StyleId;
 }

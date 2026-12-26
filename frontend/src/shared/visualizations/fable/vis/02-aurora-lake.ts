@@ -391,7 +391,7 @@ uniform sampler2D uSkyTex, uSkyBare;
 uniform vec2 uRes;
 uniform float uSeed, uWater, uWindAngle, uRuffle;
 uniform vec4 uRing[RINGS];
-uniform vec3 uAmbient, uDeep;
+uniform vec3 uDeep;
 
 // How much of a wave survives when a pixel spans x of its phase.
 float lod(float x) { return smoothstep(1.9, 0.7, x); }
@@ -585,7 +585,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
       });
       kit.draw(programs.lake, scene, {
         ...camera, uRes: [width, height], uSkyTex: sky, uSkyBare: sky.textures[1], uWater: water, uWindAngle: windAngle, uRuffle: 0.75 + 0.6 * f.lowMid * f.presence + 0.3 * f.bass * f.presence,
-        uRing: rings, uAmbient: ambient, uDeep: look.zenith.map((value, index) => value * 0.6 + ambient[index]! * 0.003)
+        uRing: rings, uDeep: look.zenith.map((value, index) => value * 0.6 + ambient[index]! * 0.003)
       });
       environment.post.render(scene, frame.out, frame.dt, {
         exposure: look.exposure, bloom: look.bloom, bloomRadius: 0.7, threshold: 0.7, vignette: 0.3, contrast: 0.3, saturation: 1.1,
@@ -598,20 +598,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "aurora-lake",
-  order: 2,
-  kind: "vivid",
-  labelPl: "Zorza nad jeziorem",
-  labelEn: "Aurora over a Mirror Lake",
-  descriptionPl: "Polarna noc nad lustrem jeziora: kurtyny zorzy grają widmem muzyki, a każde uderzenie basu wspina się po nich falą światła.",
-  usesSource: false,
-  gentleByDefault: false,
-  presets: [
-    { id: "polar", labelPl: "Zieleń polarna", labelEn: "Polar Green" },
-    { id: "violet", labelPl: "Fiolet i róż", labelEn: "Violet and Rose" },
-    { id: "ice", labelPl: "Lodowy błękit", labelEn: "Ice Blue" },
-    { id: "crown", labelPl: "Czerwona korona", labelEn: "Red Crown" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "aurora-lake", presets: ["polar", "violet", "ice", "crown"], create };

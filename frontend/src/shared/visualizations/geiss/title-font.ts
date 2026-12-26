@@ -9,8 +9,8 @@ import type { TitleMask } from "./sim";
  * the picture was more than 320 pixels wide — at 320 it made no font and the surface's DC drew in
  * its own, SYSTEM_FONT (a 16 px cell, the baseline 13 px down). Neither is bundled here: the text
  * is drawn in Arial where the viewer has it (Liberation Sans or Arimo, its metric twins, else a
- * sans-serif), each letter where GDI put it — its advance widths are kept below, measured from GDI
- * (scratch/geiss-reference/gdi_probe.cpp), so the text's width, and with it where Geiss places it,
+ * sans-serif), each letter where GDI put it — its advance widths are kept below, measured from GDI,
+ * so the text's width, and with it where Geiss places it,
  * is the plug-in's — and without smoothing, as GDI drew at 8 bits always (above 8 bits too where
  * Windows' font smoothing was off): a pixel is the text where the browser's smooth glyph covers two
  * thirds of it, which gives GDI's hinted stems best (against GDI's own pixels of twelve titles,

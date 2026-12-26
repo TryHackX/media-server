@@ -122,7 +122,7 @@ def test_stored_types_are_brought_in_line_with_the_table(bridge_db, bridge_libra
 
 
 def test_finished_readings_leave_the_queue_and_live_failures_stay(bridge_db, bridge_library) -> None:
-    """Nothing ever deleted a row of the metadata queue: 38 949 finished readings for 20 000 files (D-01)."""
+    """The queue holds what is still to be read, and what could not be."""
     bridge_library.scan("music", "music", ["a.mp3"])
     for item in (*range(1, 12), 111):
         bridge_db.execute(

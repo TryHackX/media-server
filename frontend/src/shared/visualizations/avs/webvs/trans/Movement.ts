@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Movement (Trans / Movement), after Nullsoft's vis_avs r_trans.cpp (BSD
  * licence, see ../LICENSE-vis_avs.txt).
@@ -22,8 +22,9 @@
  * GridMovement, the same code on a fine Dynamic Movement grid, which is also
  * what runs where the GPU cannot hold the table (no float textures).
  */
+import { debug } from "../../debug";
 import Component from "../Component";
-import { avsBlend4Glsl, HIGH_PRECISION, keepFrame } from "../avsSupport";
+import { avsBlend4Glsl, HIGH_PRECISION, keepFrame, levelAtGlsl } from "../avsSupport";
 import { movedFrame } from "../avsWindow";
 import { WebGLVarType } from "../utils";
 import Buffer from "../webgl/Buffer";
@@ -32,6 +33,7 @@ import { GridMovement } from "./Extras";
 import {
     buildMovementTable, movementEffectId, needsPage, scatterPoints, tableTextureData,
 } from "./movementTable";
+import { unsmoothed } from "../webgl/textures";
 
 interface ITableResult {
     data: Float32Array;
@@ -83,20 +85,12 @@ function tableWorker(): Worker | null {
 
 /** Tests can ask for tables built on the spot, so frame n is the same every run. */
 function synchronous(): boolean {
-    return Boolean(globalThis.__avsSynchronousTables);
+    return Boolean(debug.__avsSynchronousTables);
 }
 
 export default class Movement extends Component {
     public static componentName: string = "Movement";
     public static componentTag: string = "trans";
-    protected static optUpdateHandlers = {
-        bilinear: "invalidate",
-        builtinEffect: "invalidate",
-        code: "invalidate",
-        coordinates: "invalidate",
-        effectId: "invalidate",
-        wrap: "invalidate",
-    };
     protected static defaultOptions = {
         bilinear: true,
         builtinEffect: "",
@@ -223,15 +217,6 @@ export default class Movement extends Component {
         }
     }
 
-    /** Code or settings changed: AVS rebuilds the table on the next frame. */
-    private invalidate() {
-        this.effect = movementEffectId(this.opts);
-        this.version++;
-        this.cancelPending();
-        this.fallback.destroy();
-        this.fallback = new GridMovement(this.main, this.parent, { ...this.opts, enabled: true });
-    }
-
     private cancelPending() {
         if (this.pendingJob) {
             waiting.delete(this.pendingJob);
@@ -301,10 +286,7 @@ export default class Movement extends Component {
             this.table = gl.createTexture();
         }
         gl.bindTexture(gl.TEXTURE_2D, this.table);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        unsmoothed(gl);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.FLOAT, result.data);
         if (result.points) {
             if (!this.points) {
@@ -333,21 +315,18 @@ export default class Movement extends Component {
                 uniform float u_blend;
                 uniform float u_subpixel;
                 ${avsBlend4Glsl()}
-                vec3 levelsAt(vec2 pixel) {
-                    vec2 uv = (pixel + 0.5) / u_resolution;
-                    return floor(texture2D(u_srcTexture, vec2(uv.x, 1.0 - uv.y)).rgb * 255.0 + 0.5);
-                }
+                ${levelAtGlsl()}
                 void main() {
                     vec2 frag = floor(gl_FragCoord.xy);
                     float row = u_resolution.y - 1.0 - frag.y;
                     vec4 entry = texture2D(u_table, vec2((frag.x + 0.5) / u_resolution.x, (row + 0.5) / u_resolution.y));
                     vec3 moved;
                     if (u_subpixel > 0.5) {
-                        moved = avsBlend4(levelsAt(entry.xy), levelsAt(entry.xy + vec2(1.0, 0.0)),
-                                          levelsAt(entry.xy + vec2(0.0, 1.0)), levelsAt(entry.xy + vec2(1.0, 1.0)),
+                        moved = avsBlend4(levelAt(entry.xy), levelAt(entry.xy + vec2(1.0, 0.0)),
+                                          levelAt(entry.xy + vec2(0.0, 1.0)), levelAt(entry.xy + vec2(1.0, 1.0)),
                                           entry.z, entry.w);
                     } else {
-                        moved = levelsAt(entry.xy);
+                        moved = levelAt(entry.xy);
                     }
                     if (u_blend > 0.5) {
                         vec3 current = floor(getSrcColor().rgb * 255.0 + 0.5);
@@ -372,7 +351,7 @@ export default class Movement extends Component {
                 attribs: { points: { name: "a_point", size: 4 } },
                 uniforms: { input: { name: "u_input", valueType: WebGLVarType.TEXTURE2D } },
             },
-            drawHook: (values, glContext) => {
+            drawHook: (_values, glContext) => {
                 // BLEND_MAX: the brightest of all pixels landing on one spot.
                 glContext.enable(glContext.BLEND);
                 glContext.blendFunc(glContext.ONE, glContext.ONE);

@@ -1,8 +1,7 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import Component, { IContainer } from "../Component";
 import IMain from "../IMain";
 import { Color, parseColorNorm, WebGLVarType } from "../utils";
-import RenderingContext from "../webgl/RenderingContext";
 import ShaderProgram from "../webgl/ShaderProgram";
 
 /**
@@ -43,11 +42,6 @@ enum ColorClipMode {
 export default class ColorClip extends Component {
     public static componentName: string = "ColorClip";
     public static componentTag: string = "trans";
-    protected static optUpdateHandlers = {
-        color: "updateColor",
-        mode: "updateMode",
-        outColor: "updateColor",
-    };
     protected static defaultOptions: IColorClipOpts = {
         color: "#202020",
         level: 0,

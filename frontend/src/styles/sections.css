@@ -222,7 +222,7 @@
   }
 
   .section-heading > p {
-    max-width: 68ch;
+    max-width: 100ch;
     color: var(--color-text-muted);
     font-size: 0.86rem;
     text-align: start;

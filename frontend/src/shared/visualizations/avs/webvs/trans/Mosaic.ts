@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); rewritten after
+// Part of this project's webvs fork (MIT); rewritten after
 // Nullsoft's vis_avs r_mosaic.cpp (BSD licence, see ../LICENSE-vis_avs.txt).
 /**
  * Mosaic, as AVS draws it: `quality` blocks across and down (1…100, 100 is off),
@@ -14,6 +14,7 @@ import Component from "../Component";
 import { simpleBlend } from "../avsSupport";
 import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
+import { unsmoothed } from "../webgl/textures";
 
 /** AVS's walk along one axis: the source pixel of every output pixel, −1 where it stops. */
 export function mosaicSteps(size: number, quality: number): Int32Array {
@@ -44,9 +45,6 @@ export default class Mosaic extends Component {
         onBeatSizeDuration: 10,
         onBeatSquareSize: 1,
         squareSize: 50,
-    };
-    protected static optUpdateHandlers = {
-        blendMode: "updateProgram",
     };
 
     private program: ShaderProgram;
@@ -121,10 +119,7 @@ export default class Mosaic extends Component {
             this.lookup = gl.createTexture();
         }
         gl.bindTexture(gl.TEXTURE_2D, this.lookup);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        unsmoothed(gl);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
         this.lookupKey = key;
     }
@@ -136,7 +131,7 @@ export default class Mosaic extends Component {
             : blend === "AVERAGE"
                 ? "color = floor(color * 0.5) + floor(current * 0.5);"
                 : "";
-        const program = new ShaderProgram(this.main.getRctx(), {
+        this.program = new ShaderProgram(this.main.getRctx(), {
             bindings: {
                 uniforms: {
                     lookup: { name: "u_lookup", valueType: WebGLVarType.TEXTURE2D },
@@ -173,9 +168,5 @@ export default class Mosaic extends Component {
             `,
             swapFrame: true,
         });
-        if (this.program) {
-            this.program.destroy();
-        }
-        this.program = program;
     }
 }

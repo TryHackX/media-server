@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * The first Texer APE ("Texer", 308 presets in the packs), as grandchild/vis_avs ports it
  * (e_texer.cpp, BSD): every lit pixel of the frame — in reading order, up to `particles` of them
@@ -9,7 +9,6 @@
  *
  * Config (load_legacy): 16 unused bytes, the bitmap name (260 bytes, NUL-terminated), then
  * input/output bits (& 3 == 2: add to input; & 12 == 8: colorize), then the particle count.
- * webvs's own "Texer" (code-driven sprites, Texer II's kind) is another effect.
  *
  * Above AVS's window (~480 lines) the bitmap grows with the frame (nearest pixel), as Texer II's
  * sprites do, and it is the window's pixels that are counted and get one each, so the picture keeps
@@ -21,6 +20,7 @@ import { CpuFrame } from "../ape/apeHost";
 import { fromBase64Config } from "../ape/config";
 
 import { Bitmap, parseTexerConfig, texerFrame } from "./texerV1Frame";
+import { imagePixels } from "./bitmap";
 
 export default class TexerV1 extends Component {
     public static componentName: string = "TexerV1";
@@ -48,20 +48,16 @@ export default class TexerV1 extends Component {
                 if (!this.frame) {
                     return;
                 }
-                const canvas = document.createElement("canvas");
-                canvas.width = image.naturalWidth || image.width;
-                canvas.height = image.naturalHeight || image.height;
-                if (!canvas.width || !canvas.height) {
+                const picture = imagePixels(image);
+                if (!picture) {
                     return;
                 }
-                const context = canvas.getContext("2d");
-                context.drawImage(image, 0, 0);
-                const data = context.getImageData(0, 0, canvas.width, canvas.height).data;
-                const pixels = new Int32Array(canvas.width * canvas.height);
+                const { data, width, height } = picture;
+                const pixels = new Int32Array(width * height);
                 for (let i = 0; i < pixels.length; i++) {
                     pixels[i] = (data[i * 4] << 16) | (data[i * 4 + 1] << 8) | data[i * 4 + 2];
                 }
-                this.bitmap = { width: canvas.width, height: canvas.height, pixels };
+                this.bitmap = { width, height, pixels };
                 this.scaled = null;
             });
         } catch (missing) {
@@ -75,7 +71,7 @@ export default class TexerV1 extends Component {
         if (!bitmap) {
             return null;
         }
-        const scale = this.main.avsScale || 1;
+        const scale = this.main.avsScale;
         if (scale <= 1) {
             return bitmap;
         }
@@ -98,7 +94,7 @@ export default class TexerV1 extends Component {
 
     public draw() {
         const bitmap = this.sized();
-        if (!bitmap || this.opts.enabled === false) {
+        if (!bitmap) {
             return;
         }
         const gl = this.main.getRctx().getGl();

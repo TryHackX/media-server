@@ -342,11 +342,6 @@ export class Pipeline {
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  /** The scene picture, for a scene that reads what it drew (none yet). */
-  sceneTarget(): Target | null {
-    return this.scene;
-  }
-
   dispose(): void {
     const gl = this.gl;
     for (const program of this.all()) program.dispose();

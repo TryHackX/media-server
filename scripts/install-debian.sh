@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Instalacja robocza na Debianie: środowisko Pythona i prywatna konfiguracja
-# w katalogu repozytorium, na własnym koncie. Nic systemowego.
-#
-# Środowisko produkcyjne (/opt, systemd, symlink `current`) zakłada i aktualizuje
-# scripts/release-debian.sh — opisane w docs/INSTALL-DEBIAN.md.
+# A working copy on Debian: the Python environment and a private configuration in this folder, on your own account.
+# The server itself (/opt, systemd, `current`) is made by scripts/release-debian.sh, see docs/INSTALL-DEBIAN.md.
 set -euo pipefail
 
 if [[ "${EUID}" -eq 0 ]]; then

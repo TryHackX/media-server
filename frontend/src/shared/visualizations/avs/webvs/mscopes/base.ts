@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * The base of the mscopes effects: an AVS component (webvs Component) with what
  * mscopes' Effect had — named parameters with their ranges, the "trigger" (which hit
@@ -57,6 +57,13 @@ export default class MscopesEffect extends Component {
         this.scratchTargets = {};
     }
 
+    /** Render pixels per "point": a one-point line stays one point wide (DrawQuality.widthScale). */
+    protected widthScale(): number {
+        const canvas = this.gl.canvas as HTMLCanvasElement;
+        const shown = canvas && canvas.clientWidth;
+        return shown > 0 ? Math.max(1, this.gl.drawingBufferWidth / shown) : 1;
+    }
+
     /** The texture type of the frame this effect draws on (half floats in a float frame). */
     protected frameType(): number {
         const tsm = this.parent.getTSM();
@@ -100,7 +107,7 @@ export default class MscopesEffect extends Component {
     protected setup() {}
 
     /** One frame. */
-    protected render(audio: MscopesAudioFrame) {}
+    protected render(_audio: MscopesAudioFrame) {}
 
     /** Frees what setup made. */
     protected teardown() {}

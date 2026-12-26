@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Options as webvsc writes them, read the way this webvs expects.
  *
@@ -55,16 +55,15 @@ export function fromConverter(opts) {
                 translated.channel = opts.mode;
             }
             break;
-        case "ClearScreen":
-            // "Only first frame" — clearing every frame wiped all feedback.
-            if (opts.onlyFirst) {
-                translated.beatCount = -1;
-            }
-            break;
         case "BufferSave":
             translated.bufferId = avsBufferName(bufferNumber(opts.bufferId));
             break;
         case "DynamicMovement":
+            // The per-pixel code comes as `perPoint`, rectangular coordinates as "CARTESIAN".
+            translated.coord = ["CARTESIAN", "RECT", "RECTANGULAR"].includes(String(opts.coord || "").toUpperCase()) ? "RECT" : "POLAR";
+            if (opts.code && !opts.code.perPixel && opts.code.perPoint) {
+                translated.code = { ...opts.code, perPixel: opts.code.perPoint };
+            }
             if (bufferNumber(opts.buffer) > 0) {
                 translated.sourceBuffer = avsBufferName(bufferNumber(opts.buffer) - 1);
             }

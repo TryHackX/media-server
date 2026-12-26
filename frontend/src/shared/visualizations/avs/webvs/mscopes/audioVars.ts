@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * mscopes' extra script variables (core/effects/AudioVars.h, docs/PRESETS.md) in every
  * AVS script: kick, snare, hat (1 at a hit of that drum, decaying), onset (how
@@ -11,6 +11,7 @@
  * script reads it, from the frame's analysis (audio.ts), which then runs once a frame.
  */
 import * as Ast from "../expr/Ast";
+import { namesOf } from "../expr/walk";
 import { mscopesAudio, MscopesAudioFrame } from "./audio";
 
 export const AUDIO_VARIABLES = ["kick", "snare", "hat", "onset", "level", "bass_att", "mid_att", "treb_att"];
@@ -40,40 +41,13 @@ export function audioVariable(frame: MscopesAudioFrame, name: string): number {
     return 0;
 }
 
-function collect(node, read: Set<string>, assigned: Set<string>): void {
-    if (!node) {
-        return;
-    }
-    if (node instanceof Ast.Program) {
-        node.statements.forEach((statement) => collect(statement, read, assigned));
-    } else if (node instanceof Ast.Assignment) {
-        assigned.add(String(node.lhs.value).toLowerCase());
-        collect(node.expr, read, assigned);
-    } else if (node instanceof Ast.BinaryExpr) {
-        collect(node.leftOperand, read, assigned);
-        collect(node.rightOperand, read, assigned);
-    } else if (node instanceof Ast.UnaryExpr) {
-        collect(node.operand, read, assigned);
-    } else if (node instanceof Ast.FuncCall) {
-        if (node.funcName === "assign" && node.args[0] instanceof Ast.PrimaryExpr) {
-            assigned.add(String(node.args[0].value).toLowerCase());
-        }
-        node.args.forEach((arg) => collect(arg, read, assigned));
-    } else if (node instanceof Ast.PrimaryExpr && node.type === Ast.PrimaryExprType.ID) {
-        read.add(String(node.value).toLowerCase());
-    }
-}
-
 /**
  * Makes the extra variables a compiled script reads (and never assigns, in any of its
  * sections) live on its code instance. Called by compileExpr for every script.
  */
 export function bindAudioVariables(codeInst, codeAst: { [name: string]: Ast.Program }): void {
-    const read = new Set<string>();
-    const assigned = new Set<string>();
-    for (const name of Object.keys(codeAst)) {
-        collect(codeAst[name], read, assigned);
-    }
+    const names = namesOf(Object.values(codeAst));
+    const [read, assigned] = [names.variables, names.assigned].map((set) => new Set([...set].map((name) => name.toLowerCase())));
     for (const name of AUDIO_VARIABLES) {
         if (!read.has(name) || assigned.has(name)) {
             continue;

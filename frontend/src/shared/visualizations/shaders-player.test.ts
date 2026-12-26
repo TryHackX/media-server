@@ -22,7 +22,7 @@ const { failedPresets } = await import("./failed-presets.ts");
 const { createShaders } = await import("./shaders/index.ts");
 
 const entry = (id: string, more: object = {}) => ({
-  id, source: "volts", kind: "viz", group: "volts-audio", name: id, file: id, authors: [], byline: "", description: "", audio: true, url: `/s/${id}.json`, multipass: false, ...more
+  id, source: "volts", kind: "viz", group: "volts-audio", name: id, file: id, authors: [], audio: true, url: `/s/${id}.json`, ...more
 });
 const program = (id: string, more: object = {}) => ({
   passes: [{ draw: 0, inputs: [], vertex: "void main(){}", fragment: `/*${id}*/ void main(){}` }], buffers: 1, previous: [], output: 0, swap: "frame", limit: 0,

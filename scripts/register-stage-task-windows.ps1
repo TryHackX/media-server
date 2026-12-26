@@ -1,9 +1,7 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $TaskName = 'TryHackX Media Transfer Stage',
-    # Task Scheduler's default (7) starts the service below normal, which also means low
-    # disk I/O priority: every stream to a viewer then waits behind any other reader of the
-    # media disk. 5 is normal priority for CPU and I/O.
+    # Task Scheduler's default (7) also lowers disk priority, and every stream would wait behind other readers; 5 is normal.
     [ValidateRange(0, 10)]
     [int] $Priority = 5,
     [switch] $Replace

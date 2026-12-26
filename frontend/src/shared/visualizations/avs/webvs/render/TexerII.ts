@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Texer II (Acko.net's APE; e_texer2.cpp in grandchild/vis_avs, BSD licence): the bitmap
  * drawn at every point of the code, pixel for pixel as its MMX did it.
@@ -34,6 +34,7 @@ import { gpuSprite, texerGpu } from "./texerGpu";
 import type { GpuSprite } from "./texerGpu";
 import type { ITexture, ResizeGeometry } from "./texerParticle";
 import { drawParticle, fistp, paddedTexture, resizeGeometry, turnedBitmaps } from "./texerParticle";
+import { imagePixels } from "./bitmap";
 
 const geometry: ResizeGeometry = { left2: 0, top2: 0, right2: 0, bottom2: 0, cx0: 0, cy0: 0, sdx: 0, sdy: 0 };
 
@@ -61,7 +62,7 @@ export default class TexerII extends Component {
     private sprite: GpuSprite | null | false;
 
     public init() {
-        const code = compileExpr(this.opts.code || {}, ["init", "onBeat", "perFrame", "perPoint"]).codeInst;
+        const code = compileExpr(this.opts.code || {}, ["init", "onBeat", "perFrame", "perPoint"]);
         code.setup(this.main);
         this.code = code;
         this.inited = false;
@@ -87,17 +88,13 @@ export default class TexerII extends Component {
                 if (this.loading !== name) {
                     return;
                 }
-                const canvas = document.createElement("canvas");
-                canvas.width = image.naturalWidth || image.width;
-                canvas.height = image.naturalHeight || image.height;
-                if (!canvas.width || !canvas.height) {
+                const pixels = imagePixels(image);
+                if (!pixels) {
                     return;
                 }
-                const context = canvas.getContext("2d");
-                context.drawImage(image, 0, 0);
-                const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
+                const { data, width, height } = pixels;
                 const normal = new Uint8Array(data.buffer);
-                const make = (pixels: Uint8Array) => paddedTexture(pixels, width, height);
+                const make = (turned: Uint8Array) => paddedTexture(turned, width, height);
                 const { flipped, mirrored, rot180 } = turnedBitmaps(normal, width, height);
                 this.textures = { flipped: make(flipped), mirrored: make(mirrored), normal: make(normal), rot180: make(rot180) };
                 if (this.sprite) {
@@ -175,7 +172,7 @@ export default class TexerII extends Component {
         if (gpu) {
             // A frame a Texer II before left on the processor goes back first.
             run.flush();
-            gpu.begin(tsm, W, H, this.sprite, line.mode);
+            gpu.begin(tsm, W, H, this.sprite as GpuSprite, line.mode);
         } else {
             // The frame, row 0 at the top; it goes back as drawn (the run's copy: the colour, alpha 1).
             frame = run.acquire(tsm, W, H);

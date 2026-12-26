@@ -11,7 +11,7 @@ import { cssFont, findFont, matchesPrint, WINDOWS_FONTS } from "./cthughalike/lo
 import { brightness, hueCycles, inventPalette, mix, PALETTES, ramp, toWords, word } from "./cthughalike/palettes.ts";
 import { PARTICLE_SCENES, Particles, PARTICLES } from "./cthughalike/particles.ts";
 import { between, pick, seeded, weighted, whole } from "./cthughalike/random.ts";
-import { disc, fillContours, line, lineShaded, makePicture, penStroke, stamp } from "./cthughalike/raster.ts";
+import { fillContours, line, lineShaded, makePicture, penStroke, stamp } from "./cthughalike/raster.ts";
 import { TABLE_KINDS, TableBuilder, translate } from "./cthughalike/translate.ts";
 
 // Cthugha98 and Cthugha-4-Winamp (retro/cthugha98, retro/cthugha4winamp): the arithmetic of their
@@ -205,10 +205,6 @@ test("drawing: lines reach both ends, outlines fill around their holes, pens are
   assert.equal(square.data[15 * W + 15], 99);
   assert.equal(square.data[25 * W + 30], 0);
   assert.equal(square.data[5 * W + 5], 0);
-  const round = makePicture(W, H);
-  disc(round, 32, 24, 10, 7);
-  const area = round.data.filter((value) => value === 7).length;
-  assert.ok(Math.abs(area - Math.PI * 100) < 25, String(area));
   const mask = new Uint8Array(W * H);
   penStroke(mask, W, H, 10, 10, 50, 10, 3);
   assert.equal(mask[10 * W + 30], 255);

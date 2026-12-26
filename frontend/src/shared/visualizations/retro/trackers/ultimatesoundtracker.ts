@@ -13,7 +13,7 @@ import { emptyCell, ROWS, Song, type SongSpec } from "./song";
  * The first tracker had no meters, scopes or clock, so neither has this screen. Its module is
  * song.ts's, laid out as the program's own names say: the lead in Melody, the chords (a root and
  * its arpeggio) in Accompany, the bass, and every drum in Percussions. Fifteen samples, one hex
- * digit each; the only effects are 1 (arpeggio) and 2 (pitch bend). Everything is drawn from
+ * digit each; the only effect used is 1 (arpeggio). Everything is drawn from
  * this project's own fonts (fonts-soundtracker.ts) and these coordinates.
  */
 
@@ -180,6 +180,7 @@ function drawChrome(): Surface {
   s.fill(0, 35, 140, 1, LIGHT);
   s.fill(0, 45, WIDTH, 1, DARK);
   s.fill(0, 46, 140, 1, LIGHT);
+  // "LENGHT" is the program\'s own spelling.
   const fields = ["POSITION", "PATTERN", "LENGHT", "PRESET", "SOUND", "LENGHT", "VOLUME", "REPEAT", "REPLEN"];
   for (let row = 0; row < fields.length; row += 1) {
     const y = 5 + row * 11;
@@ -262,10 +263,7 @@ export function createUltimateSoundtracker(): RetroScene {
   /** One track's cell as the Soundtracker writes it: note, sample, effect ("C-3 E000"). */
   const cellText = (channel: number, row: number): string => {
     song.cell(channel, row, cell);
-    let effect = "000";
-    if (cell.effect === "arpeggio") effect = `1${hex(cell.param, 2)}`;
-    else if (cell.effect === "slideUp") effect = `20${hex(Math.min(15, cell.param), 1)}`;
-    else if (cell.effect === "slideDown") effect = `2${hex(Math.min(15, cell.param), 1)}0`;
+    const effect = cell.effect === "arpeggio" ? `1${hex(cell.param, 2)}` : "000";
     return `${noteText(cell.note, "---")} ${hex(cell.instrument & 15, 1)}${effect}`;
   };
 

@@ -75,7 +75,7 @@ const silent = new Proxy(class {}, {
 });
 stub(new URL("./player/dock.ts", import.meta.url), {
   PlayerDock: class {
-    root = {};
+    root = new EventTarget();
     constructor(_session: unknown, handlers: typeof press) { press = handlers; }
     showTrack(item: { title: string }) { dock.title = item.title; dock.status = null; }
     updateTrack(item: { title: string }) { dock.title = item.title; }

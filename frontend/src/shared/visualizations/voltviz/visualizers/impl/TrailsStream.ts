@@ -196,7 +196,6 @@ const foregroundBlurShader = {
 type TrailUniforms = {
   uTime: { value: number };
   uColor: { value: THREE.Color };
-  uColorIndex: { value: number };
   uSpeed: { value: number };
   uOffset: { value: number };
   uTailLength: { value: number };
@@ -327,7 +326,6 @@ const TrailsStream: VisualizerFactory = async ({ container, width: w, height: h,
     const uniforms: TrailUniforms = {
       uTime: { value: 0 },
       uColor: { value: baseColors[colorIdx].clone() },
-      uColorIndex: { value: colorIdx },
       uSpeed: { value: Math.random() * 0.5 + 0.2 },
       uOffset: { value: Math.random() },
       uTailLength: { value: baseTailLength },

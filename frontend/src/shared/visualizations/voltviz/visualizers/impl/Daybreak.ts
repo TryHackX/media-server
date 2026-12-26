@@ -942,10 +942,7 @@ const Daybreak: VisualizerFactory = async ({ container, gpuBackend }) => {
   let insert: { type: number; t: number; dur: number } | null = null, lastInsertType = -1, lastInsertAt = -1e9, black = 0;
   const bars = new Float32Array(32);
   const barLo = new Float32Array(32), barHi = new Float32Array(32).fill(0.3);
-  const params = new URLSearchParams(window.location.search);
-  const lockedPal = PALETTES.find(p => p.name === params.get('palette')) ?? null;
-  const locked = SCENES.findIndex(sc => sc.name === params.get('scene'));
-  let palFrom = lockedPal ?? PALETTES[0], palTo = palFrom, palMix = 1, firstScene = true;
+  let palFrom = PALETTES[0], palTo = palFrom, palMix = 1, firstScene = true;
 
   const palette = () => (palMix >= 1 ? palTo : mixPalette(palFrom, palTo, palMix));
   function setPalette(p: Palette, fade: boolean) {
@@ -961,7 +958,7 @@ const Daybreak: VisualizerFactory = async ({ container, gpuBackend }) => {
     sceneTime = 0;
     seed = Math.random();
     SCENES[idx].enter(mulberry32(Math.floor(seed * 2 ** 32)));
-    if (!lockedPal && !firstScene) setPalette(pickPalette(palTo.name), true);
+    if (!firstScene) setPalette(pickPalette(palTo.name), true);
     firstScene = false;
   }
 
@@ -986,7 +983,7 @@ const Daybreak: VisualizerFactory = async ({ container, gpuBackend }) => {
     enterScene(pickScene(calm, energetic));
   }
 
-  enterScene(locked >= 0 ? locked : 0); // the sun burst first
+  enterScene(0); // the sun burst first
 
   // --- audio -----------------------------------------------------------------------------------
   function readAudio(audio: AudioFrame, sens: number, dt: number, time: number, speed: number) {
@@ -1002,9 +999,9 @@ const Daybreak: VisualizerFactory = async ({ container, gpuBackend }) => {
         if (audio.beat.isBeat && audio.beat.barBeat === 0) {
           barsInScene++;
           flash = Math.max(flash, 0.55 * st);
-          if (barsInScene % 4 === 0 && !lockedPal) setPalette(pickPalette(palTo.name), true);
+          if (barsInScene % 4 === 0) setPalette(pickPalette(palTo.name), true);
         }
-        if (locked < 0 && !insert && beatsInScene >= SCENES[sceneIdx].beats) cut(audio, time);
+        if (!insert && beatsInScene >= SCENES[sceneIdx].beats) cut(audio, time);
       }
     }
     pulse *= tau(0.17);
@@ -1042,7 +1039,7 @@ const Daybreak: VisualizerFactory = async ({ container, gpuBackend }) => {
     const buildT = !audio.silent && audio.beat.confidence >= 0.3 && audio.beat.strength < 0.35 && eFast > eSlow * 1.05 ? 1 : 0;
     buildUp += (buildT - buildUp) * (1 - tau(1));
     // the drop lands: a black insert, then straight into an energetic scene
-    if (drop > 0.6 && dropArmed && locked < 0 && !insert && time - lastInsertAt > 6) {
+    if (drop > 0.6 && dropArmed && !insert && time - lastInsertAt > 6) {
       dropArmed = false;
       cut(audio, time, true);
     }
@@ -1115,7 +1112,7 @@ const Daybreak: VisualizerFactory = async ({ container, gpuBackend }) => {
       const hit = readAudio(audio, sens, dt, time, settings.speed);
       local += dt * settings.speed * (0.45 + 0.9 * energyS);
       sceneTime += dt;
-      if (locked < 0 && !insert && sceneTime > 24 / Math.max(0.3, settings.speed)) cut(audio, time);
+      if (!insert && sceneTime > 24 / Math.max(0.3, settings.speed)) cut(audio, time);
 
       // the insert ends on the next beat (or after at most 0.75 s)
       if (insert) {

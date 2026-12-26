@@ -1,11 +1,10 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /**
  * Messages between an analysis host (AudioWorklet or ScriptProcessor fallback) and the
  * main-thread AudioEngine. Times inside `state`/`events` are stream seconds; add
  * `ctxOffset` to get AudioContext time.
  */
 import type { AnalyzerEvent, AnalyzerState } from '../core/Analyzer';
-import type { StyleId } from '../core/styles';
 
 export interface AnalysisMessage {
   type: 'analysis';
@@ -18,19 +17,9 @@ export interface AnalysisMessage {
   threshold: Float32Array;
 }
 
-export interface NeuralRequestMessage {
-  type: 'neuralRequest';
-  t0: number;
-  validFrom: number;
-  frames: Float32Array;
-}
-
-export type HostToEngine = AnalysisMessage | NeuralRequestMessage | { type: 'error'; message: string };
+export type HostToEngine = AnalysisMessage | { type: 'error'; message: string };
 
 export type EngineToHost =
-  | { type: 'neuralResult'; t0: number; validFrom: number; activation: Float32Array; downbeat?: Float32Array }
-  | { type: 'neuralActive'; active: boolean }
-  | { type: 'style'; style: StyleId }
   | { type: 'songChange' }
   /** Fork: the engine is gone; the worklet processor stops (lets its node be collected). */
   | { type: 'dispose' };

@@ -4,6 +4,7 @@ import test from "node:test";
 import {
     loadMultiDelayConfig, multiDelayFrameEnd, multiDelayFrameStart, multiDelayShown, multiDelayStore, newMultiDelayState,
 } from "./multiDelayRing.ts";
+import { lcg } from "../../../../../../scripts/test-random.mjs";
 
 /**
  * r_multidelay.cpp's render() byte for byte for frames of `framemem` bytes that each hold one
@@ -97,14 +98,6 @@ function literal(framemem: number) {
             }
             return shown;
         },
-    };
-}
-
-function lcg(seed: number) {
-    let state = seed >>> 0;
-    return (n: number) => {
-        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-        return (state >>> 8) % n;
     };
 }
 

@@ -56,8 +56,8 @@ test("a cell narrower than a pixel ends the frame early, as in AVS", () => {
   const m = identityGrid(w, h, 8, 2, false);
   const out = new Float32Array(w * h * 4);
   dmovePixels(w, h, 8, 2, m, false, false, false, out);
-  assert.ok(out.every((value, index) => index % 4 !== 0 || value === -1 || index < w * 4 * h));
-  assert.equal(out[0], -1);
+  assert.deepEqual(Array.from({ length: w * h }, (_, at) => out[at * 4]), Array(w * h).fill(-1));
+  assert.equal(dmoveRows(w, h, 8, 2, m, false, false, { cells: 0, columns: new Float32Array(0), rows: new Float32Array(0) }), false, "the card leaves it to the processor");
 });
 
 test("the cell walk the GPU finishes gives every pixel the CPU walk gives", () => {
@@ -86,9 +86,7 @@ test("the cell walk the GPU finishes gives every pixel the CPU walk gives", () =
         const cpu = new Float32Array(w * h * 4);
         dmovePixels(w, h, xres, yres, Int32Array.from(grid), subpixel, wrap, false, cpu);
         const rows = { cells: 0, columns: new Float32Array(0), rows: new Float32Array(0) };
-        if (!dmoveRows(w, h, xres, yres, Int32Array.from(grid), subpixel, wrap, rows)) {
-          continue; // the caller walks the pixels on the CPU then
-        }
+        assert.ok(dmoveRows(w, h, xres, yres, Int32Array.from(grid), subpixel, wrap, rows), `${w}x${h} grid ${xres}x${yres} is for the card`);
         for (let y = 0; y < h; y++) {
           for (let x = 0; x < w; x++) {
             const o = (y * w + x) * 4;

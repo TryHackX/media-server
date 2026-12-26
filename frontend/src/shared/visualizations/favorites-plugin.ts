@@ -16,6 +16,5 @@ export const favoritesVisualizers: VisualizerPlugin[] = [{
   get label(): string {
     return t("Ulubione");
   },
-  external: async (analyser, options) => (await import("./favorites-visualizer")).createFavorites(analyser, options),
-  render: () => undefined
+  external: async (analyser, options) => (await import("./favorites-visualizer")).createFavorites(analyser, options)
 }];

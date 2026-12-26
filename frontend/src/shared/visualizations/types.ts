@@ -17,7 +17,8 @@ export interface VisualizerFrame {
   delta: number;
 }
 
-export interface VisualizerPlugin {
+/** One of Internal's visualizations, drawn on a plain canvas (internal.ts). */
+export interface FlatVisualization {
   id: string;
   label: string;
   fftSize?: number;
@@ -26,11 +27,16 @@ export interface VisualizerPlugin {
   /** It moves by the frame, not by the clock: sixty frames a second at most (frame-limit.ts). */
   perFrame?: true;
   reset?(): void;
-  /**
-   * A visualizer with a WebGL canvas of its own (MilkDrop through butterchurn).
-   * The engine mounts it in place of the shared 2D canvas; `render` is unused.
-   */
-  external?: (analyser: AnalyserNode, options?: ExternalOptions) => Promise<ExternalVisualizer>;
+}
+
+export interface VisualizerPlugin {
+  id: string;
+  label: string;
+  /** How the player's analyser is set while it plays: for those that ask it whether anything is heard. */
+  fftSize?: number;
+  smoothing?: number;
+  /** Mounts it in place of the panel's own canvas. */
+  external: (analyser: AnalyserNode, options?: ExternalOptions) => Promise<ExternalVisualizer>;
   /**
    * Every preset the visualizer can play, as its own list shows them where it lists everything
    * (every pack), under its headings — for the panel's search across the visualizers

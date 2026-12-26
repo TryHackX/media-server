@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /** RBJ-cookbook biquad (direct form I), used for the time-domain kick band. */
 export class Biquad {
   private b0 = 1; private b1 = 0; private b2 = 0; private a1 = 0; private a2 = 0;

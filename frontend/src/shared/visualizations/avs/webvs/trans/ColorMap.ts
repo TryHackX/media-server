@@ -1,14 +1,13 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import each from "lodash-es/each";
 import { cRand } from "../avsRandom";
-import map from "lodash-es/map";
 import sortBy from "lodash-es/sortBy";
 import Component, { IContainer } from "../Component";
 import IMain from "../IMain";
-import { avsBlend, BlendMode, Color, parseColor, WebGLVarType } from "../utils";
-import RenderingContext from "../webgl/RenderingContext";
+import { parseColor, WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { blendTwoGlsl, bufferBlendName, HIGH_PRECISION } from "../avsSupport";
+import { unsmoothed } from "../webgl/textures";
 
 /**
  * Color Map Item for [[IColorMapDef]]
@@ -53,6 +52,10 @@ export interface IColorMapOpts {
      * Color map items
      */
     maps: IColorMapDef[];
+    /** Fork: what AVS keeps besides: the steps of a change, whether a beat waits for it, the adjustable blend's level */
+    cycleSpeed?: number;
+    dontSkipFastBeats?: boolean;
+    adjustBlend?: number;
 }
 
 /**
@@ -83,12 +86,6 @@ enum ColorMapCycleMode {
 export default class ColorMap extends Component {
     public static componentName: string = "ColorMap";
     public static componentTag: string = "trans";
-    protected static optUpdateHandlers = {
-        key: "updateKey",
-        mapCycleMode: "updateCycleMode",
-        maps: "updateMap",
-        output: "updateBlendMode",
-    };
     protected static defaultOptions: IColorMapOpts = {
         key: "RED",
         mapCycleMode: "SINGLE",
@@ -116,7 +113,6 @@ export default class ColorMap extends Component {
     private step: number;
     private lookup: WebGLTexture;
     private shown: Uint8Array;
-    private blendMode: BlendMode;
     private key: ColorMapKey;
 
     constructor(main: IMain, parent: IContainer, opts: any) {
@@ -127,7 +123,7 @@ export default class ColorMap extends Component {
         this.updateMap();
         this.updateKey();
         this.updateCycleMode();
-        this.updateBlendMode();
+        this.makeProgram();
     }
 
     public draw() {
@@ -220,10 +216,7 @@ export default class ColorMap extends Component {
             const gl = this.main.getRctx().getGl();
             this.lookup = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, this.lookup);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
         }
     }
 
@@ -237,7 +230,6 @@ export default class ColorMap extends Component {
                 baked[i * 3 + 1] = i;
                 baked[i * 3 + 2] = i;
             }
-            this.slots[slot] = null;
         }
         return baked;
     }
@@ -250,13 +242,9 @@ export default class ColorMap extends Component {
         this.key = ColorMapKey[this.opts.key];
     }
 
-    private updateBlendMode() {
-        this.blendMode = (BlendMode[avsBlend(this.opts.output)] ?? BlendMode.REPLACE);
+    private makeProgram() {
         // Fork: AVS's key (whole levels) and blend (blendTwoGlsl), all in the shader.
         const mode = bufferBlendName(this.opts.output);
-        if (this.program) {
-            this.program.destroy();
-        }
         this.program = new ShaderProgram(this.main.getRctx(), {
             bindings: {
                 uniforms: {

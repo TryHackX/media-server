@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { Biquad } from './biquad';
 import { FFT, hannWindow } from './fft';
 
@@ -22,8 +22,6 @@ export interface OnsetFrame {
    * kick stands out against hi-hats and a wobble bass: used for the bar-level half-time
    * signature, not for the beat phase.
    */
-  snareRise: number;
-  kickRise: number;
   /**
    * Mean energy of the hop in the kick band (35-150 Hz) and in the click/snare band (1-5 kHz,
    * time-domain filters: sharper in time than the FFT bands). For the beat strength.
@@ -79,9 +77,6 @@ export class OnsetFeatures {
   private readonly clickHp2: Biquad;
   private readonly clickLp: Biquad;
   private readonly kickLog: Float64Array;
-  private readonly kickLin: Float64Array;
-  private readonly snareLin: Float64Array;
-  private readonly snareBins: [number, number];
 
   constructor(sampleRate: number) {
     this.sampleRate = sampleRate;
@@ -114,9 +109,6 @@ export class OnsetFeatures {
     this.clickHp2 = Biquad.highpass(sampleRate, 1000);
     this.clickLp = Biquad.lowpass(sampleRate, 5000);
     this.kickLog = new Float64Array(KICK_LAG + 1);
-    this.kickLin = new Float64Array(KICK_LAG + 1);
-    this.snareLin = new Float64Array(FLUX_LAG + 1);
-    this.snareBins = [Math.round(1000 / binHz), Math.min(FFT_SIZE / 2 - 1, Math.round(5000 / binHz))];
   }
 
   /** Log band magnitudes of the latest hop (quarter-octave bands up to 16 kHz). */
@@ -195,13 +187,6 @@ export class OnsetFeatures {
     out.broad = broad / nb;
     out.mid = nMid ? mid / nMid : 0;
     out.hat = nHat ? hat / nHat : 0;
-    let se = 0;
-    for (let k = this.snareBins[0]; k <= this.snareBins[1]; k++) se += re[k] * re[k] + im[k] * im[k];
-    se *= norm * norm / (this.snareBins[1] - this.snareBins[0] + 1);
-    const sSlot = this.frame % (FLUX_LAG + 1);
-    this.snareLin[sSlot] = se;
-    const sRise = warm ? se - this.snareLin[(this.frame + 1) % (FLUX_LAG + 1)] : 0;
-    out.snareRise = sRise > 0 ? sRise : 0;
 
     // --- kick ---------------------------------------------------------------------------
     const kl = this.kickLog;
@@ -210,10 +195,6 @@ export class OnsetFeatures {
     const kRef = kl[(this.frame + 1) % (KICK_LAG + 1)]; // frame - KICK_LAG
     const kd = this.frame >= KICK_LAG ? kl[kSlot] - kRef : 0;
     out.kick = kd > 0 ? kd : 0;
-    const ke = kickSq / hop;
-    this.kickLin[kSlot] = ke;
-    const kRise = this.frame >= KICK_LAG ? ke - this.kickLin[(this.frame + 1) % (KICK_LAG + 1)] : 0;
-    out.kickRise = kRise > 0 ? kRise : 0;
 
     this.frame++;
   }

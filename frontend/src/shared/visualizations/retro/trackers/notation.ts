@@ -31,16 +31,9 @@ export function modEffect(effect: Effect, param: number): string {
   const p = param & 255;
   switch (effect) {
     case "arpeggio": return `0${hex(p, 2)}`;
-    case "slideUp": return `1${hex(p, 2)}`;
-    case "slideDown": return `2${hex(p, 2)}`;
     case "tonePorta": return `3${hex(p, 2)}`;
     case "vibrato": return `4${hex(p, 2)}`;
-    case "offset": return `9${hex(p, 2)}`;
     case "volumeSlide": return `A${hex(p & 15, 2)}`;
-    case "volume": return `C${hex(Math.min(64, p), 2)}`;
-    case "retrigger": return `E9${hex(p & 15, 1)}`;
-    case "cut": return `EC${hex(p & 15, 1)}`;
-    case "panning": return `E8${hex(p & 15, 1)}`;
     case "speed": return `F${hex(Math.min(31, p), 2)}`;
     case "tempo": return `F${hex(Math.max(32, p), 2)}`;
     default: return "000";
@@ -52,15 +45,9 @@ export function letterEffect(effect: Effect, param: number): string | null {
   const p = param & 255;
   switch (effect) {
     case "arpeggio": return `J${hex(p, 2)}`;
-    case "slideUp": return `F${hex(p, 2)}`;
-    case "slideDown": return `E${hex(p, 2)}`;
     case "tonePorta": return `G${hex(p, 2)}`;
     case "vibrato": return `H${hex(p, 2)}`;
-    case "offset": return `O${hex(p, 2)}`;
     case "volumeSlide": return `D0${hex(p & 15, 1)}`;
-    case "retrigger": return `Q0${hex(p & 15, 1)}`;
-    case "cut": return `SC${hex(p & 15, 1)}`;
-    case "panning": return `S8${hex(p & 15, 1)}`;
     case "speed": return `A${hex(p, 2)}`;
     case "tempo": return `T${hex(p, 2)}`;
     default: return null;

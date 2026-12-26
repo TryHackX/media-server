@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Pieces the ports of AVS's own effects share.
  *
@@ -9,6 +9,7 @@
  * - Grain and Scatter roll new dice every frame, as AVS's rand() did.
  */
 import { BlendMode, avsBlend } from "./utils";
+import { unsmoothed } from "./webgl/textures";
 
 const pools = new WeakMap();
 
@@ -127,6 +128,27 @@ const BLEND4_BODY = `
         vec3 bottom = floor((c * (255.0 - x) + d * x) / 256.0);
         return floor((top * (255.0 - y) + bottom * y) / 256.0);`;
 
+/** A pixel of the frame in whole levels (0…255), x to the right and y down. */
+export const levelAtGlsl = (frame = "u_srcTexture") => `
+    vec3 levelAt(vec2 pixel) {
+        vec2 uv = (pixel + 0.5) / u_resolution;
+        return floor(texture2D(${frame}, vec2(uv.x, 1.0 - uv.y)).rgb * 255.0 + 0.5);
+    }`;
+
+/** XOR of whole levels, bit by bit. ShaderProgram has its own, for colours from 0 to 1. */
+export const XOR_GLSL = `
+    vec3 avsXor(vec3 x, vec3 y) {
+        vec3 result = vec3(0.0);
+        float bit = 1.0;
+        for (int i = 0; i < 8; i++) {
+            result += mod(mod(x, 2.0) + mod(y, 2.0), 2.0) * bit;
+            x = floor(x * 0.5);
+            y = floor(y * 0.5);
+            bit *= 2.0;
+        }
+        return result;
+    }`;
+
 /**
  * GLSL: `vec3 avsBlend4(vec3 a, vec3 b, vec3 c, vec3 d, float x, float y)` on
  * 0…255 levels: a, b the pixel and its right neighbour, c, d the row below;
@@ -185,20 +207,9 @@ export function blendTwoGlsl(mode: string, adjustTable = false): string {
         // height or width the last line or column keeps dest.
         EVERY_OTHER_LINE: "mod(row, 2.0) < 0.5 && row < 2.0 * floor(u_height * 0.5) ? s : d",
         EVERY_OTHER_PIXEL: "mod(column + row, 2.0) < 0.5 && column < mod(row, 2.0) + 2.0 * floor(u_resolution.x * 0.5) ? s : d",
-        XOR: "xorBits(d, s)",
+        XOR: "avsXor(d, s)",
     }[mode] || "s";
-    return `
-    vec3 xorBits(vec3 x, vec3 y) {
-        vec3 result = vec3(0.0);
-        float bit = 1.0;
-        for (int i = 0; i < 8; i++) {
-            result += mod(mod(x, 2.0) + mod(y, 2.0), 2.0) * bit;
-            x = floor(x * 0.5);
-            y = floor(y * 0.5);
-            bit *= 2.0;
-        }
-        return result;
-    }
+    return `${XOR_GLSL}
     vec3 blendTwo(vec3 destColor, vec3 srcColor) {
         vec3 d = floor(destColor * 255.0 + 0.5);
         vec3 s = floor(srcColor * 255.0 + 0.5);
@@ -229,10 +240,7 @@ export class LookupTexture {
         this.gl = gl;
         this.handle = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, this.handle);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        unsmoothed(gl);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
 

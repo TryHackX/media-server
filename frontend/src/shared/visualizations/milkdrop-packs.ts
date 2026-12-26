@@ -1,4 +1,5 @@
 import type { PresetGroup, PresetPool } from "./types";
+import { unwrapped } from "./unwrapped";
 
 /**
  * The MilkDrop packs a build converted from vendor/milkdrop-presets
@@ -88,15 +89,10 @@ export function presetPool(id: string, builtin: readonly string[], packs: readon
 /**
  * butterchurn's preset names from butterchurn-presets' presetPackMeta (30 kB) instead of its
  * presets (3.4 MB): the names of the image, base, extra and md1 packs MilkDrop loads, each once.
- * The module is a UMD bundle; its functions sit under up to three `default`s. Nothing readable
- * there: no names.
+ * Nothing readable there: no names.
  */
 export function builtinPresetNames(meta: unknown): string[] {
-  let value: unknown = meta;
-  for (let depth = 0; depth < 3 && value && typeof value === "object" && !("getBasePresetKeys" in value) && "default" in value; depth += 1) {
-    value = (value as { default: unknown }).default;
-  }
-  const lists = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const lists = unwrapped(meta, "getBasePresetKeys");
   const names = new Set<string>();
   for (const key of ["getImagePresetKeys", "getBasePresetKeys", "getExtraPresetKeys", "getMD1PresetKeys"]) {
     const read = lists[key];

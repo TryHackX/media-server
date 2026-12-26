@@ -50,7 +50,6 @@ interface Pulse {
   /** The swirl's angle so far. */
   turned: number;
   kick: number;
-  bass: number;
 }
 
 interface Form {
@@ -863,7 +862,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
       const swirl = form.swirl * (0.55 + 0.95 * f.bass * f.presence);
       turned += step * swirl;
       weatherTime += step * (0.35 + 0.9 * loud);
-      const pulse = shape({ turned, kick: gentle ? f.kick * 0.5 : f.kick, bass: f.bass });
+      const pulse = shape({ turned, kick: gentle ? f.kick * 0.5 : f.kick });
 
       // The shells: one from every kick.
       if (f.onset) {
@@ -969,20 +968,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "nebula",
-  order: 3,
-  kind: "vivid",
-  labelPl: "Mgławica miliona iskier",
-  labelEn: "Million-Spark Nebula",
-  descriptionPl: "Milion świecących drobin w wirze 3D układa się w galaktykę i mgławice — stopa wysyła przez nie falę uderzeniową, a wysokie tony zapalają pojedyncze iskry.",
-  usesSource: false,
-  gentleByDefault: false,
-  presets: [
-    { id: "galaxy", labelPl: "Galaktyka spiralna", labelEn: "Spiral Galaxy" },
-    { id: "emission", labelPl: "Mgławica emisyjna", labelEn: "Emission Nebula" },
-    { id: "medusa", labelPl: "Meduza", labelEn: "Medusa" },
-    { id: "twin", labelPl: "Bliźniacze wiry", labelEn: "Twin Vortices" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "nebula", presets: ["galaxy", "emission", "medusa", "twin"], create };

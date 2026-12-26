@@ -2,8 +2,7 @@ import type { VisualizerPlugin } from "./types";
 
 /**
  * The player's own 2D visualizations, in the order Internal lists them: the four curated originals
- * first. Until 08.11.2026 each one was a visualizer of its own in the panel's first list.
- * (After them Internal lists the Fable visualizations, drawn with WebGL 2: fable/catalog.ts.)
+ * first. (After them Internal lists the Fable visualizations, drawn with WebGL 2: fable/catalog.ts.)
  */
 export const INTERNAL_ORDER: readonly string[] = [
   "snow-spectrum", "poweramp", "solar-flare", "flow-field",
@@ -33,6 +32,5 @@ export const internalVisualizers: VisualizerPlugin[] = [{
   id: "internal",
   label: "Internal",
   external: async (analyser, options) => (await import("./internal")).createInternal(analyser, options),
-  catalog: async () => (await import("./internal")).internalPresetGroups(),
-  render: () => undefined
+  catalog: async () => (await import("./internal")).internalPresetGroups()
 }];

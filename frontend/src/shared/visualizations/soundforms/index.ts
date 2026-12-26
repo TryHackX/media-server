@@ -143,7 +143,7 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
     // lines than its height alone would give.
     const px = Math.max(0.5, Math.sqrt(pipeline.width * pipeline.height) / 1440);
     const frame: FrameInfo = {
-      gl, width: pipeline.width, height: pipeline.height, aspect: pipeline.width / Math.max(1, pipeline.height),
+      width: pipeline.width, height: pipeline.height, aspect: pipeline.width / Math.max(1, pipeline.height),
       time: layer.clock, dt, audio: feed, px, maxPoint, calm
     };
     try {

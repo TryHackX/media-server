@@ -133,12 +133,6 @@ export function favoritePresets(pluginId: string): string[] {
   return favoriteEntries(pluginId).map((favorite) => favorite.id);
 }
 
-/** Every visualizer that has favourites, and its list. */
-export function allFavorites(): ReadonlyMap<string, readonly VisualizerFavorite[]> {
-  if (accountFavorites) return accountFavorites;
-  return new Map(browserPluginIds().map((pluginId) => [pluginId, favoriteEntries(pluginId)] as const));
-}
-
 type Change = { id: string; label: string; favorite: boolean };
 
 /** The saves under way by visualizer. They go out one after another: two at once could come back the other way round. */

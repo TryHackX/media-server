@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Convolution Filter on the processor, as the machine code e_convolution.cpp (Tom Holden's APE,
  * 2002) generates for a kernel runs it: pixel by pixel from the top row, left to right, in the
@@ -306,7 +306,7 @@ function total(value: number, saturate: boolean, bias: number): number {
  * Whether the kernel, run in place, reads pixels it has already written anywhere but at the
  * edges: only the second pass can (a weight in rows 4…6 at column 3 or left of it reads, turned,
  * the rows above or the pixels before it in its row). Otherwise only the last column and the last
- * two rows differ from the filter over an untouched copy (`convolveAvs` with `edgesOnly`).
+ * two rows differ from the filter over an untouched copy.
  */
 export function convolutionRecursive(plan: ConvolutionPlan): boolean {
     if (!plan.inPlace || plan.passes < 2) {
@@ -323,15 +323,10 @@ export function convolutionRecursive(plan: ConvolutionPlan): boolean {
  * the same array for a kernel that runs in place (plan.inPlace), as AVS does. The alpha bytes
  * become 255. Frames below 8 × 8 are not what the generated code was made for.
  *
- * `edgesOnly` (in place, a kernel that is not `convolutionRecursive`): only the pixels that read
- * pixels already written — columns w − 2 and w − 1 of the rows above the last two (w − 2 as
- * the last column reads it), then the last two rows. The frame needs to hold the picture as it
- * was at columns w − 5 … w − 1 and in row h − 2; the rest is not read.
- *
  * `interior(rows, k0, j)` (convolutionWasm.ts) may take columns 3 … of row j (row pointers
  * `rows`, the row at byte k0) and return the first column it left to this loop.
  */
-export function convolveAvs(plan: ConvolutionPlan, src: Uint8Array, out: Uint8Array, width: number, height: number, edgesOnly = false,
+export function convolveAvs(plan: ConvolutionPlan, src: Uint8Array, out: Uint8Array, width: number, height: number,
     interior?: (rows: Int32Array, k0: number, j: number) => number) {
     const stride = width * 4;
     const passes = plan.passes;
@@ -412,20 +407,15 @@ export function convolveAvs(plan: ConvolutionPlan, src: Uint8Array, out: Uint8Ar
             }
         }
         const k0 = j * stride;
-        if (edgesOnly && j < height - 2) {
-            edge(width - 2, k0 + (width - 2) * 4);
-            edge(width - 1, k0 + (width - 1) * 4);
-        } else {
-            edge(0, k0);
-            edge(1, k0 + 4);
-            edge(2, k0 + 8);
-            const first = interior ? interior(rows, k0, j) : 3;
-            for (let i = first, k = k0 + first * 4; i < width - 3; i++, k += 4) {
-                pixel(bases, (i - 3) * 4, k);
-            }
-            for (let i = Math.max(3, width - 3); i < width; i++) {
-                edge(i, k0 + i * 4);
-            }
+        edge(0, k0);
+        edge(1, k0 + 4);
+        edge(2, k0 + 8);
+        const first = interior ? interior(rows, k0, j) : 3;
+        for (let i = first, k = k0 + first * 4; i < width - 3; i++, k += 4) {
+            pixel(bases, (i - 3) * 4, k);
+        }
+        for (let i = Math.max(3, width - 3); i < width; i++) {
+            edge(i, k0 + i * 4);
         }
         // c[0] = c[1] … c[5] = c[6]; c[6] one row on, unless that is the last row.
         const next = rows[6] + 1 === height - 1 ? rows[6] : rows[6] + 1;

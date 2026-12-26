@@ -1,8 +1,9 @@
 {
-  "//": "voltviz is written for TypeScript's old class-field semantics (its own tsconfig sets useDefineForClassFields: false); the build compiles this folder the way upstream does. Type checking still runs from the frontend's tsconfig.",
+  "//": "voltviz is written for TypeScript's old class-field semantics (its own tsconfig sets useDefineForClassFields: false) and without the check of indexed reads; the build compiles this folder the way upstream does, and scripts/check-types.mjs checks audio/ by this file. The visualizers taken as they were stay unchecked (@ts-nocheck).",
   "extends": "../../../../tsconfig.json",
   "compilerOptions": {
+    "noUncheckedIndexedAccess": false,
     "useDefineForClassFields": false
   },
-  "include": ["./**/*.ts"]
+  "include": ["./**/*.ts", "../../../vite-env.d.ts"]
 }

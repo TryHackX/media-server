@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Builds Movement tables off the page (see Movement.ts): a 1280×720 table runs
  * the preset's code almost a million times, which would stop the picture for

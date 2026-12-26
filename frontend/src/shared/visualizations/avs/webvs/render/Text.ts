@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Render / Text, after Nullsoft's vis_avs r_text.cpp (BSD licence).
  *
@@ -17,6 +17,12 @@ import { parseColorNorm, WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { blendGlsl, simpleBlend } from "../avsSupport";
 import { fillMarkers } from "./textMarkers";
+import { unsmoothed } from "../webgl/textures";
+
+interface Place { align: CanvasTextAlign; baseline: CanvasTextBaseline; x: number; y: number; }
+
+const ALIGN: Record<string, CanvasTextAlign> = { LEFT: "left", CENTER: "center", RIGHT: "right" };
+const BASELINE: Record<string, CanvasTextBaseline> = { TOP: "top", CENTER: "middle", BOTTOM: "bottom" };
 
 const WEIGHTS = {
     DONTCARE: 400, THIN: 100, EXTRALIGHT: 200, LIGHT: 300, REGULAR: 400,
@@ -41,7 +47,7 @@ export default class Text extends Component {
     private frames: number;
     private beatFrames: number;
     private oddEven: number;
-    private place: { align: string; baseline: string; x: number; y: number };
+    private place: Place;
     private drawn: string;
 
     public init() {
@@ -62,10 +68,7 @@ export default class Text extends Component {
         const gl = this.main.getRctx().getGl();
         this.texture = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        unsmoothed(gl);
         this.program = new ShaderProgram(this.main.getRctx(), {
             bindings: { uniforms: { text: { name: "u_text", valueType: WebGLVarType.TEXTURE2D } } },
             fragmentShader: `
@@ -150,15 +153,15 @@ export default class Text extends Component {
         return `${opts.italic ? "italic " : ""}${weight} ${size}px "${family}", sans-serif`;
     }
 
-    private fixedPlace() {
+    private fixedPlace(): Place {
         const opts = this.opts;
-        const align = { LEFT: "left", CENTER: "center", RIGHT: "right" }[String(opts.horizontalAlign || "").toUpperCase()] || "center";
-        const baseline = { TOP: "top", CENTER: "middle", BOTTOM: "bottom" }[String(opts.verticalAlign || "").toUpperCase()] || "middle";
+        const align = ALIGN[String(opts.horizontalAlign || "").toUpperCase()] || "center";
+        const baseline = BASELINE[String(opts.verticalAlign || "").toUpperCase()] || "middle";
         return { align, baseline, x: Number(opts.shiftX) || 0, y: Number(opts.shiftY) || 0 };
     }
 
     /** AVS: left/top aligned at a random percentage that keeps the word on screen. */
-    private randomPlace(text: string) {
+    private randomPlace(text: string): Place {
         const gl = this.main.getRctx().getGl();
         const width = gl.drawingBufferWidth;
         const height = gl.drawingBufferHeight;

@@ -47,20 +47,19 @@ function seeded(seed: number): () => number {
 }
 
 export interface VsgScene extends RetroScene {
-  /** The effect and palette on screen, for the harness. */
+  /** The effect and palette on screen. */
   describe(): string;
 }
 
-/** One effect for good, or "auto" to change them as VSG+ does; `palette` an id from palettes.ts. */
-export function createVsg(choice: VsgEffectId | "auto", options: { palette?: string } = {}): VsgScene {
+/** One effect for good, or "auto" to change them as VSG+ does. */
+export function createVsg(choice: VsgEffectId | "auto"): VsgScene {
   const auto = choice === "auto";
   const random = seeded(auto ? (Math.random() * 4294967296) >>> 0 : SEED);
   const screen = new Raster(WIDTH, HEIGHT);
   const listener = new Listener();
   const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
   const palettes = PALETTES.map((palette) => packPalette(palette.colors, littleEndian));
-  const asked = PALETTES.findIndex((palette) => palette.id === options.palette);
-  let palette = asked >= 0 ? asked : DEFAULT_PALETTE;
+  let palette = DEFAULT_PALETTE;
 
   /** Auto deals the effects like a shuffled deck: all twenty before one comes again. */
   let deck: number[] = [];
@@ -183,23 +182,11 @@ export function createVsg(choice: VsgEffectId | "auto", options: { palette?: str
       effect.draw(screen, input);
 
       const data = image.data;
-      if (data.byteOffset % 4 === 0) {
-        if (viewOf !== data || !view) {
-          view = new Uint32Array(data.buffer, data.byteOffset, Math.min(data.length >> 2, WIDTH * HEIGHT));
-          viewOf = data;
-        }
-        blit(screen.pixels, palettes[palette]!, view);
-      } else {
-        const colors = PALETTES[palette]!.colors;
-        const pixels = screen.pixels;
-        for (let index = 0, at = 0; index < pixels.length; index += 1, at += 4) {
-          const color = colors[pixels[index]!]!;
-          data[at] = (color >> 16) & 255;
-          data[at + 1] = (color >> 8) & 255;
-          data[at + 2] = color & 255;
-          data[at + 3] = 255;
-        }
+      if (viewOf !== data || !view) {
+        view = new Uint32Array(data.buffer, 0, Math.min(data.length >> 2, WIDTH * HEIGHT));
+        viewOf = data;
       }
+      blit(screen.pixels, palettes[palette]!, view);
     },
     describe(): string {
       return `${EFFECTS[current]!.id} · ${PALETTES[palette]!.name}`;

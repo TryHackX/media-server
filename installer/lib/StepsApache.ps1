@@ -286,6 +286,21 @@ function Switch-SetupHttpsHosts {
     }
 }
 
+function Test-SetupPacksOpen {
+    <# An owner's own presets on the site, and an Apache file made by hand that hands them to anybody. #>
+    param([hashtable] $State)
+    $paths = Get-SetupPaths $State
+    $alias = $State.Env.Existing.Alias
+    if (-not $alias -or -not (Test-Path -LiteralPath $alias.File -PathType Leaf)) { return $false }
+    $key = 'TRYHACKX_PACKS_KEY'
+    if (-not [System.IO.File]::ReadAllText($paths.Template).Contains($key) -or [System.IO.File]::ReadAllText($alias.File).Contains($key)) { return $false }
+    $assets = Join-Path $paths.Build 'assets'
+    $own = @(foreach ($name in 'milkdrop', 'shaders', 'vendor') { Get-Item -LiteralPath (Join-Path $assets $name) -ErrorAction SilentlyContinue })
+    # The presets of mscopes come with every release.
+    $own += @(Get-ChildItem -LiteralPath (Join-Path $assets 'avs') -Directory -ErrorAction SilentlyContinue | Where-Object { @('mscopes', 'resources') -notcontains $_.Name })
+    return $own.Count -gt 0
+}
+
 function Step-ApacheConfig {
     param([hashtable] $State)
     if (@('vps', 'direct') -contains [string] $State.Access.Mode) { Set-SetupServerQuiet $State }

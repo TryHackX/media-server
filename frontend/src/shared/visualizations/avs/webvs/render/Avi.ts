@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Render / AVI as r_avi.cpp (vis_avs 2.81d, BSD): a video clip from the AVS folder stretched over
  * the frame, one clip frame per rendered frame — AVIStreamGetFrame(index++ % length) — or, with
@@ -17,6 +17,7 @@ import Component from "../Component";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { WebGLVarType } from "../utils";
 import { HIGH_PRECISION } from "../avsSupport";
+import { unsmoothed } from "../webgl/textures";
 
 /** persistCount: one for every AVI effect (a static local of r_avi.cpp's render). */
 let persistCount = 0;
@@ -97,10 +98,7 @@ export default class Avi extends Component {
                     gl.bindTexture(gl.TEXTURE_2D, texture);
                     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
                     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                    unsmoothed(gl);
                     this.textures[page] = texture;
                     this.sizes[page] = { width: image.naturalWidth || image.width, height: image.naturalHeight || image.height };
                 }, false);
@@ -121,7 +119,7 @@ export default class Avi extends Component {
     public draw() {
         const opts = this.opts;
         const video = this.video();
-        if (opts.enabled === false || !video) {
+        if (!video) {
             return;
         }
         const now = typeof this.main.avsFrameTime === "number" ? this.main.avsFrameTime : performance.now();

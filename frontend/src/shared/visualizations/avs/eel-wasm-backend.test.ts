@@ -8,6 +8,7 @@ import "../../../../scripts/test-hooks.mjs";
 
 const eel = await import("./eel.ts");
 const backend = await import("./eel-wasm-backend.ts");
+const { namesOf } = await import("./webvs/expr/walk.ts");
 const random = await import("./webvs/avsRandom.ts");
 const visdata = await import("./winamp-visdata.ts");
 
@@ -112,6 +113,8 @@ interface Case {
   calls: { section: string; set?: Record<string, number> }[];
   analyser: Scope["analyser"];
   gmegabuf: Float64Array;
+  /** The work its loops may do in each call; both ways must stop at the same turn. */
+  work?: number;
 }
 
 interface Outcome {
@@ -130,7 +133,7 @@ function prepare(testCase: Case, useWasm: boolean) {
   const programs: Record<string, ReturnType<typeof eel.parse>> = {};
   for (const [section, source] of Object.entries(testCase.sections)) programs[section] = eel.parse(source, { dialect: testCase.dialect });
   const names = new Set<string>();
-  for (const program of Object.values(programs)) for (const name of backend.namesOf([program]).variables) names.add(name);
+  for (const program of Object.values(programs)) for (const name of namesOf([program]).variables) names.add(name);
   const bank: Record<string, number> = {};
   const scope: Scope = { registerBank: bank, analyser: testCase.analyser, bootTime: 1000, playback: () => ({ position: 61.2345, duration: 200.9 }) };
   for (const name of names) scope[name] = 0;
@@ -150,6 +153,7 @@ function prepare(testCase: Case, useWasm: boolean) {
       if (error !== null) return;
       const realNow = Date.now;
       Date.now = () => 1767225600000;
+      eel.workLeft.value = testCase.work ?? 1 << 18;
       try {
         for (const [name, value] of Object.entries(call.set ?? {})) scope[name] = value;
         (scope[call.section] as () => void).call(scope);
@@ -345,7 +349,7 @@ test("loops at their limits: loop counts, a while that never ends, memset/memcpy
   for (const source of sources) {
     compare({
       sections: { perFrame: source }, dialect: "eel2", values: {}, calls: [{ section: "perFrame" }, { section: "perFrame" }],
-      analyser: analyser(generator(2), false), gmegabuf: ZERO
+      analyser: analyser(generator(2), false), gmegabuf: ZERO, work: eel.WORK
     }, source);
   }
 });
@@ -365,6 +369,26 @@ test("AVS idioms: assign through if, megabuf targets, ns-eel's rand(x) on its va
         sections: { perFrame: source }, dialect, values, calls: [{ section: "perFrame" }, { section: "perFrame" }],
         analyser: analyser(generator(3), false), gmegabuf: ZERO
       }, source);
+    }
+  }
+});
+
+test("EEL2's own syntax gives the numbers it should, whichever way it runs", () => {
+  const cases: [string, Record<string, number>][] = [
+    ["x[3] = 4; gmem[2] += x[3]; y = x[3] + gmem[2]; i = 0; loop(10, x[i] = i * i; i += 1); memcpy(20, 0, 10); z = x[29]", { y: 8, i: 10, z: 81 }],
+    ["a = 1; (a ? b : c) = 4; y = a > 1 ? 5 : 7", { b: 4, c: 0, y: 7 }],
+    ["x = 17 % 5 * 3 - 4 + 1; y = 1 << 3 | 1; z = 2 ^ 3", { x: 3, y: 9, z: 8 }],
+    ["function sq(v) ( v * v ); function inc() instance(n) ( n += 1 ); y = sq(3) + sq(4); k.inc(); k.inc(); z = k.n", { y: 25, z: 2 }],
+    ["i = 0; while (i < 5) (i += 1); x = $xFF; y = (z = 2; z * 3)", { i: 5, x: 255, y: 6, z: 2 }]
+  ];
+  for (const [source, expected] of cases) {
+    for (const asWasm of [false, true]) {
+      const { after, error } = run({
+        sections: { perFrame: source }, dialect: "eel2", values: { b: 0, c: 0 }, calls: [{ section: "perFrame" }],
+        analyser: analyser(generator(5), false), gmegabuf: ZERO
+      }, asWasm);
+      assert.ok(!error, source);
+      for (const [name, value] of Object.entries(expected)) assert.equal(after[0]![name], value, `${name} in ${source} ${asWasm ? "as wasm" : "as closures"}`);
     }
   }
 });

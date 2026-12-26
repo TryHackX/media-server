@@ -106,8 +106,6 @@ export interface ShaderEntry {
   name: string;
   file: string;
   authors: string[];
-  byline: string;
-  description: string;
   /** It reads the music (an audio texture, or music_visualizer's). */
   audio: boolean;
   /** Effects that do not suit it (lowercase file names). */
@@ -115,7 +113,6 @@ export interface ShaderEntry {
   /** "Double": Monkey Hi Hat plays it twice as long. */
   switchHint?: string;
   url: string;
-  multipass: boolean;
 }
 
 export interface ShaderIndex {

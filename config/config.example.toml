@@ -77,7 +77,8 @@ password = "CHANGE_ME"
 # Same litery i cyfry, bo PHP wstawia to wprost do nagłówka Set-Cookie.
 #
 # `path` to folder sesji; domyślnie runtime/sessions w folderze programu. Musi do niego
-# pisać konto, na którym działa PHP. Ile dni żyje nieużywana sesja, ustawia się w panelu.
+# pisać konto, na którym działa PHP. Inny folder wpisz też w pliku Apache, przy TRYHACKX_PACKS_KEY.
+# Ile dni żyje nieużywana sesja, ustawia się w panelu.
 #
 # `require_https` (domyślnie true) odrzuca logowanie po zwykłym HTTP. Wyłączaj je
 # **wyłącznie** w sieci prywatnej bez TLS — instalacja domowa oglądana z telefonu

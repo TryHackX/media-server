@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AdaptiveScale } from "./adaptive.ts";
+import { AdaptiveScale, pixelRatio } from "./adaptive.ts";
+import { setQuality } from "./quality.ts";
 
 const BUDGET = 1000 / 60;
 
@@ -133,4 +134,22 @@ test("where a change of size costs something there are only a few of them", () =
   assert.ok(settled > all * 0.9, `${settled} of ${all} frames at the size that fits`);
   assert.equal(adaptive.scale, 1);
   assert.ok([...seen].every((scale) => sizes.includes(scale)) && changes < 14, `${[...seen]} in ${changes} changes`);
+});
+
+test("the saving quality draws a small picture, and the full one never makes it smaller", () => {
+  Object.assign(globalThis, { window: { devicePixelRatio: 2 } });
+  const pixels = (width: number, height: number): number => Math.round(width * pixelRatio(width, height)) * Math.round(height * pixelRatio(width, height));
+  try {
+    setQuality("low");
+    assert.ok(pixels(3840, 2160) <= 1280 * 720 * 1.01);
+    assert.equal(pixelRatio(390, 700), 1);
+    setQuality("full");
+    assert.equal(pixelRatio(390, 700), 2);
+    const adaptive = new AdaptiveScale(1000 / 30, 0.35, 0.6);
+    assert.equal(run(adaptive, 10, 80, () => 70), 1);
+    setQuality("auto");
+    assert.ok(run(adaptive, 10, 80, () => 70) < 1);
+  } finally {
+    setQuality("auto");
+  }
 });

@@ -19,7 +19,6 @@ export const shaderVisualizers: VisualizerPlugin[] = build
         return t("Shadery");
       },
       external: async (analyser, options) => (await import("./shaders/index")).createShaders(analyser, options, build),
-      catalog: async (fetchJson) => (await import("./shaders/listing")).shaderSearchCatalog(await fetchJson(build.index)),
-      render: () => undefined
+      catalog: async (fetchJson) => (await import("./shaders/listing")).shaderSearchCatalog(await fetchJson(build.index))
     }]
   : [];

@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import { WebGLVarType } from "../utils";
 import RenderingContext from "./RenderingContext";
 import ShaderProgram from "./ShaderProgram";
@@ -18,7 +18,7 @@ export interface ICopyProgramValues {
  */
 export default class CopyProgram extends ShaderProgram<ICopyProgramValues> {
     /**
-     * Creates new ClearScreenProgram
+     * Creates new CopyProgram
      * @param rctx the rendering context in which to create this shader
      * @param dynamicBlend enable or disable dynamicBlend
      */

@@ -1,8 +1,10 @@
 /**
  * A Windows font on the viewer's own machine, found and drawn the way GDI drew text on a 256-colour
- * DirectDraw surface: no font file ships with the app (Windows' fonts may not), so a scene that
- * wrote with one — Cthugha-4-Winamp's title in Arial, Courier New or Times New Roman — uses it only
- * where the browser has it locally, and its own stroke faces (lettering.ts) elsewhere.
+ * DirectDraw surface: no font file ships with the app (Windows' fonts may not), so a scene uses one
+ * only where the browser has it locally. The scenes here write with their own stroke faces
+ * (lettering.ts) and ask `browserText` for letters those do not have; `hasLocalFont` and
+ * `localTextMask` are for the owner's port of Cthugha-4-Winamp (frontend/vendor/cthugha/c4w), whose
+ * titles were in Arial, Courier New or Times New Roman.
  *
  * Found by measuring, since a browser does not say which font it drew with: a font name it does not
  * know falls back to another face, and Android answers "Arial" with Roboto. The font counts as
@@ -82,13 +84,8 @@ function canvasContext(): CanvasRenderingContext2D | null {
   return context;
 }
 
-/**
- * Whether the viewer's browser draws `family` (one of WINDOWS_FONTS) with that very font; asked once.
- * `globalThis.retroLocalFonts = false` (set before the first question) makes every one missing, as
- * on a system without them: for renders and checks of the fallback.
- */
+/** Whether the viewer's browser draws `family` (one of WINDOWS_FONTS) with that very font; asked once. */
 export function hasLocalFont(family: keyof typeof WINDOWS_FONTS): boolean {
-  if ((globalThis as { retroLocalFonts?: boolean }).retroLocalFonts === false) return false;
   const known = found.get(family);
   if (known !== undefined) return known;
   const ctx = canvasContext();

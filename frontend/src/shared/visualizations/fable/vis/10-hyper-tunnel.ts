@@ -644,20 +644,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "hyper-tunnel",
-  order: 10,
-  kind: "psychedelic",
-  labelPl: "Tunel hiperprzestrzeni",
-  labelEn: "Hyperspace Tunnel",
-  descriptionPl: "Lot tunelem, którego ściany są prawdziwą mozaiką hiperboliczną — kafle gęstnieją w nieskończoność ku świetlistym szwom.",
-  usesSource: true,
-  gentleByDefault: true,
-  presets: [
-    { id: "neon", labelPl: "Neon {7,3}", labelEn: "Neon {7,3}" },
-    { id: "glass", labelPl: "Witraż {5,4}", labelEn: "Stained Glass {5,4}" },
-    { id: "apeirogon", labelPl: "Apeirogon {∞,3}", labelEn: "Apeirogon {∞,3}" },
-    { id: "crystal", labelPl: "Kryształ {4,5}", labelEn: "Crystal {4,5}" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "hyper-tunnel", presets: ["neon", "glass", "apeirogon", "crystal"], create };

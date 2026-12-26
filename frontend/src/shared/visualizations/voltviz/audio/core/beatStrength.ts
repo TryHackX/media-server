@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { FrameHistory } from './ring';
 
 /** Envelope window around a beat (ms): the level before it and the rise just after it. */

@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import type { FrameHistory } from './ring';
 import type { TempoCandidate } from './tempo';
 
@@ -132,21 +132,6 @@ const PULSE_EXIT_VOTES = 12;
 const PULSE_EVIDENCE_VOTES = 16;
 /** The pulse moves to the other parity when that one is this much stronger for PULSE_VOTES beats. */
 const PULSE_PARITY_RATIO = 1.3;
-/**
- * With the bar known (AI downbeats): the half-time signature is the snare on bar beat 3 instead
- * of 2 and 4 - snare-band (1-5 kHz) hits on beat 3 at least this many times stronger than on
- * beats 2 and 4 - and a kick on the 1 that is not repeated on the 3 (a build-up with kicks on 1
- * and 3 is not half-time). Continuous strengths: a dubstep wobble makes every beat "have a kick".
- */
-const BAR_SNARE_RATIO = 1.5;
-const BAR_KICK_3_VS_1_MAX = 0.6;
-/**
- * ... and the snare on 3 is the loudest crack of the bar, clearly above the "1". Four-on-the-
- * floor music with an accented 1 and 3 (sections with a pickup before every other beat) has them about equal.
- */
-const BAR_SNARE_OVER_ONE = 1.2;
-/** Beats with a known bar position the signature needs (three bars). */
-const BAR_MIN_BEATS = 12;
 /** Comb contrast (best phase over the mean) at which an unlocked clock takes the comb phase. */
 const FIRST_LOCK_CONTRAST = 1.3;
 /**
@@ -161,7 +146,7 @@ const FRESH_MAX_BEATS = 16;
  * above the style's limit:
  * - `every`: never (dance music, hardcore, ballads);
  * - `evidence`: only on unmistakable evidence (Auto, hip-hop): nothing, or only much weaker
- *   onsets, on the in-between beats, and no kick there (and with the bar known, the snare on 3);
+ *   onsets, on the in-between beats, and no kick there;
  * - `lean`: when the accents alternate (rock: a 150 BPM grid with kick on 1 and snare on 3 is
  *   felt at 75);
  * - `half`: always (dubstep, drum & bass, trap), on the beats with the stronger accents.
@@ -176,9 +161,6 @@ export interface BeatEvidence {
   strength: number;
   /** A kick onset (35-150 Hz rise) at the beat. */
   kick: boolean;
-  /** Kick and snare-band onset strength at the beat, relative to their running means (bar signature). */
-  kickStrength?: number;
-  snare?: number;
 }
 
 /**
@@ -192,13 +174,9 @@ export class PulseSelector {
   mode: PulseMode = 'every';
   /** Per-parity statistics of the latest observation, stronger parity first (diagnostics). */
   readonly stats = { presence: [0, 0], strength: [0, 0], kick: [0, 0] };
-  /** Whether the latest observation showed the bar-level half-time signature (null: bar unknown). */
-  barSignature: boolean | null = null;
-  /** Mean mid-band strength and kick rate per bar position of the latest observation (diagnostics). */
-  readonly barStats = { strength: [0, 0, 0, 0], kick: [0, 0, 0, 0] };
   /** Position (frames) of a recent pulse beat. */
   private anchor = 0;
-  private history: (BeatEvidence & { x: number; bar: number })[] = [];
+  private history: (BeatEvidence & { x: number })[] = [];
   private votes = 0;
   private parityVotes = 0;
 
@@ -222,37 +200,12 @@ export class PulseSelector {
   }
 
   /**
-   * The half-time signature over the beats with a known bar position (see BAR_SNARE_RATIO), or
-   * null when too few beats have one.
-   */
-  private barHalfTime(): boolean | null {
-    const n = [0, 0, 0, 0], snare = [0, 0, 0, 0], kick = [0, 0, 0, 0];
-    let known = 0;
-    for (const b of this.history) {
-      if (b.bar < 0) continue;
-      known++;
-      n[b.bar]++;
-      snare[b.bar] += b.snare ?? b.strength;
-      kick[b.bar] += b.kickStrength ?? (b.kick ? 1 : 0);
-    }
-    if (known < BAR_MIN_BEATS || n.some(c => c === 0)) return null;
-    const m = (a: number[], p: number) => a[p] / n[p];
-    for (let p = 0; p < 4; p++) {
-      this.barStats.strength[p] = m(snare, p);
-      this.barStats.kick[p] = m(kick, p);
-    }
-    return m(snare, 2) >= BAR_SNARE_RATIO * Math.max(m(snare, 1), m(snare, 3))
-      && m(snare, 2) >= BAR_SNARE_OVER_ONE * m(snare, 0)
-      && m(kick, 2) <= BAR_KICK_3_VS_1_MAX * m(kick, 0);
-  }
-
-  /**
    * Observe the onset evidence at the beat at position x. `halfAllowed`: tempo above the style's
-   * limit. `bar`: the beat's position in the bar (0 = the "1"), or -1 when unknown.
+   * limit.
    */
-  observe(x: number, ev: BeatEvidence, period: number, halfAllowed: boolean, bar = -1): void {
+  observe(x: number, ev: BeatEvidence, period: number, halfAllowed: boolean): void {
     const h = this.history;
-    h.push({ x, bar, ...ev });
+    h.push({ x, ...ev });
     if (h.length > PULSE_HISTORY) h.shift();
     if (this.mode === 'every' || !halfAllowed) {
       this.divisor = 1;
@@ -282,30 +235,23 @@ export class PulseSelector {
     if (this.mode === 'every' || !halfAllowed) return;
 
     const ratio = str[onG] / Math.max(1e-6, str[offG]);
-    const signature = this.barHalfTime();
-    this.barSignature = signature;
-    // with the bar known, the pulse beats are bar beats 1 and 3 (the kick and the snare)
-    const barX = signature ? h.filter(b => b.bar === 0 || b.bar === 2).at(-1)?.x ?? null : null;
     let half: boolean;
     let full: boolean;
     if (this.mode === 'half') {
       half = true;
       full = false;
     } else if (this.mode === 'lean') {
-      // the bar decides when known: half-time only with the snare on 3
-      half = signature ?? ratio >= PULSE_LEAN_ENTER;
-      full = signature === null ? ratio < PULSE_LEAN_EXIT : !signature;
+      half = ratio >= PULSE_LEAN_ENTER;
+      full = ratio < PULSE_LEAN_EXIT;
     } else {
       const noKickOff = kick[offG] <= PULSE_KICK_OFF_MAX;
       const byPresence = pres[onG] >= PULSE_ON && pres[offG] <= PULSE_OFF;
       const byAccent = ratio >= PULSE_STRENGTH_RATIO && pres[onG] >= PULSE_ON;
-      // a known bar can only veto: on its own the snare-on-3 signature switched rap songs to
-      // half-time for a stretch in the middle
-      half = noKickOff && (byPresence || byAccent) && signature !== false;
+      half = noKickOff && (byPresence || byAccent);
       full = !half;
     }
-    // the newest beat on the pulse parity: bar beats 1 and 3 when the bar says so, else the stronger one
-    const onX = barX ?? (onG === 0 ? x : h[h.length - 2].x);
+    // the newest beat on the pulse parity: the stronger one
+    const onX = onG === 0 ? x : h[h.length - 2].x;
     if (this.divisor === 1) {
       this.votes = half ? this.votes + 1 : 0;
       if (this.votes >= (this.mode === 'evidence' ? PULSE_EVIDENCE_VOTES : PULSE_VOTES)) {
@@ -325,12 +271,8 @@ export class PulseSelector {
     // keep the anchor recent (the period drifts) ...
     this.anchor = this.isPulse(x, period) ? x : h[h.length - 2].x;
     // ... and move it to the other parity only when that one is clearly stronger for a while
-    // (or at once to bar beats 1 and 3 when the bar-level signature says so)
     const strongerIsPulse = this.isPulse(onX, period);
-    if (!strongerIsPulse && barX !== null) {
-      this.anchor = barX;
-      this.parityVotes = 0;
-    } else if (!strongerIsPulse && ratio >= PULSE_PARITY_RATIO) {
+    if (!strongerIsPulse && ratio >= PULSE_PARITY_RATIO) {
       if (++this.parityVotes >= PULSE_VOTES) {
         this.anchor = onX;
         this.parityVotes = 0;
@@ -367,16 +309,6 @@ export class BeatTracker {
   /** Comb contrast at the clock's own phase over only the last 4 beats (current periodicity). */
   recentContrast = 0;
   tempoSalience = 0;
-  /**
-   * When false (set by the neural arbiter while it vouches for the current phase), the DSP
-   * comb may not jump phase; the PLL still refines timing.
-   */
-  dspJumpsAllowed = true;
-  /**
-   * When false (set by the neural arbiter for longer than the phase lock), the tempo may not
-   * jump by an octave, 3:2 or 4:3 on the DSP's own evidence.
-   */
-  octaveJumpsAllowed = true;
   /** Tracked beat period (frames) below which the half-time pulse may be used (tempo above the style limit); 0 = never. */
   halfTimeBelow = 0;
   /**
@@ -385,26 +317,14 @@ export class BeatTracker {
    */
   kickOdf: FrameHistory | null = null;
   kickLag = 0;
-  /**
-   * Linear snare-band (1-5 kHz) and kick-band energy rises, normalized to their running means,
-   * for the bar-level half-time signature.
-   */
-  snareOdf: FrameHistory | null = null;
-  kickRiseOdf: FrameHistory | null = null;
   readonly pulse = new PulseSelector();
-  /** Counts phase/tempo jumps of the clock (a bar position learned before a jump is stale). */
-  jumps = 0;
   /** Counts accepted tempo changes of more than 10 % that are not octaves (a new song). */
   tempoLeaps = 0;
-  /** Running beat index modulo 4 that is the "1" of the bar (set from the AI downbeats); -1 unknown. */
-  barPhase = -1;
   /** The factors of the DSP confidence (diagnostics): onset support, comb, tempo salience, recent periodicity. */
   readonly factors = { support: 0, comb: 0, salience: 0, recent: 0 };
-  /** Confidence contributed by the neural arbiter (decays when not refreshed). */
-  neuralConfidence = 0;
 
   private meanOdf = 0;
-  private pending: { x: number; index: number }[] = [];
+  private pending: number[] = [];
   private relockVotes = 0;
   private relockPhase = 0;
   private tempoVotes = 0;
@@ -506,23 +426,18 @@ export class BeatTracker {
             && Math.abs(p / this.confidentPeriod - 1) < 0.03;
           // Back to the tempo followed with confidence shortly before: no 3:2 / 4:3 evidence
           // needed (after a breakdown the estimate wanders and the way back can be any ratio).
-          // Octave-type returns still respect the neural octave lock: the network may just have
-          // re-timed away from that tempo.
           const back = remembered(c.period);
           // 3:2- and 4:3-type jumps are almost never real: a song does not suddenly play a third
           // faster, but syncopated and dotted rhythms repeat at those ratios (154 -> 114 -> 103
           // BPM on a rock song). 3:2 jumps need lost onset support; 4:3 jumps are guarded the
           // same way when they would leave a tempo followed with confidence. A clock without
           // confidence that the estimate keeps out-voting may jump anyway (dense music supports
-          // a wrong grid too). The neural veto blocks octave-type jumps; genuine tempo changes
-          // stay free.
+          // a wrong grid too).
           const leaves43 = near([4 / 3, 3 / 4]) && remembered(this.period);
           const octave = near([2, 0.5, 1.5, 2 / 3, 3, 1 / 3]) || leaves43;
           const triple = !back && (near([1.5, 2 / 3, 3, 1 / 3]) || leaves43);
           const stuck = this.confidence < 0.3 && this.tempoVotes >= METRICAL_PERSIST_VOTES;
-          // while the network vouches for the tempo, no metrical jump away from it (4:3 included)
-          const vouched = octave || (near([4 / 3, 3 / 4]) && !back);
-          const allowed = (vouched ? this.octaveJumpsAllowed : true) && (!triple || this.support < 0.5 || stuck);
+          const allowed = !triple || this.support < 0.5 || stuck;
           // the octave vote count protects a supported tempo against flapping; once the current
           // tempo has lost its onsets (a new song), the normal count is enough
           const need = octave && this.support >= 0.5 ? this.t.tempoVotesOctave : this.t.tempoVotes;
@@ -562,7 +477,7 @@ export class BeatTracker {
     // and a relock would need many votes on top).
     if (this.freshFrom >= 0 && this.locked) {
       const beats = Math.floor((this.refEnd(h) - this.freshFrom) / this.period);
-      if (!this.dspJumpsAllowed || beats > FRESH_MAX_BEATS) this.freshFrom = -1;
+      if (beats > FRESH_MAX_BEATS) this.freshFrom = -1;
       else if (beats >= FRESH_BEATS) {
         const fresh = this.comb(odf, h, this.period, beats);
         if (fresh.mean > 0 && fresh.score / fresh.mean > FIRST_LOCK_CONTRAST) {
@@ -593,9 +508,7 @@ export class BeatTracker {
       return;
     }
     const e = this.wrap(combNext - this.nextBeat);
-    if (!this.dspJumpsAllowed) {
-      this.relockVotes = 0;
-    } else if (Math.abs(e) > this.t.relockError * this.period) {
+    if (Math.abs(e) > this.t.relockError * this.period) {
       const phase = combNext % this.period;
       const same = this.relockVotes > 0 && Math.abs(this.wrap(phase - this.relockPhase)) < 0.08 * this.period;
       this.relockVotes = same ? this.relockVotes + 1 : 1;
@@ -620,29 +533,6 @@ export class BeatTracker {
     this.pending.length = 0;
     this.relockVotes = 0;
     this.pulse.reset();
-    this.jumps++;
-  }
-
-  /** Shift the clock phase by `frames` (neural arbiter); keeps the next beat in the future. */
-  shiftPhase(frames: number, now: number): void {
-    if (this.period <= 0) return;
-    this.nextBeat += frames;
-    this.normalizeNext(now);
-    this.jumped();
-  }
-
-  /** Replace period and phase (neural arbiter: octave error or tempo change). */
-  retime(period: number, nextBeat: number, now: number): void {
-    this.period = period;
-    this.nextBeat = nextBeat;
-    this.locked = true;
-    this.normalizeNext(now);
-    this.tempoVotes = 0;
-    this.forceRelock = false;
-    this.jumped();
-    // the network says the tempo was wrong: do not treat a return to it as a safe way back
-    this.confidentPeriod = 0;
-    this.streakSince = -1;
   }
 
   /**
@@ -686,11 +576,6 @@ export class BeatTracker {
     return { position: this.nextBeat + this.period, index: this.index + 1, period: this.period * div };
   }
 
-  private normalizeNext(now: number): void {
-    while (this.nextBeat <= now + 0.1 * this.period) this.nextBeat += this.period;
-    while (this.nextBeat - this.period > now + 0.1 * this.period) this.nextBeat -= this.period;
-  }
-
   /** Peak of a normalized onset function within +-30 ms of true-time position x (a pickup 75 ms before the beat is outside). */
   private peakAt(odf: FrameHistory | null, x: number, lag: number): number {
     if (!odf) return 0;
@@ -718,15 +603,15 @@ export class BeatTracker {
         position: this.nextBeat, index: this.index, confidence: this.confidence, period: this.period,
         pulse: this.pulse.isPulse(this.nextBeat, this.period),
       });
-      this.pending.push({ x: this.nextBeat, index: this.index });
+      this.pending.push(this.nextBeat);
       this.nextBeat += this.period;
       this.index++;
     }
 
     // Phase-locked loop: evaluate predicted beats once their evidence window is complete.
     const w = this.t.pllWindow * this.period;
-    while (this.pending.length && this.pending[0].x + w + this.lag + 1 <= now) {
-      const { x, index } = this.pending.shift()!;
+    while (this.pending.length && this.pending[0] + w + this.lag + 1 <= now) {
+      const x = this.pending.shift()!;
       let bestPos = x;
       let bestVal = 0;
       for (let p = Math.ceil(x - w); p <= Math.floor(x + w); p++) {
@@ -746,10 +631,7 @@ export class BeatTracker {
         supported,
         strength: bestVal / Math.max(this.meanOdf, 0.05),
         kick: this.peakAt(this.kickOdf, x, this.kickLag) > 2.5,
-        kickStrength: this.peakAt(this.kickRiseOdf, x, this.kickLag),
-        snare: this.peakAt(this.snareOdf, x, this.lag),
-      }, this.period, this.halfTimeBelow > 0 && this.period < this.halfTimeBelow,
-      this.barPhase >= 0 ? (((index - this.barPhase) % 4) + 4) % 4 : -1);
+      }, this.period, this.halfTimeBelow > 0 && this.period < this.halfTimeBelow);
       if (supported) {
         const e = bestPos - x;
         this.nextBeat += this.t.pllPhaseGain * e;
@@ -759,7 +641,6 @@ export class BeatTracker {
 
     const combFactor = Math.min(1, Math.max(0, (this.contrast - 1.1) / 0.9));
     const salienceFactor2 = Math.min(1, Math.max(0, (this.tempoSalience - this.t.salienceFloor) / (this.t.salienceFull - this.t.salienceFloor)));
-    this.neuralConfidence *= 1 - 1 / (this.frameRate * 5); // fades within ~one inference interval
     // Confidence follows *current* onset support; the comb only scales it (it remembers the
     // last 32 beats, so on its own it would stay high through a breakdown).
     // ... and is gated by periodicity *at the clock's phase over the last 4 beats*: noise,
@@ -771,7 +652,7 @@ export class BeatTracker {
     f.comb = 0.6 + 0.4 * combFactor;
     f.salience = salienceFactor2;
     f.recent = recentFactor;
-    this.confidence = Math.max(dsp, Math.min(this.neuralConfidence, this.support + 0.3));
+    this.confidence = dsp;
     if (this.confidence >= 0.5 && this.streakSince >= 0 && Math.abs(this.period / this.streakPeriod - 1) < 0.03) {
       if (h - this.streakSince >= CONFIDENT_STREAK_S * this.frameRate) {
         this.confidentPeriod = this.period;

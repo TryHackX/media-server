@@ -1,10 +1,9 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import { cRand } from "../avsRandom";
 import flatMap from "lodash-es/flatMap";
 import Component, { IContainer } from "../Component";
 import IMain from "../IMain";
 import { WebGLVarType } from "../utils";
-import RenderingContext from "../webgl/RenderingContext";
 import ShaderProgram from "../webgl/ShaderProgram";
 
 /**
@@ -40,9 +39,6 @@ const ShiftChannelsKeys = Object.keys(ChannelShiftMode).filter((s) => isNaN(pars
 export default class ChannelShift extends Component {
     public static componentName: string = "ChannelShift";
     public static componentTag: string = "trans";
-    protected static optUpdateHandlers = {
-        channel: "updateChannel",
-    };
     protected static defaultOptions: IChannelShiftOpts = {
         channel: "RGB",
         onBeatRandom: false,

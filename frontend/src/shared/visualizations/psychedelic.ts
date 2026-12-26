@@ -1,4 +1,4 @@
-import type { VisualizerFrame, VisualizerPlugin } from "./types";
+import type { VisualizerFrame, FlatVisualization } from "./types";
 import { amplitude, frequencyValue, title } from "./utils";
 
 /**
@@ -62,7 +62,7 @@ function bands(frame: VisualizerFrame): { bass: number; middle: number; high: nu
 
 /* ── 1. Warp Tunnel — the MilkDrop feedback loop ──────────────────────────── */
 
-function createWarpTunnel(): VisualizerPlugin {
+function createWarpTunnel(): FlatVisualization {
   const feedback = createFeedback();
   return {
     id: "warp-tunnel",
@@ -139,7 +139,7 @@ function createWarpTunnel(): VisualizerPlugin {
 
 /* ── 2. Spectral Kaleidoscope — a mirrored mandala ────────────────────────── */
 
-function createKaleidoscope(): VisualizerPlugin {
+function createKaleidoscope(): FlatVisualization {
   return {
     id: "kaleidoscope",
     label: "Spectral Kaleidoscope",
@@ -205,7 +205,7 @@ function createKaleidoscope(): VisualizerPlugin {
   };
 }
 
-export const psychedelicVisualizers: VisualizerPlugin[] = [
+export const psychedelicVisualizers: FlatVisualization[] = [
   createWarpTunnel(),
   createKaleidoscope()
 ];

@@ -314,8 +314,7 @@ export function createSoundtrackerDma(): RetroScene {
     const p = c.param & 255;
     switch (c.effect) {
       case "arpeggio": return `A${hex(p, 2)}`;
-      case "slideUp": case "tonePorta": return `U${hex(p, 2)}`;
-      case "slideDown": return `D${hex(p, 2)}`;
+      case "tonePorta": return `U${hex(p, 2)}`;
       case "vibrato": return `V${hex(Math.max(1, p >> 4), 1)}${hex(Math.min(7, p & 15), 1)}`;
       case "volumeSlide": return `O0${hex(Math.max(1, p & 15), 1)}`;
       default: return "~~~";
@@ -345,7 +344,7 @@ export function createSoundtrackerDma(): RetroScene {
         if (cell.volume >= 0 && cell.volume !== volumeBefore(channel, row)) volume = hex(digit, 1);
       }
     }
-    const effect = cell.effect === "speed" || cell.effect === "tempo" ? "~~~" : effectText(cell);
+    const effect = effectText(cell);
     put(s, big, x, y, note, color);
     put(s, big, x + 28, y, number, color);
     put(s, big, x + 48, y, volume, color);

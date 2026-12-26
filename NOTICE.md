@@ -53,6 +53,9 @@ They are installed with the project and are not part of the repository.
 
 ## An owner's own packs
 
+The 24 AVS presets every build has as the pack “Starter” (`avs/starter.json`) were made for this project and are under its MIT
+licence. Everything in `frontend/vendor/` is something else.
+
 `frontend/vendor/` is never in this repository nor in a release: presets, textures, shaders, ports and Font Awesome Pro an
 owner may put there, on that owner's responsibility and for that owner's site. The list of what belongs where, with sources
 and licences, goes with the packs.

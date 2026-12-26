@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Texer II's resize path on the GPU, with the processor's integer arithmetic (texerParticle.ts):
  * for each particle the processor works out where it goes (`resizeGeometry`) and the bitmap column,
@@ -15,14 +15,14 @@
  * two: a 24-bit number in RGB and a fraction in A. The bitmap's four variants (as drawn, mirrored,
  * flipped, turned) lie one after another in the same way, so a tap reads it as the processor reads
  * its array: by index, past the row's end into the next row, and 0 past the last pixel.
- *
- * (A test page may set __avsTexerGpu = false to draw on the processor.)
  */
+import { debug } from "../../debug";
 import { WebGLVarType } from "../utils";
 import Buffer from "../webgl/Buffer";
 import ShaderProgram from "../webgl/ShaderProgram";
 import type { ITexture, ResizeGeometry } from "./texerParticle";
 import { walkColumns, walkRows } from "./texerParticle";
+import { unsmoothed } from "../webgl/textures";
 
 const WIDTH = 2048;
 /** Texels a batch may use in each data texture (2048 × 512); a larger frame draws in batches. */
@@ -55,10 +55,7 @@ export function gpuSprite(gl: WebGLRenderingContext, variants: ITexture[]): GpuS
 function createDataTexture(gl: WebGLRenderingContext): WebGLTexture {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    unsmoothed(gl);
     return texture;
 }
 
@@ -235,7 +232,7 @@ export class TexerGpu {
 
     /** Whether a Texer II drawing in line mode `mode` can be drawn here. */
     public handles(mode: number): boolean {
-        if (!this.usable || (globalThis as any).__avsTexerGpu === false) {
+        if (!this.usable || debug.__avsTexerGpu === false) {
             return false;
         }
         return mode === 0 || mode === 1 || mode === 4 || mode === 5 || ((mode === 2 || mode === 9) && Boolean(this.minmax));

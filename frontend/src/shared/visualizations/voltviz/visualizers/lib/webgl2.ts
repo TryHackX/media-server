@@ -264,8 +264,7 @@ class Pipeline {
     readonly program: WebGLProgram,
     readonly bindings: (ProgramBinding | null)[],
     readonly vao: WebGLVertexArrayObject,
-    readonly blend: Any,
-    readonly compute: boolean
+    readonly blend: Any
   ) {}
   getBindGroupLayout(index: number): { pipeline: Pipeline; index: number } {
     return { pipeline: this, index };
@@ -429,13 +428,13 @@ export async function webgl2Gpu(canvas: HTMLCanvasElement, load: () => Promise<{
         label, fragment
       );
       const vao = bindings.some((binding) => binding?.kind === "instance") ? gl.createVertexArray()! : empty;
-      return new Pipeline(program, bindings, vao, descriptor.fragment.targets?.[0]?.blend ?? null, false);
+      return new Pipeline(program, bindings, vao, descriptor.fragment.targets?.[0]?.blend ?? null);
     },
     async createComputePipelineAsync(descriptor: Any): Promise<Pipeline> {
       const module = moduleOf(descriptor.compute);
       const label = `${descriptor.compute.module.label}:${descriptor.compute.entryPoint}`;
       const { program, bindings } = await link(FULLSCREEN, `${HEADER}#define COMPUTE\n#define ENTRY_${descriptor.compute.entryPoint}\n${module.code}`, label, module);
-      return new Pipeline(program, bindings, empty, null, true);
+      return new Pipeline(program, bindings, empty, null);
     },
     createBuffer(descriptor: { size: number; usage: number }): GpuBuffer {
       return new GpuBuffer(gl, descriptor.size, descriptor.usage);

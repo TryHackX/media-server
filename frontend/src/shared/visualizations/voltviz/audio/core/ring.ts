@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /** Fixed-capacity history addressed by absolute frame index (older frames read as 0). */
 export class FrameHistory {
   private readonly data: Float64Array;
@@ -20,13 +20,6 @@ export class FrameHistory {
   at(i: number): number {
     if (i < 0 || i >= this.count || i < this.count - this.capacity) return 0;
     return this.data[i % this.capacity];
-  }
-
-  /** Linear interpolation at a fractional absolute frame index. */
-  interp(x: number): number {
-    const i = Math.floor(x);
-    const f = x - i;
-    return this.at(i) * (1 - f) + this.at(i + 1) * f;
   }
 
   /** Copy the most recent `n` frames (oldest first) into `out`. */

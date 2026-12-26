@@ -191,7 +191,7 @@ const FireworksShow: VisualizerFactory = async ({ container, width: w, height: h
       };
 
       // --- Spawning Logic ---
-      // Spawn on (predicted) beats, gated by loudness so quiet passages don't fire
+      // Spawn on beats, gated by loudness so quiet passages don't fire
       if (beatStrength(audio) >= STRONG_BEAT && bassNorm > 0.25 * (1.5 - currentSettings.sensitivity) && beatTimer <= 0) {
         beatTimer = 0.4; // Cooldown
 

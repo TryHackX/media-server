@@ -689,11 +689,7 @@ export function findConversions(source) {
       scope.set(name, declared);
       if (text() === "=") {
         at += 1;
-        const init = assignment();
-        coerceTo(declared, init);
-        if (declared.endsWith("[]") && init.type?.endsWith("[]")) {
-          // `float a[2] = float[](1, 2)` is handled by the constructor.
-        }
+        coerceTo(declared, assignment());
       }
       if (text() === ",") {
         at += 1;

@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * Pixel Shader (GpuEffects.cpp PixelShaderEffect, core/script/EelToMsl.cpp): a per-pixel
  * EEL script on the GPU. The init / frame / beat scripts run on the processor like any
@@ -14,6 +14,7 @@
  */
 import * as Ast from "../expr/Ast";
 import compileExpr from "../expr/compileExpr";
+import { namesOf } from "../expr/walk";
 import { parse } from "../../eel";
 import { MscopesAudioFrame } from "./audio";
 import { AUDIO_VARIABLES, audioVariable } from "./audioVars";
@@ -224,26 +225,9 @@ function assignedNames(source: string): Set<string> {
     } catch (error) {
         return found;
     }
-    const visit = (node) => {
-        if (!node) {
-            return;
-        }
-        if (node instanceof Ast.Assignment) {
-            found.add(String(node.lhs.value).toLowerCase());
-            visit(node.expr);
-        } else if (node instanceof Ast.BinaryExpr) {
-            visit(node.leftOperand);
-            visit(node.rightOperand);
-        } else if (node instanceof Ast.UnaryExpr) {
-            visit(node.operand);
-        } else if (node instanceof Ast.FuncCall) {
-            if (node.funcName === "assign" && node.args[0] instanceof Ast.PrimaryExpr) {
-                found.add(String(node.args[0].value).toLowerCase());
-            }
-            node.args.forEach(visit);
-        }
-    };
-    program.statements.forEach(visit);
+    for (const name of namesOf([program]).assigned) {
+        found.add(name.toLowerCase());
+    }
     return found;
 }
 
@@ -271,7 +255,7 @@ export class MscopesPixelShader extends MscopesEffect {
         const scripts = hasCode
             ? { init: pick("init") || "", perFrame: pick("perFrame", "frame") || "", onBeat: pick("onBeat", "beat") || "", perPixel: pick("perPixel", "point") || "" }
             : DEFAULT_CODE;
-        this.code = compileExpr({ init: scripts.init, perFrame: scripts.perFrame, onBeat: scripts.onBeat }, ["init", "perFrame", "onBeat"]).codeInst;
+        this.code = compileExpr({ init: scripts.init, perFrame: scripts.perFrame, onBeat: scripts.onBeat }, ["init", "perFrame", "onBeat"]);
         this.code.setup(this.main);
         this.inited = false;
         this.frameSeed = 1;

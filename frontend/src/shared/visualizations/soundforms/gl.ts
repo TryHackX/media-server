@@ -23,9 +23,6 @@ float hashCell(ivec3 c) {
   h ^= h >> 15u;
   return float(h & 0xffffffu) / 16777215.0;
 }
-float hash1(float n) {
-  return hashCell(ivec3(int(n), int(n * 0.37) + 17, 911));
-}
 float noise3(vec3 p) {
   vec3 f = fract(p);
   ivec3 i = ivec3(floor(p));

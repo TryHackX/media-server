@@ -1,44 +1,17 @@
 #!/usr/bin/env python3
-"""An encrypted copy of everything a server cannot be rebuilt without — and git must never hold.
+"""An encrypted copy of everything a server cannot be rebuilt without: the settings, the keys and the database.
 
-    .venv\\Scripts\\python.exe scripts\\secret-backup.py encrypt            # → backups\\secrets-<date>.thxbak
+    .venv\\Scripts\\python.exe scripts\\secret-backup.py encrypt            # makes backups\\secrets-<date>.thxbak
     .venv\\Scripts\\python.exe scripts\\secret-backup.py list   backups\\secrets-….thxbak
-    .venv\\Scripts\\python.exe scripts\\secret-backup.py decrypt backups\\secrets-….thxbak --output-dir D:\\odtworzone
+    .venv\\Scripts\\python.exe scripts\\secret-backup.py decrypt backups\\secrets-….thxbak --output-dir D:\\restored
 
-On Debian the same commands are run with sudo and the installed release's own Python; what to do
-with the file afterwards, on both systems, is in docs/BACKUP.md.
+docs/BACKUP.md describes both systems and what to do with the file. ``database`` writes the dump alone, compressed but
+readable: the copy the Debian release script takes before it migrates.
 
-The code is public and the catalogue can be scanned again; what cannot be
-recreated is small: the private configuration (database password, the key every
-transfer token is sealed with, the mail password), the origin certificate's
-private key, the wizard's record of what it set up — and the database itself,
-with the accounts, ratings, collections and history in it.
-
-None of that belongs in a git repository, **private or not**: a repository is
-copied to every machine that clones it, keeps every version for ever and is one
-leaked token away from being public. One encrypted file can live anywhere — in
-the private repository, on a pendrive, in a cloud folder — because without the
-passphrase it is noise.
-
-What goes in by default (each only if it exists): the private configuration
-(``config/config.local.toml``, on Debian the one in ``/etc/tryhackx-media-server``,
-or the file named with ``--config``), what the installers keep beside it,
-``integrations/php/stage/config.local.php``, anything named with ``--include``,
-and a dump of the database made with ``mysqldump`` using the credentials from the
-private configuration. The dump goes from ``mysqldump`` straight into the
-encrypted archive; it never exists on disk in the clear. ``database`` writes that
-dump alone, compressed but readable: the copy the Debian release script takes
-before it migrates.
-
-The format is deliberately plain: a one-line JSON header (algorithm, scrypt
-parameters, salt, nonce), then AES-256-GCM over a gzip-compressed tar. The header
-is authenticated together with the data, so a changed parameter is a failed
-decryption, not a weaker one. The passphrase is asked without echo (twice when
-encrypting), or read from the file named by ``--passphrase-file`` or from the
-``SECRET_BACKUP_PASSPHRASE`` environment variable; it is never an argument.
-
-Needs the ``cryptography`` package — it is in the project's environment, so run
-this with ``.venv``'s Python.
+The format: one line of JSON (algorithm, scrypt parameters, salt, nonce), authenticated together with the data, then
+AES-256-GCM over a gzip-compressed tar. The dump goes from ``mysqldump`` straight into it and never lies on the disk in
+the clear. The passphrase is asked for, or read from ``--passphrase-file`` or ``SECRET_BACKUP_PASSPHRASE``; it is never
+an argument.
 """
 from __future__ import annotations
 
@@ -66,8 +39,7 @@ from typing import Any, BinaryIO
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MAGIC = b"THXBAK1\n"
 MINIMUM_PASSPHRASE = 12
-# 64 MiB of memory per guess: comfortable on any machine that runs the server,
-# expensive for somebody trying a dictionary against a stolen file.
+# 64 MiB of memory per guess: comfortable on a server, expensive for somebody with a dictionary.
 SCRYPT = {"n": 2**16, "r": 8, "p": 1}
 # Where the Debian installer keeps the configuration, and where a copy is safe from the next release.
 SYSTEM_CONFIG = Path("/etc/tryhackx-media-server/config.local.toml")
@@ -166,9 +138,8 @@ def find_config(explicit: Path | None = None) -> Path:
 def collect_files(root: Path, config: Path, extra: Sequence[str] = ()) -> list[tuple[str, Path]]:
     """``(name in the archive, file on disk)`` for everything that exists.
 
-    The private configuration and what stands beside it are always under ``config/``,
-    wherever they were; the rest keeps its place in the project, or stands under
-    ``external/`` in a folder named after the one it came from.
+    The private configuration goes under ``config/``, wherever it was; the rest keeps its place, or stands under ``external/`` in a folder
+    named after its own.
     """
     found: dict[str, Path] = {}
     outside: dict[Path, str] = {}

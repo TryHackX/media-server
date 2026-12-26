@@ -208,8 +208,3 @@ export function plainNumber(value: number): string {
   if (point >= digits.length) return sign + digits + "0".repeat(point - digits.length);
   return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 }
-
-/** Whether AVS 2.81 compiled this code at all (an empty section compiles to nothing anyway). */
-export function nsEelCompiles(source: string): boolean {
-  return nsEelSegments(nsEelPreprocess(source)).every(nsEelAccepts);
-}

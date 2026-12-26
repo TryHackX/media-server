@@ -1,9 +1,9 @@
-import type { VisualizerPlugin } from "./types";
+import type { FlatVisualization } from "./types";
 import { clear, frequencyValue, hsla, title } from "./utils";
 
 interface FieldOptions { id: string; label: string; hue: number; tunnel?: boolean; vortex?: boolean }
 
-function field(options: FieldOptions): VisualizerPlugin {
+function field(options: FieldOptions): FlatVisualization {
   return {
     id: options.id,
     label: options.label,
@@ -55,7 +55,7 @@ function field(options: FieldOptions): VisualizerPlugin {
   };
 }
 
-export const fieldVisualizers: VisualizerPlugin[] = [
+export const fieldVisualizers: FlatVisualization[] = [
   field({ id: "vortex", label: "Vortex Visualizer", hue: 260, vortex: true }),
   field({ id: "prism-tunnel", label: "Prism Tunnel", hue: 310, tunnel: true })
 ];

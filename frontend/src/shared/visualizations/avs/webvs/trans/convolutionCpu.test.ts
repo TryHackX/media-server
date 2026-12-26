@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { convolutionInPlace, convolutionRecursive, convolveAvs, planConvolution } from "./convolutionCpu.ts";
 import type { ConvolutionSettings } from "./convolutionCpu.ts";
+import { lcg } from "../../../../../../scripts/test-random.mjs";
 
 /**
  * e_convolution.cpp's generated code, emulated instruction by instruction on AVS's framebuffer
@@ -149,14 +150,6 @@ function emulate(settings: ConvolutionSettings, frame: Uint32Array, width: numbe
 }
 
 /** A small deterministic generator for the tests. */
-function lcg(seed: number) {
-    let state = seed >>> 0;
-    return (limit: number) => {
-        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-        return (state >>> 8) % limit;
-    };
-}
-
 function randomFrame(random: (limit: number) => number, size: number): Uint32Array {
     const frame = new Uint32Array(size);
     for (let i = 0; i < size; i++) {
@@ -335,52 +328,4 @@ test("recursive: only a second pass with a weight in rows 4…6 at column 3 or l
     assert.equal(convolutionRecursive(plan([24, 38], true)), true); // row 5, column 3: the pixels before
     assert.equal(convolutionRecursive(plan([24, 33, 40], true)), false); // column 5: rows below
     assert.equal(convolutionRecursive(plan([10, 30], true)), false); // not in place
-});
-
-test("edges only: the filter over a copy everywhere but the last column and the last two rows", () => {
-    const random = lcg(99);
-    for (let round = 0; round < 60; round++) {
-        const width = 9 + random(20);
-        const height = 9 + random(12);
-        let settings: ConvolutionSettings;
-        let plan: ReturnType<typeof planConvolution>;
-        do {
-            settings = {
-                kernel: randomKernel(random, true),
-                bias: random(3) === 0 ? random(40) - 20 : 0,
-                scale: [1, 2, 3, 5, 8, -1, -3][random(7)]!,
-                wrap: random(4) === 0,
-                absolute: random(4) === 0,
-                twoPass: random(2) === 0,
-            };
-            plan = planConvolution(settings);
-        } while (convolutionRecursive(plan) || !plan.inPlace);
-        const frame = randomFrame(random, width * height);
-        const exact = toRgba(frame);
-        convolveAvs(plan, exact, exact, width, height);
-        const copy = new Uint8Array(width * height * 4);
-        convolveAvs(plan, toRgba(frame), copy, width, height);
-        // What convolutionEdges.ts reads back: the last 8 columns and row h − 2, nothing else.
-        const src = toRgba(frame);
-        const strips = new Uint8Array(width * height * 4);
-        for (let y = 0; y < height; y++) {
-            for (let x = 0; x < width; x++) {
-                if (x >= width - 8 || y === height - 2) {
-                    const at = (y * width + x) * 4;
-                    strips.set(src.subarray(at, at + 4), at);
-                }
-            }
-        }
-        convolveAvs(plan, strips, strips, width, height, true);
-        const a = rgbOfBytes(exact);
-        const b = rgbOfBytes(copy);
-        const c = rgbOfBytes(strips);
-        for (let y = 0; y < height; y++) {
-            for (let x = 0; x < width; x++) {
-                const i = y * width + x;
-                const edge = y >= height - 2 || x === width - 1;
-                assert.equal(edge ? c[i] : b[i], a[i], `round ${round} (${x}, ${y}) ${JSON.stringify(settings)}`);
-            }
-        }
-    }
 });

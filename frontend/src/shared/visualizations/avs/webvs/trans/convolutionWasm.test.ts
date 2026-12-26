@@ -4,14 +4,7 @@ import test from "node:test";
 import { convolveAvs, planConvolution } from "./convolutionCpu.ts";
 import type { ConvolutionSettings } from "./convolutionCpu.ts";
 import { ConvolutionWasm, convolutionStep } from "./convolutionWasm.ts";
-
-function lcg(seed: number) {
-    let state = seed >>> 0;
-    return (limit: number) => {
-        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-        return (state >>> 8) % limit;
-    };
-}
+import { lcg } from "../../../../../../scripts/test-random.mjs";
 
 /** Rows of an RGBA frame in the other order (as GL reads a frame back). */
 function flipRows(frame: Uint8Array, width: number, height: number): Uint8Array {

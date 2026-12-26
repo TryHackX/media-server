@@ -1,9 +1,15 @@
+import { quality } from "./quality";
+
 /** A 1440p screen's: a larger one gets the picture enlarged. */
 const MOST_PIXELS = 2560 * 1440;
+/** In the saving quality: 720p, and a pixel for each CSS pixel at most. */
+const SAVING_PIXELS = 1280 * 720;
 
 /** Pixels of a picture for each CSS pixel of its place: as dense as the screen, up to two, and `most` in all. */
 export function pixelRatio(width: number, height: number, most = MOST_PIXELS): number {
-  return Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(most / Math.max(1, width * height)));
+  const area = Math.max(1, width * height);
+  if (quality() === "low") return Math.min(1, Math.sqrt(Math.min(most, SAVING_PIXELS) / area));
+  return Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(most / area));
 }
 
 /** Seconds after a change before the size may go down, and before it may go up again. */
@@ -69,6 +75,10 @@ export class AdaptiveScale {
 
   /** Once a frame: the time since the last one (ms), and the frame's GPU time when it is known. */
   public update(deltaMs: number, gpuMs: number | null = null): number {
+    if (quality() === "full") {
+      if (this.scale !== 1) this.change(1);
+      return 1;
+    }
     this.paused = deltaMs > PAUSE_MS && !this.paused;
     if (this.paused) return this.scale;
     const delta = Math.min(250, Math.max(1, deltaMs));

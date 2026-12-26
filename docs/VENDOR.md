@@ -23,6 +23,10 @@ After adding files build the page (`npm run build` in `frontend/`), or start the
 says which packs it found. A build with large packs needs about 2 GB on the disk and 2 GB of memory for a while. The next one is shorter,
 because converted presets stay in `frontend/.cache/`.
 
+Only somebody signed in gets the presets, textures and ports: Apache watches over it (the `TRYHACKX_PACKS_KEY` block in the files of
+`deploy/apache`). Icons are needed on the sign-in page, so everybody gets them. Deleting `runtime/sessions/packs-key` takes access away from
+everybody with an old cookie, and those who are signed in get a new one by themselves.
+
 ## MilkDrop
 
 Every folder in `milkdrop-presets/` is a pack of its own, named after the folder. Its first level of subfolders are categories. Just drop the

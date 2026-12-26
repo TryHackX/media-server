@@ -1,9 +1,12 @@
+import { debug } from "./debug";
 import { eelGettime } from "./eel-math";
 import { BUFFER, MATH, band, globalBuffer, localBuffers, weigh, workLeft, type Scope } from "./eel";
 import { eelRand } from "./webvs/avsRandom";
 import { AVS_SAMPLES, VISDATA_OFFSETS, avsGetvis, type AvsVisdata } from "./winamp-visdata";
 
 import * as Ast from "./webvs/expr/Ast";
+import { namesOf } from "./webvs/expr/walk";
+import { section, sleb, uleb } from "./wasm-encode";
 
 /**
  * AVS scripts as WebAssembly, computing what eel.ts's closures compute, bit for bit.
@@ -53,10 +56,7 @@ import * as Ast from "./webvs/expr/Ast";
  * effect, a register bank swapped by setup(), a clone made by CodeInstance.clone (it runs the
  * closures on its own properties, as before). Going back copies the variables and the megabuf
  * where the closures keep them. Without WebAssembly, or when a module does not compile, the
- * closures run. Switches: globalThis.__avsEelWasm = false (closures only), __avsEelWasmSync = true
- * (compiled at the first run, for tests), __avsEelWasmStats = {} (how instances went, and why),
- * __avsEelWasmHeaps = [] (a WeakRef to every memory made: what a page still holds after a GC),
- * __avsEelWasmVis = false (getosc/getspec as imports of the closures' function, as before 10.11 evening).
+ * closures run. The switches for tests are in debug.ts.
  */
 
 // Value types and opcodes (WebAssembly 2.0 core: bulk memory, saturating conversions).
@@ -123,36 +123,7 @@ class Unsupported extends Error {}
 // ---------------------------------------------------------------------------------------------
 // Encoding
 
-const uleb = (value: number, out: number[]): void => {
-  let rest = value >>> 0;
-  do {
-    let byte = rest & 0x7f;
-    rest >>>= 7;
-    if (rest !== 0) byte |= 0x80;
-    out.push(byte);
-  } while (rest !== 0);
-};
-
-const sleb = (value: bigint, out: number[]): void => {
-  let rest = value;
-  for (;;) {
-    const byte = Number(rest & 0x7fn);
-    rest >>= 7n;
-    if ((rest === 0n && (byte & 0x40) === 0) || (rest === -1n && (byte & 0x40) !== 0)) {
-      out.push(byte);
-      return;
-    }
-    out.push(byte | 0x80);
-  }
-};
-
 const f64Bytes = new DataView(new ArrayBuffer(8));
-
-const section = (id: number, body: number[], out: number[]): void => {
-  out.push(id);
-  uleb(body.length, out);
-  for (const byte of body) out.push(byte);
-};
 
 /** A name of this module's (ASCII). */
 const name = (text: string, out: number[]): void => {
@@ -1088,30 +1059,6 @@ export function generateModule(programs: readonly Ast.Program[], slots: Readonly
   return new Uint8Array(out);
 }
 
-/** The variables (ID names) and registers a set of programs reads or writes. */
-export function namesOf(programs: readonly Ast.Program[]): { variables: Set<string>; registers: boolean } {
-  const variables = new Set<string>();
-  let registers = false;
-  const visit = (node: unknown): void => {
-    if (node instanceof Ast.PrimaryExpr) {
-      if (node.type === Ast.PrimaryExprType.ID) variables.add(node.value);
-      else if (node.type === Ast.PrimaryExprType.REG) registers = true;
-    } else if (node instanceof Ast.Assignment) {
-      visit(node.lhs);
-      visit(node.expr);
-    } else if (node instanceof Ast.BinaryExpr) {
-      visit(node.leftOperand);
-      visit(node.rightOperand);
-    } else if (node instanceof Ast.UnaryExpr) {
-      visit(node.operand);
-    } else if (node instanceof Ast.FuncCall) {
-      node.args.forEach(visit);
-    }
-  };
-  for (const program of programs) program.statements.forEach(visit);
-  return { variables, registers };
-}
-
 // ---------------------------------------------------------------------------------------------
 // Runtime
 
@@ -1173,7 +1120,7 @@ function heapOf(bank: Bank): Heap | null {
     // No memory to be had (a page that has used up its address space for wasm): the closures.
     return null;
   }
-  const tracked = (globalThis as { __avsEelWasmHeaps?: unknown }).__avsEelWasmHeaps;
+  const tracked = debug.__avsEelWasmHeaps;
   if (Array.isArray(tracked)) tracked.push(new WeakRef(heap));
   REGISTER_NAMES.forEach((register, index) => {
     const value = own(bank, register) ? bank[register]! : 0;
@@ -1243,9 +1190,9 @@ const gmSet = (position: number, value: number): void => {
   globalBuffer[position] = value;
 };
 
-/** Counts of how instances went (wasm, or why not) into globalThis.__avsEelWasmStats when a page sets it. */
+/** Counts of how instances went (wasm, or why not) into __avsEelWasmStats (debug.ts) when a page sets it. */
 function note(outcome: string): void {
-  const stats = (globalThis as { __avsEelWasmStats?: Record<string, number> }).__avsEelWasmStats;
+  const stats = debug.__avsEelWasmStats;
   if (stats && typeof stats === "object") stats[outcome] = (stats[outcome] ?? 0) + 1;
 }
 
@@ -1292,7 +1239,7 @@ const MULTI_MEMORY = (() => {
  * (then the closures' function is imported).
  */
 function visdataMemory(owner: Scope): WebAssembly.Memory | null {
-  if (!MULTI_MEMORY || (globalThis as { __avsEelWasmVis?: unknown }).__avsEelWasmVis === false) return null;
+  if (!MULTI_MEMORY || debug.__avsEelWasmVis === false) return null;
   const descriptor = Object.getOwnPropertyDescriptor(owner, "analyser");
   if (!descriptor || !("value" in descriptor) || !descriptor.writable || !descriptor.configurable) return null;
   let visdata: AvsVisdata | undefined;
@@ -1310,8 +1257,7 @@ function visdataMemory(owner: Scope): WebAssembly.Memory | null {
   return exact ? memory : null;
 }
 
-/** Synchronous compilation (tests): `globalThis.__avsEelWasmSync = true`. */
-const synchronous = (): boolean => (globalThis as { __avsEelWasmSync?: unknown }).__avsEelWasmSync === true;
+const synchronous = (): boolean => debug.__avsEelWasmSync === true;
 
 const UNBUILT = 0;
 const PENDING = 1;
@@ -1683,7 +1629,7 @@ export function compileAtOnce(scope: Scope): void {
 
 /** Whether this page may build wasm at all (and the switch the test pages use: __avsEelWasm = false). */
 function enabled(): boolean {
-  return typeof WebAssembly === "object" && (globalThis as { __avsEelWasm?: unknown }).__avsEelWasm !== false;
+  return typeof WebAssembly === "object" && debug.__avsEelWasm !== false;
 }
 
 /**
@@ -1719,6 +1665,3 @@ export function attachWasm(scope: Scope, programs: Record<string, Ast.Program | 
     };
   });
 }
-
-/** For tests: the mode of a scope's sections ("wasm", "closures", "unbuilt"), from any section's run. */
-export const WASM_MODES = { UNBUILT, PENDING, WASM, CLOSURES } as const;

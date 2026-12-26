@@ -370,6 +370,11 @@ function Step-Verify {
         $kept = $State.Env.Existing.Previous.Folder
         Invoke-SetupChange -What "Remove-Item '$kept'" -Do { Remove-Item -LiteralPath $kept -Recurse -Force } | Out-Null
     }
+    if ($State.Flow -eq 'update' -and (Test-SetupPacksOpen $State)) {
+        $message = T 'log.packs.open' $State.Env.Existing.Alias.File (Get-SetupPaths $State).Template
+        Write-SetupLog $message 'warn'
+        [void] $State.Results.Warnings.Add($message)
+    }
     # The three newest copies stay, and only once the update works: until then the oldest one may be the only good one.
     if ($State.Flow -eq 'update' -and $State.Results.DatabaseBackup -and @($checks | Where-Object { -not $_.Ok }).Count -eq 0) {
         foreach ($old in @(Get-SetupDatabaseCopies $State | Where-Object { $_.Name -like "$($State.Database.Name)-*-before-*.sql" } | Select-Object -Skip 3)) {

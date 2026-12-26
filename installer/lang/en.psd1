@@ -647,6 +647,7 @@
     'log.services.already' = 'The service {0} already starts automatically'
     'log.bundle.files' = 'Bundle for the VPS in {0}: {1}'
     'log.state.write' = 'Recording the installation state: {0}'
+    'log.packs.open' = 'Anybody can download your own presets and textures without signing in: the Apache file {0} has no TRYHACKX_PACKS_KEY block. Copy it from {1} and restart Apache'
     'log.verify.page' = 'The home page answers'
     'log.verify.page.failed' = 'The home page does not answer correctly ({0})'
     'log.verify.bridge' = 'The bridge (API) answers'

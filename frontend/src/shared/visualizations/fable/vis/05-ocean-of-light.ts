@@ -177,10 +177,6 @@ uniform vec2 uFloorOff, uSunShift, uRipple, uPrismDir;
 uniform float uTurbid, uDepth, uFocus, uDisp, uCausticGamma, uCausticCut, uSunPath, uFringe;
 uniform float uGlitter, uRough, uSparkle, uDensity, uPrism, uSss, uHaze, uEyeLevel, uTwinkle;
 
-// The spectrum by x = 0 (bass) … 1 (top). The texture is as wide as the waveform in its second
-// row, and the 128 bands lie in the first part of the first: spec() alone reads past them.
-float band(float x) { return spec(clamp(x, 0.0, 1.0) * 127.0 / float(textureSize(uSpec, 0).x) + 0.002); }
-
 // ---- the sky ----
 
 float cloudNoise(vec2 p) {
@@ -227,13 +223,13 @@ vec3 halo(vec3 d, float mu) {
   vec2 about = normalize(vec2(dot(d, side), dot(d, cross(side, uSun))) + 1e-5);
   float fibre = 0.55 + 0.9 * vnoise(about * 15.0 + vec2(angle * 2.5, uClock * 0.04)) * (0.5 + vnoise(about * 4.0 + 9.0 - angle * 2.0));
   float u = atan(about.x, about.y) / PI + 0.5;
-  float level = (band(u - 0.02) + band(u) + band(u + 0.02)) / 3.0;
+  float level = (spec(u - 0.02) + spec(u) + spec(u + 0.02)) / 3.0;
   float reach = 0.14 + 0.7 * level;
   vec3 c = spectrum(1.0 - u) * smoothstep(-0.03, 0.08, u) * smoothstep(1.03, 0.92, u) * exp(-2.2 * angle / reach)
     * smoothstep(0.02, 0.1, angle) * (0.3 + 0.7 * fibre) * 1.6;
   float x = (angle - 0.05) / 0.26;
   if (x > 0.0 && x < 1.0) {
-    float loud = band(x);
+    float loud = spec(x);
     float rings = 0.3 + 0.7 * pow(0.5 + 0.5 * cos(x * 31.4 - 0.6), 3.0);
     c += spectrum(1.0 - x) * smoothstep(0.0, 0.1, x) * smoothstep(1.0, 0.8, x) * (0.06 + 1.1 * loud * loud) * rings * fibre;
   }
@@ -257,7 +253,7 @@ vec3 sky(vec3 d, float direct, float soft) {
     float toward = max(mu, 0.0);
     float lit = saturate(0.2 + 0.9 * toward * toward * toward + 0.5 * (1.0 - density));
     vec3 cc = mix(uCloudDark, uCloudLit, lit);
-    cc *= 1.0 + uBands * (band(0.1 + 0.8 * saturate(e * 3.0)) - 0.3);
+    cc *= 1.0 + uBands * (spec(0.1 + 0.8 * saturate(e * 3.0)) - 0.3);
     cc += uSunCol * 0.5 * pow(toward, 24.0) * (1.0 - density);
     c = mix(c, cc, density * uCloud);
   }
@@ -270,7 +266,7 @@ vec3 sky(vec3 d, float direct, float soft) {
     float toward = max(mu, 0.0);
     float lit = saturate(0.25 + 0.8 * e / uBankTop - 0.55 * x + 0.7 * toward * toward);
     vec3 cc = mix(uCloudDark, uCloudLit, lit);
-    cc *= 1.0 + uBands * (band(0.6 * saturate(e / uBankTop)) - 0.3);
+    cc *= 1.0 + uBands * (spec(0.6 * saturate(e / uBankTop)) - 0.3);
     cc += uSunCol * 0.7 * pow(toward, 16.0) * (1.0 - smoothstep(0.0, 0.5, x));
     c = mix(c, cc, density * uBank);
   }
@@ -730,7 +726,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         uBio: look.bio, uRingCol: look.ring.map((value) => value * (frame.gentle ? 0.5 : 1)), uSunWet: look.sun.map((value) => value * sunWet * look.caustic),
         uFloorOff: [floorSeed[0]!, floorSeed[1]! + travel % 8192], uSunShift: sunShift, uRipple: ripple,
         uPrismDir: [Math.cos(prismAngle), Math.sin(prismAngle)],
-        uDepth: look.depth, uFocus: look.focus, uDisp: look.dispersion, uFringe: look.fringe, uCausticGamma: look.causticGamma, uCausticCut: look.causticCut, uSunPath: 1 / under,
+        uDepth: look.depth, uFocus: look.focus, uDisp: look.dispersion, uFringe: look.fringe, uCausticGamma: look.causticGamma, uCausticCut: look.causticCut, uSunPath: 1 / under,
         uGlitter: look.glitter, uRough: look.rough, uSparkle: look.sparkle * (0.5 + 0.7 * f.high + 0.6 * f.hat) * (frame.gentle ? 0.6 : 1),
         uDensity: 0.3 + 0.45 * f.high + 0.25 * f.air, uPrism: look.prism, uSss: look.sss, uHaze: look.haze, uEyeLevel: eyeLevel,
         uTwinkle: frame.gentle ? 0.5 : 1
@@ -746,20 +742,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "ocean-of-light",
-  order: 5,
-  kind: "vivid",
-  labelPl: "Ocean światła",
-  labelEn: "Ocean of Light",
-  descriptionPl: "Krystaliczne morze, którego fale są muzyką — na dnie tańczy tęczowa sieć kaustyk, a ku horyzontowi woda staje się lustrem nieba z drogą iskier.",
-  usesSource: false,
-  gentleByDefault: false,
-  presets: [
-    { id: "lagoon", labelPl: "Laguna", labelEn: "Lagoon" },
-    { id: "golden", labelPl: "Złota godzina", labelEn: "Golden Hour" },
-    { id: "plankton", labelPl: "Bioluminescencja", labelEn: "Bioluminescence" },
-    { id: "prism", labelPl: "Pryzmat", labelEn: "Prism" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "ocean-of-light", presets: ["lagoon", "golden", "plankton", "prism"], create };

@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Movement's transformation table, as Nullsoft's vis_avs r_trans.cpp builds it
  * (BSD licence, see ../LICENSE-vis_avs.txt). No WebGL here: Movement.ts runs it
@@ -8,28 +8,41 @@ import { cRand } from "../avsRandom";
 import { workLeft } from "../../eel";
 import { compileAtOnce, EelPort } from "../../eel-wasm-backend";
 import compileExpr from "../expr/compileExpr";
+import { cInt } from "../numbers";
 
 export const CUSTOM = 32767;
 export const OFFSET_MASK = (1 << 22) - 1;
 
-/** AVS's built-in effects in its own order (webvsc names them like this). */
-const EFFECT_NAMES = [
-    "none", "slight fuzzify", "shift rotate left", "big swirl out", "medium swirl", "sunburster",
-    "swirl to center", "blocky partial out", "swirling around both ways at once", "bubbling outward",
-    "bubbling outward with swirl", "5 pointed distro", "tunneling", "bleedin'", "shifted big swirl out",
-    "psychotic beaming outward", "cosine radial 3-way", "spinny tube", "radial swirlies", "swill",
-    "gridley", "grapevine", "quadrant", "6-way kaleida (use wrap!)",
+/**
+ * AVS's built-in effects in its own order, named as webvsc names them: [name, script, rectangular].
+ * AVS itself runs 18…23 as scripts; what 1…17 do in C is below, and their scripts are for GridMovement.
+ */
+export const BUILTIN_EFFECTS: [name: string, script: string, rectangular: boolean][] = [
+    ["none", "", false],
+    ["slight fuzzify", "x = x + (rand(3) - 2) * 0.004; y = y + (rand(3) - 2) * 0.004;", true],
+    ["shift rotate left", "x=x+1/32;", true],
+    ["big swirl out", "r = r + (0.1 - (0.2 * d));\nd = d * 0.96;", false],
+    ["medium swirl", "d = d * (0.99 * (1.0 - sin(r-$PI*0.5) / 32.0));\nr = r + (0.03 * sin(d * $PI * 4));", false],
+    ["sunburster", "d = d * (0.94 + (cos((r-$PI*0.5) * 32.0) * 0.06));", false],
+    ["swirl to center", "d = d * (1.01 + (cos((r-$PI*0.5) * 4) * 0.04));\nr = r + (0.03 * sin(d * $PI * 4));", false],
+    ["blocky partial out", "x = x * 0.985; y = y * 0.985;", true],
+    ["swirling around both ways at once", "r = r + (0.1 * sin(d * $PI * 5));", false],
+    ["bubbling outward", "t = sin(d * $PI);\nd = d - (8*t*t*t*t*t)/sqrt((w*w+h*h)/4);", false],
+    ["bubbling outward with swirl", "t = sin(d * $PI);\nd = d - (8*t*t*t*t*t)/sqrt((w*w+h*h)/4);\nt=cos(d*$PI/2.0);\nr= r + 0.1*t*t*t;", false],
+    ["5 pointed distro", "d = d * (0.95 + (cos(((r-$PI*0.5) * 5.0) - ($PI / 2.50)) * 0.03));", false],
+    ["tunneling", "r = r + 0.04;\nd = d * (0.96 + cos(d * $PI) * 0.05);", false],
+    ["bleedin'", "t = cos(d * $PI);\nr = r + (0.07 * t);\nd = d * (0.98 + t * 0.10);", false],
+    ["shifted big swirl out", "d=sqrt(x*x+y*y); r=atan2(y,x);\nr=r+0.1-0.2*d; d=d*0.96;\nx=cos(r)*d + 8/128; y=sin(r)*d;", true],
+    ["psychotic beaming outward", "d = 0.15", false],
+    ["cosine radial 3-way", "r = cos(r * 3)", false],
+    ["spinny tube", "d = d * (1 - ((d - .35) * .5));\nr = r + .1;", false],
+    ["radial swirlies", "d = d * (1 - (sin((r-$PI*0.5) * 7) * .03));\nr = r + (cos(d * 12) * .03);", false],
+    ["swill", "d = d * (1 - (sin((r - $PI*0.5) * 12) * .05));\nr = r + (cos(d * 18) * .05);\nd = d * (1-((d - .4) * .03));\nr = r + ((d - .4) * .13)", false],
+    ["gridley", "x = x + (cos(y * 18) * .02);\ny = y + (sin(x * 14) * .03);", true],
+    ["grapevine", "x = x + (cos(abs(y-.5) * 8) * .02);\ny = y + (sin(abs(x-.5) * 8) * .05);\nx = x * .95;\ny = y * .95;", true],
+    ["quadrant", "y = y * ( 1 + (sin(r + $PI/2) * .3) );\nx = x * ( 1 + (cos(r + $PI/2) * .3) );\nx = x * .995;\ny = y * .995;", true],
+    ["6-way kaleida (use wrap!)", "y = (r*6)/($PI); x = d;", true],
 ];
-
-/** Effects 18…23 were scripts even in AVS: [code, rectangular]. */
-const EVAL_EFFECTS = {
-    18: ["d = d * (1 - (sin((r-$PI*0.5) * 7) * .03));\nr = r + (cos(d * 12) * .03);", false],
-    19: ["d = d * (1 - (sin((r - $PI*0.5) * 12) * .05));\nr = r + (cos(d * 18) * .05);\nd = d * (1-((d - .4) * .03));\nr = r + ((d - .4) * .13)", false],
-    20: ["x = x + (cos(y * 18) * .02);\ny = y + (sin(x * 14) * .03);", true],
-    21: ["x = x + (cos(abs(y-.5) * 8) * .02);\ny = y + (sin(abs(x-.5) * 8) * .05);\nx = x * .95;\ny = y * .95;", true],
-    22: ["y = y * ( 1 + (sin(r + $PI/2) * .3) );\nx = x * ( 1 + (cos(r + $PI/2) * .3) );\nx = x * .995;\ny = y * .995;", true],
-    23: ["y = (r*6)/($PI); x = d;", true],
-};
 
 /** Effects 3…17 in C (r_trans.cpp MAKE_REFFECT): r and d in pixels, r from atan2. */
 const RADIAL = {
@@ -54,11 +67,6 @@ const RADIAL = {
     17: (s) => { s.d *= (1 - (((s.d / s.maxD) - .35) * .5)); s.r += .1; },
 };
 
-/** C's (int) cast as x86 does it: truncation, and INT_MIN for NaN and overflow. */
-function cInt(value: number): number {
-    return value > -2147483649 && value < 2147483648 ? Math.trunc(value) : -2147483648;
-}
-
 /** The effect number of a converted Movement. */
 export function movementEffectId(opts): number {
     const id = Number(opts.effectId);
@@ -67,7 +75,7 @@ export function movementEffectId(opts): number {
     }
     const name = String(opts.builtinEffect || "").toLowerCase();
     if (name) {
-        const index = EFFECT_NAMES.indexOf(name);
+        const index = BUILTIN_EFFECTS.findIndex((effect) => effect[0] === name);
         return index >= 0 ? index : 0;
     }
     return String(opts.code || "").trim() ? CUSTOM : 0;
@@ -191,12 +199,12 @@ function movementTable(effect: number, w: number, h: number, options, main): ITa
         }
     } else {
         // Script: custom code, or one of the effects AVS itself ran as a script.
-        const source = effect === CUSTOM ? String(code || "") : EVAL_EFFECTS[effect][0];
-        const isRect = effect === CUSTOM ? Boolean(rect) : EVAL_EFFECTS[effect][1];
+        const source = effect === CUSTOM ? String(code || "") : BUILTIN_EFFECTS[effect][1];
+        const isRect = effect === CUSTOM ? Boolean(rect) : BUILTIN_EFFECTS[effect][2];
         let instance = null;
         if (source.trim()) {
             try {
-                instance = compileExpr({ perPixel: source, _dialect: options.dialect }, ["perPixel"], [], []).codeInst;
+                instance = compileExpr({ perPixel: source, _dialect: options.dialect }, ["perPixel"]);
                 instance.setup(main);
             } catch (error) {
                 instance = null;

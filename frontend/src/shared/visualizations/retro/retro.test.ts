@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { envelope, fft, FFT_SIZE, loudness, noteName, noteOf, RetroAnalysis, WINDOW } from "./analysis.ts";
+import { envelope, fft, FFT_SIZE, loudness, RetroAnalysis, WINDOW } from "./analysis.ts";
 import { CREDITS } from "./credits-list.ts";
 import { TRACKER_PRESETS } from "./trackers/presets.ts";
 import english from "../../i18n-en/visualizers.ts";
 import { provideDictionary, setLanguage, t } from "../../i18n.ts";
 import {
-  COLOR_VOLTS, colourIndex, contourRelease, RAMP_COLOR_VOLTS, ramp, RING_CLOCKS, shapeLine, stageDegrees, tapChroma,
-  tapChromaAt, tapColour, tapOfCount, yiqToRgb
+  COLOR_VOLTS, contourRelease, RAMP_COLOR_VOLTS, ramp, RING_CLOCKS, shapeLine, stageDegrees,
+  tapChromaAt, tapOfCount, yiqToRgb
 } from "./avm-circuit.ts";
 
 provideDictionary("en", english);
@@ -42,26 +42,21 @@ test("TABLE I: two counts a tap up to 15, four up to 31, eight up to 63, then it
   assert.equal(tapOfCount(63), 1);
   assert.equal(tapOfCount(64), 16);
   assert.equal(tapOfCount(-3), 16);
-  // In frequencies (a count over a field of 1/60 s), as the patent's table writes them.
-  assert.equal(colourIndex(100), 16);
-  assert.equal(colourIndex(1000), 8);
-  assert.equal(colourIndex(3500), 1);
-  assert.equal(colourIndex(3900), 16);
 });
 
-test("the taps' colours: spread apart round the hue circle, the same luminance", () => {
-  const [i16, q16] = tapChroma(16, 30, 0, 0.4);
-  assert.ok(Math.abs(i16 - 0.4) < 1e-9 && Math.abs(q16) < 1e-9);
-  const [i13, q13] = tapChroma(13, 30, 0, 0.4);
-  // Three taps on: 90 degrees.
-  assert.ok(Math.abs(i13) < 1e-9 && Math.abs(q13 - 0.4) < 1e-9);
-  // Without chroma, grey: R = G = B.
-  const grey = tapColour(5, 30, 0, 0.5, 0);
-  assert.equal(grey[0], grey[1]);
-  assert.equal(grey[1], grey[2]);
-  const rgb = new Uint8ClampedArray(3);
+test("the taps' colours: a stage of the delay line turns the hue as far as the knob says, the tint turns them all", () => {
+  const hue = (tap: number, tint: number): number => {
+    const [i, q] = tapChromaAt(tap, 15, 0.5, tint, 0.4);
+    return (Math.atan2(q, i) * 180) / Math.PI;
+  };
+  const turned = (from: number, to: number): number => (to - from + 720) % 360;
+  assert.ok(Math.abs(turned(hue(16, 0), hue(13, 0)) - ((3 * stageDegrees(COLOR_VOLTS / 2)) % 360)) < 1e-6);
+  assert.ok(Math.abs(turned(hue(5, 20), hue(5, 110)) - 90) < 1e-6);
+  const rgb = new Uint8ClampedArray(6);
   yiqToRgb(1.5, 0, 0, rgb, 0);
-  assert.deepEqual([...rgb], [255, 255, 255]);
+  // Along I a set shows orange.
+  yiqToRgb(0.5, 0.4, 0, rgb, 3);
+  assert.deepEqual([...rgb], [255, 255, 255, 225, 100, 15]);
 });
 
 test("SOLID lights either channel, HOLE exactly one, RING seven clocks from each edge of HOLE", () => {
@@ -137,10 +132,6 @@ test("loudness, envelopes and note names", () => {
   // Quick to rise, slow to fall.
   assert.ok(envelope(0, 1, 0.01, 0.01, 1) > 0.6);
   assert.ok(envelope(1, 0, 0.01, 0.01, 1) > 0.98);
-  assert.equal(noteOf(440), 57);
-  assert.equal(noteName(57), "A-4");
-  assert.equal(noteName(61), "C#5");
-  assert.equal(noteName(-1), "---");
 });
 
 test("the analysis hears a kick, and silence as silence", () => {

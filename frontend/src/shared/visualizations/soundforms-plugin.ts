@@ -14,6 +14,5 @@ export const soundformsVisualizers: VisualizerPlugin[] = [{
     return t("Formy dźwięku");
   },
   external: async (analyser, options) => (await import("./soundforms/index")).createSoundForms(analyser, options),
-  catalog: async () => (await import("./soundforms/catalog")).soundformsPresetGroups(() => true, t),
-  render: () => undefined
+  catalog: async () => (await import("./soundforms/catalog")).soundformsPresetGroups(() => true, t)
 }];

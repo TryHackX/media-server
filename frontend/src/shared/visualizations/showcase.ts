@@ -1,7 +1,7 @@
-import type { VisualizerPlugin } from "./types";
+import type { FlatVisualization } from "./types";
 import { amplitude, frequencyAverage, frequencyValue, seeded, title } from "./utils";
 
-const chromaticCathedral: VisualizerPlugin = {
+const chromaticCathedral: FlatVisualization = {
   id: "chromatic-cathedral",
   label: "Chromatic Cathedral",
   fftSize: 8192,
@@ -42,7 +42,7 @@ const chromaticCathedral: VisualizerPlugin = {
   }
 };
 
-const quantumRibbon: VisualizerPlugin = {
+const quantumRibbon: FlatVisualization = {
   id: "quantum-ribbon",
   label: "Quantum Ribbon",
   fftSize: 4096,
@@ -83,7 +83,7 @@ const quantumRibbon: VisualizerPlugin = {
   }
 };
 
-const neonMetropolis: VisualizerPlugin = {
+const neonMetropolis: FlatVisualization = {
   id: "neon-metropolis",
   label: "Neon Metropolis",
   fftSize: 8192,
@@ -155,7 +155,7 @@ const neonMetropolis: VisualizerPlugin = {
   }
 };
 
-const milkdropPulse: VisualizerPlugin = {
+const milkdropPulse: FlatVisualization = {
   id: "milkdrop-pulse",
   label: "MilkDrop Pulse",
   fftSize: 8192,
@@ -211,4 +211,4 @@ const milkdropPulse: VisualizerPlugin = {
   }
 };
 
-export const showcaseVisualizers: VisualizerPlugin[] = [chromaticCathedral, quantumRibbon, milkdropPulse, neonMetropolis];
+export const showcaseVisualizers: FlatVisualization[] = [chromaticCathedral, quantumRibbon, milkdropPulse, neonMetropolis];

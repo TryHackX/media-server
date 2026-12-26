@@ -1,0 +1,254 @@
+{
+  "author": "TryHackX",
+  "license": "MIT",
+  "presets": {
+    "Silk Spiral": {
+      "category": "Lines",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 3, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.02", "onBeat": "", "perPoint": "d=d*(.965+.02*sin(r*3+t)); r=r+.025*cos(t*.7)"}},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=600;", "perFrame": "t=t+.015; c=c+.01", "onBeat": "t=t+.3", "perPoint": "a=i*12.566+t; q=.1+i*.62+v*.16; x=cos(a)*q*h/w; y=sin(a)*q; k=c+i*4;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2);"}}
+      ]
+    },
+    "Rose Window": {
+      "category": "Lines",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 5, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "", "onBeat": "", "perPoint": "d=d*.945; r=r+.012"}},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=500;g=5;m=5", "perFrame": "t=t+.01; c=c+.02; m=m+(g-m)*.08", "onBeat": "g=3+rand(6)", "perPoint": "a=i*6.2832; q=.12+.6*abs(cos(a*m*.5))*(.55+v*.8); x=cos(a+t)*q*h/w; y=sin(a+t)*q; k=c+q*4;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2);"}}
+      ]
+    },
+    "Neon Loom": {
+      "category": "Lines",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 7, "color": "#000000"},
+        {"type": "Blur", "blur": "LIGHT"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=700;", "perFrame": "t=t+.012; c=c+.008", "onBeat": "t=t+.18", "perPoint": "a=i*6.2832; x=(sin(a*3+t)*.78+v*.12); y=(sin(a*4+t*1.3)*.72+v*.12); k=c+i*6;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2);"}}
+      ]
+    },
+    "Ribbon Dance": {
+      "category": "Lines",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 4, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "RECT", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.03", "onBeat": "", "perPoint": "x=x+.004*sin(y*4+t); y=y+.012*sin(x*3+t)"}},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=300;", "perFrame": "t=t+.025", "onBeat": "", "perPoint": "x=i*2-1; y=sin(i*4+t*1.0+0)*(.3+.1*sin(t))+v*.3; k=0.0+i*2+t*.3; s=.35+abs(v)*.65;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=300;", "perFrame": "t=t+.025", "onBeat": "", "perPoint": "x=i*2-1; y=sin(i*5+t*1.3+2)*(.3+.1*sin(t))+v*.3; k=1.7+i*2+t*.3; s=.35+abs(v)*.65;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=300;", "perFrame": "t=t+.025", "onBeat": "", "perPoint": "x=i*2-1; y=sin(i*6+t*1.6+4)*(.3+.1*sin(t))+v*.3; k=3.4+i*2+t*.3; s=.35+abs(v)*.65;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}}
+      ]
+    },
+    "Folding Star": {
+      "category": "Lines",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 9, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "", "onBeat": "", "perPoint": "d=d*.965; r=r-.02"}},
+        {"type": "SetRenderMode", "blend": "MAXIMUM", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=121;", "perFrame": "t=t+.006; f=f+.03; c=c+.015; u=u*.9", "onBeat": "u=1", "perPoint": "j=floor(i*120+.5); a=j*2.5133+t; q=.14+.66*(.5+.5*sin(j*.105+f))*(.8+u*.4); x=cos(a)*q*h/w; y=sin(a)*q; k=c+j*.05;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); s=.35+q*.7; red=red*s; green=green*s; blue=blue*s"}}
+      ]
+    },
+    "Pulse Rings": {
+      "category": "Lines",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 6, "color": "#000000"},
+        {"type": "Blur", "blur": "LIGHT"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=200;o=0.0;c=0.0", "perFrame": "o=o+.022; o=if(above(o,1.35),0*.45-.2+.2,o); c=c+.01", "onBeat": "o=.05", "perPoint": "a=i*6.2832; q=o+v*.1; x=cos(a)*q*h/w; y=sin(a)*q; s=max(0,1-o*.75); k=c+a*0;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=200;o=0.45;c=1.3", "perFrame": "o=o+.022; o=if(above(o,1.35),1*.45-.2+.2,o); c=c+.01", "onBeat": "", "perPoint": "a=i*6.2832; q=o+v*.1; x=cos(a)*q*h/w; y=sin(a)*q; s=max(0,1-o*.75); k=c+a*0;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=200;o=0.9;c=2.6", "perFrame": "o=o+.022; o=if(above(o,1.35),2*.45-.2+.2,o); c=c+.01", "onBeat": "", "perPoint": "a=i*6.2832; q=o+v*.1; x=cos(a)*q*h/w; y=sin(a)*q; s=max(0,1-o*.75); k=c+a*0;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}}
+      ]
+    },
+    "Vertigo": {
+      "category": "Tunnels",
+      "clearFrame": false,
+      "components": [
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.013", "onBeat": "", "perPoint": "d=d*.925; r=r+.05*sin(t)"}},
+        {"type": "FadeOut", "speed": 5, "color": "#000000"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=260;", "perFrame": "c=c+.045", "onBeat": "c=c+.7", "perPoint": "a=i*6.2832; q=.13+abs(v)*.2; x=cos(a)*q*h/w; y=sin(a)*q; k=c+sin(a*3)*1.2;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); s=.35+abs(v)*1.6; red=min(1,red*s); green=min(1,green*s); blue=min(1,blue*s)"}}
+      ]
+    },
+    "Square Descent": {
+      "category": "Tunnels",
+      "clearFrame": false,
+      "components": [
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.02; z=.03*sin(t)", "onBeat": "", "perPoint": "d=d*.94; r=r+z"}},
+        {"type": "FadeOut", "speed": 5, "color": "#000000"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=5;", "perFrame": "t=t+.03; c=c+.06; u=u*.85", "onBeat": "u=1", "perPoint": "a=(floor(i*4+.5))*1.5708+.7854+t; q=.2+u*.15; x=cos(a)*q*h/w; y=sin(a)*q; k=c;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2);"}}
+      ]
+    },
+    "Inward Fall": {
+      "category": "Tunnels",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 2, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "", "onBeat": "", "perPoint": "d=d*1.045; r=r+.03"}},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=400;", "perFrame": "t=t-.01; c=c+.02", "onBeat": "c=c+1", "perPoint": "a=i*6.2832; q=1.05-abs(v)*.5; x=cos(a+t)*q; y=sin(a+t)*q; k=c+a*2;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2);"}}
+      ]
+    },
+    "Kaleidoscope Street": {
+      "category": "Tunnels",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 3, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.02", "onBeat": "", "perPoint": "d=d*.96; r=r+.03*sin(t+d*4)"}},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=200;", "perFrame": "t=t+.02; c=c+.015", "onBeat": "t=t+.5", "perPoint": "a=i*3+t; q=.2+i*.7; x=cos(a)*q*.8+v*.15; y=sin(a*1.3)*q*.8+v*.15; k=c+i*5;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2);"}},
+        {"type": "Mirror", "topToBottom": true, "bottomToTop": false, "leftToRight": true, "rightToLeft": false, "onBeatRandom": false, "smoothTransition": false, "transitionDuration": 4, "enabled": true}
+      ]
+    },
+    "Vortex Garden": {
+      "category": "Tunnels",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 3, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "", "onBeat": "", "perPoint": "r=r+.13*(1-d); d=d*(.975-.01*sin(r*5))"}},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=240;", "perFrame": "t=t+.012; c=c+.02", "onBeat": "t=t+.4", "perPoint": "a=i*6.2832; q=.55+.18*sin(a*6+t*2)+v*.25; x=cos(a+t)*q*h/w; y=sin(a+t)*q; k=c+sin(a*6)*1.5;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2);"}}
+      ]
+    },
+    "Breathing Sphere": {
+      "category": "Space",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 22, "color": "#000000"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=760;", "perFrame": "ry=ry+.012; rx=rx+.007; cy=cos(ry); sy=sin(ry); cx=cos(rx); sx=sin(rx);c=c+.01", "onBeat": "", "perPoint": "q=i*2-1; a=i*150.8; s=sqrt(1-q*q); e=.62+getspec(abs(q)*.4,.04,0)*.75+v*.08; px=cos(a)*s*e; py=q*e; pz=sin(a)*s*e;x1=px*cy+pz*sy; z1=pz*cy-px*sy; y1=py*cx-z1*sx; z2=z1*cx+py*sx+2.4; x=x1*2/z2*h/w; y=y1*2/z2;s=min(1,max(.08,(2.9-z2)*.85)); k=c+q*2;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}}
+      ]
+    },
+    "Torus Knot": {
+      "category": "Space",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 12, "color": "#000000"},
+        {"type": "Blur", "blur": "LIGHT"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=420;", "perFrame": "ry=ry+.012; rx=rx+.007; cy=cos(ry); sy=sin(ry); cx=cos(rx); sx=sin(rx);c=c+.012", "onBeat": "rx=rx+.25", "perPoint": "a=i*12.566; e=.62+.27*cos(a*1.5)+v*.2; px=e*cos(a)*1.1; py=.42*sin(a*1.5)+v*.1; pz=e*sin(a)*1.1;x1=px*cy+pz*sy; z1=pz*cy-px*sy; y1=py*cx-z1*sx; z2=z1*cx+py*sx+2.4; x=x1*2/z2*h/w; y=y1*2/z2;s=min(1,max(.12,1.9-z2*.6)); k=c+i*6;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}}
+      ]
+    },
+    "Double Helix": {
+      "category": "Space",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 16, "color": "#000000"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=260;", "perFrame": "t=t+.03; ry=.5*sin(t*.2); rx=.35; cy=cos(ry); sy=sin(ry); cx=cos(rx); sx=sin(rx); c=c+.01", "onBeat": "", "perPoint": "q=i*2-1; a=q*7+t+0*3.1416; e=.42+v*.22; px=cos(a)*e; py=q*1.25; pz=sin(a)*e;x1=px*cy+pz*sy; z1=pz*cy-px*sy; y1=py*cx-z1*sx; z2=z1*cx+py*sx+2.4; x=x1*2/z2*h/w; y=y1*2/z2;s=min(1,max(.12,1.9-z2*.6)); k=c+0*2+q;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=260;", "perFrame": "t=t+.03; ry=.5*sin(t*.2); rx=.35; cy=cos(ry); sy=sin(ry); cx=cos(rx); sx=sin(rx); c=c+.01", "onBeat": "", "perPoint": "q=i*2-1; a=q*7+t+1*3.1416; e=.42+v*.22; px=cos(a)*e; py=q*1.25; pz=sin(a)*e;x1=px*cy+pz*sy; z1=pz*cy-px*sy; y1=py*cx-z1*sx; z2=z1*cx+py*sx+2.4; x=x1*2/z2*h/w; y=y1*2/z2;s=min(1,max(.12,1.9-z2*.6)); k=c+1*2+q;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=96;", "perFrame": "t=t+.03; ry=.5*sin(t*.2); rx=.35; cy=cos(ry); sy=sin(ry); cx=cos(rx); sx=sin(rx)", "onBeat": "", "perPoint": "j=floor(i*95+.5); m=j%2; q=floor(j/2)/47*2-1; a=q*7+t+m*3.1416; skip=1-m; px=cos(a)*.42; py=q*1.25; pz=sin(a)*.42;x1=px*cy+pz*sy; z1=pz*cy-px*sy; y1=py*cx-z1*sx; z2=z1*cx+py*sx+2.4; x=x1*2/z2*h/w; y=y1*2/z2;s=.35; red=s; green=s; blue=s*1.4"}}
+      ]
+    },
+    "Ripple Carpet": {
+      "category": "Space",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 30, "color": "#000000"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=900;", "perFrame": "ry=ry+.006; rx=-.5; cy=cos(ry); sy=sin(ry); cx=cos(rx); sx=sin(rx); c=c+.03", "onBeat": "", "perPoint": "j=floor(i*899+.5); g=j%30; skip=equal(g,0); u=g/14.5-1; q=floor(j/30)/14.5-1; e=sqrt(u*u+q*q); px=u*1.35; pz=q*1.35; py=.5-getspec(e*.45,.03,0)*(1.4-e*.7);x1=px*cy+pz*sy; z1=pz*cy-px*sy; y1=py*cx-z1*sx; z2=z1*cx+py*sx+2.4; x=x1*2/z2*h/w; y=y1*2/z2;s=min(1,max(.1,(3.6-z2)*.5)); k=c-e*3;red=.5+.5*sin(k); green=.5+.5*sin(k+2.1); blue=.5+.5*sin(k+4.2); red=red*s; green=green*s; blue=blue*s"}}
+      ]
+    },
+    "Star Harbour": {
+      "category": "Space",
+      "clearFrame": false,
+      "components": [
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "", "onBeat": "", "perPoint": "d=d*.985"}},
+        {"type": "FadeOut", "speed": 8, "color": "#000000"},
+        {"type": "TexerII", "imageSrc": "", "resizing": true, "wrapAround": false, "colorFiltering": true, "code": {"init": "n=240;", "perFrame": "t=t+.004+u*.012; u=u*.93; c=c+.01", "onBeat": "u=1", "perPoint": "a=i*7919; q=sin(i*4157)*.5+.5; z=(sin(i*2711)*.5+.5)-t; z=z-floor(z)+.03; e=(.12+q)/z*.3; x=cos(a)*e*h/w; y=sin(a)*e; s=(1-z)*(.75+u*.25); sizex=.12/(z+.1); sizey=sizex; k=c+q*2; red=s*(.6+.35*sin(k)); green=s*(.65+.2*sin(k+2.1)); blue=s"}}
+      ]
+    },
+    "Galaxy Arm": {
+      "category": "Space",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 16, "color": "#000000"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=1400;", "perFrame": "t=t-.012; ry=0; rx=-.75+.12*sin(t*.5); cy=1; sy=0; cx=cos(rx); sx=sin(rx); c=c+.006; u=u*.9", "onBeat": "u=1", "perPoint": "j=floor(i*1399+.5); m=j%2; skip=1-m; g=floor(j*.5); q=g/699; e=sqrt(q); a=e*5+g%3*2.0944+t+sin(g*91)*.35; px=cos(a)*e*1.35+m*.012; pz=sin(a)*e*1.35; py=sin(g*57)*.1*(1.2-e)+u*.1*sin(g*13);x1=px*cy+pz*sy; z1=pz*cy-px*sy; y1=py*cx-z1*sx; z2=z1*cx+py*sx+2.4; x=x1*2/z2*h/w; y=y1*2/z2;s=min(1,max(.15,1.35-e*.75)); k=c+e*3; red=s*(.65+.35*sin(k)); green=s*(.6+.3*sin(k+1)); blue=s*(.8+.2*sin(k+4))"}},
+        {"type": "TexerII", "imageSrc": "", "resizing": true, "wrapAround": false, "colorFiltering": true, "code": {"init": "n=1;", "perFrame": "u=u*.92", "onBeat": "u=1", "perPoint": "x=0; y=0; sizex=1.3+u*.5; sizey=sizex*.7; red=.9; green=.75; blue=.55"}}
+      ]
+    },
+    "Quiet Lake": {
+      "category": "Calm",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 5, "color": "#000000"},
+        {"type": "DynamicMovement", "coord": "RECT", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "", "onBeat": "", "perPoint": "y=y+.005"}},
+        {"type": "SetRenderMode", "blend": "MAXIMUM", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=260;", "perFrame": "t=t+.01; c=c+.004", "onBeat": "", "perPoint": "x=i*2-1; y=-.08-0.0-v*.09-.05*sin(i*5+t+0); k=c+0.0+i; s=0.85; red=s*(.25+.25*sin(k)); green=s*(.5+.3*sin(k+1)); blue=s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=260;", "perFrame": "t=t+.01; c=c+.004", "onBeat": "", "perPoint": "x=i*2-1; y=-.08-0.15-v*.09-.05*sin(i*6+t+1); k=c+0.6+i; s=0.6799999999999999; red=s*(.25+.25*sin(k)); green=s*(.5+.3*sin(k+1)); blue=s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=260;", "perFrame": "t=t+.01; c=c+.004", "onBeat": "", "perPoint": "x=i*2-1; y=-.08-0.3-v*.09-.05*sin(i*7+t+2); k=c+1.2+i; s=0.51; red=s*(.25+.25*sin(k)); green=s*(.5+.3*sin(k+1)); blue=s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=260;", "perFrame": "t=t+.01; c=c+.004", "onBeat": "", "perPoint": "x=i*2-1; y=-.08-0.44999999999999996-v*.09-.05*sin(i*8+t+3); k=c+1.7999999999999998+i; s=0.33999999999999997; red=s*(.25+.25*sin(k)); green=s*(.5+.3*sin(k+1)); blue=s"}},
+        {"type": "Mirror", "topToBottom": true, "bottomToTop": false, "leftToRight": false, "rightToLeft": false, "onBeatRandom": false, "smoothTransition": false, "transitionDuration": 4, "enabled": true}
+      ]
+    },
+    "Aurora Veil": {
+      "category": "Calm",
+      "clearFrame": false,
+      "components": [
+        {"type": "DynamicMovement", "coord": "RECT", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.02", "onBeat": "", "perPoint": "y=y+.018; x=x+.003*sin(y*5+t)"}},
+        {"type": "FadeOut", "speed": 3, "color": "#000000"},
+        {"type": "SetRenderMode", "blend": "ADDITIVE", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=300;", "perFrame": "t=t+.012", "onBeat": "", "perPoint": "x=i*2-1; y=.55+.22*sin(i*3+t*0.7+0)+v*.12; s=.35+.65*abs(sin(i*9+t*2+0)); red=s*0.15; green=s*0.95; blue=s*0.45"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=300;", "perFrame": "t=t+.012", "onBeat": "", "perPoint": "x=i*2-1; y=.55+.22*sin(i*4+t*1.1+2)+v*.12; s=.35+.65*abs(sin(i*9+t*2+1)); red=s*0.5; green=s*0.49999999999999994; blue=s*0.75"}}
+      ]
+    },
+    "Paper Lanterns": {
+      "category": "Calm",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 9, "color": "#000000"},
+        {"type": "TexerII", "imageSrc": "", "resizing": true, "wrapAround": false, "colorFiltering": true, "code": {"init": "n=30;t=5", "perFrame": "t=t+.0011; u=u*.95", "onBeat": "u=1", "perPoint": "a=sin(i*3571)*.5+.5; q=sin(i*917)*.5+.5; z=t*(.4+q*.6)+a; z=z-floor(z); y=1.35-z*2.7; x=(sin(i*1873)*.95)+.06*sin(t*30+i*40); sizex=(1+q*1.6)*(1+u*.12); sizey=sizex*1.2; s=.35+.45*q; red=s; green=s*(.42+.25*a); blue=s*.16"}}
+      ]
+    },
+    "Ember Drift": {
+      "category": "Calm",
+      "clearFrame": false,
+      "components": [
+        {"type": "DynamicMovement", "coord": "RECT", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.03", "onBeat": "", "perPoint": "x=x+.003*sin(y*6+t); y=y+.004"}},
+        {"type": "FadeOut", "speed": 5, "color": "#000000"},
+        {"type": "TexerII", "imageSrc": "", "resizing": true, "wrapAround": false, "colorFiltering": true, "code": {"init": "n=120;", "perFrame": "t=t+.003+u*.002; u=u*.92", "onBeat": "u=1", "perPoint": "a=sin(i*2371)*.5+.5; q=sin(i*5113)*.5+.5; z=t*(.5+a)+q; z=z-floor(z); y=1.15-z*2.3; x=sin(i*1597)*1.05+.16*sin(z*7+i*30); sizex=(.25+.35*q)*(1.1-z)*(1+u*.5); sizey=sizex; s=1-z; red=s; green=s*(.4+.25*z); blue=s*.1"}}
+      ]
+    },
+    "Slow Bloom": {
+      "category": "Calm",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 4, "color": "#000000"},
+        {"type": "Blur", "blur": "LIGHT"},
+        {"type": "DynamicMovement", "coord": "POLAR", "gridW": 24, "gridH": 24, "bFilter": true, "wrap": false, "code": {"init": "", "perFrame": "t=t+.015", "onBeat": "", "perPoint": "d=d*(.985+.006*sin(r*6+t)); r=r+.004"}},
+        {"type": "SetRenderMode", "blend": "MAXIMUM", "lineSize": 3, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=420;", "perFrame": "t=t+.008; c=c+.004; u=u*.96", "onBeat": "u=1", "perPoint": "a=i*6.2832; q=(.35+.13*sin(a*6+t)+.09*sin(a*10-t*1.4))*(1+u*.12)+v*.05; x=cos(a)*q*h/w; y=sin(a)*q; k=c+sin(a*6+t); red=.45+.3*sin(k); green=.25+.2*sin(k+2); blue=.55+.35*sin(k+4)"}}
+      ]
+    },
+    "Tide Pool": {
+      "category": "Calm",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 2, "color": "#000000"},
+        {"type": "Water", "enabled": true},
+        {"type": "SetRenderMode", "blend": "MAXIMUM", "lineSize": 4, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=60;", "perFrame": "u=u*.86; g=g+1; e=equal(g%37,0); ox=if(e,rand(180)*.01-.9,ox); oy=if(e,rand(160)*.01-.8,oy); u=if(e,1,u)", "onBeat": "u=max(u,.5)", "perPoint": "a=i*6.2832; q=(.03+u*.09); x=ox+cos(a)*q*h/w; y=oy+sin(a)*q; s=.25+u*.75; red=s*.12; green=s*0.75; blue=s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=60;", "perFrame": "u=u*.86; g=g+1; e=equal(g%59,0); ox=if(e,rand(180)*.01-.9,ox); oy=if(e,rand(160)*.01-.8,oy); u=if(e,1,u)", "onBeat": "u=max(u,.5)", "perPoint": "a=i*6.2832; q=(.03+u*.09); x=ox+cos(a)*q*h/w; y=oy+sin(a)*q; s=.25+u*.75; red=s*.12; green=s*0.55; blue=s"}},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=60;", "perFrame": "u=u*.86; g=g+1; e=equal(g%81,0); ox=if(e,rand(180)*.01-.9,ox); oy=if(e,rand(160)*.01-.8,oy); u=if(e,1,u)", "onBeat": "u=max(u,.5)", "perPoint": "a=i*6.2832; q=(.03+u*.09); x=ox+cos(a)*q*h/w; y=oy+sin(a)*q; s=.25+u*.75; red=s*.12; green=s*0.35; blue=s"}}
+      ]
+    },
+    "Moonlit Reeds": {
+      "category": "Calm",
+      "clearFrame": false,
+      "components": [
+        {"type": "FadeOut", "speed": 12, "color": "#000000"},
+        {"type": "TexerII", "imageSrc": "", "resizing": true, "wrapAround": false, "colorFiltering": true, "code": {"init": "n=1;", "perFrame": "", "onBeat": "", "perPoint": "x=.5; y=-.5; sizex=4.6; sizey=4.6; red=.8; green=.85; blue=.7"}},
+        {"type": "SetRenderMode", "blend": "MAXIMUM", "lineSize": 2, "adjustBlend": 128, "enabled": true},
+        {"type": "SuperScope", "source": "WAVEFORM", "channel": "CENTER", "drawMode": "LINES", "colors": ["#ffffff"], "code": {"init": "n=240;", "perFrame": "t=t+.02", "onBeat": "", "perPoint": "j=floor(i*239+.5); m=floor(j/6); q=(j%6)/5; skip=equal(j%6,0); a=sin(m*47)*.5+.5; x=m/19.5-1+q*q*(.09*sin(t+m*.5)+getspec(m*.012,.02,0)*.2); y=1.05-q*(.7+a*.65); s=.25+q*.55; red=s*.25; green=s*(.55+a*.2); blue=s*.55"}}
+      ]
+    }
+  }
+}

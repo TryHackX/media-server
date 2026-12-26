@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * The frame kept on the processor across a run of effects that draw it there (Texer II, a Super
  * Scope or Triangle whose writes the plotter blends there, moving Grain, a Convolution Filter whose
@@ -19,28 +19,22 @@
  * the plotter (avsDraw.ts) blended into goes back as the plotter drew before: the rectangle it
  * wrote, into the frame itself, every pixel as read back except the written ones (alpha 1 there,
  * as the plotter's draws leave it).
- *
- * (A test page may set __avsCpuRun = false to read back and upload around every effect again,
- * and __avsPlotterFast = false for the plotter's pixel lists as before 10.11, outside any run.)
  */
+import { debug } from "../debug";
 import { HIGH_PRECISION } from "./avsSupport";
 import { WebGLVarType } from "./utils";
 import Buffer from "./webgl/Buffer";
 import ShaderProgram from "./webgl/ShaderProgram";
+import { unsmoothed } from "./webgl/textures";
 
 /** Children that neither touch the frame nor GL: a run goes on across them. */
 const NEUTRAL = new Set(["Comment", "SetRenderMode", "CustomBPM"]);
 /** Children that draw on the processor's frame through the run. */
 const USERS = new Set(["TexerII"]);
 
-/**
- * Whether the plotter takes its writes as rectangles and blends on the run's frame (avsDraw.ts);
- * a test page compares with the pixel lists from before with __avsPlotterFast = false (the older
- * switches __avsPlotterDirect and __avsPlotterAll = false also mean the lists).
- */
+/** Whether the plotter takes its writes as rectangles and blends on the run's frame (avsDraw.ts), or as lists of pixels. */
 export function plotterFast(): boolean {
-    const page = globalThis as any;
-    return page.__avsPlotterFast !== false && page.__avsPlotterDirect !== false && page.__avsPlotterAll !== false;
+    return debug.__avsPlotterFast !== false;
 }
 
 function kind(component): "user" | "neutral" | "other" {
@@ -58,7 +52,7 @@ function kind(component): "user" | "neutral" | "other" {
  * past neutral ones, works on the processor's frame.
  */
 export function cpuRunContinues(components: any[], index: number, drawn: (component) => boolean): boolean {
-    if ((globalThis as any).__avsCpuRun === false) {
+    if (debug.__avsCpuRun === false) {
         return false;
     }
     for (let k = index + 1; k < components.length; k++) {
@@ -132,7 +126,7 @@ export class CpuFrameRun {
                     picture: { name: "u_picture", valueType: WebGLVarType.TEXTURE2D },
                 },
             },
-            drawHook: (values, gl) => {
+            drawHook: (_values, gl) => {
                 gl.drawArrays(gl.TRIANGLES, 0, 6);
             },
             fragmentShader: `
@@ -276,10 +270,7 @@ export class CpuFrameRun {
         if (!this.upload) {
             this.upload = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, this.upload);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
         } else {
             gl.bindTexture(gl.TEXTURE_2D, this.upload);
         }
@@ -303,10 +294,7 @@ export class CpuFrameRun {
             }
             gl.bindTexture(gl.TEXTURE_2D, this.patchTexture);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
             this.patchWidth = width;
             this.patchHeight = height;
         } else {

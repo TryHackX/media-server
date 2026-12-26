@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /**
  * Detects a change of song so the beat tracking can start over quickly instead of dragging the
  * old song's tempo, bar and AI locks into the new one. Two triggers:

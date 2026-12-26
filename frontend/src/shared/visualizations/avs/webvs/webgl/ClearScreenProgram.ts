@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import { BlendMode, Color, WebGLVarType } from "../utils";
 import RenderingContext from "./RenderingContext";
 import ShaderProgram from "./ShaderProgram";

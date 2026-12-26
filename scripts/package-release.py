@@ -7,44 +7,11 @@
     python scripts/package-release.py --list              # what would go in and what stays out, and why
     python scripts/package-release.py --allow-stale-build # skip the "is the frontend build current" check
 
-An archive is **what git would ship** (``git ls-files --cached --others
---exclude-standard``: tracked files and new files not ignored), **plus the built
-frontend** (``public/assets/build`` — git-ignored, and something an end user
-cannot produce: there is no Node.js on a home machine or a small server),
-**minus what only a developer needs**:
+An archive is what git would ship, plus the built page, minus what only a developer needs and what belongs to the
+other system. The same commit gives the same archive on every machine: sorted entries, one date, fixed line ends.
 
-* ``frontend/`` (sources; the build is what runs), ``tests/``, ``installer/tests/``,
-  ``.github/``;
-* developer tooling: ``scripts/check.py``, ``scripts/lock-deps.py``, this script,
-  ``requirements-dev.*``, ``requirements-build.txt``, ``.editorconfig``,
-  ``.gitattributes``, ``.gitignore``;
-
-**minus what belongs to the other system**: the Windows archive leaves out the
-Debian installer, the release script, the units and the fail2ban files; the
-Debian archive leaves out the Windows wizard, its scripts and the WAMP example.
-The two archives are built by the same rules from the same tree, so the same
-commit gives the same server on both systems.
-
-Nothing private can get in by construction — the private configuration, keys,
-logs, caches and working notes are git-ignored — and the script checks anyway:
-it refuses to build when a selected file looks like a secret by name or by
-content, or contains a value copied from this machine's ``config.local.toml``.
-
-**The built frontend is the one place where "git-ignored" is not enough.** The
-build takes whatever lies in ``frontend/vendor/`` — a licensed Font Awesome Pro,
-preset packs and shaders under non-commercial licences, the owner's own logos —
-and bakes it into ``public/assets/build``. That is fine on the owner's server and
-must never be published. So the script refuses to package from a tree that has
-anything in ``frontend/vendor/``, and refuses a build that carries the Pro icon
-fonts: **a release is built from a clean clone**, where the build can contain
-only what the repository itself holds (see docs/RELEASE.md).
-
-The archives are reproducible: entries are sorted and carry one timestamp (the
-last commit's, or ``SOURCE_DATE_EPOCH``). Line endings do not depend on the
-builder's git settings: Windows scripts are stored with CRLF and every other text
-file with LF — a systemd unit or a shell script checked out on Windows with
-``core.autocrlf`` would otherwise arrive with carriage returns that systemd and
-bash read as part of the text.
+It refuses to pack a secret (by name, by content, or by a value of this machine's configuration) and a page built with
+something from ``frontend/vendor/``, which may not be published: a release is made in a clean clone (docs/RELEASE.md).
 """
 from __future__ import annotations
 
@@ -71,9 +38,7 @@ PLATFORMS = ("windows", "debian")
 ARCHIVE_NAME = "TryHackX-Media-Server-{version}-windows"
 ARCHIVE_NAMES = {"windows": ARCHIVE_NAME + ".zip", "debian": "TryHackX-Media-Server-{version}-debian.tar.gz"}
 
-# Developer-only: (pattern, why it stays out). Patterns are matched against POSIX paths
-# relative to the project root; a trailing slash means "everything under", and a `*`
-# matches within one name.
+# Developer-only: (pattern, why it stays out). A trailing slash means everything under, and `*` matches within one name.
 EXCLUDED: tuple[tuple[str, str], ...] = (
     (".github/", "CI"),
     ("tests/", "testy"),
@@ -91,9 +56,7 @@ EXCLUDED: tuple[tuple[str, str], ...] = (
     (".gitignore", "ustawienia gita"),
 )
 
-# What belongs to the other system. The shared parts — the server itself, the Python
-# helper of both installers (installer/helper.py, installer/setup_helper/), the VPS
-# templates, the Apache examples the Debian sites are generated from — go into both.
+# What belongs to the other system; the server itself, the helper of both installers and the templates go into both.
 PLATFORM_EXCLUDED: dict[str, tuple[tuple[str, str], ...]] = {
     "windows": (
         ("deploy/systemd/", "tylko Debian"),
@@ -125,8 +88,7 @@ PRIVATE_NAMES: tuple[str, ...] = (
 PRIVATE_ALLOWED: tuple[str, ...] = (".env.example",)
 PRIVATE_DIRS: tuple[str, ...] = ("runtime/", "logs/", "backups/", "scratch/", ".venv/", "node_modules/", ".git/", "dist/")
 
-# Stored with CRLF: cmd.exe and Windows PowerShell both read LF, but a batch file
-# with labels does not survive it, and a user who opens one in Notepad should see lines.
+# Stored with CRLF: a batch file with labels does not survive LF.
 CRLF_SUFFIXES = frozenset({".cmd", ".bat", ".ps1", ".psd1"})
 BOM = b"\xef\xbb\xbf"
 
@@ -165,7 +127,7 @@ def exclusion_reason(path: str, platform: str = "windows") -> str | None:
 
 
 def private_reason(path: str) -> str | None:
-    """Why a path must never be published — checked on everything that was selected."""
+    """Why a path must never be published; checked on everything that was selected."""
     name = PurePosixPath(path).name
     for prefix in PRIVATE_DIRS:
         if path.startswith(prefix) or f"/{prefix}" in f"/{path}":
@@ -217,7 +179,7 @@ def build_files(root: Path = PROJECT_ROOT) -> list[str]:
 
 
 # Paths inside the build that exist only when the build took something from frontend/vendor/.
-VENDOR_BUILD_MARKERS: tuple[str, ...] = (f"{BUILD_DIR}/assets/iconpacks/",)
+VENDOR_BUILD_MARKERS: tuple[str, ...] = (f"{BUILD_DIR}/assets/iconpacks/", f"{BUILD_DIR}/assets/vendor/")
 
 
 def check_no_vendor_content(root: Path, built: Sequence[str]) -> None:
@@ -304,11 +266,7 @@ def _is_text(data: bytes) -> bool:
 
 
 def archive_bytes(root: Path, path: str, platform: str = "windows") -> bytes:
-    """A file as it is stored: Windows scripts with CRLF, every other text file with LF.
-
-    The built frontend travels byte for byte: it is the build's output, not a
-    checkout of anything.
-    """
+    """A file as it is stored: Windows scripts with CRLF, every other text with LF, the built page byte for byte."""
     data = (root / path).read_bytes()
     if path.startswith(BUILD_DIR + "/") or not _is_text(data):
         return data
@@ -352,11 +310,9 @@ def write_archive(root: Path, files: Sequence[str], target: Path, *, folder: str
 
 
 def write_tarball(root: Path, files: Sequence[str], target: Path, *, folder: str, timestamp: int) -> str:
-    """Write the ``.tar.gz`` for Debian (one top folder, sorted entries, one timestamp) and return its SHA-256.
+    """Write the ``.tar.gz`` for Debian and return its SHA-256.
 
-    Shell scripts are stored executable; everything belongs to root, as it will on
-    the machine it is unpacked on with ``sudo``. Nothing of the builder's machine —
-    its user, its clock, its umask — reaches the archive.
+    Shell scripts are executable and everything belongs to root; nothing of the builder's machine (user, clock, umask) gets in.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".part")
@@ -436,8 +392,7 @@ def main(argv: list[str] | None = None) -> int:
             raise PackagingError("W zbudowanym froncie brakuje tekstów cudzych licencji (zbuduj go od nowa): " + ", ".join(unlicensed))
         folder = ARCHIVE_NAME.format(version=version).removesuffix("-windows")
         selections = {}
-        # Everything is checked for every requested system before the first archive is written:
-        # a release is either all of its files or none.
+        # Everything is checked for every requested system before the first archive is written.
         for platform in platforms:
             included, excluded = select_files(tracked, built, platform)
             missing = required_files(included, platform)

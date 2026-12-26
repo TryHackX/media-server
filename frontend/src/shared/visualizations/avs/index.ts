@@ -5,6 +5,7 @@ import { formatCount } from "../../format";
 import { t } from "../../i18n";
 import { NothingToPlay, PresetChoice } from "../choice";
 import { failedPresets } from "../failed-presets";
+import { quality } from "../quality";
 import { isHidden } from "../rude-names";
 import { fetchJson, FILE_LIMIT_MS } from "../fetching";
 import { FRAME_MS, FrameLimit } from "../frame-limit";
@@ -12,10 +13,12 @@ import { chunkLoader, packPool, poolGroups, type PackInfo, type PackPreset } fro
 import { readStored, writeStored } from "../storage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup } from "../types";
 import { NodeAnalyser } from "./analyser";
+import { debug } from "./debug";
 import { WORK, workLeft } from "./eel";
 import { ALL_POOL, avsPackPresets, avsPool, avsPoolOptions } from "./packs";
 import Main from "./webvs/Main";
 import { registerVendorPorts } from "./webvs/ape/apeHost";
+import { loadExactGrain } from "./webvs/trans/Native";
 
 /**
  * Winamp AVS through webvs (MIT), vendored in ./webvs with its expression
@@ -37,6 +40,8 @@ const FADE_MS = 260;
  * meant, and lines and sprites are scaled by `avsScale` in the fork.
  */
 const MAX_HEIGHT = 720;
+/** In the saving quality: AVS's own window. */
+const SAVING_HEIGHT = 480;
 const STORAGE_KEY = "media-visualizer-preset:avs";
 const POOL_KEY = "media-visualizer-pack:avs";
 /** The preset whose code runs for the first time right now. Found when the page opens: it froze the page last time. */
@@ -60,6 +65,7 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   const indexUrl = presetsInfo.index;
   const packList: PackInfo[] = presetsInfo.packs.filter((pack) => !isHidden(pack.name)).map((pack) => ({ ...pack, index: indexUrl }));
   const [index] = await Promise.all([fetchJson(indexUrl), vendorPorts()]);
+  if (debug.__avsTestRandom || debug.__avsGrainExact) await loadExactGrain();
   const loaded = avsPackPresets(packList, index, indexUrl);
   const byId = new Map<string, PackPreset>();
   for (const presets of loaded.values()) for (const preset of presets) byId.set(preset.id, preset);
@@ -142,13 +148,12 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
     throw error;
   }
   // The comparison and audit pages read the engine's state and step it frame by frame; nothing else sets this.
-  if ((globalThis as { __avsExpose?: boolean }).__avsExpose) {
-    const exposed = globalThis as { __avsMain?: unknown; __avsStep?: (time: number) => boolean };
-    exposed.__avsMain = main;
-    exposed.__avsStep = (time: number): boolean => {
+  if (debug.__avsExpose) {
+    debug.__avsMain = main;
+    debug.__avsStep = (time: number): boolean => {
       const frame = pending;
       pending = null;
-      (main as unknown as { avsFrameTime: number }).avsFrameTime = time;
+      main.avsFrameTime = time;
       frame?.();
       return Boolean(frame);
     };
@@ -283,11 +288,11 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
       const next = choice.due(time);
       if (next !== null) void change(next);
       // Fewer frames when the preset's Framerate Limiter ran in its last one (webvs/trans/Extras.ts).
-      if (!limit.passes(time, Math.max(FRAME_MS, Number((main as unknown as { avsFrameInterval?: number }).avsFrameInterval) || 0))) return false;
+      if (!limit.passes(time, Math.max(FRAME_MS, Number(main.avsFrameInterval) || 0))) return false;
       const frame = pending;
       pending = null;
       if (!frame) return;
-      (main as unknown as { avsFrameTime: number }).avsFrameTime = time;
+      main.avsFrameTime = time;
       try {
         if (untried) tryOut(choice.current, frame);
         else run(frame);
@@ -302,7 +307,8 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
       }
     },
     resize(width: number, height: number): void {
-      const ratio = Math.min(1.5, window.devicePixelRatio || 1, MAX_HEIGHT / Math.max(1, height));
+      const most = quality() === "low" ? Math.min(1, SAVING_HEIGHT / Math.max(1, height)) : MAX_HEIGHT / Math.max(1, height);
+      const ratio = Math.min(1.5, window.devicePixelRatio || 1, most);
       const pixelWidth = Math.max(1, Math.round(width * ratio));
       const pixelHeight = Math.max(1, Math.round(height * ratio));
       const key = `${pixelWidth}x${pixelHeight}`;

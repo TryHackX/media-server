@@ -17,8 +17,12 @@ final class SessionStore
     private const COOKIE_KEY = 'media_cookie_sent_at';
     private const COOKIE_RENEWAL_SECONDS = 86400;
     private const ANONYMOUS_SECONDS = 86400;
+    /** Beside the sessions: what a cookie must hold for Apache to hand over the owner's packs (deploy/apache). */
+    private const PACKS_KEY = '/packs-key';
 
     public readonly int $idleSeconds;
+
+    private string $folder = '';
 
     public function __construct(private readonly string $name, private readonly bool $secure, mixed $idleDays)
     {
@@ -47,6 +51,7 @@ final class SessionStore
             ini_set('session.gc_probability', '1');
             ini_set('session.gc_divisor', '100');
             if (@session_start()) {
+                $this->folder = $folder;
                 if ($_SESSION === [] && random_int(1, 50) === 1) {
                     self::forgetVisits($folder);
                 }
@@ -69,26 +74,68 @@ final class SessionStore
         header_remove('Set-Cookie');
         $session[self::COOKIE_KEY] = $untilClosed ? 0 : time();
         $this->sendCookie($untilClosed ? 0 : time() + $this->idleSeconds);
+        $this->openPacks($session, true);
     }
 
     /** @param array<string, mixed> $session */
     public function renew(array &$session): void
     {
         $sentAt = $session[self::COOKIE_KEY] ?? 0;
-        if (!is_int($sentAt) || $sentAt === 0 || time() - $sentAt < self::COOKIE_RENEWAL_SECONDS) {
-            return;
+        $old = is_int($sentAt) && $sentAt !== 0 && time() - $sentAt >= self::COOKIE_RENEWAL_SECONDS;
+        if ($old) {
+            $session[self::COOKIE_KEY] = time();
+            $this->sendCookie(time() + $this->idleSeconds);
         }
-        $session[self::COOKIE_KEY] = time();
-        $this->sendCookie(time() + $this->idleSeconds);
+        $this->openPacks($session, $old);
     }
 
     public function end(): void
     {
         $_SESSION = [];
         setcookie($this->name, '', ['expires' => time() - 42000] + $this->cookieOptions());
+        setcookie($this->packsCookie(), '', ['expires' => time() - 42000] + $this->cookieOptions());
         if (!session_destroy()) {
             throw new RuntimeException('Nie można zakończyć sesji.');
         }
+    }
+
+    /**
+     * The owner's presets, textures and ports are for whoever is signed in, and Apache asks for this cookie before it gives one.
+     * It lives as long as the session's; a browser that comes without it, or with an old one, gets it here.
+     *
+     * @param array<string, mixed> $session
+     */
+    private function openPacks(array $session, bool $anew): void
+    {
+        $key = $this->packsKey();
+        if ($key === null || (!$anew && ($_COOKIE[$this->packsCookie()] ?? null) === $key)) {
+            return;
+        }
+        $sentAt = $session[self::COOKIE_KEY] ?? 0;
+        $expires = is_int($sentAt) && $sentAt > 0 ? $sentAt + $this->idleSeconds : 0;
+        setcookie($this->packsCookie(), $key, ['expires' => $expires] + $this->cookieOptions());
+    }
+
+    /** Named after the session's, so that two installations on one host keep theirs apart. */
+    private function packsCookie(): string
+    {
+        return ((string) preg_replace('/SESSID$/D', '', $this->name) ?: $this->name) . 'PACKS';
+    }
+
+    /** Made at the first sign-in; deleting the file makes another. Null where the folder cannot be written to: nothing is closed then. */
+    private function packsKey(): ?string
+    {
+        if ($this->folder === '') {
+            return null;
+        }
+        $key = (string) @file_get_contents($this->folder . self::PACKS_KEY);
+        if (preg_match('/^[0-9a-f]{32}$/D', $key) !== 1) {
+            $key = bin2hex(random_bytes(16));
+            if (@file_put_contents($this->folder . self::PACKS_KEY, $key, LOCK_EX) !== strlen($key)) {
+                return null;
+            }
+        }
+        return $key;
     }
 
     private function sendCookie(int $expires): void

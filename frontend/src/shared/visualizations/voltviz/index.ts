@@ -190,7 +190,7 @@ type Layer = StartedLayer<Mounted>;
 
 export async function createVoltViz(analyser: AnalyserNode, options: ExternalOptions = {}): Promise<ExternalVisualizer> {
   const [engine, webgpu] = await Promise.all([
-    AudioEngine.attach(analyser, { autoGain: false, neural: false }),
+    AudioEngine.attach(analyser, { autoGain: false }),
     webgpuAvailable()
   ]);
   // Halftone Pulse's choices, the visualizations the owner added in vendor/voltviz-extra

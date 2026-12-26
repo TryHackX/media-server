@@ -72,7 +72,7 @@ test("every envelope stays within 0…1 and moves without steps", () => {
   let previous = 0;
   for (let frame = 0; frame < 10 * FPS; frame += 1) {
     const f = analysis.update(frame % 30 < 2 ? kick : quiet, SILENT_WAVE, RATE, 1 / FPS);
-    for (const value of [f.bass, f.lowMid, f.mid, f.high, f.air, f.level, f.presence, f.kick, f.hat, f.beatPhase, f.beatConfidence]) {
+    for (const value of [f.bass, f.lowMid, f.mid, f.high, f.air, f.level, f.presence, f.kick, f.hat, f.beatConfidence]) {
       assert.ok(value >= 0 && value <= 1, String(value));
     }
     // The kick's envelope rises over a few frames (a 30 ms attack), never in one.

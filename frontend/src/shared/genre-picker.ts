@@ -1,5 +1,5 @@
 import { el } from "./dom";
-import { checkbox, toggle } from "./fields";
+import { checkbox, tick } from "./fields";
 import { t, tn } from "./i18n";
 
 /** Genres to tick, as many as wanted, with how many are ticked and a way to clear them. */
@@ -17,7 +17,7 @@ export function genrePicker(genres: ReadonlyArray<{ id: number; name_pl: string 
     count.textContent = picked === 0 ? t("Nic nie wybrano") : tn(picked, { one: "Wybrano {count} gatunek", few: "Wybrano {count} gatunki", many: "Wybrano {count} gatunków" });
     clear.disabled = picked === 0;
   };
-  const list = el("div", { className: "genre-picker__list" }, ...boxes.map(({ box, name }) => toggle(box, name)));
+  const list = el("div", { className: "genre-picker__list" }, ...boxes.map(({ box, name }) => tick(box, name)));
   clear.addEventListener("click", () => {
     for (const { box } of boxes) box.checked = false;
     boxes[0]?.box.focus();

@@ -27,7 +27,7 @@ const KEPT_DAYS = 30;
 const DOUBTFUL = 3;
 const today = (): number => Math.floor(Date.now() / DAY_MS);
 
-/** The lists kept before 26.12.2026: a lost graphics card had filled them with good presets. */
+/** The lists of earlier versions: a lost graphics card had filled them with good presets. */
 const FORMER_KEYS = ["media-visualizer-failed-presets", "media-visualizer-failed-shaders", "media-visualizer-failed-avs", "media-visualizer-failed-avs:2", "media-visualizer-failed-voltviz"];
 let cleaned = false;
 
@@ -89,4 +89,36 @@ export function failedPresets(visualizer: string): FailedPresets {
   };
   lists.set(visualizer, list);
   return list;
+}
+
+/**
+ * The presets of one visualizer this device could not keep up with (choice.ts). They stay in the list,
+ * and only Auto passes them over, for a month: the device may have been busy with something else.
+ */
+export interface HeavyPresets {
+  has(id: string): boolean;
+  add(id: string): void;
+  /** It was the device after all. */
+  forget(ids: readonly string[]): void;
+}
+
+export function heavyPresets(visualizer: string): HeavyPresets {
+  const key = `media-visualizer-heavy:${visualizer}`;
+  const heavy = new Set(Object.keys(stored(key).failed));
+  const keep = (change: (days: Record<string, number>) => void): void => {
+    const { failed: days } = stored(key);
+    change(days);
+    writeStored(key, Object.keys(days).length ? JSON.stringify({ version, failed: days }) : null);
+  };
+  return {
+    has: (id) => heavy.has(id),
+    add(id) {
+      heavy.add(id);
+      keep((days) => { days[id] = today(); });
+    },
+    forget(ids) {
+      for (const id of ids) heavy.delete(id);
+      keep((days) => { for (const id of ids) delete days[id]; });
+    }
+  };
 }

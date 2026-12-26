@@ -384,20 +384,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "droste",
-  order: 7,
-  kind: "psychedelic",
-  labelPl: "Spirala Droste",
-  labelEn: "Droste Spiral",
-  descriptionPl: "Nieskończony upadek w obraz: okładka zawiera samą siebie, skręca się w spiralę Eschera i odbija w lustrach kalejdoskopu, a opalizujące ramy świecą z muzyką.",
-  usesSource: true,
-  gentleByDefault: true,
-  presets: [
-    { id: "spiral", labelPl: "Spirala", labelEn: "Spiral" },
-    { id: "kaleidoscope", labelPl: "Kalejdoskop", labelEn: "Kaleidoscope" },
-    { id: "helix", labelPl: "Podwójna helisa", labelEn: "Double Helix" },
-    { id: "window", labelPl: "Okno w oknie", labelEn: "Window in a Window" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "droste", presets: ["spiral", "kaleidoscope", "helix", "window"], create };

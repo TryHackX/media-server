@@ -3,7 +3,7 @@ import type { Kit, Uniforms } from "./kit";
 /**
  * The music as the Fable visualizations read it, worked out once a frame from what an
  * AnalyserNode gives (byte spectrum and byte waveform at 44.1/48 kHz, fftSize 2048, smoothing
- * 0.5, -90…-10 dB — the settings the preset kind asks Internal for).
+ * 0.5, -90…-10 dB — the settings host.ts gives the analyser).
  *
  * Nothing here is drawn from the raw bytes directly: every value passes an attack/release
  * envelope, so nothing jitters, and every band is measured against its own recent peak, so a
@@ -49,8 +49,6 @@ export interface AudioFeatures {
   hat: number;
   /** Kicks counted since the start. */
   beat: number;
-  /** 0–1 from one kick to the next expected one (0 with no steady beat). */
-  beatPhase: number;
   /** How steady the beat is, 0–1. */
   beatConfidence: number;
   /** A phase that turns once per beat (once in 0.6 s with no beat), never stopping: for breathing. */
@@ -165,7 +163,7 @@ class Onsets {
 export class AudioAnalysis {
   public readonly features: AudioFeatures = {
     time: 0, dt: 0, bass: 0, lowMid: 0, mid: 0, high: 0, air: 0, level: 0, presence: 0, kick: 0, hat: 0,
-    beat: 0, beatPhase: 0, beatConfidence: 0, breath: 0, flow: 0, onset: false, period: 0.5
+    beat: 0, beatConfidence: 0, breath: 0, flow: 0, onset: false, period: 0.5
   };
   /** The spectrum in BANDS log-spaced bands, 0–1, smoothed. */
   public readonly spectrum = new Float32Array(BANDS);
@@ -226,7 +224,6 @@ export class AudioAnalysis {
       const alive = f.time - this.lastKick < median * 2.5 ? 1 : 0;
       f.beatConfidence = follow(f.beatConfidence, alive * Math.max(0, 1 - spread * 6), dt, 0.5, 1.2);
     } else f.beatConfidence = follow(f.beatConfidence, 0, dt, 0.5, 1.2);
-    f.beatPhase = f.beatConfidence > 0.05 ? Math.min(1, (f.time - this.lastKick) / f.period) : 0;
     const breathRate = 1 / (f.beatConfidence > 0.3 ? f.period : 0.6);
     f.breath += dt * breathRate;
     f.flow += dt * (0.4 + 1.1 * f.level * f.presence + 0.9 * f.kick);
@@ -276,15 +273,11 @@ export class AudioAnalysis {
    * visualization does (a visualization's kit goes when it does).
    */
   public uniforms(kit: Kit): Uniforms {
-    if (!this.texture) this.texture = kit.dataTexture(this.width, 2, 1, this.data);
-    else if (this.stale) kit.updateDataTexture(this.texture, this.width, 2, 1, this.data);
+    if (!this.texture) this.texture = kit.dataTexture(this.width, 2, this.data);
+    else if (this.stale) kit.updateDataTexture(this.texture, this.width, 2, this.data);
     this.stale = false;
     const f = this.features;
-    return {
-      uTime: f.time, uDt: f.dt, uFlow: f.flow, uBass: f.bass, uLowMid: f.lowMid, uMid: f.mid, uHigh: f.high, uAir: f.air,
-      uLevel: f.level, uKick: f.kick, uHat: f.hat, uBeat: f.beat, uBeatPhase: f.beatPhase, uBreath: f.breath,
-      uPresence: f.presence, uSpec: this.texture
-    };
+    return { uTime: f.time, uFlow: f.flow, uLevel: f.level, uKick: f.kick, uSpec: this.texture };
   }
 
   public release(kit: Kit): void {

@@ -40,7 +40,7 @@ def test_the_other_form_takes_the_keyboard_with_it(site: Site, viewer: Viewer) -
 
 
 def test_a_link_from_a_letter_leaves_somebody_signed_in_signed_in(site: Site, viewer: Viewer) -> None:
-    """The answer stood over an empty sign-in form, as if they had been signed out (M05-N31)."""
+    """An answer over an empty sign-in form would look like a sign-out."""
     site.database.user("zalogowany")
     viewer.sign_in("zalogowany")
     page = viewer.page

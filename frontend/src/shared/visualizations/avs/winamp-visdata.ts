@@ -18,8 +18,9 @@
  * becomes (int)(255 · log(1 + 60x/255) / log 60), so quiet partials stand far higher than a
  * linear scale would put them.
  *
- * Pure (no imports), so the tests load it with plain Node.
+ * Pure: nothing here touches the page.
  */
+import { cInt } from "./webvs/numbers";
 
 /** The bytes per channel and kind that a vis plugin got. */
 export const AVS_SAMPLES = 576;
@@ -251,9 +252,4 @@ export function avsGetvis(visdata: AvsVisdata, waveform: boolean, band: number, 
   for (let x = 0; x < bw; x += 1) accum += data[bc + x] ?? 0;
   const value = accum / (bw * 127.5);
   return waveform ? value : value * 0.5;
-}
-
-/** C's (int) of a double on x86: truncated, and 0x80000000 when out of range or NaN. */
-function cInt(value: number): number {
-  return value > -2147483649 && value < 2147483648 ? Math.trunc(value) : -2147483648;
 }

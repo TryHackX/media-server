@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Moving Grain on a frame that is on the GPU (grainDice.ts has the walk): the GPU packs which pixels
  * are lit into a bitmask (32 pixels a texel, w/32 × h), the processor reads back that much (1/32 of
@@ -11,6 +11,7 @@ import { blendGlsl, HIGH_PRECISION } from "../avsSupport";
 import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { grainMask, grainMaskWasm } from "./grainDice";
+import { unsmoothed } from "../webgl/textures";
 
 export class GrainMask {
     private gl: WebGLRenderingContext;
@@ -101,10 +102,7 @@ export class GrainMask {
             const t = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, t);
             gl.texImage2D(gl.TEXTURE_2D, 0, format, w, height, 0, format, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
             return t;
         };
         this.release();

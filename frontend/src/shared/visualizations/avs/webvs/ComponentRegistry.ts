@@ -1,6 +1,5 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
-import Component, {IComponentConstructor} from "./Component";
-import ClearScreen from "./render/ClearScreen";
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+import type { IComponentConstructor } from "./Component";
 
 /**
  * A Registry of Component classes.
@@ -10,7 +9,6 @@ import ClearScreen from "./render/ClearScreen";
  */
 export default class ComponentRegistry {
     private components: {[name: string]: IComponentConstructor} = {};
-    private tags: string[] = [];
 
     /**
      * construct a ComponentRegistry with an initial set of Component class
@@ -39,9 +37,6 @@ export default class ComponentRegistry {
                 throw new Error(`Component ${name} already exists in the registry`);
             }
             this.components[name] = componentClass;
-            if (this.tags.indexOf(componentClass.getComponentTag()) === -1) {
-                this.tags.push(componentClass.getComponentTag());
-            }
         });
     }
 
@@ -51,15 +46,5 @@ export default class ComponentRegistry {
      */
     public getComponentClass(name: string): IComponentConstructor {
         return this.components[name];
-    }
-
-    /**
-     * Returns all components with given tag
-     * @param tag of component classes to be returned
-     */
-    public getComponentClassesByTag(tag: string): IComponentConstructor[] {
-        return Object.keys(this.components)
-                     .map((name) => this.components[name])
-                     .filter((componentClass) => componentClass.getComponentTag() === tag);
     }
 }

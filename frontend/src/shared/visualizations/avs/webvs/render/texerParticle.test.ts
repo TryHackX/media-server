@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { openEngine } from "../../../../../../scripts/test-avs.mjs";
+import { settled } from "../../../../../../scripts/test-fakes.mjs";
 import { drawParticle, paddedTexture, resizeGeometry, turnedBitmaps, walkColumns, walkRows } from "./texerParticle.ts";
 import type { ResizeGeometry } from "./texerParticle.ts";
 
@@ -265,10 +267,23 @@ test("drawParticle: an unpadded bitmap draws the same as a padded one", () => {
     }
 });
 
+/** The arithmetic of texerGpu.ts's fragment shader for one colour of one pixel, taken from the shader the card is given. */
+const shader = await (async () => {
+    const { engine, load, frames } = await openEngine();
+    load([{ type: "TexerII", resizing: true, code: { init: "n=1", perPoint: "x=0; y=0" } }]);
+    await settled();
+    frames(1);
+    const source = [...engine.canvas.gl.state.live.keys()].map((made) => made.source ?? "").find((text) => text.includes("u_spriteShape")) ?? "";
+    const lines = /highp vec3 a = tap[\s\S]*?highp vec3 p = [^;]+;/.exec(source)![0];
+    const script = lines.replace(/highp vec3 /g, "const ").replace(/\bfloor\(/g, "Math.floor(").replace(/\bmod\(/g, "mod(");
+    const compute = new Function("tap", "base", "at", "u_spriteShape", "fx", "fy", "color", "mod", `${script} return p;`);
+    return (tap: (base: number, index: number) => number, at: number, width: number, fx: number, fy: number, color: number): number =>
+        compute(tap, 0, at, { y: width }, fx, fy, color, (value: number, by: number) => value % by);
+})();
+
 /**
- * What texerGpu.ts's fragment shader computes for a pixel, from the same tables (walkColumns, walkRows)
- * and with its operations (whole numbers, floor of products over 256, mod 65536), blended as GL does
- * in the direct modes. Checks that the GPU's arithmetic is the processor's.
+ * What texerGpu.ts draws for a particle: the same tables (walkColumns, walkRows), its shader's
+ * arithmetic, and GL's blending in the direct modes. Checks that it is the processor's picture.
  */
 function gpuEmulated(frame: Uint8Array, W: number, data: Uint8Array, width: number, pixels: number,
                      g: ResizeGeometry, color: number, mode: number) {
@@ -276,7 +291,6 @@ function gpuEmulated(frame: Uint8Array, W: number, data: Uint8Array, width: numb
     const rows: [number, number][] = [];
     walkColumns(g, pixels, (c, f) => columns.push([c, f]));
     walkRows(g, width, pixels, (b, f) => rows.push([b, f]));
-    const tap = (index: number, ch: number) => (index >= pixels ? 0 : data[index * 4 + ch]!);
     const cs = [(color >>> 16) & 255, (color >>> 8) & 255, color & 255];
     for (let j = 0; j < rows.length; j++) {
         const [rowBase, fy] = rows[j]!;
@@ -285,11 +299,7 @@ function gpuEmulated(frame: Uint8Array, W: number, data: Uint8Array, width: numb
             const at = rowBase + col;
             const out = ((g.top2 + j) * W + g.left2 + k) * 4;
             for (let ch = 0; ch < 3; ch++) {
-                const a = tap(at, ch), b = tap(at + 1, ch), c = tap(at + width, ch), d = tap(at + width + 1, ch);
-                const upper = Math.floor((b * fx) / 256) + Math.floor((a * (255 - fx)) / 256);
-                const lower = Math.floor((c * (255 - fx)) / 256) + Math.floor((d * fx) / 256);
-                const t = (Math.floor((lower * fy) / 256) + Math.floor((upper * (255 - fy)) / 256)) % 65536;
-                const p = Math.floor(((t * cs[ch]!) % 65536) / 256);
+                const p = shader((_, index) => (index >= pixels ? 0 : data[index * 4 + ch]!), at, width, fx, fy, cs[ch]!);
                 const dest = frame[out + ch]!;
                 frame[out + ch] = mode === 1 ? Math.min(255, dest + p) : mode === 2 ? Math.max(dest, p)
                     : mode === 4 ? Math.max(0, dest - p) : mode === 5 ? Math.max(0, p - dest) : mode === 9 ? Math.min(dest, p) : p;
@@ -298,7 +308,7 @@ function gpuEmulated(frame: Uint8Array, W: number, data: Uint8Array, width: numb
     }
 }
 
-test("the GPU resize path's arithmetic (tables + per-pixel formula) gives the processor's pixels", () => {
+test("the resize path on the card gives the processor's pixels", () => {
     const rnd = random(424242);
     const geometry: ResizeGeometry = { left2: 0, top2: 0, right2: 0, bottom2: 0, cx0: 0, cy0: 0, sdx: 0, sdy: 0 };
     let drawn = 0;

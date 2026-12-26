@@ -58,13 +58,13 @@ test("the lock and a way back hold while the next visualization is on its way", 
   voltviz.choose("bb");
   await play(voltviz, 200);
   voltviz.choose("aa");
-  assert.deepEqual(await play(voltviz, 10_000, 50), ["aa"]);
+  assert.deepEqual(await play(voltviz, 10_000, 40), ["aa"]);
   voltviz.choose("auto");
   await play(voltviz, 3000);
   const playing = voltviz.current();
-  await play(voltviz, 28_500, 50);
+  await play(voltviz, 28_500, 40);
   voltviz.choose(playing);
-  assert.deepEqual(await play(voltviz, 60_000, 50), [playing]);
+  assert.deepEqual(await play(voltviz, 60_000, 40), [playing]);
 });
 
 test("every › in Auto shows another visualization", async () => {

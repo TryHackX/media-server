@@ -1,5 +1,5 @@
 import { drawnOnce } from "./lights";
-import type { VisualizerPlugin } from "./types";
+import type { FlatVisualization } from "./types";
 import { clear, frequencyAverage, frequencyValue, hsla, seeded, title } from "./utils";
 
 interface SpectrumOptions {
@@ -55,7 +55,7 @@ function snowPictures(light: number): Snow {
   return snow;
 }
 
-function spectrum(options: SpectrumOptions): VisualizerPlugin {
+function spectrum(options: SpectrumOptions): FlatVisualization {
   let particles: Particle[] = [];
   let snow: { near: Snow; far: Snow };
   const ensureParticles = (count: number, width: number, height: number): void => {
@@ -74,7 +74,7 @@ function spectrum(options: SpectrumOptions): VisualizerPlugin {
       alpha: 0.18 + seeded(index, 11) * 0.68
     }));
   };
-  const updateSnow = (particle: Particle, frame: Parameters<VisualizerPlugin["render"]>[0], bass: number): void => {
+  const updateSnow = (particle: Particle, frame: Parameters<FlatVisualization["render"]>[0], bass: number): void => {
     const elapsed = Math.min(0.04, frame.delta / 1000);
     if (particle.snowflake) particle.z -= elapsed * particle.zSpeed * (0.92 + bass * 0.12);
     const perspective = 1 / Math.max(0.08, particle.z);
@@ -87,7 +87,7 @@ function spectrum(options: SpectrumOptions): VisualizerPlugin {
       particle.y = -20 - Math.random() * frame.height * 0.22;
     }
   };
-  const drawSnow = (particle: Particle, frame: Parameters<VisualizerPlugin["render"]>[0], foreground: boolean): void => {
+  const drawSnow = (particle: Particle, frame: Parameters<FlatVisualization["render"]>[0], foreground: boolean): void => {
     const { context } = frame;
     const scale = 1 / Math.max(0.08, particle.z);
     if ((scale >= 0.92) !== foreground) return;
@@ -162,7 +162,7 @@ function spectrum(options: SpectrumOptions): VisualizerPlugin {
   };
 }
 
-export const spectrumVisualizers: VisualizerPlugin[] = [
+export const spectrumVisualizers: FlatVisualization[] = [
   spectrum({ id: "snow-spectrum", label: "Snow Spectrum", hue: 202, mirror: true, snow: 430 }),
   spectrum({ id: "particle-spectrum", label: "Particle Spectrum", hue: 276, particles: true }),
   spectrum({ id: "glitch-spectrum", label: "Glitch Spectrum", hue: 326, glitch: true })

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import "../../../scripts/test-fakes.mjs";
 import { builtinPresets, milkdropVisualizers, packLabel } from "./milkdrop.ts";
 
 test("MilkDrop and Geiss are WebGL visualizers the engine mounts", () => {

@@ -28,8 +28,6 @@ export class AudioFeed {
   level = 0;
   /** 1 at a kick, back to 0 within half a second. */
   beat = 0;
-  /** The loudness of the last seconds: how much is going on. */
-  energy = 0;
 
   private readonly node: AnalyserNode;
   private readonly factor: number;
@@ -93,7 +91,6 @@ export class AudioFeed {
     this.bass = envelope(this.bass, low / Math.max(1, lows), step, 0.03, 0.2);
     this.mid = envelope(this.mid, middle / Math.max(1, middles), step, 0.04, 0.25);
     this.treble = envelope(this.treble, high / Math.max(1, highs), step, 0.03, 0.2);
-    this.energy += (this.level - this.energy) * (1 - Math.exp(-step / 2.5));
 
     // A kick: the bass of this instant well above that of the last half second.
     const instant = low / Math.max(1, lows);

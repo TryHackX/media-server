@@ -1,20 +1,12 @@
 <#
 .SYNOPSIS
-    One scheduled run: catalogue scan, metadata queue, film lookups and the
-    weekly library digest.
+    One scheduled run: the scan, reading files, genres of films and the weekly digest.
 
 .DESCRIPTION
-    This is the body of the Task Scheduler job registered by
-    scripts\register-maintenance-task-windows.ps1. The two halves are
-    deliberately independent: a Filmweb outage must not hold back the mail, and
-    the mail must not hide a failed scan, so the digest runs even when the
-    Python side reported an error and the exit code carries the sum of both.
+    Started by the task of scripts\register-maintenance-task-windows.ps1. The digest goes out even when the scan failed, and the
+    exit code says when either did. Both write to logs\maintenance.log, which is kept short.
 
-    A scheduled task has no systemd journal, so both outputs are appended to
-    logs\maintenance.log, which is trimmed so it cannot grow without end.
-
-    Keep this file pure ASCII: Windows PowerShell 5.1 reads a .ps1 without a BOM
-    using the system ANSI code page, and a stray accent breaks parsing.
+    ASCII only: Windows PowerShell 5.1 reads a script without a BOM in the system's code page.
 #>
 [CmdletBinding()]
 param(
@@ -29,9 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# Both children report in Polish. Python picks the console code page for a
-# redirected stdout unless told otherwise, and PHP always writes UTF-8, so this
-# makes the two agree before anything reaches the log.
+# Python would write in the console's code page and PHP in UTF-8; this makes the two agree.
 $env:PYTHONIOENCODING = 'utf-8'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if (-not $ConfigPath) { $ConfigPath = Join-Path $ProjectRoot 'config\config.local.toml' }
@@ -45,8 +35,7 @@ if (-not (Test-Path -LiteralPath $Python)) { throw "Brak srodowiska Pythona ($Py
 if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Brak prywatnej konfiguracji: $ConfigPath" }
 if (-not (Test-Path -LiteralPath $LogDirectory)) { New-Item -ItemType Directory -Path $LogDirectory | Out-Null }
 
-# Add-Content -Encoding utf8 stamps a BOM into the middle of nothing on 5.1;
-# the .NET writer appends plain UTF-8 the way every reader expects.
+# Add-Content -Encoding utf8 would put a BOM into the middle of the log on 5.1.
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 
 function Add-Log {
@@ -61,11 +50,7 @@ function Write-Log {
 }
 
 function Invoke-Step {
-    <#
-        Start-Process rather than a plain call: it yields the native exit code
-        without folding stderr into the PowerShell pipeline, which in 5.1 turns
-        every stderr line into an error record and breaks $?.
-    #>
+    <# Start-Process, because in 5.1 a plain call turns every line of stderr into an error record. #>
     param([string] $Label, [string] $Exe, [string[]] $Arguments)
 
     $stdout = [System.IO.Path]::GetTempFileName()

@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import Component, { IContainer } from "../Component";
 import IMain from "../IMain";
 import { parseColor, WebGLVarType } from "../utils";
@@ -19,10 +19,6 @@ export default class UniqueTone extends Component {
         blendMode: "REPLACE",
         color: "#ffffff",
         invert: false,
-    };
-    protected static optUpdateHandlers = {
-        blendMode: "updateProgram",
-        color: "updateColor",
     };
 
     protected opts: IUniqueToneOpts;
@@ -73,12 +69,10 @@ export default class UniqueTone extends Component {
     /**
      * Fork: AVS's depth (the brightest channel, 255 minus it inverted) and its
      * blend, in the shader on this frame: replace, saturating add, or 50/50
-     * (a >> 1) + (b >> 1). Upstream blended with GL into the other texture of
-     * the pair — the frame before the previous effect, not this one — so an
-     * additive tone replaced the picture's colours with grey and burned white.
+     * (a >> 1) + (b >> 1).
      */
     private updateProgram() {
-        const program = new ShaderProgram(this.main.getRctx(), {
+        this.program = new ShaderProgram(this.main.getRctx(), {
             bindings: {
                 uniforms: {
                     invert: { name: "u_invert", valueType: WebGLVarType._1F },
@@ -103,9 +97,5 @@ export default class UniqueTone extends Component {
             `,
             swapFrame: true,
         });
-        if (this.program) {
-            this.program.destroy();
-        }
-        this.program = program;
     }
 }

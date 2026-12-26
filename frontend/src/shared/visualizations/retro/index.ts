@@ -12,8 +12,9 @@ import type { RetroScene, RetroTrack } from "./types";
 
 /**
  * Klasyka retro (Retro classics): the looks of the first music visualizers, recreated — the
- * Atari Video Music of 1977, the screens of the music trackers of the Amiga and DOS and, when the
- * owner added the port to frontend/vendor/cthugha, Cthugha — each one a preset of one visualizer.
+ * Atari Video Music of 1977, VSG+, Cthugha98 and Cthugha-4-Winamp, the screens of the music trackers
+ * of the Amiga and DOS and, when the owner added the ports to frontend/vendor/cthugha, Cthugha's own
+ * programs — each one a preset of one visualizer.
  *
  * Every preset is a scene (types.ts) that draws its original's low-resolution picture; the
  * presenter scales it to the panel with sharp, even pixels. "Auto" (choice.ts) shows a new one

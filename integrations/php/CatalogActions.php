@@ -1062,7 +1062,12 @@ final class CatalogActions
         ];
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * What an account played, loved or rated, a page at a time.
+     *
+     * @param string $filter of these only what is `unfinished`, `rated`, `unrated` or among the `favorites`; `all` is no filter
+     * @return array{items:list<array<string, mixed>>,total:int}
+     */
     public function accountEntries(
         LegacyIdentity $identity,
         string $section,
@@ -1071,7 +1076,9 @@ final class CatalogActions
         int $page,
         int $limit,
         ?string $username = null,
-        string $randomSeed = ''
+        string $randomSeed = '',
+        string $filter = 'all',
+        string $query = ''
     ): array {
         $profile = $this->profileSubject($identity, $username);
         $subjectId = (int) $profile['id'];
@@ -1089,14 +1096,21 @@ final class CatalogActions
             'all_plays_desc' => 'COALESCE(mpt.play_count, 0) DESC, COALESCE(mo.title, mi.title) ASC, mi.id',
             'random' => "SHA2(CONCAT(:random_seed, ':', mi.id), 256)",
         ];
-        if (!in_array($section, $sections, true) || !in_array($kind, $kinds, true)
+        $filters = [
+            'all' => 'TRUE',
+            'unfinished' => LibraryBrowser::unfinishedSql(),
+            'rated' => 'ur.rating IS NOT NULL',
+            'unrated' => 'ur.rating IS NULL',
+            'favorites' => 'ur.favorite = 1',
+        ];
+        if (!in_array($section, $sections, true) || !in_array($kind, $kinds, true) || !isset($filters[$filter]) || mb_strlen($query) > 191
             || !isset($sorts[$sort]) || $page < 1 || $page > 10000 || $limit < 1 || $limit > 100
             || ($sort === 'random' && preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $randomSeed) !== 1)) {
             throw new BridgeRequestException();
         }
         $kind = $this->narrowLibraryKind($identity, $kind === 'all' ? null : $kind) ?? 'all';
         if ($kind === '') {
-            return ['items' => [], 'page' => $page, 'has_more' => false];
+            return ['items' => [], 'total' => 0];
         }
         $where = match ($section) {
             'favorites' => 'ur.favorite = 1',
@@ -1105,7 +1119,22 @@ final class CatalogActions
         };
         // One library is read by where the file comes from; "all" is every root
         // the reader can reach, whatever the files are.
-        $where .= ' AND ' . ($kind === 'all' ? $this->accessibleRootSql($identity) : self::librarySql($kind));
+        $where .= ' AND ' . ($kind === 'all' ? $this->accessibleRootSql($identity) : self::librarySql($kind)) . " AND {$filters[$filter]}";
+        $words = [];
+        if (trim($query) !== '') {
+            [$matches, $words] = LibraryBrowser::searchRule(trim($query));
+            $where .= " AND {$matches}";
+        }
+        $from = "FROM media_items mi
+             INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
+             LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
+             LEFT JOIN user_ratings ur ON ur.media_item_id = mi.id AND ur.user_id = :rating_user_id
+             LEFT JOIN playback_stats ps ON ps.media_item_id = mi.id AND ps.user_id = :playback_user_id";
+        $where = "WHERE mi.deleted_at IS NULL AND mi.catalog_status = 'ready' AND {$where}";
+        $people = ['rating_user_id' => $subjectId, 'playback_user_id' => $subjectId];
+        $counted = $this->database->prepare("SELECT COUNT(*) {$from} {$where}");
+        self::bindParams($counted, $people + $words);
+        $counted->execute();
         $statement = $this->database->prepare(
             "SELECT mi.id, COALESCE(mo.title, mi.title) AS title,
                     COALESCE(mo.artist, mi.artist) AS artist, mi.media_kind,
@@ -1114,36 +1143,20 @@ final class CatalogActions
                     COALESCE(ra.avg_rating, 0) AS avg_rating,
                     COALESCE(ra.rating_count, 0) AS rating_count,
                     COALESCE(mpt.play_count, 0) AS total_play_count
-             FROM media_items mi
-             INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
-             LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
-             LEFT JOIN user_ratings ur ON ur.media_item_id = mi.id AND ur.user_id = :rating_user_id
-             LEFT JOIN playback_stats ps ON ps.media_item_id = mi.id AND ps.user_id = :playback_user_id
+             {$from}
              LEFT JOIN media_play_totals mpt ON mpt.media_item_id = mi.id
              LEFT JOIN (
                SELECT media_item_id, AVG(rating) AS avg_rating, COUNT(rating) AS rating_count
                FROM user_ratings GROUP BY media_item_id
              ) ra ON ra.media_item_id = mi.id
-             WHERE mi.deleted_at IS NULL
-               AND mi.catalog_status = 'ready'
-               AND {$where}
+             {$where}
              ORDER BY {$sorts[$sort]}
              LIMIT :row_limit OFFSET :row_offset"
         );
-        $statement->bindValue(':rating_user_id', $subjectId, PDO::PARAM_INT);
-        $statement->bindValue(':playback_user_id', $subjectId, PDO::PARAM_INT);
-        if ($sort === 'random') {
-            $statement->bindValue(':random_seed', $randomSeed, PDO::PARAM_STR);
-        }
-        $statement->bindValue(':row_limit', $limit + 1, PDO::PARAM_INT);
-        $statement->bindValue(':row_offset', ($page - 1) * $limit, PDO::PARAM_INT);
+        self::bindParams($statement, $people + $words + ($sort === 'random' ? ['random_seed' => $randomSeed] : [])
+            + ['row_limit' => $limit, 'row_offset' => ($page - 1) * $limit]);
         $statement->execute();
-        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
-        $hasMore = count($rows) > $limit;
-        if ($hasMore) {
-            array_pop($rows);
-        }
-        return ['items' => $rows, 'page' => $page, 'has_more' => $hasMore];
+        return ['items' => $statement->fetchAll(PDO::FETCH_ASSOC), 'total' => (int) $counted->fetchColumn()];
     }
 
     /** @return array<int, array{id:int,username:string,is_public:bool}> */

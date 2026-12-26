@@ -154,16 +154,6 @@ export function writtenUniforms(code, kind) {
   return [...written];
 }
 
-function topLevelComma(text) {
-  let depth = 0;
-  for (const char of text) {
-    if (char === "(" || char === "[") depth += 1;
-    else if (char === ")" || char === "]") depth -= 1;
-    else if (char === "," && depth === 0) return true;
-  }
-  return false;
-}
-
 const GLOBAL_DECLARATION = /^((?:(?:highp|mediump|lowp)\s+)?(?:float|int|uint|bool|[biu]?vec[234]|mat[234](?:x[234])?))\s+(\w+(?:\s*\[\s*\d+\s*\])?\s*=.+|\w+\s*,.+);$/;
 
 /** A value that names something other than a type: a variable, a uniform, a function. */

@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Render / Triangle (TomyLobo's APE, "Render: Triangle"): filled triangles from code, the way
  * grandchild/vis_avs's e_triangle.cpp draws them (the APE's own source is not around; that port
@@ -27,7 +27,8 @@ import Component from "../Component";
 import compileExpr from "../expr/compileExpr";
 import { avsLineMode, avsPlotter } from "../avsDraw";
 import { cpuFrameRun } from "../cpuFrameRun";
-import { cInt, triangleChannel, triangleDepth, triangleScreen, triangleSpans } from "./triangleRaster";
+import { triangleChannel, triangleDepth, triangleScreen, triangleSpans } from "./triangleRaster";
+import { cInt } from "../numbers";
 
 /** A bound on n per frame (e_triangle.cpp has none; n = 10^9 would hang the page). */
 const MAX_TRIANGLES = 1 << 20;
@@ -53,7 +54,7 @@ export default class Triangle extends Component {
     private depthKey: object;
 
     public init() {
-        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat", "perPoint"]).codeInst;
+        const code = compileExpr(this.opts.code || {}, ["init", "perFrame", "onBeat", "perPoint"]);
         code.setup(this.main);
         for (const name of ["w", "h", "n", "i", "skip", "x1", "y1", "x2", "y2", "x3", "y3", "red1", "green1", "blue1",
             "red2", "green2", "blue2", "red3", "green3", "blue3", "z1", "zbuf", "zbclear"]) {

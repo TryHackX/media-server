@@ -75,9 +75,10 @@ test("one index for every pack, chunks beside it, and conversions kept for the n
     assert.deepEqual(built.info.packs.map((pack) => [pack.id, pack.count, pack.categories.map((category) => category.name)]), [
       ["anthology", 2, ["01 - Mirror Us CD1"]],
       ["tuggummi", 1, ["One2Pack"]],
-      ["mscopes", built.info.packs.at(-1).count, []]
+      ["starter", 24, ["Calm", "Lines", "Space", "Tunnels"]],
+      ["mscopes", 17, []]
     ]);
-    assert.equal(built.info.count, 3 + built.info.packs.at(-1).count);
+    assert.equal(built.info.count, 3 + 24 + 17);
     assert.match(built.info.index, /^\/assets\/avs\/index-[0-9a-f]{12}\.json$/);
     const index = JSON.parse(built.files.get(built.info.index.slice(1)));
     const anthology = index.packs.anthology;
@@ -104,7 +105,7 @@ test("one index for every pack, chunks beside it, and conversions kept for the n
   }
 });
 
-test("no folder: mscopes' presets alone, as every build has them", async () => {
+test("no folder: the repository's own packs alone, as every build has them", async () => {
   const root = fixture({});
   try {
     const built = await buildAvsPacks({
@@ -115,7 +116,7 @@ test("no folder: mscopes' presets alone, as every build has them", async () => {
       base: "/app/",
       logger: { info: () => {}, warn: () => {} }
     });
-    assert.deepEqual(built.info.packs.map((pack) => pack.id), ["mscopes"]);
+    assert.deepEqual(built.info.packs.map((pack) => pack.id), ["starter", "mscopes"]);
     assert.match(built.info.index, /^\/app\/assets\/avs\/index-/);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -194,7 +195,7 @@ test("nothing outside a pack reaches the site: links are passed over, and so are
     directory: join(root, "packs"), resourceDirectory: join(root, "none"), videoDirectory: join(root, "videos"), cacheDirectory: join(root, "cache"),
     prefix: "assets/avs/", base: "/", workers: 1, logger: { info() {}, warn() {} }
   });
-  assert.deepEqual(info.packs.map(({ id, count }) => [id, count]), [["a", 1], ["mscopes", info.count - 1]]);
+  assert.deepEqual(info.packs.map(({ id, count }) => [id, count]), [["a", 1], ["starter", 24], ["mscopes", 17]]);
   assert.ok([...files.values()].every((source) => !source.path?.includes("secret") && !source.path?.includes("config")));
   assert.deepEqual(readFileSync(join(root, "cache", "failed.txt"), "utf8").trim().split("\n"), [
     "A/evil.avi.json: its pictures lie outside the pack", "A/nowhere: a link, not followed", "A/sub: a link, not followed"
@@ -202,7 +203,7 @@ test("nothing outside a pack reaches the site: links are passed over, and so are
   assert.deepEqual(findVideos(join(root, "videos")).map(({ pages }) => pages), [[join(root, "videos", "A", "good.webp")]]);
 });
 
-test("packs that cannot be built leave mscopes' presets, and stop a strict build", async (t) => {
+test("packs that cannot be built leave the repository's own, and stop a strict build", async (t) => {
   const root = fixture({ "packs": "a file where the folder should be" });
   t.after(() => {
     delete process.env.MEDIA_BUILD_STRICT;
@@ -216,7 +217,7 @@ test("packs that cannot be built leave mscopes' presets, and stop a strict build
   };
   const { made, said } = plugin();
   const code = await made.load("\0virtual:avs-presets");
-  assert.match(code, /"packs":\[\{"id":"mscopes"/);
+  assert.match(code, /"packs":\[\{"id":"starter"/);
   assert.match(said.join("\n"), /AVS: the packs were left out/);
   process.env.MEDIA_BUILD_STRICT = "1";
   await assert.rejects(plugin().made.buildStart());

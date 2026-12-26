@@ -28,19 +28,14 @@ const TRANSFORMS = 3;
  */
 const VARIATION = {
   linear: "p",
-  sinusoidal: "sin(p)",
   spherical: "p / r2",
   swirl: "vec2(p.x * sin(r2) - p.y * cos(r2), p.x * cos(r2) + p.y * sin(r2))",
   horseshoe: "vec2((p.x - p.y) * (p.x + p.y), 2.0 * p.x * p.y) / r",
-  polar: "vec2(th / PI, r - 1.0)",
   handkerchief: "r * vec2(sin(th + r), cos(th - r))",
   heart: "r * vec2(sin(th * r), -cos(th * r))",
-  disc: "(th / PI) * vec2(sin(PI * r), cos(PI * r))",
   root: "pow(r, 1.0 / uRoot) * vec2(cos(turn), sin(turn))",
   bubble: "p * 4.0 / (r2 + 4.0)",
-  spiral: "vec2(cos(th) + sin(r), sin(th) - cos(r)) / r",
   hyperbolic: "vec2(sin(th) / r, r * cos(th))",
-  diamond: "vec2(sin(th) * cos(r), cos(th) * sin(r))",
   eyefish: "p * 2.0 / (r + 1.0)"
 } as const;
 type Variation = keyof typeof VARIATION;
@@ -815,20 +810,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "fractal-flames",
-  order: 9,
-  kind: "psychedelic",
-  labelPl: "Fraktalne płomienie",
-  labelEn: "Fractal Flames",
-  descriptionPl: "Miliony punktów grają w chaos i kreślą świetliste, jedwabne struktury, które kwitną w rytm muzyki — w barwach okładki.",
-  usesSource: true,
-  gentleByDefault: true,
-  presets: [
-    { id: "gossamer", labelPl: "Pajęczyna", labelEn: "Gossamer" },
-    { id: "mandala", labelPl: "Mandala", labelEn: "Mandala" },
-    { id: "galaxy", labelPl: "Galaktyka", labelEn: "Galaxy" },
-    { id: "wings", labelPl: "Skrzydła", labelEn: "Wings" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "fractal-flames", presets: ["gossamer", "mandala", "galaxy", "wings"], create };

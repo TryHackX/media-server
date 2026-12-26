@@ -24,6 +24,7 @@
  *
  * Pure logic first (testable without a browser), the WebGL part last.
  */
+import { unwrapped } from "./unwrapped";
 
 /** A texture a preset may be given: its MilkDrop name (lower case), where it is, and its size. */
 export interface TextureSource {
@@ -274,13 +275,8 @@ export function buildCatalog(info: TexturesInfo | null, fallback: readonly Textu
 export const IMAGE_DATA_NAMES: ReadonlySet<string> = new Set(["cells", "seaweed", "smalltiled_lizard_scales", "prayerwheel", "lichen", "clouds"]);
 
 export function imageDataTextures(module: unknown): TextureSource[] {
-  let value: unknown = module;
-  for (let depth = 0; depth < 3 && value && typeof value === "object" && "default" in value; depth += 1) {
-    value = (value as { default: unknown }).default;
-  }
-  if (!value || typeof value !== "object") return [];
   const textures: TextureSource[] = [];
-  for (const [name, entry] of Object.entries(value as Record<string, { data?: unknown; width?: unknown; height?: unknown }>)) {
+  for (const [name, entry] of Object.entries(unwrapped(module) as Record<string, { data?: unknown; width?: unknown; height?: unknown }>)) {
     if (typeof entry?.data !== "string" || typeof entry.width !== "number" || typeof entry.height !== "number") continue;
     textures.push({ key: name === "cloudsImage" ? "clouds" : name.toLowerCase(), url: entry.data, width: entry.width, height: entry.height });
   }

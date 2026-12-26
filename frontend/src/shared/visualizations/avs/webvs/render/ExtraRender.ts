@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * AVS render effects webvs never had, rebuilt as SuperScope configurations.
  *
@@ -10,7 +10,7 @@
  * r_simple.cpp and r_oscring.cpp now, in Classic.ts.)
  */
 import { fromBase64Config } from "../ape/config";
-import { avsLineMode, avsPlotter, avsVisdata, plotDenseDot } from "../avsDraw";
+import { avsColor, avsColorTable, avsLineMode, avsPlotter, avsVisdata, plotDenseDot } from "../avsDraw";
 import { avsFrame } from "../avsWindow";
 import { cRand } from "../avsRandom";
 import Component from "../Component";
@@ -248,22 +248,10 @@ export class DotPlane extends Component {
         this.heights = new Float32Array(PLANE * PLANE);
         this.speeds = new Float32Array(PLANE * PLANE);
         this.dotColors = new Int32Array(PLANE * PLANE);
-        // The rotation the preset was saved at, ×32 (webvsc read it as padding until 08.11.2026).
+        // The rotation the preset was saved at, ×32.
         this.rotation = Math.fround((Number(this.opts.rotation ?? this.opts.null0) || 0) / 32);
-        // initcolortab(): 16 steps from each colour to the next, in 16.16 fixed point.
-        const keys = ["colorTop", "colorHigh", "colorMid", "colorLow", "colorBottom"];
-        const colors = keys.map((key) => parseColorNorm(this.opts[key] || "#000000").map((c) => Math.round(c * 255)));
-        this.colorTable = new Int32Array(PLANE);
-        for (let t = 0; t < 4; t++) {
-            for (let c = 0; c < 3; c++) {
-                let value = colors[t][c] << 16;
-                const delta = Math.trunc(((colors[t + 1][c] - colors[t][c]) << 16) / 16);
-                for (let x = 0; x < 16; x++) {
-                    this.colorTable[t * 16 + x] |= (value >> 16) << (16 - c * 8);
-                    value += delta;
-                }
-            }
-        }
+        const opts = this.opts;
+        this.colorTable = avsColorTable([opts.colorTop, opts.colorHigh, opts.colorMid, opts.colorLow, opts.colorBottom].map(avsColor));
     }
 
     public draw() {

@@ -1,6 +1,7 @@
 """Moving between pages in a real browser: a slow server, no network, a new build, Back."""
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 
@@ -266,3 +267,52 @@ def test_a_track_goes_to_a_playlist_from_any_page(listener: Viewer) -> None:
     assert window.count() == 0
     database = listener.site.database
     assert database.value("SELECT COUNT(*) FROM user_collection_items i JOIN user_collections c ON c.id = i.collection_id WHERE c.name = 'Z odtwarzacza'") == 1
+
+
+def test_a_press_anywhere_beside_the_queue_closes_it(listener: Viewer) -> None:
+    page = listener.page
+    _play(listener)
+    queue, open_queue = page.locator(".queue-panel"), page.locator(".queue-panel[aria-hidden=false]")
+    button = page.locator(".audio-dock__queue")
+    bar = page.locator(".audio-dock__bar")
+    for close in (lambda: bar.click(position={"x": 4, "y": 4}), lambda: page.locator(".audio-dock__title, .audio-dock__copy strong").first.click(),
+                  lambda: page.locator(".page-content").click(position={"x": 30, "y": 30}, force=True), lambda: page.keyboard.press("Escape"), button.click):
+        button.click()
+        open_queue.wait_for()
+        # Inside it a press changes nothing.
+        queue.get_by_role("heading", name="Kolejka").click()
+        assert open_queue.count() == 1
+        close()
+        queue.wait_for(state="hidden")
+
+
+def test_a_list_of_the_account_is_searched_narrowed_and_turned_page_by_page(listener: Viewer) -> None:
+    page, database = listener.page, listener.site.database
+    user = database.value("SELECT id FROM users WHERE username = 'sluchacz'")
+    root = database.value("SELECT root_id FROM media_items LIMIT 1")
+    for number in range(23):
+        path = f"Dawne/{number:02}.mp3"
+        item = database.insert("media_items", root_id=root, relative_path=path, path_hash=hashlib.sha256(path.encode()).digest(),
+                               directory_hash=hashlib.sha256(b"Dawne").digest(), media_kind="audio", mime_type="audio/mpeg", file_extension="mp3",
+                               title=f"Dawny {number:02}", duration_ms=1000, size_bytes=1000, catalog_status="ready")
+        database.insert("playback_stats", user_id=user, media_item_id=item, play_count=1, last_played_at=f"2026-01-01 03:04:{number:02}")
+        if number < 3:
+            database.insert("user_ratings", user_id=user, media_item_id=item, rating=4)
+    page.goto(f"{listener.site.url}/account/#overview")
+    panel = page.locator(".account-panel--entries", has=page.get_by_role("heading", name="Ostatnio odtwarzane")).first
+    rows = panel.locator(".account-entry strong")
+    listener.wait(lambda: rows.count() == 20, "pierwsza strona nie ma dwudziestu pozycji")
+    assert rows.first.inner_text() == "Dawny 22" and panel.get_by_text("1 z 2", exact=True).count() == 1
+    panel.get_by_role("button", name="Następna strona").click()
+    listener.wait(lambda: rows.count() == 3, "druga strona nie przyszła")
+    assert panel.get_by_role("button", name="Następna strona").is_disabled()
+    panel.get_by_label("Ile pozycji na stronie").select_option("10")
+    listener.wait(lambda: rows.count() == 10 and panel.get_by_text("1 z 3", exact=True).count() == 1, "lista nie wróciła na pierwszą stronę po dziesięć")
+    panel.get_by_label("Szukaj: Ostatnio odtwarzane").fill("dawny 07")
+    listener.wait(lambda: rows.all_inner_texts() == ["Dawny 07"], "szukanie nie zadziałało")
+    panel.get_by_label("Szukaj: Ostatnio odtwarzane").fill("")
+    panel.get_by_label("Filtr: Ostatnio odtwarzane").select_option("rated")
+    listener.wait(lambda: rows.all_inner_texts() == ["Dawny 02", "Dawny 01", "Dawny 00"], "filtr nie zadziałał")
+    # The size is remembered, the rest starts anew.
+    page.reload()
+    listener.wait(lambda: rows.count() == 10, "strona nie zapamiętała wielkości")

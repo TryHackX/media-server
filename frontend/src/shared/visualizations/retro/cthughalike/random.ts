@@ -46,9 +46,3 @@ export function weighted<T>(random: Random, items: readonly (readonly [T, number
   }
   return items[items.length - 1]![0];
 }
-
-/** One of `items` by weight, but not `not` (when there is anything else). */
-export function weightedOther<T>(random: Random, items: readonly (readonly [T, number])[], not: T): T {
-  const others = items.filter(([item, weight]) => item !== not && weight > 0);
-  return others.length ? weighted(random, others) : weighted(random, items);
-}

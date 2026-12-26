@@ -558,10 +558,7 @@ function compileCall(node: Ast.FuncCall): Run {
     // AVS: moves the mouse pointer; a page cannot, and the call is no code error.
     case "setmousepos": return (scope) => (first!(scope), second!(scope), 0);
     // AVS: the track's position (-1) or length (-2), else seconds on one clock minus s (eel-math.ts).
-    // The clock counts from the engine's start; until 09.11 gettime(s) for s other than 0 took the
-    // wall clock (seconds since 1970) instead, so gettime(start) and frame times built from
-    // gettime(0) were off by decades of seconds (micro-d — octopus skin stayed black). The clock is
-    // whole milliseconds over 1000, as AVS's: (now − start) / 1000, not now / 1000 − start / 1000,
+    // The clock counts from the engine's start, in whole milliseconds over 1000, as AVS's: (now − start) / 1000, not now / 1000 − start / 1000,
     // whose rounding at 1.7·10^9 s (up to 2.4·10^-7 s) fed presets that add up frame times.
     case "gettime": return (scope) => eelGettime(first!(scope), (Date.now() - (scope.bootTime ?? 0)) / 1000, scope.playback?.());
     case "getosc":

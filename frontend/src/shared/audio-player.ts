@@ -316,6 +316,10 @@ export class AudioPlayer {
     this.dock.setRepeat(this.repeat);
     this.showSleep();
     document.body.append(this.dock.root, this.queuePanel.backdrop, this.queuePanel.element, this.visualizer.backdrop, this.visualizer.element);
+    // The dock stands over the backdrop of the open queue, and a press on it is beside the list as well.
+    this.dock.root.addEventListener("click", (event) => {
+      if (this.queuePanel.isOpen() && event.target instanceof Element && !event.target.closest(".audio-dock__queue")) this.queuePanel.setOpen(false);
+    }, { capture: true });
     this.bindEvents();
     this.restoration = this.restoreState();
   }

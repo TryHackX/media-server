@@ -173,7 +173,7 @@ export function createSphere(pipeline: Pipeline, settings: SphereSettings): Scen
         .f("uAlpha", settings.alpha)
         .f("uPx", frame.px)
         .f("uMaxPoint", frame.maxPoint)
-        .stops(settings.colors, (settings.hueSpeed ?? 0) * time);
+        .stops(settings.colors);
       if (occlude && indices) {
         // The near side hides the far one: the solid surface, a little behind, into depth only.
         gl.enable(gl.DEPTH_TEST);

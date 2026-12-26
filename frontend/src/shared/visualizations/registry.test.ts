@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
 
+import "../../../scripts/test-fakes.mjs";
 import { stub } from "../../../scripts/test-hooks.mjs";
 import { EXTRA_VISUALIZATIONS } from "../../../scripts/voltviz-extra.mjs";
 import type { VisualizerPlugin } from "./types";

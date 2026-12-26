@@ -351,17 +351,11 @@ function cellText(cell: Cell): string {
   let command = "0000";
   switch (cell.effect) {
     case "arpeggio": command = `00${hex(p, 2)}`; break;
-    case "slideUp": command = `01${hex(p, 2)}`; break;
-    case "slideDown": command = `02${hex(p, 2)}`; break;
     case "tonePorta": command = `03${hex(p, 2)}`; break;
     case "vibrato": command = `04${hex(p, 2)}`; break;
     case "volumeSlide": command = `0D${hex(p, 2)}`; break;
-    case "volume": command = `0C${hex(Math.min(64, p), 2)}`; break;
     case "speed": command = `09${hex(Math.min(32, p), 2)}`; break;
     case "tempo": command = `0F${hex(p, 2)}`; break;
-    case "offset": command = `19${hex(p, 2)}`; break;
-    case "retrigger": command = `1F${hex(p & 15, 2)}`; break;
-    case "cut": command = `18${hex(p & 15, 2)}`; break;
     default:
       if (pitched && cell.volume >= 0 && cell.volume < 0x38) command = `0C${hex(cell.volume, 2)}`;
   }

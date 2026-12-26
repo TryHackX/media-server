@@ -95,8 +95,6 @@ const LOOKS: Record<string, Look> = {
   }
 };
 
-/** A map of the whole feed–kill plane instead of the picture: for choosing regimes. Not listed. */
-const CHART = false;
 
 const DIFFUSION: [number, number] = [0.2, 0.1];
 
@@ -187,7 +185,7 @@ const WAVES = 3;
 const PARAMS = COMMON + BICUBIC + /* glsl */ `
 uniform sampler2D uTensor, uStats;
 uniform vec2 uTexel, uSpan, uDull, uLively, uWeatherShift;
-uniform float uEdgeFeed, uEdgeKill, uGrain, uWeather, uDrought, uFeedBias, uWeatherT, uFine, uWaveKill, uChart;
+uniform float uEdgeFeed, uEdgeKill, uGrain, uWeather, uDrought, uFeedBias, uWeatherT, uFine, uWaveKill;
 uniform vec3 uDry[${DRY}];
 uniform vec4 uWave[${WAVES}];
 float land(vec2 o) { return bicubic(uTensor, vUv + o * uTexel, 1.0 / uTexel).a; }
@@ -222,12 +220,6 @@ void main() {
   // Fine work where the picture is busy, bold forms where it is plain; the weather shifts the border.
   float fine = saturate(0.75 * smoothstep(0.01, 0.12, strength) + 0.5 * snoise3(vec3(q * 0.7 + uWeatherShift.yx, uWeatherT * 0.8 + 3.0)) + 0.15);
   float scale = mix(1.0, uFine, fine * fine * (3.0 - 2.0 * fine));
-  if (uChart > 0.5) {
-    feed = mix(0.008, 0.092, vUv.y);
-    kill = mix(0.044, 0.07, vUv.x);
-    grain = vec2(0.0);
-    scale = 1.0;
-  }
   vec2 slope = vec2(land(vec2(1.5, 0.0)) - land(vec2(-1.5, 0.0)), land(vec2(0.0, 1.5)) - land(vec2(0.0, -1.5))) / 9.0;
   fragColor = vec4(feed, kill, grain);
   fragColor1 = vec4(scale * scale, edge, slope / max(2.0 * spread, 0.2));
@@ -569,7 +561,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         uTensor: tensor, uStats: stats.read, uTexel: [1 / guideWidth, 1 / guideHeight], uSpan: span, uDull: look.dull, uLively: look.lively,
         uEdgeFeed: look.edgeFeed, uEdgeKill: look.edgeKill, uGrain: look.grain, uWeather: look.weather, uDrought: look.drought, uFine: look.fine,
         uFeedBias: feedBias, uWeatherT: f.flow * 0.055, uWeatherShift: [weatherShift[0]! + f.flow * 0.022 * turn, weatherShift[1]! + f.flow * 0.017],
-        uDry: dry, uWave: wave, uWaveKill: CHART ? 0 : look.waveKill, uChart: CHART ? 1 : 0
+        uDry: dry, uWave: wave, uWaveKill: look.waveKill
       });
 
       // Seed: a dotted ring on every kick, wider with each beat of the bar about a heart that
@@ -597,17 +589,16 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
       }
       sporeDue -= step * (1 + 2 * energy);
       if (sporeDue <= 0) {
-        sporeDue = CHART ? 0.15 : 0.3 + random() * 0.3;
-        for (let index = 0; index < (CHART ? SPORES : 2); index += 1) {
+        sporeDue = 0.3 + random() * 0.3;
+        for (let index = 0; index < 2; index += 1) {
           spore.set([(random() - 0.5) * span[0]!, (random() - 0.5) * span[1]!, 3.2 / short, 1], index * 4);
         }
       }
       const centre = [0.22 * span[0]! * Math.sin(f.flow * 0.021 + centrePhase[0]!), 0.22 * span[1]! * Math.sin(f.flow * 0.027 + centrePhase[1]!)];
-      const still = CHART ? 0 : 1;
       kit.draw(programs.events, state.write, {
         uState: state.read, uSize: [simWidth, simHeight], uSpan: span, uCentre: centre, uFlowShift: flowShift, uStep: step,
-        uZoom: still * look.zoom * (0.5 + 1.2 * energy + 4 * f.kick), uSwirl: still * turn * look.flow * (0.8 + 1.5 * f.lowMid * f.presence),
-        uCurl: still * look.flow * (0.7 + 1.6 * f.mid * f.presence), uFlowT: f.flow * 0.06, uFollow: 1 - Math.exp(-step / (gentle ? 0.9 : 0.55)),
+        uZoom: look.zoom * (0.5 + 1.2 * energy + 4 * f.kick), uSwirl: turn * look.flow * (0.8 + 1.5 * f.lowMid * f.presence),
+        uCurl: look.flow * (0.7 + 1.6 * f.mid * f.presence), uFlowT: f.flow * 0.06, uFollow: 1 - Math.exp(-step / (gentle ? 0.9 : 0.55)),
         uClock: f.flow * 0.02, uRing: ring, uDots: dots, uSpore: spore
       });
       state.swap();
@@ -628,7 +619,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
       const sparkle = 0.25 + 0.9 * f.high + 0.8 * f.hat;
       kit.draw(programs.shade, scene, {
         ...placed, uRelief: relief, uAux: relief.textures[1], uLand: params.textures[1], uFilm: film, uStats: stats.read,
-        uSimSize: [simWidth, simHeight], uT: f.time, uBump: look.bump, uDome: CHART ? 0 : look.dome, uRefract: look.refract, uHue: hue, uDream: dream,
+        uSimSize: [simWidth, simHeight], uT: f.time, uBump: look.bump, uDome: look.dome, uRefract: look.refract, uHue: hue, uDream: dream,
         uHueSwing: look.hueSwing, uSparkle: sparkle, uGrowth: gentle ? 0.55 : 1, uFilmAmount: look.film,
         uThick: look.thick + 70 * Math.sin(f.flow * 0.05), uInner: look.inner, uOil: look.oil, uRings: look.rings, uClock: f.flow * 0.02, uWave: wave, uRipple: 0.9, uSwell: 0.016,
         uKeyPos: [keyDir[0]! * (0.5 * span[0]! + 0.4), keyDir[1]! * (0.5 * span[1]! + 0.4), keyDir[2]!], uFillDir: normalized(fillDir), uKey: [1.0, 0.95, 0.86],
@@ -650,20 +641,4 @@ function normalized(vector: readonly number[]): number[] {
   return vector.map((value) => value / length);
 }
 
-export const definition: FvDefinition = {
-  id: "living-patterns",
-  order: 8,
-  kind: "psychedelic",
-  labelPl: "Żywe wzory",
-  labelEn: "Living Patterns",
-  descriptionPl: "Obraz porasta żywym koralem z mokrej emalii — wzór płynie po jego kształtach, karmi się muzyką i nigdy nie zastyga.",
-  usesSource: true,
-  gentleByDefault: true,
-  presets: [
-    { id: "coral", labelPl: "Koral", labelEn: "Coral" },
-    { id: "pearls", labelPl: "Perły", labelEn: "Pearls" },
-    { id: "filigree", labelPl: "Filigran", labelEn: "Filigree" },
-    { id: "lace", labelPl: "Koronka", labelEn: "Lace" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "living-patterns", presets: ["coral", "pearls", "filigree", "lace"], create };

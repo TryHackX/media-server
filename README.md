@@ -5,6 +5,8 @@ interface that opens in any browser, at home or from anywhere through a VPS. It 
 downloads, keeps a play queue, ratings, favourites, collections and history for every account, and
 plays music with Winamp-style visualisations.
 
+![The start page: a film to carry on with, both libraries and the first shelf](docs/images/home.webp)
+
 The interface is in Polish and English (*My account → Settings*; a new account starts in Polish).
 The installers speak both. The guides in `docs/` are in English.
 
@@ -35,9 +37,21 @@ source before you send.
 
 ## What it does
 
-- **Playback**: music with a queue that survives closing the browser, shuffle across folders or the
-  whole library, ratings, favourites and collections. Films with subtitles, a mini player and a
-  compatibility mode (FFmpeg) for files the browser cannot play. On a phone it installs as an app.
+- **Music**: a queue that survives closing the browser and can be taken over on another device,
+  shuffle across folders or the whole library, ratings, favourites and collections.
+
+  ![A playlist playing in the music library, with its queue open](docs/images/music.webp)
+
+- **Films**: they start where you stopped, with subtitles, a mini player and a compatibility mode
+  (FFmpeg) for files the browser cannot play.
+
+  ![A film resumed at the saved minute, with subtitles](docs/images/film.webp)
+
+- **Phone and television**: on a phone it installs as an app. On a television the arrows of the
+  remote move about the page, and a phone signs it in by scanning a code.
+
+  ![The start page, the music library and the player on a phone](docs/images/phone.webp)
+
 - **Downloads**: single files that resume where they stopped, and whole folders as a ZIP made on the
   fly, without a temporary file.
 - **Visualisations**: Winamp AVS, MilkDrop, Geiss and others, with one search across every preset
@@ -133,6 +147,16 @@ The release carries every visualiser whose code and presets may be passed on: **
 project's own), **MilkDrop** with butterchurn's presets, **Geiss**, **AVS (Winamp)** with the 17
 presets of mscopes, **VoltViz**, **Sound Forms** and **Retro Classics** (Atari Video Music, tracker
 screens, VSG+ and the project's own versions of Cthugha). Favourites gather presets from all of them.
+
+![A MilkDrop preset fills the window above the player: glowing swirls over dark water at sunset](docs/images/visualizer-milkdrop.webp)
+
+One search goes through every preset at once:
+
+![The preset list searched for "crystal" finds presets in several visualisers, over a spiked sphere that moves with the music](docs/images/visualizer-list.webp)
+
+One of the project's own:
+
+![Northern lights over a lake that mirrors them](docs/images/visualizer-fable.webp)
 
 Collections that may not be passed on are not here: Winamp AVS packs, further MilkDrop packs and
 their textures, Shadertoy shaders, Font Awesome Pro. Put your own copies in `frontend/vendor/` before

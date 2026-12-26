@@ -7,7 +7,8 @@ import { stub } from "../../../scripts/test-hooks.mjs";
 const said: string[] = [];
 stub(new URL("../toast.ts", import.meta.url), { showToast: (text: string) => { said.push(text); } });
 const { AUTO, PresetChoice } = await import("./choice.ts");
-const { failedPresets } = await import("./failed-presets.ts");
+const { failedPresets, heavyPresets } = await import("./failed-presets.ts");
+const { setQuality } = await import("./quality.ts");
 
 const KEY = "media-visualizer-preset:test";
 let visualizers = 0;
@@ -27,8 +28,8 @@ function dice(seed = 7): () => number {
   };
 }
 
-/** A visualizer that shows each preset `load` ms after it was asked to, drawing ten frames a second. */
-function listener(members: string[], setup: Record<string, unknown> = {}, load = 0) {
+/** A visualizer that shows each preset `load` ms after it was asked to, drawing 25 frames a second, or as `frame` says for a preset. */
+function listener(members: string[], setup: Record<string, unknown> = {}, load = 0, frame: (id: string) => number = () => 40) {
   let changes = 0;
   const choice = new PresetChoice({
     visualizer, key: KEY, options: {}, seconds: 30, members: () => members, random: dice(), changed: () => { changes += 1; }, ...setup
@@ -39,7 +40,7 @@ function listener(members: string[], setup: Record<string, unknown> = {}, load =
   const broken = new Set<string>();
   const run = (seconds: number): string[] => {
     const seen: string[] = [];
-    for (const until = now + seconds * 1000; now < until; now += 100) {
+    for (const until = now + seconds * 1000; now < until; now += frame(choice.current)) {
       const next = choice.due(now);
       if (coming && !choice.wants(coming.id)) coming = null;
       if (next !== null) coming = { id: next, at: now + load };
@@ -254,4 +255,57 @@ test("only what may be dealt is dealt, unless the listener's favourites say othe
   const dealt = (id: string): boolean => id !== "quiet";
   assert.ok(!listener(members, { dealt }).run(300).includes("quiet"));
   assert.ok(listener(members, { dealt, options: { autoFilter: ["a", "quiet"] } }).run(300).includes("quiet"));
+});
+
+test("a preset this device cannot keep up with is passed over by Auto for a month, and can still be chosen", () => {
+  const members = ["a", "b", "heavy", "c"];
+  const slow = (id: string): number => (id === "heavy" ? 70 : 33);
+  const { choice, run } = listener(members, {}, 0, slow);
+  choice.choose("heavy");
+  run(8);
+  choice.choose(AUTO);
+  assert.equal(heavyPresets(visualizer).has("heavy"), false, "its programs may still have been compiling");
+  const first = run(400);
+  assert.ok(first.filter((id) => id === "heavy").length <= 1, `Auto showed it ${first.filter((id) => id === "heavy").length} times`);
+  assert.equal(heavyPresets(visualizer).has("heavy"), true);
+  assert.ok(choice.list().includes("heavy"));
+  choice.choose("heavy");
+  assert.equal(run(30).at(-1), "heavy");
+
+  const later = listener(members, { random: dice(3) }, 0, slow);
+  later.choice.choose(AUTO);
+  assert.equal(later.run(400).includes("heavy"), false, "the browser remembers it");
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 31 * 86_400_000;
+    assert.equal(heavyPresets(visualizer).has("heavy"), false);
+  } finally {
+    Date.now = now;
+  }
+});
+
+test("Auto goes on from a preset that is too heavy instead of showing it to the end of its turn", () => {
+  const { run } = listener(["heavy", "light"], { options: { preset: undefined, resume: "heavy" } }, 0, (id) => (id === "heavy" ? 80 : 16));
+  assert.deepEqual(run(14), ["heavy", "light"]);
+});
+
+test("where everything is slow it is the machine, and no preset is blamed", () => {
+  const members = Array.from({ length: 12 }, (_, at) => `p${at}`);
+  const { run } = listener(members, {}, 0, () => 60);
+  run(600);
+  assert.deepEqual(members.filter((id) => heavyPresets(visualizer).has(id)), []);
+});
+
+test("neither a pause nor full quality makes a preset heavy", () => {
+  let frames = 0;
+  const pausing = listener(["a", "b"], {}, 0, () => ((frames += 1) % 100 ? 33 : 9000));
+  pausing.run(300);
+  assert.deepEqual(["a", "b"].filter((id) => heavyPresets(visualizer).has(id)), []);
+  setQuality("full");
+  try {
+    listener(["a", "b"], {}, 0, (id) => (id === "a" ? 90 : 16)).run(300);
+    assert.equal(heavyPresets(visualizer).has("a"), false);
+  } finally {
+    setQuality("auto");
+  }
 });

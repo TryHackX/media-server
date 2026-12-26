@@ -31,8 +31,7 @@ FRONTEND = PROJECT_ROOT / "frontend"
 LOCAL_CONFIG = PROJECT_ROOT / "config" / "config.local.toml"
 LOCAL_PHP_CONFIG = PROJECT_ROOT / "integrations" / "php" / "stage" / "config.local.php"
 
-# Files that may legitimately be missing from git's view (fresh checkout without a
-# private config) but must never be committed if present.
+# Private files: they may be missing, and must never be committed.
 PRIVATE_FILES = (LOCAL_CONFIG, LOCAL_PHP_CONFIG)
 
 TEXT_SUFFIXES = {
@@ -122,14 +121,13 @@ def _npm() -> str:
 
 def step_frontend_types() -> None:
     npm = _npm()
-    _run([npm, "exec", "--", "tsc", "--noEmit"], cwd=FRONTEND)
+    _run([npm, "run", "types"], cwd=FRONTEND)
 
 
 def step_frontend_build() -> None:
     npm = _npm()
     with tempfile.TemporaryDirectory(prefix="media-web-build-") as tmp:
-        # Build into a scratch directory: the gate verifies the build, it never
-        # replaces the deployed public/assets/build (that is scripts/install.py's job).
+        # The gate checks the build and never replaces the deployed public/assets/build.
         _run([npm, "exec", "--", "vite", "build", "--outDir", tmp, "--emptyOutDir"], cwd=FRONTEND)
 
 

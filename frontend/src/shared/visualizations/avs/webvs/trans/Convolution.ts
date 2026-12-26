@@ -1,39 +1,19 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import isArray from "lodash-es/isArray";
 import reduce from "lodash-es/reduce";
 import Component, { IContainer } from "../Component";
 import IMain from "../IMain";
-import { glslFloatRepr, WebGLVarType } from "../utils";
-import RenderingContext from "../webgl/RenderingContext";
+import { glslFloatRepr } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { cpuFrameRun } from "../cpuFrameRun";
 import { convolutionGlsl, convolutionRecursive, convolveAvs, planConvolution, powerOfTwo } from "./convolutionCpu";
-import { ConvolutionEdges, ConvolutionEdgesGpu, FrameTransfer } from "./convolutionEdges";
+import { ConvolutionEdgesGpu, FrameTransfer } from "./convolutionEdges";
 import { ConvolutionWasm } from "./convolutionWasm";
-
-/**
- * Edge handling modes for [[Convolution]] component
- */
-enum ConvEdgeMode {
-    /**
-     * Extend edge value beyond edge
-     */
-    EXTEND = 0,
-    /**
-     * Wrap around to opposite edge
-     */
-    WRAP,
-}
 
 /**
  * Options for [[Convolution]] component
  */
 export interface IConvolutionOpts {
-    /**
-     * Edge handline mode. see [[ConvEdgeMode]].
-     * Default: `EXTEND`
-     */
-    edgeMode: string;
     /**
      * Automatically compute scale value. Default: `true`
      */
@@ -50,6 +30,11 @@ export interface IConvolutionOpts {
      * Convolution bias value. Default: 0
      */
     bias: number;
+    /** Fork: the APE's switches, and AVS's own way with the picture's edges (trans/Extras.ts ConvolutionFilter) */
+    avsEdges?: boolean;
+    wrap?: boolean;
+    absolute?: boolean;
+    twoPass?: boolean;
 }
 
 /**
@@ -58,16 +43,9 @@ export interface IConvolutionOpts {
 export default class Convolution extends Component {
     public static componentName: string = "Convolution";
     public static componentTag: string = "trans";
-    protected static optUpdateHandlers = {
-        edgeMode: "updateProgram",
-        kernel: ["updateScale", "updateProgram"],
-        scale: "updateScale",
-        bias: "updateProgram",
-    };
     protected static defaultOptions: IConvolutionOpts = {
         autoScale: true,
         bias: 0,
-        edgeMode: "EXTEND",
         kernel: [
             0, 0, 0,
             0, 1, 0,
@@ -82,14 +60,12 @@ export default class Convolution extends Component {
     /**
      * Fork: a kernel that runs in place and reads pixels it has already written (convolutionCpu.ts):
      * "edges" where only the last column and the last two rows do (the GPU's pass, then those in
-     * two more passes on the GPU, convolutionEdges.ts; on the processor for frames wider than its
-     * loop), "frame" where the second pass reads the rows above (the whole filter on the
+     * two more, convolutionEdges.ts), "frame" where the second pass reads the rows above (the whole filter on the
      * processor, its inside in WebAssembly SIMD where there is any, a user of the frame run,
      * cpuFrameRun.ts).
      */
     private cpuPlan;
     private cpuMode: "" | "edges" | "frame";
-    private edges: ConvolutionEdges | null;
     private edgesGpu: ConvolutionEdgesGpu | null;
     private wasm: ConvolutionWasm | null;
     private wasmSize: string;
@@ -144,27 +120,16 @@ export default class Convolution extends Component {
         if (this.cpuMode === "edges" && ConvolutionEdgesGpu.fits(width, height)) {
             // The picture as it was: the pass draws into the set's other texture.
             const source = tsm.getCurrentTexture();
-            this.program.run(tsm, { scale: this.scale, bias: this.opts.bias });
+            this.program.run(tsm, {});
             (this.edgesGpu ||= new ConvolutionEdgesGpu(this.main.getRctx(), this.cpuPlan)).draw(tsm, source, width, height);
             return;
         }
-        const edges = this.cpuMode === "edges" && ConvolutionEdges.fits(width, height);
-        if (edges) {
-            (this.edges ||= new ConvolutionEdges(this.main.getRctx())).read(width, height);
-        }
-        this.program.run(tsm, { scale: this.scale, bias: this.opts.bias });
-        if (edges) {
-            this.edges.draw(tsm, this.cpuPlan);
-        }
+        this.program.run(tsm, {});
     }
 
     public destroy() {
         super.destroy();
         this.program.destroy();
-        if (this.edges) {
-            this.edges.destroy();
-            this.edges = null;
-        }
         if (this.edgesGpu) {
             this.edgesGpu.destroy();
             this.edgesGpu = null;
@@ -181,10 +146,6 @@ export default class Convolution extends Component {
             this.scale = reduce(opts.kernel, (memo, num) => memo + num, 0);
         } else {
             this.scale = opts.scale;
-        }
-        // Fork: the scale decides the code (its sign and how it divides), so the program follows it.
-        if (this.program) {
-            this.updateProgram();
         }
     }
 
@@ -258,9 +219,6 @@ export default class Convolution extends Component {
         this.cpuMode = "";
         this.wasm = null;
         this.wasmSize = "";
-        if (this.edgesGpu) {
-            this.edgesGpu.destroy();
-        }
         this.edgesGpu = null;
         if (plan && !centerOnly && leading >= 24 && leading < 49) {
             this.cpuPlan = plan;
@@ -304,19 +262,11 @@ export default class Convolution extends Component {
         const [positive0, negative0] = sums(0);
         const [positive1, negative1] = sums(1);
 
-        const program = new ShaderProgram(this.main.getRctx(), {
-            bindings: {
-                uniforms: {
-                    bias: { name: "u_bias", valueType: WebGLVarType._1F },
-                    scale: { name: "u_scale", valueType: WebGLVarType._1F },
-                },
-            },
+        this.program = new ShaderProgram(this.main.getRctx(), {
             fragmentShader: `
                 #ifdef GL_FRAGMENT_PRECISION_HIGH
                 precision highp float;
                 #endif
-                uniform float u_scale;
-                uniform float u_bias;
                 vec2 texel;
                 vec3 px(vec2 offset) {
                     vec2 pos = clamp(v_position + texel * offset, ${opts.avsEdges
@@ -352,10 +302,5 @@ export default class Convolution extends Component {
             `,
             swapFrame: true,
         });
-
-        if (this.program) {
-            this.program.destroy();
-        }
-        this.program = program;
     }
 }

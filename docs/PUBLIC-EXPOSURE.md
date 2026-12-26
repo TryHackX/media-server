@@ -235,3 +235,5 @@ with a certificate carrying the name of the page, and other services on the same
 5. Signing up a new account ends with an e-mail and a **link that works**.
 6. A few wrong passwords from one address limit only that address. If they limit everybody, correct `[proxy] trusted`.
 7. On a phone the page **can be installed**, and without a network it says so.
+8. Only with packs of your own (`VENDOR.md`): the address of any file under `/assets/milkdrop/` or `/assets/avs/`, opened in a private window after
+   the first sign-in, answers **403**. When it gives the file, the path at `TRYHACKX_PACKS_KEY` in the Apache file is not the folder of the sessions.

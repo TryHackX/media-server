@@ -12,8 +12,6 @@ mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 float sq(float x) { return x * x; }
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec3 toLinear(vec3 c) { return pow(max(c, 0.0), vec3(2.2)); }
-float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
-float smax(float a, float b, float k) { return -smin(-a, -b, k); }
 `;
 
 export const HASH = /* glsl */ `
@@ -31,12 +29,6 @@ float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x), mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-float vnoise3(vec3 p) {
-  vec3 i = floor(p), f = fract(p);
-  vec3 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), u.x), mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), u.x), u.y),
-             mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), u.x), mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), u.x), u.y), u.z);
 }
 // Simplex noise in two dimensions, -1..1.
 float snoise(vec2 p) {
@@ -70,11 +62,6 @@ float snoise3(vec3 p) {
 float fbm(vec2 p) {
   float sum = 0.0, amp = 0.5;
   for (int i = 0; i < 5; i++) { sum += amp * snoise(p); p = rot(0.5) * p * 2.03 + 17.7; amp *= 0.5; }
-  return sum;
-}
-float fbm3(vec3 p) {
-  float sum = 0.0, amp = 0.5;
-  for (int i = 0; i < 4; i++) { sum += amp * snoise3(p); p = p.yzx * 2.02 + vec3(13.1, 7.7, 3.3); amp *= 0.5; }
   return sum;
 }
 `;
@@ -137,10 +124,9 @@ vec4 bicubic(sampler2D tex, vec2 uv, vec2 size) {
  * log-spaced bands (30 Hz – 16 kHz, 0–1, smoothed), row 1 the waveform (-1…1).
  */
 export const AUDIO = /* glsl */ `
-uniform float uTime, uDt, uFlow, uBass, uLowMid, uMid, uHigh, uAir, uLevel, uKick, uHat, uBeat, uBeatPhase, uBreath, uPresence;
+uniform float uTime, uFlow, uLevel, uKick;
 uniform sampler2D uSpec;
 float spec(float x) { return texture(uSpec, vec2(clamp(x, 0.004, 0.996), 0.25)).r; }
-float wave(float x) { return texture(uSpec, vec2(clamp(x, 0.004, 0.996), 0.75)).r; }
 `;
 
 export const COMMON = MATH + HASH + NOISE + COLOR;

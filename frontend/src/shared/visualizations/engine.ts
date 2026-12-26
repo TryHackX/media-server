@@ -1,4 +1,4 @@
-import { decimate, rateFactor, scaledFftSize } from "./audio-rate";
+import { rateFactor, scaledFftSize } from "./audio-rate";
 import { CalmPicture } from "./calm-picture";
 import { AUTO, NothingToPlay } from "./choice";
 import { failedPresets } from "./failed-presets";
@@ -9,10 +9,8 @@ import {
 import { FAVORITES_VISUALIZER } from "./favorites-plugin";
 import { canonicalVisualizerId } from "./internal-plugin";
 import { RANDOM_NEXT_KEY, randomPreset } from "./random-next";
-import { readStored, writeStored } from "./storage";
+import { readStored, VISUALIZER_KEY, writeStored } from "./storage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool, VisualizerPlugin } from "./types";
-
-const STORAGE_KEY = "media-visualizer-mode";
 
 /**
  * Why the visualizer does not play: no WebGL 2 or WebAssembly here ("unsupported"); it could not be
@@ -90,15 +88,7 @@ function canDraw(): boolean {
 export class VisualizerEngine {
   private frame = 0;
   private running = false;
-  private previousTime = performance.now();
-  private frequency = new Uint8Array(new ArrayBuffer(1));
-  private waveform = new Uint8Array(new ArrayBuffer(1));
-  /** What the analyser gives at a rate above 48 kHz, before it is read down (audio-rate.ts). */
-  private rawFrequency = new Uint8Array(new ArrayBuffer(1));
-  private rawWaveform = new Uint8Array(new ArrayBuffer(1));
-  private readonly rate: number;
   private pluginIndex = 0;
-  private readonly context: CanvasRenderingContext2D | null;
   /** The mounted WebGL visualizer, while the current plugin is one. */
   private external: Mounted | null = null;
   /** How many times in a row the current visualizer could not be fetched. */
@@ -139,15 +129,7 @@ export class VisualizerEngine {
     /** The visualizers the panel offers (enabled): "Ulubione" plays the favourites of these. */
     private readonly offered: readonly string[] = plugins.map((plugin) => plugin.id)
   ) {
-    // An alpha channel is what lets a visualiser fade old frames with
-    // "destination-out" instead of painting translucent black over them. Blending
-    // towards black never quite arrives in eight bits, so it leaves a coloured
-    // haze; removing alpha instead reaches full transparency and the panel
-    // background shows through cleanly. Every plugin paints an opaque backdrop,
-    // so nothing else changes.
-    this.context = canvas.getContext("2d", { alpha: true });
-    this.rate = rateFactor(analyser.context.sampleRate);
-    const index = plugins.findIndex((plugin) => plugin.id === canonicalVisualizerId(readStored(STORAGE_KEY) ?? ""));
+    const index = plugins.findIndex((plugin) => plugin.id === canonicalVisualizerId(readStored(VISUALIZER_KEY) ?? ""));
     if (index >= 0) this.pluginIndex = index;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) this.rest();
@@ -175,9 +157,8 @@ export class VisualizerEngine {
     this.startPreset = preset !== undefined ? { plugin: id, preset } : null;
     this.refusals = 0;
     this.losses = [];
-    this.current()?.reset?.();
     this.pluginIndex = index;
-    writeStored(STORAGE_KEY, id);
+    writeStored(VISUALIZER_KEY, id);
     this.configurePlugin();
     // A WebGL context per visualizer is a scarce thing (browsers allow about
     // sixteen), so the one being left is released, not parked.
@@ -241,10 +222,6 @@ export class VisualizerEngine {
     let at = (history?.at ?? -1) + direction;
     while (history?.list[at] !== undefined && failed.has(history.list[at]!)) at += direction;
     return history?.list[at] === undefined ? -1 : at;
-  }
-
-  public nextPreset(): void {
-    this.external?.renderer?.next();
   }
 
   /** Where the track stands and what it is called, asked whenever a visualizer needs it. */
@@ -403,7 +380,6 @@ export class VisualizerEngine {
 
   public start(): void {
     this.running = true;
-    this.previousTime = performance.now();
     void loadFavorites();
     if (this.external?.problem && this.external.problem !== "unsupported") this.retry();
     else this.prepareExternal();
@@ -417,25 +393,17 @@ export class VisualizerEngine {
   }
 
   /** The panel has another size; before `start` there is nothing to draw in it. */
-  public resize(reset = false): void {
+  public resize(): void {
     if (!this.running) return;
-    if (reset) this.current()?.reset?.();
     this.paint(performance.now());
   }
 
   private configurePlugin(): void {
     const plugin = this.current();
     if (!plugin) return;
-    // The window a plugin asked for, at 44.1/48 kHz; a faster context gets an
-    // analyser as many times longer, read down to the same samples and bins.
-    const nominal = plugin.fftSize ?? 2048;
-    this.analyser.fftSize = scaledFftSize(nominal, this.rate);
+    // The window a plugin asked for, at 44.1/48 kHz; a faster context gets an analyser as many times longer.
+    this.analyser.fftSize = scaledFftSize(plugin.fftSize ?? 2048, rateFactor(this.analyser.context.sampleRate));
     this.analyser.smoothingTimeConstant = plugin.smoothing ?? 0.85;
-    const samples = this.analyser.fftSize / this.rate;
-    this.frequency = new Uint8Array(new ArrayBuffer(samples / 2));
-    this.waveform = new Uint8Array(new ArrayBuffer(samples));
-    this.rawFrequency = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
-    this.rawWaveform = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
   }
 
   private schedule(): void {
@@ -466,7 +434,6 @@ export class VisualizerEngine {
 
   private mountExternal(plugin: VisualizerPlugin): void {
     const factory = plugin.external;
-    if (!factory) return;
     const resume = this.resume;
     this.resume = "";
     this.unmountExternal();
@@ -604,48 +571,6 @@ export class VisualizerEngine {
   private paint(time: number): void {
     const plugin = this.current();
     if (!plugin) return;
-    if (plugin.external) {
-      this.paintExternal(plugin, time);
-      return;
-    }
-    this.canvas.hidden = false;
-    const context = this.context;
-    if (!context) return;
-    // Measure the container, not the canvas. A canvas contributes its pixel
-    // buffer as intrinsic size, so sizing the buffer from the canvas's own box
-    // lets a layout feed its previous frame back in and stay stretched after the
-    // panel shrinks. The canvas fills its parent, so the parent's content box is
-    // the same rectangle without that loop.
-    const host = this.canvas.parentElement;
-    const bounds = this.canvas.getBoundingClientRect();
-    const measuredWidth = host?.clientWidth || bounds.width;
-    const measuredHeight = host?.clientHeight || bounds.height;
-    const width = Math.max(1, Math.floor(measuredWidth));
-    const height = Math.max(1, Math.floor(measuredHeight));
-    const scale = Math.min(window.devicePixelRatio || 1, 2);
-    const pixelWidth = Math.floor(width * scale);
-    const pixelHeight = Math.floor(height * scale);
-    if (this.canvas.width !== pixelWidth || this.canvas.height !== pixelHeight) {
-      this.canvas.width = pixelWidth;
-      this.canvas.height = pixelHeight;
-    }
-    context.setTransform(scale, 0, 0, scale, 0, 0);
-    if (this.rate === 1) {
-      this.analyser.getByteFrequencyData(this.frequency);
-      this.analyser.getByteTimeDomainData(this.waveform);
-    } else {
-      this.analyser.getByteFrequencyData(this.rawFrequency);
-      this.frequency.set(this.rawFrequency.subarray(0, this.frequency.length));
-      this.analyser.getByteTimeDomainData(this.rawWaveform);
-      decimate(this.rawWaveform, this.rate, this.waveform);
-    }
-    plugin.render({ canvas: this.canvas, context, analyser: this.analyser, frequency: this.frequency,
-      waveform: this.waveform, sampleRate: this.analyser.context.sampleRate / this.rate,
-      width, height, time, delta: Math.min(80, Math.max(0, time - this.previousTime)) });
-    this.previousTime = time;
-  }
-
-  private paintExternal(plugin: VisualizerPlugin, time: number): void {
     if (this.external?.id !== plugin.id) this.mountExternal(plugin);
     const renderer = this.external?.renderer;
     // The 2D canvas makes way only once the WebGL one is there to take its place.
@@ -656,7 +581,6 @@ export class VisualizerEngine {
     const height = Math.max(1, Math.floor(host?.clientHeight || 1));
     renderer.resize(width, height);
     if (renderer.render(time) !== false) this.external?.calm?.follow(time);
-    this.previousTime = time;
     // "Auto" moved on (or a preset failed): the panel shows what is on screen.
     if (renderer.current() !== this.shownPreset) this.notifyPresets();
     if (!renderer.lost?.()) return;

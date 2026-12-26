@@ -566,6 +566,7 @@
   }
 
   .account-panel--entries {
+    container: account-entries / inline-size;
     display: flex;
     min-width: 0;
     flex-direction: column;
@@ -585,20 +586,52 @@
     margin: 0;
   }
 
-  .account-list__sort {
-    width: auto;
-    max-width: 100%;
+  /* Search over the two choices; side by side where the list is wide enough. */
+  .account-list__tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
   }
 
-  .account-list--paged {
+  .account-list__tools > .input {
+    min-width: 0;
+  }
+
+  .account-list__tools > [type="search"] {
+    grid-column: 1 / -1;
+  }
+
+  @container account-entries (min-width: 34rem) {
+    .account-list__tools {
+      grid-template-columns: minmax(0, 1fr) 9rem 12rem;
+    }
+
+    .account-list__tools > [type="search"] {
+      grid-column: auto;
+    }
+  }
+
+  .account-panel--entries > .account-list {
     flex: 1 1 auto;
     align-content: start;
     align-self: stretch;
   }
 
-  .account-list__more {
-    align-self: center;
-    margin-top: var(--space-4);
+  .account-list__pages {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--color-border);
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .account-list__pages > select {
+    width: auto;
+    margin-left: auto;
   }
 
   /* Tiles that come in fours (account numbers, account overview in the admin panel): four in a row when each

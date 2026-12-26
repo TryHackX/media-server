@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { nsEelAccepts, nsEelCompiles, nsEelNormalize, nsEelPreprocess, nsEelSegments, plainNumber } from "./ns-eel-syntax.ts";
+import { nsEelAccepts, nsEelNormalize, nsEelPreprocess, nsEelSegments, plainNumber } from "./ns-eel-syntax.ts";
+
+/** Whether AVS 2.81 compiled this code at all (an empty section compiles to nothing anyway). */
+const nsEelCompiles = (source: string): boolean => nsEelSegments(nsEelPreprocess(source)).every(nsEelAccepts);
 
 test("pieces are cut at every semicolon, brackets or not, and empty ones are skipped", () => {
   assert.deepEqual(nsEelSegments(nsEelPreprocess("a=1;; b=2 ;\r\n;c=(1;2)")), ["a=1", "b=2", "c=(1", "2)"]);

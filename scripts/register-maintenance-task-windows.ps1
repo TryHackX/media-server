@@ -1,25 +1,17 @@
 <#
 .SYNOPSIS
-    Registers the daily maintenance run in Task Scheduler.
+    Registers the nightly run in Task Scheduler. Needs an elevated PowerShell once.
 
 .DESCRIPTION
-    One task beside the service supervisor does everything that should happen on
-    its own: the catalogue scan, the metadata queue, the film lookups and the
-    library digest. -MultipleInstances IgnoreNew keeps a run longer than a day
-    from starting a second one; the scan, the queue and the lookups hold locks of
-    their own in the database too.
+    One task for the scan, reading files, genres of films and the digest. A run longer than a day does not start a second one.
 
-    Registration needs an elevated PowerShell/UAC once.
-
-    Keep this file pure ASCII: Windows PowerShell 5.1 reads a .ps1 without a BOM
-    using the system ANSI code page, and a stray accent breaks parsing.
+    ASCII only: Windows PowerShell 5.1 reads a script without a BOM in the system's code page.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string] $TaskName = 'TryHackX Media Maintenance',
     [string] $At = '04:15',
-    # php.exe for the weekly digest. WampServer does not put PHP on PATH, and without
-    # this the task would log "php is not on PATH" every night for ever.
+    # php.exe for the weekly digest: WampServer does not put PHP on PATH.
     [string] $PhpPath = '',
     # How many queued files one nightly run reads tags and video facts from.
     [ValidateRange(1, 100000)]

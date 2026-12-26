@@ -262,6 +262,26 @@ def test_a_folder_that_cannot_hold_sessions_leaves_them_where_php_keeps_them(bri
         server.stop()
 
 
+def test_the_owners_packs_open_for_whoever_is_signed_in(bridge_http, bridge_db) -> None:
+    """Apache compares the cookie with the file (deploy/apache); here only the two have to agree."""
+    bridge_db.user("listener")
+    key = bridge_http.sessions / "packs-key"
+    key.unlink(missing_ok=True)
+    stranger, client = bridge_http.client(), bridge_http.client()
+    stranger.get("auth_state")
+    stranger.get("session")
+    assert stranger.cookie("TRYHACKXTESTPACKS") is None and not key.exists()
+
+    assert client.sign_in("listener").status == 200
+    first = key.read_text(encoding="ascii")
+    assert re.fullmatch("[0-9a-f]{32}", first) and client.cookie("TRYHACKXTESTPACKS") == first
+    # Another value, on wish: every open page gets it with its next answer.
+    key.unlink()
+    assert _signed_in(client)
+    assert client.cookie("TRYHACKXTESTPACKS") == key.read_text(encoding="ascii") != first
+    assert client.post("logout", {}).status == 200 and not client.cookie("TRYHACKXTESTPACKS")
+
+
 def test_visits_to_the_sign_in_page_are_forgotten_after_a_day_and_sessions_are_not(bridge_php, tmp_path) -> None:
     for name, content, hours in (("a", "media_bridge_csrf|s:1:\"x\";", 30), ("b", "logged_in|b:1;", 30), ("c", "", 2)):
         file = tmp_path / f"sess_{name}"

@@ -13,6 +13,7 @@ import { trackLine } from "./track";
 import type {
   CatalogFetch, ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool, VisualizerPlugin
 } from "./types";
+import { unwrapped } from "./unwrapped";
 
 /**
  * MilkDrop — Ryan Geiss's Winamp visualizer — through butterchurn, its WebGL 2
@@ -52,15 +53,6 @@ const DARK_SECONDS = 5;
 
 let presetsPromise: Promise<PresetMap> | null = null;
 
-/** The preset packs are UMD bundles of an ES module; the map sits under one or two `default`s. */
-function unwrap(module: unknown): PresetMap {
-  let value: unknown = module;
-  for (let depth = 0; depth < 3 && value && typeof value === "object" && "default" in value; depth += 1) {
-    value = (value as { default: unknown }).default;
-  }
-  return (value && typeof value === "object" ? value : {}) as PresetMap;
-}
-
 function loadPresets(): Promise<PresetMap> {
   // The image pack first: 29 of its names are in the others too, whose version is kept.
   presetsPromise ??= Promise.all([
@@ -69,7 +61,7 @@ function loadPresets(): Promise<PresetMap> {
     import("butterchurn-presets/dist/extra.min.js"),
     import("butterchurn-presets/dist/md1.min.js")
   ])
-    .then((packs) => Object.assign({}, ...packs.map(unwrap)) as PresetMap)
+    .then((packs) => Object.assign({}, ...packs.map((pack) => unwrapped(pack))) as PresetMap)
     .catch((error: unknown) => {
       presetsPromise = null;
       throw error;
@@ -734,6 +726,6 @@ const MILKDROP: MilkdropKind = { id: "milkdrop", pool: () => true, storageKey: "
 const GEISS: MilkdropKind = { id: "geiss", pool: isGeiss, storageKey: "media-visualizer-preset:geiss", withPacks: false };
 
 export const milkdropVisualizers: VisualizerPlugin[] = [
-  { id: MILKDROP.id, label: "MilkDrop", external: milkdrop(MILKDROP), catalog: milkdropCatalog(MILKDROP), render: () => undefined },
-  { id: GEISS.id, label: "Geiss (MilkDrop)", external: milkdrop(GEISS), catalog: milkdropCatalog(GEISS), render: () => undefined }
+  { id: MILKDROP.id, label: "MilkDrop", external: milkdrop(MILKDROP), catalog: milkdropCatalog(MILKDROP) },
+  { id: GEISS.id, label: "Geiss (MilkDrop)", external: milkdrop(GEISS), catalog: milkdropCatalog(GEISS) }
 ];

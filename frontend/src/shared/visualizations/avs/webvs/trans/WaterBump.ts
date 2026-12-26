@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Trans / Water Bump, ported from Nullsoft's vis_avs 2.81d (r_waterbump.cpp, BSD
  * licence): a height field the frame is seen through. Every beat drops a blob
@@ -22,6 +22,7 @@ import { HIGH_PRECISION } from "../avsSupport";
 import Component from "../Component";
 import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
+import { unsmoothed } from "../webgl/textures";
 
 export default class WaterBump extends Component {
     public static componentName: string = "WaterBump";
@@ -70,7 +71,7 @@ export default class WaterBump extends Component {
     public draw() {
         const opts = this.opts;
         const gl = this.main.getRctx().getGl();
-        const scale = this.main.avsScale || 1;
+        const scale = this.main.avsScale;
         const w = Math.max(1, Math.round(gl.drawingBufferWidth / scale));
         const h = Math.max(1, Math.round(gl.drawingBufferHeight / scale));
         if (!this.buffers || this.width !== w || this.height !== h) {
@@ -149,10 +150,7 @@ export default class WaterBump extends Component {
         if (!this.texture) {
             this.texture = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, this.texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            unsmoothed(gl);
         } else {
             gl.bindTexture(gl.TEXTURE_2D, this.texture);
         }

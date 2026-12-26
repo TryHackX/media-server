@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * AVS's plug-in interface in the browser: effects that AVS ran as APE DLLs (and Sonique
  * visualizations through its SVP Loader) as ports with AVS's own calling convention —
@@ -18,11 +18,13 @@
  * except for a port that only adds to pixels with saturation (`additive`): its writes go through
  * the plotter (avsDraw.ts), blended additively by GL, with no copy of the frame.
  */
+import { debug } from "../../debug";
 import Component from "../Component";
 import { avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE } from "../avsDraw";
 import { cRand } from "../avsRandom";
 import { avsBufferName } from "../converterCompat";
 import { fromBase64Config, msvcRand, svpFileName } from "./config";
+import { unsmoothed } from "../webgl/textures";
 
 /** A port's context: what AVS handed an APE's render() and APEinfo. */
 export interface ApeContext {
@@ -195,10 +197,7 @@ export class CpuFrame {
         if (!this.upload) {
             this.upload = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, this.upload);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
         } else {
             gl.bindTexture(gl.TEXTURE_2D, this.upload);
         }
@@ -325,7 +324,7 @@ export class Ape extends Component {
     public static componentName: string = "Ape";
     public static componentTag: string = "misc";
     // Fields without initializers: the base constructor runs init() before they would apply.
-    private effect: ApeEffect | null;
+    public effect: ApeEffect | null;
     private frame: CpuFrame | null;
 
     public init() {
@@ -344,11 +343,6 @@ export class Ape extends Component {
         }
     }
 
-    /** Whether a port runs this id (the audit lists the others as unsupported). */
-    public isSupported(): boolean {
-        return Boolean(this.effect);
-    }
-
     public draw() {
         if (!this.effect) {
             return;
@@ -358,8 +352,7 @@ export class Ape extends Component {
         const h = gl.drawingBufferHeight;
         const frame = this.frame;
         frame.size(w, h);
-        // (A test page may set __avsApeAdditive = false to compare with the frame copy.)
-        if (this.effect.additive && (globalThis as any).__avsApeAdditive !== false) {
+        if (this.effect.additive && debug.__avsApeAdditive !== false) {
             const { ctx, finish } = makeContext(this.main, gl, w, h, frame);
             const plotter = avsPlotter(this.main);
             plotter.begin(w, h);
@@ -415,7 +408,7 @@ export class SVP extends Component {
     public static componentName: string = "SVP";
     public static componentTag: string = "render";
     // Fields without initializers: the base constructor runs init() before they would apply.
-    private effect: SvpEffect | null;
+    public effect: SvpEffect | null;
     private frame: CpuFrame | null;
     private vd: SvpVisData | null;
 
@@ -434,10 +427,6 @@ export class SVP extends Component {
             console.warn(`AVS: ${this.opts.library} could not start`, error);
             this.effect = null;
         }
-    }
-
-    public isSupported(): boolean {
-        return Boolean(this.effect);
     }
 
     public draw() {

@@ -17,6 +17,7 @@ export type IconName =
   | "filter"
   | "folder"
   | "fullscreen"
+  | "gauge"
   | "grip"
   | "heart"
   | "history"
@@ -77,6 +78,7 @@ const definitions: Record<IconName, string> = {
   filter: "fa-sliders",
   folder: "fa-folder",
   fullscreen: "fa-expand",
+  gauge: "fa-gauge-high",
   grip: "fa-grip-vertical",
   heart: "fa-heart",
   history: "fa-clock-rotate-left",

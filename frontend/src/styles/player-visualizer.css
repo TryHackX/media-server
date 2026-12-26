@@ -128,8 +128,9 @@
     min-width: 5.5rem;
   }
 
-  /* "Random next" (the dice beside ‹ ›) and the calm mode: lit in the accent, and ringed, while on. */
-  :is(.visualizer-panel__random, .visualizer-panel__calm)[aria-pressed="true"] {
+  /* "Random next" (the dice beside ‹ ›), the calm mode and a quality of one's own: lit in the accent, and ringed, while on. */
+  :is(.visualizer-panel__random, .visualizer-panel__calm)[aria-pressed="true"],
+  .visualizer-panel__quality.is-active {
     box-shadow: inset 0 0 0 1px rgb(var(--color-accent-rgb) / 45%);
   }
 

@@ -106,7 +106,7 @@ export interface ProgramOptions {
   outputs?: number;
 }
 
-export type Blend = "none" | "add" | "alpha" | "max";
+export type Blend = "none" | "add";
 
 const FULLSCREEN_VERTEX = `#version 300 es
 precision highp float;
@@ -420,26 +420,24 @@ export class Kit {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
   }
 
-  /** A texture of float data (R16F or RGBA16F/32F), for audio and lookup tables. */
-  public dataTexture(width: number, height: number, channels: 1 | 4, data: Float32Array | null, options: { filter?: Filter; wrap?: Wrap; full?: boolean } = {}): WebGLTexture {
+  /** A texture of numbers (R16F), for the audio. */
+  public dataTexture(width: number, height: number, data: Float32Array): WebGLTexture {
     const gl = this.gl;
     const texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    const internal = channels === 1 ? gl.R16F : options.full ? gl.RGBA32F : gl.RGBA16F;
-    gl.texImage2D(gl.TEXTURE_2D, 0, internal, width, height, 0, channels === 1 ? gl.RED : gl.RGBA, gl.FLOAT, data);
-    const linear = (options.filter ?? "linear") === "linear" && (!options.full || this.floatLinear);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, linear ? gl.LINEAR : gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, linear ? gl.LINEAR : gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, this.wrapOf(options.wrap));
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, this.wrapOf(options.wrap));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, width, height, 0, gl.RED, gl.FLOAT, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.ownedTextures.add(texture);
     return texture;
   }
 
-  public updateDataTexture(texture: WebGLTexture, width: number, height: number, channels: 1 | 4, data: Float32Array): void {
+  public updateDataTexture(texture: WebGLTexture, width: number, height: number, data: Float32Array): void {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, channels === 1 ? gl.RED : gl.RGBA, gl.FLOAT, data);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.FLOAT, data);
   }
 
   /** An 8-bit texture for pictures (a cover, a video frame); filled by the caller. */
@@ -468,9 +466,8 @@ export class Kit {
       return;
     }
     gl.enable(gl.BLEND);
-    gl.blendEquation(mode === "max" ? gl.MAX : gl.FUNC_ADD);
-    if (mode === "alpha") gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    else gl.blendFunc(gl.ONE, gl.ONE);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE, gl.ONE);
   }
 
   private bind(target: Target | null, width?: number, height?: number): void {
@@ -562,21 +559,11 @@ export class Kit {
     this.passes(program, target, uniforms, blend, () => this.gl.drawArrays(this.gl.POINTS, 0, count));
   }
 
-  /** `instances` copies of a `vertices`-vertex strip (the vertex stage reads gl_VertexID and gl_InstanceID). */
-  public instances(program: Program, target: Target | null, vertices: number, instances: number, uniforms: Uniforms, blend: Blend = "add"): void {
-    this.passes(program, target, uniforms, blend, () => this.gl.drawArraysInstanced(this.gl.TRIANGLE_STRIP, 0, vertices, instances));
-  }
-
   public clear(target: Target | null, r = 0, g = 0, b = 0, a = 0): void {
     const gl = this.gl;
     this.bind(target);
     gl.clearColor(r, g, b, a);
     gl.clear(gl.COLOR_BUFFER_BIT);
-  }
-
-  /** Whether GPU time can be measured (EXT_disjoint_timer_query_webgl2). */
-  public get canTime(): boolean {
-    return Boolean(this.timerExt);
   }
 
   /** Starts measuring GPU time; `timeEnd` ends it. One at a time. */

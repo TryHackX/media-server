@@ -1,7 +1,6 @@
 /**
  * AVS Trans Automation (TomyLobo's eeltrans APE, version 1.25; its translator as
- * e_eeltrans_translate.cpp in grandchild/vis_avs — read against the original binary,
- * scratch/avs-reference/apes/eeltrans.md).
+ * e_eeltrans_translate.cpp in grandchild/vis_avs — read against the original binary).
  *
  * The APE hooks ns-eel's compile: while its "Activate AVSTrans Support" is on (a process-wide flag,
  * the last loaded config wins), every piece of code AVS compiles is first rewritten from the code of

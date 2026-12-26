@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cInt, triangleChannel, triangleDepth, triangleScreen, triangleSpans } from "./triangleRaster.ts";
+import { triangleChannel, triangleDepth, triangleScreen, triangleSpans } from "./triangleRaster.ts";
+import { cInt } from "../numbers.ts";
 
 const spans = (corners: number[], width: number, height: number): number[][] => {
     const out: number[][] = [];

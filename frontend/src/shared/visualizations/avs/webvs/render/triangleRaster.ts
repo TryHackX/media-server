@@ -1,15 +1,9 @@
 /**
  * Render / Triangle's arithmetic, as grandchild/vis_avs's e_triangle.cpp does it (render/Triangle.ts
  * draws with it): corners to pixels, the colour, the depth and the rows of a filled triangle. Pure,
- * so the tests load it with plain Node.
+ * nothing here touches the page.
  */
-
-const INT_MIN = -2147483648;
-
-/** C's (int) of a double as x86 converts it: toward zero; NaN and out of range give INT_MIN. */
-export function cInt(value: number): number {
-    return value > -2147483649 && value < 2147483648 ? Math.trunc(value) | 0 : INT_MIN;
-}
+import { cInt } from "../numbers";
 
 /** world_to_screen(): (v + 1) · half, half = (size − 1)/2, as an int. */
 export function triangleScreen(value: number, half: number): number {

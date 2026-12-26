@@ -7,8 +7,15 @@ export function field(label: string, control: HTMLElement): HTMLElement {
   return el("label", { className: "field" }, el("span", { className: "field__label", text: label }), control);
 }
 
+/** A setting that is on or off, drawn as a switch. */
 export function toggle(box: HTMLInputElement, label: string): HTMLElement {
+  box.setAttribute("role", "switch");
   return el("label", { className: "toggle-field" }, box, el("span", { text: label }));
+}
+
+/** One of many things to pick, a tick. */
+export function tick(box: HTMLInputElement, label: string): HTMLElement {
+  return el("label", { className: "tick-field" }, box, el("span", { text: label }));
 }
 
 export function checkbox(checked: boolean): HTMLInputElement {

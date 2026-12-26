@@ -24,8 +24,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = PROJECT_ROOT / "pyproject.toml"
-# Derived from [build-system].requires on every run; committed only so the lock
-# annotations reference a stable path instead of a temporary file.
+# Derived from [build-system].requires on every run; committed so that the locks name a stable path.
 BUILD_REQUIREMENTS = PROJECT_ROOT / "requirements-build.txt"
 LOCKS = (
     ("requirements.lock", ()),
@@ -56,8 +55,7 @@ def _compile_commands(uv: str, python_floor: str, upgrade: bool, packages: list[
     ]
     if upgrade:
         base.append("--upgrade")
-    # A security fix should move the package that has the hole and nothing else —
-    # "--upgrade" would drag every framework along with it.
+    # A security fix moves the package that has the hole and nothing else.
     for package in packages or []:
         base.extend(["--upgrade-package", package])
     # Relative inputs keep the "# via -r …" annotations stable across machines.
@@ -73,8 +71,7 @@ def pins(lock: str) -> list[str]:
 
 
 def write_pins(root: Path) -> None:
-    """The versions of the locks as plain requirements: GitHub looks for advisories in these files and
-    does not read ``.lock``. The installer takes the locks, with their hashes."""
+    """The versions of the locks as plain requirements, for GitHub, which looks for advisories here and does not read ``.lock``."""
     runtime, everything = (pins((root / name).read_text(encoding="utf-8")) for name, _extra in LOCKS)
     note = "# Generowane przez scripts/lock-deps.py z {}: te same wersje, bez sum kontrolnych.\n# Czyta je GitHub (Dependabot). Instalator bierze plik .lock.\n"
     for name, lock, lines in (

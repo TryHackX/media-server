@@ -184,8 +184,6 @@ const NAMES = ["C ", "C#", "D ", "D#", "E ", "F ", "F#", "G ", "G#", "A ", "A#",
 function command(cell: Cell): string | null {
   const low = Math.max(1, Math.min(15, cell.param & 15));
   switch (cell.effect) {
-    case "slideUp": return `a${hex(low, 1)}`;
-    case "slideDown": return `b${hex(low, 1)}`;
     case "tonePorta": return `c${hex(Math.max(1, (cell.param >> 4) & 15), 1)}`;
     case "vibrato": return `e${hex(low, 1)}`;
     case "speed": return `f${hex(Math.min(15, cell.param), 1)}`;

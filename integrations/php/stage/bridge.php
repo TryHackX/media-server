@@ -989,12 +989,14 @@ try {
         $limit = filter_var($_GET['limit'] ?? '20', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 100]]);
         $username = $_GET['username'] ?? null;
         $randomSeed = $_GET['random_seed'] ?? '';
+        $filter = $_GET['filter'] ?? 'all';
+        $query = $_GET['query'] ?? '';
         if (!is_string($section) || !is_string($kind) || !is_string($sort) || !is_int($page) || !is_int($limit)
-            || ($username !== null && !is_string($username)) || !is_string($randomSeed)) {
+            || ($username !== null && !is_string($username)) || !is_string($randomSeed) || !is_string($filter) || !is_string($query)) {
             throw new BridgeRequestException();
         }
         bridgeResponse(200, [
-            'entries' => $actions->accountEntries($identity, $section, $kind, $sort, $page, $limit, $username, $randomSeed),
+            'entries' => $actions->accountEntries($identity, $section, $kind, $sort, $page, $limit, $username, $randomSeed, $filter, $query),
         ]);
     }
     if ($method === 'GET' && $action === 'collections') {

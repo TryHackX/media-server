@@ -84,42 +84,6 @@ export function lineShaded(picture: Picture, x0: number, y0: number, x1: number,
   }
 }
 
-/** Joined lines through `points` (x0, y0, x1, y1, …); `closed` joins the last to the first. */
-export function polyline(picture: Picture, points: ArrayLike<number>, count: number, value: number, closed: boolean): void {
-  for (let k = 0; k + 1 < count; k += 1) {
-    line(picture, points[k * 2]!, points[k * 2 + 1]!, points[k * 2 + 2]!, points[k * 2 + 3]!, value);
-  }
-  if (closed && count > 2) line(picture, points[(count - 1) * 2]!, points[(count - 1) * 2 + 1]!, points[0]!, points[1]!, value);
-}
-
-/** A circle's outline. */
-export function circle(picture: Picture, cx: number, cy: number, radius: number, value: number): void {
-  const segments = Math.max(12, Math.min(160, Math.round(radius * 1.2)));
-  let px = cx + radius;
-  let py = cy;
-  for (let k = 1; k <= segments; k += 1) {
-    const angle = (2 * Math.PI * k) / segments;
-    const x = cx + Math.cos(angle) * radius;
-    const y = cy + Math.sin(angle) * radius;
-    line(picture, px, py, x, y, value);
-    px = x;
-    py = y;
-  }
-}
-
-/** A filled disc. */
-export function disc(picture: Picture, cx: number, cy: number, radius: number, value: number): void {
-  const { width, height, data } = picture;
-  const top = Math.max(0, Math.ceil(cy - radius));
-  const bottom = Math.min(height - 1, Math.floor(cy + radius));
-  for (let y = top; y <= bottom; y += 1) {
-    const half = Math.sqrt(Math.max(0, radius * radius - (y - cy) * (y - cy)));
-    const from = Math.max(0, Math.ceil(cx - half));
-    const to = Math.min(width - 1, Math.floor(cx + half));
-    if (to >= from) data.fill(value, y * width + from, y * width + to + 1);
-  }
-}
-
 /**
  * Outlines filled by the even-odd rule (holes stay open): each contour a flat list x0, y0, x1, …
  * Pixels whose centres are inside get `value`.

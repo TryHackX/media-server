@@ -10,6 +10,7 @@ import { runStepUp, type StepUpChallenge } from "./step-up";
 import { showToast } from "./toast";
 import type {
   AccountData,
+  AccountEntryFilter,
   AccountEntryPage,
   AccountEntrySort,
   ActiveSession,
@@ -716,27 +717,22 @@ export async function saveUserPreferences(preferences: Partial<UserPreferences>)
   return response.preferences;
 }
 
-export async function getAccountEntries(
-  section: "recent" | "favorites" | "rated",
-  kind: "all" | LibraryKind,
-  sort: AccountEntrySort,
-  page = 1,
-  limit = 20,
-  username?: string,
-  randomSeed = ""
-): Promise<AccountEntryPage> {
-  const query = new URLSearchParams({
-    action: "account_entries",
-    section,
-    kind,
-    sort,
-    page: String(page),
-    limit: String(limit)
-  });
-  if (username) query.set("username", username);
-  if (sort === "random") query.set("random_seed", randomSeed);
-  const response = await request<{ entries: AccountEntryPage }>(`${apiBase}?${query}`);
-  return response.entries;
+export interface AccountEntriesWanted {
+  section: "recent" | "favorites" | "rated";
+  kind: LibraryKind;
+  sort: AccountEntrySort;
+  filter: AccountEntryFilter;
+  query: string;
+  page: number;
+  limit: number;
+  username: string;
+  randomSeed: string;
+}
+
+export async function getAccountEntries({ randomSeed, page, limit, ...wanted }: AccountEntriesWanted): Promise<AccountEntryPage> {
+  const query = new URLSearchParams({ action: "account_entries", ...wanted, page: String(page), limit: String(limit) });
+  if (wanted.sort === "random") query.set("random_seed", randomSeed);
+  return (await request<{ entries: AccountEntryPage }>(`${apiBase}?${query}`)).entries;
 }
 
 /**

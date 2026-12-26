@@ -640,19 +640,13 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
   }
 
   // --- state -------------------------------------------------------------------------------------
-  const params = new URLSearchParams(window.location.search);
-  const lockedMode = MODES.findIndex(m => m.name === params.get('mode'));
-  const lockedPh = PHOSPHORS.find(p => p.name === params.get('phosphor')) ?? null;
-  const lockedShape = shapes().findIndex(s => s.name === params.get('shape'));
-  const lockedVariant = YT_VARIANTS.find(v => v === params.get('variant')) ?? null;
-
-  let mode = lockedMode >= 0 ? lockedMode : YT, modeTime = 0, beatsInMode = 0, barsInMode = 0, blank = 0;
+  let mode = YT, modeTime = 0, beatsInMode = 0, barsInMode = 0, blank = 0;
   let ytVariant: (typeof YT_VARIANTS)[number] = 'bass', polarK = 2, xyVariant: 'ms' | 'phase' = 'phase';
-  let phFrom = lockedPh ?? PHOSPHORS[0], phTo = phFrom, phMix = 1;
+  let phFrom = PHOSPHORS[0], phTo = phFrom, phMix = 1;
   let pulse = 0, flash = 0, kickS = 0, snareS = 0, hatS = 0, bassS = 0, trebleS = 0, energyS = 0;
   let eFast = -1, eSlow = 0, eWarm = 0, drop = 0, dropArmed = true, lastCut = -1e9;
   let yaw = 0, pitch = 0, roll = 0, xw = 0, zw = 0, spin = 0, spinVel = 0, morph = 1;
-  let shapeA = lockedShape >= 0 ? lockedShape : 0, shapeB = shapeA;
+  let shapeA = 0, shapeB = shapeA;
   let scatter = 0;
   const outer = fibSphere(N_OUTER), inner = fibSphere(N_INNER);
   const sphereBins = new Float32Array(40);
@@ -682,13 +676,13 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
     beatsInMode = 0;
     barsInMode = 0;
     blank = 1;
-    if (mode === YT) ytVariant = lockedVariant ?? (energetic ? (['dual', 'full', 'stereo'] as const)[Math.floor(Math.random() * 3)] : YT_VARIANTS[Math.floor(Math.random() * 2)]);
-    if (mode === XY) xyVariant = params.get('variant') === 'ms' || (params.get('variant') !== 'phase' && Math.random() < 0.5) ? 'ms' : 'phase';
+    if (mode === YT) ytVariant = energetic ? (['dual', 'full', 'stereo'] as const)[Math.floor(Math.random() * 3)] : YT_VARIANTS[Math.floor(Math.random() * 2)];
+    if (mode === XY) xyVariant = Math.random() < 0.5 ? 'ms' : 'phase';
     if (mode === POLAR) polarK = [1, 2, 3, 5][Math.floor(Math.random() * 4)];
-    if (mode === VECTOR && lockedShape < 0) nextShape(true);
+    if (mode === VECTOR) nextShape(true);
     if (mode === SPARKS) sparkCount = 0;
     // now and then the tube is swapped for one with another phosphor
-    if (!lockedPh && !first && Math.random() < 0.3) {
+    if (Math.random() < 0.3) {
       phFrom = phosphor();
       phTo = Math.random() < 0.5 ? PHOSPHORS[0] : pickPhosphor(phTo.name);
       phMix = 0;
@@ -711,10 +705,6 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
     enterMode(pool[Math.floor(Math.random() * pool.length)], energetic || !calm);
   }
 
-  let first = true;
-  if (lockedMode >= 0) enterMode(lockedMode, false);
-  first = false;
-  blank = 0;
 
   // --- audio -----------------------------------------------------------------------------------
   function readAudio(audio: AudioFrame, sens: number, dt: number, time: number, speed: number) {
@@ -727,9 +717,9 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
         if (audio.beat.isBeat && audio.beat.barBeat === 0) {
           barsInMode++;
           flash = Math.max(flash, 0.6 * st);
-          if (mode === VECTOR && lockedShape < 0 && barsInMode % 4 === 0) nextShape(false);
+          if (mode === VECTOR && barsInMode % 4 === 0) nextShape(false);
         }
-        if (lockedMode < 0 && beatsInMode >= MODES[mode].beats) cut(audio, time);
+        if (beatsInMode >= MODES[mode].beats) cut(audio, time);
       }
     }
     pulse *= tau(0.15);
@@ -754,7 +744,7 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
     }
     const dropT = eSlow > 0.01 ? Math.min(1, Math.max(0, (eFast / eSlow - 1.1) * 3)) * Math.min(1, Math.max(0, (eWarm - 3) / 3)) : 0;
     drop += (dropT - drop) * (1 - tau(dropT > drop ? 0.15 : 0.8));
-    if (drop > 0.6 && dropArmed && lockedMode < 0 && time - lastCut > 6) {
+    if (drop > 0.6 && dropArmed && time - lastCut > 6) {
       dropArmed = false;
       cut(audio, time, true);
     }
@@ -1083,7 +1073,7 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
       tStepSince += dt;
       morph = Math.min(1, morph);
       phMix = Math.min(1, phMix + dt / 0.9);
-      if (lockedMode < 0 && modeTime > 32 / Math.max(0.3, speed)) cut(audio, time);
+      if (modeTime > 32 / Math.max(0.3, speed)) cut(audio, time);
       const calm = audio.silent || audio.beat.confidence < 0.3 || energyS < 0.16;
 
       // the beam: brighter on the beat, a little out of focus on the snare, jittery on hats

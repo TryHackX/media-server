@@ -56,6 +56,8 @@ npm test
 
 - A new page is made in `public/assets/build.next` and takes the place of `public/assets/build` only when it is ready. A failed build leaves the working page
   alone.
+- `npm run types`, which a build begins with, checks the types: the whole page strictly, and the AVS engine and VoltViz's sound by the looser
+  `tsconfig.json` of their folders.
 - `npm test` runs every `src/**/*.test.ts` and `scripts/**/*.test.mjs` file (from Node 22.18). One file:
   `node --import ./scripts/test-hooks.mjs --test src/shared/qr.test.ts`.
 - `scripts/test-hooks.mjs` loads any module of the page in a test and puts in empty styles and images. `stub()` replaces a module, and

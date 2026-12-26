@@ -11,7 +11,7 @@ beforeEach(() => { forget(); round += 1; });
 
 /** A visualizer whose catalog is two files; it lists what came of them. */
 const plugin = (id: string): VisualizerPlugin => ({
-  id, label: id, render: () => undefined, external: async () => { throw new Error("not in this test"); },
+  id, label: id, external: async () => { throw new Error("not in this test"); },
   catalog: async (fetchJson) => {
     const files = await Promise.allSettled([`/${id}-1.json`, `/${id}-2.json`].map(fetchJson));
     return [{ label: "", presets: files.flatMap((file) => (file.status === "fulfilled" ? file.value as string[] : [])).map((name) => ({ id: name, label: name })) }];

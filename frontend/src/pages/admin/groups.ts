@@ -170,7 +170,7 @@ function groupCard(entry: Entry, panel: Panel): Row<Entry> {
 }
 
 export function groupsSection(panel: Panel, data: AdminData): Section {
-  const host = el("div", { className: "admin-users" });
+  const host = el("div", { className: "admin-users admin-users--groups" });
   const list = rowList<Entry>(host, ({ group }) => group.id, (entry) => groupCard(entry, panel));
   const update = ({ groups }: AdminData): void => {
     const all = groups.map(({ id, name }) => ({ id, name }));

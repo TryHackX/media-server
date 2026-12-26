@@ -88,6 +88,8 @@ The bridge enforces everything; the page only shows the challenge. Code: `Accoun
 - **The password once more** (`403 confirm_password`) before anything that gives lasting access or concerns security. The consent lasts 10
   minutes.
 - **An account of the “Guests” group is shared,** and cannot change its password, address or verification.
+- **An owner's own packs** (presets, textures, ports) go only to somebody signed in: Apache compares a cookie with the file
+  `runtime/sessions/packs-key`.
 - **The log for fail2ban:** one line `tryhackx-auth event=…` for each refusal; Apache adds the address.
 
 ## Rights

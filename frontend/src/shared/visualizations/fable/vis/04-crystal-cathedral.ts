@@ -683,20 +683,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "crystal-cathedral",
-  order: 4,
-  kind: "vivid",
-  labelPl: "Kryształowa katedra",
-  labelEn: "Crystal Cathedral",
-  descriptionPl: "Niekończący się lot nawą katedry wyrosłej z kryształu — witraże płoną kolorem, a każde uderzenie basu posyła falę światła w głąb.",
-  usesSource: false,
-  gentleByDefault: false,
-  presets: [
-    { id: "amethyst", labelPl: "Ametyst", labelEn: "Amethyst" },
-    { id: "emerald", labelPl: "Szmaragd", labelEn: "Emerald" },
-    { id: "ice", labelPl: "Lód", labelEn: "Ice" },
-    { id: "amber", labelPl: "Bursztyn", labelEn: "Amber" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "crystal-cathedral", presets: ["amethyst", "emerald", "ice", "amber"], create };

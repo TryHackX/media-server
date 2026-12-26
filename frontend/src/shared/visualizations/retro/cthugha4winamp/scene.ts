@@ -187,7 +187,7 @@ interface Spelling {
 }
 
 export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { describe(): string } {
-  // A seed set on globalThis (the offline harness's --cseed) replays a run exactly.
+  // A seed set on globalThis replays a run exactly.
   const random = seeded(settings.seed ?? (globalThis as { cthughaSeed?: number }).cthughaSeed ?? freshSeed());
   const engine = new CthughaEngine(WIDTH, HEIGHT, random);
   const screen = new Int32Array(WIDTH * HEIGHT);

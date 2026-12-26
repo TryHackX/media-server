@@ -76,6 +76,18 @@ SetEnv TRYHACKX_BRIDGE_CONFIG "${TRYHACKX_BRIDGE_CONFIG}"
     </Files>
 </Directory>
 
+# Własne presety, tekstury i porty (frontend/vendor/) są tylko dla zalogowanych. Most zakłada przy pierwszym
+# logowaniu plik z losową wartością i wysyła ją w ciasteczku; dopóki pliku nie ma, nic nie jest zamknięte.
+# Folder sesji jest gdzie indziej (`[session] path`)? Popraw ścieżkę także tutaj.
+Define TRYHACKX_PACKS_KEY "${TRYHACKX_MEDIA_ROOT}/runtime/sessions/packs-key"
+<LocationMatch "^/assets/(?:avs|milkdrop|shaders|vendor)/">
+    AuthMerging And
+    Require expr "! -s '${TRYHACKX_PACKS_KEY}' || %{HTTP_COOKIE} -strmatch '*PACKS=' . file('${TRYHACKX_PACKS_KEY}') . '*'"
+    # Odmowa nie może zostać w pamięci przeglądarki, a pliki w cudzej.
+    Header always edit Cache-Control "^public" "private"
+    Header always set Cache-Control "no-store" "expr=%{REQUEST_STATUS} -ge 400"
+</LocationMatch>
+
 # Tylko strona logowania wczytuje skrypt wyzwania (reCAPTCHA, hCaptcha, Turnstile). Bez tego bloku jego
 # włączenie w panelu blokuje logowanie wszystkim.
 <Directory "${TRYHACKX_MEDIA_ROOT}/public/assets/build/login">

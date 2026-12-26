@@ -91,8 +91,7 @@ export function tapChromaAt(index: number, rampSum: number, position: number, ti
   return [length * Math.cos(phase), length * Math.sin(phase)];
 }
 
-/** Clocks of the colour clock per TV line (63.84 µs), and how many of them the picture shows. */
-export const CLOCKS_PER_LINE = 228;
+/** How many of the 228 clocks of a TV line (63.84 µs) the picture shows. */
 export const VISIBLE_CLOCKS = 192;
 /** Lines per field (non-interlaced, 60 a second) and how many of them the picture shows. */
 export const LINES_PER_FIELD = 262;
@@ -124,41 +123,11 @@ export function tapOfCount(count: number): number {
   return 4 - ((c - 32) >> 3);
 }
 
-/**
- * The colour TABLE I gives a frequency (a count over a field of 1/60 s): 16 for the lowest,
- * 1 for 3360–3840 Hz, then round again.
- */
-export function colourIndex(frequency: number): number {
-  return tapOfCount(Math.max(0, frequency) / 60);
-}
-
-/**
- * A tap's chroma: the colour clock delayed by tap `index` (1–16), `spread` degrees of phase
- * between neighbouring taps (the COLOR knob moves the delays: VGG of the delay inverters),
- * `offset` the phase of tap 16. As I and Q of YIQ, `chroma` long.
- */
-export function tapChroma(index: number, spread: number, offset: number, chroma: number): [number, number] {
-  const phase = ((offset + (16 - index) * spread) * Math.PI) / 180;
-  return [chroma * Math.cos(phase), chroma * Math.sin(phase)];
-}
-
 /** YIQ (0–1, I and Q about ±0.6) to RGB bytes, clipped as a set clips. */
 export function yiqToRgb(y: number, i: number, q: number, out: Uint8ClampedArray | number[], at: number): void {
   out[at] = (y + 0.956 * i + 0.621 * q) * 255;
   out[at + 1] = (y - 0.272 * i - 0.647 * q) * 255;
   out[at + 2] = (y - 1.106 * i + 1.703 * q) * 255;
-}
-
-/**
- * The NTSC colour of a lit pixel of tap `index` (see tapChroma), RGB 0–255, with the set's
- * luminance and saturation.
- */
-export function tapColour(index: number, spread: number, offset: number, luma = 0.66, chroma = 0.32): [number, number, number] {
-  const [i, q] = tapChroma(index, spread, offset, chroma);
-  const rgb = [0, 0, 0];
-  yiqToRgb(luma, i, q, rgb, 0);
-  const clamp = (value: number): number => Math.max(0, Math.min(255, Math.round(value)));
-  return [clamp(rgb[0]!), clamp(rgb[1]!), clamp(rgb[2]!)];
 }
 
 /**

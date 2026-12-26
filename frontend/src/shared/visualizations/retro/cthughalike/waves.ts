@@ -17,15 +17,6 @@ export type WaveKind =
   | "analyzerLine" | "ring" | "rings" | "lissajous" | "starburst" | "spiral" | "arches" | "sparks" | "fan"
   | "rose" | "ridges" | "cross" | "halo" | "ribbon" | "zigzag";
 
-export const WAVE_KINDS: readonly WaveKind[] = [
-  "scope", "scopeDots", "stereo", "stereoDots", "vertical", "lightning", "analyzer", "analyzerMirror",
-  "analyzerLine", "ring", "rings", "lissajous", "starburst", "spiral", "arches", "sparks", "fan",
-  "rose", "ridges", "cross", "halo", "ribbon", "zigzag"
-];
-
-/** Waves that draw the spectrum rather than the samples (an "analyzer" in Cthugha-4-Winamp). */
-export const ANALYZER_WAVES: readonly WaveKind[] = ["analyzer", "analyzerMirror", "analyzerLine", "halo"];
-
 export interface WaveArea {
   x0: number;
   y0: number;

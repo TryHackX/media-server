@@ -271,7 +271,7 @@ const DefqonMainstage: VisualizerFactory = async ({ container, width: w, height:
       const bassNorm = bass / 255;
       const midNorm = mid / 255;
       const trebleNorm = treble / 255;
-      // Bass drop = a (predicted) beat, gated by loudness so quiet passages don't fire
+      // Bass drop = a beat, gated by loudness so quiet passages don't fire
       // a real beat (engine) that is bass-heavy: the "bass drop" character of the original
       const bassDominant = bass > mid * 1.15 && bass > treble * 1.2;
       const isBassDrop = beatStrength(audio) >= STRONG_BEAT && bassNorm > 0.25 * (1.5 - currentSettings.sensitivity) && bassDominant;

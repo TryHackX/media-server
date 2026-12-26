@@ -48,12 +48,12 @@ function catalogOf(plugin: VisualizerPlugin): Promise<PreparedCatalog> {
 
 /** The visualizers a search looks in: those offered, with a catalog, but the one on screen and "Ulubione". */
 export function searchedVisualizers(offered: readonly VisualizerPlugin[], current: string): VisualizerPlugin[] {
-  return offered.filter((plugin) => plugin.catalog && plugin.external && plugin.id !== current && plugin.id !== FAVORITES_VISUALIZER);
+  return offered.filter((plugin) => plugin.catalog && plugin.id !== current && plugin.id !== FAVORITES_VISUALIZER);
 }
 
 /**
- * One list's search across the visualizers: the catalogs it has asked for and has, the visualizers
- * whose every match it lists, and the time the last keystroke cost (`lastMs`, for measuring).
+ * One list's search across the visualizers: the catalogs it has asked for and has, and the
+ * visualizers whose every match it lists.
  */
 export class PresetSearch {
   /** Catalogs arrived (null: could not be had), by visualizer; absent while on their way. */
@@ -61,7 +61,6 @@ export class PresetSearch {
   private readonly asked = new Set<string>();
   private readonly expanded = new Set<string>();
   private timer = 0;
-  public lastMs = 0;
 
   /** `onArrive`: catalogs came in, so the list should search again (batched, ~30 ms). */
   public constructor(private readonly onArrive: () => void) {}
@@ -73,7 +72,6 @@ export class PresetSearch {
     current: string,
     own?: ReadonlySet<string>
   ): { rows: readonly PickerRow[]; matches: number } | null {
-    const started = performance.now();
     const words = queryWords(query);
     if (words.length === 0) {
       this.expanded.clear();
@@ -105,7 +103,6 @@ export class PresetSearch {
         }
       }
     );
-    this.lastMs = performance.now() - started;
     return result;
   }
 

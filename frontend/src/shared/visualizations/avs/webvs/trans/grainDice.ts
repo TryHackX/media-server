@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Moving Grain (r_grain.cpp with "static" off), as AVS 2.81 draws it: the plug-in fills a table of
  * 491 bytes with rand() & 255 when it is made and starts at rand() % 491; every frame the place
@@ -14,9 +14,9 @@
  * grainMoving walks a frame the processor holds, in JavaScript (with any rand()); grainMovingWasm
  * the same in WebAssembly, about twice as fast, with rand() as Microsoft's generator stepped inside
  * from a given state. grainMask / grainMaskWasm walk a bitmask of the lit pixels instead and write
- * each one's scale byte, for a shader to apply (grainMask.ts). No imports, so that Node runs the
- * test as it is.
+ * each one's scale byte, for a shader to apply (grainMask.ts).
  */
+import { section, sleb, uleb } from "../../wasm-encode";
 
 const SIZE = 491;
 
@@ -38,19 +38,6 @@ export class GrainDice {
         if (this.position >= SIZE) {
             this.position -= SIZE;
         }
-    }
-
-    /** fastrandbyte(). */
-    public byte(rand: () => number): number {
-        const r = this.table[this.position];
-        this.position++;
-        if (!(this.position & 15)) {
-            this.position += rand() % 73;
-        }
-        if (this.position >= SIZE) {
-            this.position -= SIZE;
-        }
-        return r;
     }
 }
 
@@ -111,35 +98,6 @@ export function grainMoving(pixels: Uint32Array, count: number, dice: GrainDice,
 
 // ---- The same walk in WebAssembly (about twice the speed of the loop above at 1280×720).
 
-function unsigned(value: number, out: number[]) {
-    do {
-        let byte = value & 0x7f;
-        value >>>= 7;
-        if (value) {
-            byte |= 0x80;
-        }
-        out.push(byte);
-    } while (value);
-}
-
-function signed(value: number, out: number[]) {
-    for (;;) {
-        const byte = value & 0x7f;
-        value >>= 7;
-        if ((value === 0 && !(byte & 0x40)) || (value === -1 && byte & 0x40)) {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
-    }
-}
-
-function section(id: number, body: number[], out: number[]) {
-    out.push(id);
-    unsigned(body.length, out);
-    out.push(...body);
-}
-
 /** Where the module keeps the table, the generator's state and the pixels. */
 const TABLE = 0;
 const STATE = 496;
@@ -150,7 +108,7 @@ const PIXELS = 512;
  * table at TABLE; rand() is Microsoft's (state · 214013 + 2531011, bits 16…30), its state left at
  * STATE.
  */
-function grainModule(pages: number): Uint8Array {
+function grainModule(pages: number): Uint8Array<ArrayBuffer> {
     // Params 0 a, 1 end, 2 limit, 3 blend, 4 pos, 5 state; locals 6 w, 7 take, 8 s, 9 r, 10 g,
     // 11 b, 12 cr, 13 cg, 14 cb, 15 scratch.
     const c: number[] = [];
@@ -159,7 +117,7 @@ function grainModule(pages: number): Uint8Array {
     const tee = (i: number) => c.push(0x22, i);
     const i32 = (v: number) => {
         c.push(0x41);
-        signed(v, c);
+        sleb(v | 0, c);
     };
     // pos += rand() % 73
     const jump = () => {
@@ -325,14 +283,14 @@ function grainModule(pages: number): Uint8Array {
     const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
     section(1, [1, 0x60, 6, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f], out);
     const imports = [1, 1, 0x6d, 6, ...Array.from("memory", (ch) => ch.charCodeAt(0)), 0x02, 0x00];
-    unsigned(pages, imports);
+    uleb(pages, imports);
     section(2, imports, out);
     section(3, [2, 0, 0], out);
     section(7, [2, 4, 0x77, 0x61, 0x6c, 0x6b, 0x00, 0x00, 4, 0x6d, 0x61, 0x73, 0x6b, 0x00, 0x01], out);
     const bodies = [2];
-    unsigned(fn.length, bodies);
+    uleb(fn.length, bodies);
     bodies.push(...fn);
-    unsigned(fn2.length, bodies);
+    uleb(fn2.length, bodies);
     bodies.push(...fn2);
     section(10, bodies, out);
     return new Uint8Array(out);
@@ -349,7 +307,7 @@ function maskBody(): number[] {
     const set = (i: number) => c.push(0x21, i);
     const i32 = (v: number) => {
         c.push(0x41);
-        signed(v, c);
+        sleb(v | 0, c);
     };
     const jump = () => {
         get(5);
@@ -449,7 +407,8 @@ function maskBody(): number[] {
     return [1, 3, 0x7f, ...c];
 }
 
-let shared: { pages: number; bytes: Uint8Array; words: Uint32Array; walk: (...args: number[]) => number; mask: (...args: number[]) => number } | null = null;
+type Walk = (...args: number[]) => number;
+let shared: { pages: number; bytes: Uint8Array; words: Uint32Array; walk: Walk; mask: Walk } | null = null;
 let missing = false;
 
 /** The module with at least `pages` of memory, or null without WebAssembly. */
@@ -461,7 +420,7 @@ function grainWasm(pages: number) {
         try {
             const memory = new WebAssembly.Memory({ initial: pages });
             const instance = new WebAssembly.Instance(new WebAssembly.Module(grainModule(pages)), { m: { memory } });
-            shared = { pages, bytes: new Uint8Array(memory.buffer), words: new Uint32Array(memory.buffer), walk: instance.exports.walk, mask: instance.exports.mask };
+            shared = { pages, bytes: new Uint8Array(memory.buffer), words: new Uint32Array(memory.buffer), walk: instance.exports.walk as Walk, mask: instance.exports.mask as Walk };
         } catch {
             missing = true;
             return null;

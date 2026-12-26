@@ -1327,6 +1327,12 @@ final class LibraryBrowser
         );
     }
 
+    /** A play (`ps`) that stopped after the beginning of its file (`mi`) and before the end. */
+    public static function unfinishedSql(): string
+    {
+        return 'ps.last_position_ms > 0 AND ps.last_position_ms BETWEEN mi.duration_ms * ' . self::CONTINUE_FLOOR . ' AND mi.duration_ms * ' . self::CONTINUE_CEILING;
+    }
+
     /**
      * Files of one library the account left part-way through, newest first.
      *
@@ -1359,8 +1365,7 @@ final class LibraryBrowser
                 AND ps.last_position_ms > 0
                 AND mi.duration_ms >= :minimum_duration
                 " . ($maximumDuration === null ? '' : 'AND mi.duration_ms <= :maximum_duration') . "
-                AND ps.last_position_ms >= mi.duration_ms * :position_floor
-                AND ps.last_position_ms <= mi.duration_ms * :position_ceiling
+                AND " . self::unfinishedSql() . "
               ORDER BY ps.last_played_at DESC
               LIMIT :row_limit"
         );
@@ -1371,8 +1376,6 @@ final class LibraryBrowser
         if ($maximumDuration !== null) {
             $statement->bindValue(':maximum_duration', $maximumDuration, PDO::PARAM_INT);
         }
-        $statement->bindValue(':position_floor', self::CONTINUE_FLOOR);
-        $statement->bindValue(':position_ceiling', self::CONTINUE_CEILING);
         $statement->bindValue(':row_limit', $limit, PDO::PARAM_INT);
         $statement->execute();
         return array_map(

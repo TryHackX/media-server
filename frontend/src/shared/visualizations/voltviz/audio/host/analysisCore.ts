@@ -1,10 +1,9 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /**
  * Host-independent glue around the Analyzer: downmixes input channels, runs the analysis and
  * batches messages. Shared by the AudioWorklet and the ScriptProcessor fallback.
  */
 import { Analyzer, type AnalyzerEvent } from '../core/Analyzer';
-import type { StyleId } from '../core/styles';
 import { HOPS_PER_MESSAGE, type EngineToHost, type HostToEngine } from './protocol';
 import { rateFactor } from './rate';
 
@@ -16,7 +15,6 @@ export class AnalysisCore {
   private phase: number[] = [];
   private kick: number[] = [];
   private threshold: number[] = [];
-  private lastTime = 0;
   private hopsSincePost = 0;
   private ctxOffset = NaN;
   private readonly sampleRate: number;
@@ -26,21 +24,15 @@ export class AnalysisCore {
   private carry = 0;
   private carried = 0;
 
-  constructor(sampleRate: number, post: (m: HostToEngine, transfer?: Transferable[]) => void, neural: boolean, style?: StyleId) {
-    // Fork: no log-mel front end or neural arbiter (the beat model is not part of this build);
-    // with AI beat tracking off, upstream's DSP takes exactly the same decisions either way.
+  constructor(sampleRate: number, post: (m: HostToEngine, transfer?: Transferable[]) => void) {
     this.step = rateFactor(sampleRate);
-    this.analyzer = new Analyzer(sampleRate / this.step, { neural: false, style });
-    this.analyzer.setNeuralActive(neural);
+    this.analyzer = new Analyzer(sampleRate / this.step);
     this.post = post;
     this.sampleRate = sampleRate;
   }
 
   onMessage(m: EngineToHost): void {
-    if (m.type === 'neuralResult') this.analyzer.applyNeural(m.t0, m.activation, m.validFrom, m.downbeat);
-    else if (m.type === 'neuralActive') this.analyzer.setNeuralActive(m.active);
-    else if (m.type === 'style') this.analyzer.setStyle(m.style);
-    else if (m.type === 'songChange') this.analyzer.songChanged();
+    if (m.type === 'songChange') this.analyzer.songChanged();
   }
 
   /** Process one block. `channels` are the input channel arrays; `contextTime` the block start. */
@@ -50,7 +42,7 @@ export class AnalysisCore {
     const m = this.mono;
     if (channels.length === 1) m.set(channels[0].subarray(0, length));
     else {
-      // mean of all channels (the beat model was trained on the channel mean)
+      // mean of all channels
       const inv = 1 / channels.length;
       for (let i = 0; i < length; i++) {
         let s = 0;
@@ -74,10 +66,7 @@ export class AnalysisCore {
       this.threshold.push(a.state.kickThreshold);
       this.hopsSincePost++;
     }
-    const req = a.takeNeuralRequest();
-    if (req) this.post({ type: 'neuralRequest', t0: req.t0, validFrom: req.validFrom, frames: req.frames }, [req.frames.buffer]);
     if (this.hopsSincePost >= HOPS_PER_MESSAGE || this.events.length > 0) this.flush();
-    this.lastTime = a.state.time;
   }
 
   /** Fork: `m` decimated in place (the mean of every `step` samples); returns how many there are. */

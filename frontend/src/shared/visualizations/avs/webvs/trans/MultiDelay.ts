@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Trans / Multi Delay (Tom Holden's "Holden05: Multi Delay", in vis_avs 2.81 as r_multidelay.cpp,
  * BSD): six delay buffers shared by every Multi Delay of the preset. An instance in "input" mode

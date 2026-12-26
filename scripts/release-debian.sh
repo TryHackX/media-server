@@ -1,23 +1,16 @@
 #!/usr/bin/env bash
-# Wydanie i aktualizacja na Debianie: jeden katalog na wersję, symlink `current`
-# przełączany dopiero po udanej instalacji, restarcie i smoke teście.
+# Releases and updates on Debian: one folder per version, and the link `current` moves only when the new one is
+# installed, started and answers.
 #
 #   sudo scripts/release-debian.sh --build-frontend --migrate
 #   sudo scripts/release-debian.sh --rollback
 #   scripts/release-debian.sh --list
 #
-# Układ (domyślny):
-#   /opt/tryhackx-media-server/releases/RRRRMMDD-GGMMSS   jedno wydanie = jedno drzewo
-#   /opt/tryhackx-media-server/current  -> releases/…     to czyta usługa i Apache
-#   /opt/tryhackx-media-server/previous -> releases/…     cel --rollback
-#   /var/lib/tryhackx-media-server                        cache, dowiązany jako runtime/
-#   /var/log/tryhackx-media-server                        logi, dowiązane jako logs/
-#   /etc/tryhackx-media-server/config.local.toml          prywatna konfiguracja
-#
-# Katalog wersji jest dla usługi tylko do odczytu, dlatego wszystko, co ma przeżyć
-# aktualizację, leży poza nim i wchodzi do drzewa dowiązaniami. Bez tego każde
-# wydanie zaczynałoby z pustym cache miniatur: `media_server.config.PROJECT_ROOT`
-# rozwiązuje dowiązania, więc widzi katalog wersji, a nie `current`.
+#   /opt/tryhackx-media-server/releases/YYYYMMDD-HHMMSS   one release, read-only for the service
+#   /opt/tryhackx-media-server/current, previous          links to releases
+#   /var/lib/tryhackx-media-server                        the cache, linked in as runtime/
+#   /var/log/tryhackx-media-server                        logs, linked in as logs/
+#   /etc/tryhackx-media-server/config.local.toml          the private configuration
 set -euo pipefail
 
 PREFIX="/opt/tryhackx-media-server"
@@ -42,9 +35,9 @@ USE_VENV=1
 DRY_RUN=0
 MODE="deploy"
 SWITCH_TO=""
-# Pamięć budowania strony: następna aktualizacja nie przerabia tych samych paczek jeszcze raz.
+# The cache of the page's build: the next update does not convert the same packs again.
 export MEDIA_BUILD_CACHE="${MEDIA_BUILD_CACHE:-/var/cache/tryhackx-media-server/build}"
-# Plik w katalogu wydania, które nigdy nie zadziałało: przerwanego albo odrzuconego.
+# A file in the folder of a release that never worked: interrupted or refused.
 UNPROVEN=".unproven"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -132,18 +125,13 @@ done
 
 [[ "$KEEP" =~ ^[0-9]+$ ]] || die "--keep musi być liczbą"
 [[ "$HEALTH_TIMEOUT" =~ ^[0-9]+$ ]] || die "--timeout musi być liczbą sekund"
-# Dziesiętnie, jawnie: w [[ ]] i (( )) wiodące zero znaczy ósemkowo, więc
-# `--keep 08` wywaliłoby się na „value too great for base", a `--timeout 060`
-# po cichu znaczyłoby 48 sekund.
+# Decimal on purpose: in [[ ]] and (( )) a leading zero means octal.
 KEEP=$((10#$KEEP))
 HEALTH_TIMEOUT=$((10#$HEALTH_TIMEOUT))
-# Przycinanie nigdy nie może zjeść wydania, do którego wraca --rollback.
+# Pruning never takes the release that --rollback goes back to.
 [[ "$KEEP" -ge 2 ]] || die "--keep musi wynosić co najmniej 2 (current i previous)"
 
-# Nie restartujemy usługi, więc nie ma czego odpytywać: port trzyma nadal stary
-# proces i odpowiedziałby natychmiast, dając zielony smoke test wydaniu, które
-# nigdy nie ruszyło. Jeśli operator restartuje sam, mówi to wprost, podając
-# --health-url — i wtedy sprawdzamy.
+# Without a restart the old process still holds the port and would answer for the new release.
 if [[ "$USE_SERVICE" -ne 1 && -z "$HEALTH_URL" ]]; then
     USE_HEALTH=0
 fi
@@ -151,8 +139,7 @@ fi
 [[ -n "$SOURCE" ]] || SOURCE="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 
 absolute() {
-    # Cele dowiązań muszą być bezwzględne, inaczej `current` wskazuje w zależności
-    # od tego, skąd ktoś uruchomił skrypt.
+    # Targets of links have to be absolute, or `current` depends on where the script was started.
     case "$1" in
         /*) printf '%s\n' "$1" ;;
         *) printf '%s/%s\n' "$PWD" "$1" ;;
@@ -167,23 +154,18 @@ BACKUP_DIR="$(absolute "$BACKUP_DIR")"
 RELEASES="$PREFIX/releases"
 CURRENT_LINK="$PREFIX/current"
 PREVIOUS_LINK="$PREFIX/previous"
-# Nazwy wydań tworzy wyłącznie ten skrypt i tylko taki kształt wolno usunąć.
+# Only this script names releases, and only names of this shape may be deleted.
 RELEASE_NAME_RE='^[0-9]{8}-[0-9]{6}(-[0-9]{2,})?$'
 
 link_target() {
-    # Surowy cel dowiązania (nie realpath): interesuje nas katalog wydania,
-    # a nie to, dokąd prowadzą dowiązania w jego środku.
+    # The target as written, not realpath: the folder of the release, not where links inside it lead.
     if [[ -L "$1" ]]; then
         readlink "$1"
     fi
 }
 
 link_name() {
-    # Sama nazwa wydania. Porównania „czy to jest current" muszą iść po nazwie,
-    # nie po całej ścieżce: `--switch ./releases/X` albo ukośnik na końcu
-    # --prefix zapisują w dowiązaniu inny zapis tej samej ścieżki, a wtedy
-    # porównanie znak po znaku nie trafia — i chroniony katalog wpada pod
-    # `rm -rf`. Wszystkie wydania leżą w jednym katalogu, więc nazwa wystarczy.
+    # Compared by name: one path can be written in two ways, and a protected folder would then go under `rm -rf`.
     local target
     target="$(link_target "$1")"
     if [[ -n "$target" ]]; then
@@ -193,8 +175,7 @@ link_name() {
 }
 
 make_dir() {
-    # -o/-g wymagają roota; bez niego katalog i tak powstaje z właściwym trybem,
-    # co wystarcza do instalacji uruchamianej na własnym koncie.
+    # -o and -g need root; on one's own account the right mode is enough.
     local mode="$1" path="$2"
     if is_root; then
         run install -d -m "$mode" -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$path"
@@ -227,17 +208,14 @@ list_releases() {
 }
 
 atomic_link() {
-    # rename(2) na dowiązaniu jest niepodzielny: czytelnik widzi albo stare
-    # wydanie, albo nowe, nigdy braku pliku.
+    # rename(2) on a link is atomic: a reader sees the old release or the new one, never a gap.
     local target="$1" link="$2" temporary
-    # rename(2) odmawia podmiany katalogu na dowiązanie, a `mv` zostawiłby wtedy
-    # po sobie plik tymczasowy i mylący komunikat.
+    # rename(2) does not replace a folder with a link, and `mv` would leave a temporary file behind.
     if [[ -d "$link" && ! -L "$link" ]]; then
         die "$link jest katalogiem, a ma być dowiązaniem — usuń go albo przenieś, zanim uruchomisz wydanie"
     fi
     temporary="$(dirname -- "$link")/.$(basename -- "$link").$$"
-    # Ta sama nazwa wraca przy powrocie do poprzedniego wydania w tym samym
-    # przebiegu, a `ln` odmówiłby nadpisania resztki po przerwanej próbie.
+    # One run can use the same name twice, and `ln` would refuse to overwrite what an interrupted try left.
     run rm -f -- "$temporary" || return 1
     run ln -s -- "$target" "$temporary" || return 1
     run mv -Tf -- "$temporary" "$link" || return 1
@@ -257,9 +235,7 @@ resolve_health_url() {
     if [[ "$USE_HEALTH" -ne 1 || -n "$HEALTH_URL" ]]; then
         return 0
     fi
-    # Port bierze się z tej samej konfiguracji, którą przeczyta usługa. Środowisko
-    # wydania jest tu zwykle gotowe; przy --dry-run albo --no-venv jeszcze go nie
-    # ma, więc czyta ten sam plik interpreter z PATH — to tylko tomllib.
+    # The port from the configuration the service will read; without an environment the interpreter from PATH reads it.
     if [[ ! -x "$python" ]]; then
         python="$(command -v python3 || true)"
     fi
@@ -283,8 +259,7 @@ PY
 }
 
 missing_roots() {
-    # Źródła, których folderu teraz nie ma (odłączony dysk). Usługa odpowiada z ich powodu 503
-    # także przed wydaniem, więc nie jest to powód, żeby nowe wydanie cofnąć.
+    # Sources whose folder is missing now (an unplugged disk): the service answers 503 for them before the release too.
     python3 - "$CONFIG" <<'PY' 2>/dev/null || true
 import sys, tomllib
 from pathlib import Path
@@ -295,8 +270,7 @@ PY
 }
 
 only_missing_roots() {
-    # only_missing_roots ODPOWIEDŹ — czy usłudze brakuje wyłącznie folderów, których nie ma.
-    # Folder, który jest, ale którego nie wolno jej czytać, dalej zatrzymuje wydanie.
+    # only_missing_roots ANSWER: does the service miss nothing but folders that do not exist? One it may not read still stops the release.
     local unavailable missing root
     unavailable="$(sed -n 's/.*"unavailable_roots":\[\([^]]*\)\].*/\1/p' <<< "$1" | tr -d '" ' | tr ',' ' ')"
     [[ -n "$unavailable" ]] || return 1
@@ -321,10 +295,7 @@ wait_for_health() {
         printf '  (dry-run) czekanie na %s\n' "$HEALTH_URL"
         return 0
     fi
-    # Zegar, nie licznik obrotów: jeden obrót to `curl --max-time 5` plus sekunda
-    # snu, więc liczenie obrotów rozciągałoby --timeout 60 nawet do sześciu minut.
-    # Ostatnia próba dostaje tylko tyle czasu, ile zostało do terminu, żeby samo
-    # `--max-time` nie przekroczyło go po raz kolejny.
+    # A clock, not a count of turns: a turn takes up to six seconds, and the last one gets only the time that is left.
     local started deadline attempt
     started=$SECONDS
     deadline=$((started + HEALTH_TIMEOUT))
@@ -344,9 +315,7 @@ wait_for_health() {
 }
 
 activate() {
-    # Przełącz `current`, zrestartuj usługę i poczekaj na health/ready.
-    # Zwraca niezerowo, gdy wydanie nie odpowiada — decyzję o powrocie podejmuje
-    # wywołujący, bo tylko on wie, dokąd wracać.
+    # Moves `current`, restarts and waits for health/ready. The caller decides where to go back when the release does not answer.
     local target="$1"
     atomic_link "$target" "$CURRENT_LINK" || return 1
     service_action restart || return 1
@@ -359,10 +328,7 @@ prune_releases() {
     [[ -d "$RELEASES" ]] || return 0
     current="$(link_name "$CURRENT_LINK")"
     previous="$(link_name "$PREVIOUS_LINK")"
-    # --keep to liczba wydań, które mają zostać na dysku. current i previous
-    # liczą się do niej i nigdy nie idą pod nóż, więc przy domyślnym 3 zostają
-    # one dwa oraz jedno wydanie zapasowe.
-    # Wydanie odrzucone albo przerwane nie jest zapasem i znika przy najbliższym udanym.
+    # --keep counts `current` and `previous`, which are never deleted. A refused or interrupted release goes at the next successful one.
     if [[ -n "$current" && -d "$RELEASES/$current" ]]; then
         kept=$((kept + 1))
     fi
@@ -404,10 +370,7 @@ if [[ "$USE_SERVICE" -eq 1 && "$DRY_RUN" -eq 0 ]] && ! is_root; then
 fi
 
 if [[ "$MODE" == "rollback" || "$MODE" == "switch" ]]; then
-    # Zawsze ten sam zapis ścieżki: `$RELEASES/nazwa`. Dowiązanie zapisane
-    # inaczej (np. z `./` po środku) przechodzi wszystkie testy, a potem nie
-    # zgadza się przy sprzątaniu — i katalog, do którego wraca --rollback,
-    # trafia pod `rm -rf`.
+    # One spelling of the path, `$RELEASES/name`: a link written otherwise would not match when cleaning.
     if [[ "$MODE" == "rollback" ]]; then
         name="$(link_name "$PREVIOUS_LINK")"
         [[ -n "$name" ]] || die "Brak dowiązania $PREVIOUS_LINK — nie ma dokąd wracać"
@@ -448,19 +411,12 @@ if [[ "$DO_MIGRATE" -eq 1 && ! -r "$MIGRATE_CONFIG" ]]; then
 fi
 command -v python3 >/dev/null 2>&1 || die "Brak python3"
 command -v tar >/dev/null 2>&1 || die "Brak tar"
-# Brakujące narzędzie smoke testu ma zatrzymać wydanie tutaj, a nie w środku
-# `activate`, kiedy `current` wskazuje już na nowe wydanie, a `die` przerywa
-# skrypt, zanim zdąży się cofnąć.
+# A missing tool stops the release here, and not in `activate`, when `current` already points at the new one.
 if [[ "$USE_HEALTH" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
     command -v curl >/dev/null 2>&1 || die "Do smoke testu potrzebny jest curl (albo --no-health)"
 fi
 
-# Nazwa wydania musi rosnąć leksykalnie razem z czasem: na tym porządku stoi
-# sprzątanie („od najnowszego") i to on decyduje, co jest zapasem. Branie
-# pierwszej wolnej nazwy tego nie daje — po usunięciu katalogu bez przyrostka
-# następne wydanie w tej samej sekundzie odziedziczyłoby nazwę sortującą się
-# jako najstarsza. Dlatego przyrostek idzie od najwyższego istniejącego, a nie
-# od pierwszej dziury, i jest wyrównany zerami, żeby -10 nie wypadło przed -2.
+# Names have to grow with time, because cleaning goes by them: the suffix follows the highest there is, padded with zeros.
 stamp="$(date -u +%Y%m%d-%H%M%S)"
 release="$RELEASES/$stamp"
 highest=0
@@ -486,8 +442,7 @@ make_dir 0750 "$LOG_DIR"
 run install -d -m 0750 "$release"
 
 step "Kopiowanie drzewa"
-# Bez .git, bez środowisk i bez prywatnych plików: wydanie ma być tym, co
-# uruchamiamy, a nie kopią stanowiska pracy. Stan wchodzi dowiązaniami niżej.
+# No .git, no environments and no private files; the state comes in through the links below.
 copy_excludes=(
     --exclude=./.git
     --exclude=./.venv
@@ -506,9 +461,7 @@ copy_excludes=(
     --exclude=.ruff_cache
 )
 if [[ "$BUILD_FRONTEND" -eq 0 ]]; then
-    # Interfejs przychodzi gotowy w public/assets/build. Źródła frontu (z paczkami z
-    # frontend/vendor - setki MB) służą tylko do budowania; działające wydanie ich nie czyta,
-    # więc nie trafiają do każdego z trzymanych wydań. Paczka wydania i tak ich nie ma.
+    # The page comes ready in public/assets/build; its sources are needed only for building.
     copy_excludes+=(--exclude=./frontend)
 fi
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -516,9 +469,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 else
     tar -c -C "$SOURCE" "${copy_excludes[@]}" \
         . | tar -x --no-overwrite-dir -C "$release"
-        # --no-overwrite-dir: archiwum niesie wpis `./` z prawami katalogu
-        # źródłowego, więc bez tego rozpakowanie nadpisałoby tryb i właściciela
-        # katalogu wydania, założonego chwilę wcześniej jako 0750.
+        # --no-overwrite-dir: the archive's `./` would bring the mode and the owner of the source folder.
     : > "$release/$UNPROVEN"
 fi
 
@@ -530,9 +481,7 @@ if [[ "$USE_VENV" -eq 1 ]]; then
     fi
     run python3 "$release/scripts/install.py" "${install_args[@]}"
     if [[ "$BUILD_FRONTEND" -eq 1 ]]; then
-        # Interfejs jest już w public/assets/build. Zależności npm i paczki z frontend/vendor
-        # były potrzebne tylko do budowania; zostawione, ważyłyby kilka GB w każdym z trzymanych
-        # wydań (domyślnie trzech). Działające wydanie ich nie czyta.
+        # The page is built; npm's packages and frontend/vendor would weigh gigabytes in every release that is kept.
         for family in milkdrop-presets avs-presets shader-visualizers; do
             skipped="$MEDIA_BUILD_CACHE/$family/failed.txt"
             if [[ -s "$skipped" ]]; then
@@ -547,12 +496,7 @@ elif [[ "$BUILD_FRONTEND" -eq 1 ]]; then
     die "--build-frontend wymaga instalatora; nie łącz go z --no-venv"
 fi
 
-# Wydanie bez interpretera nie ma prawa zostać `current`, jeśli usługa ma je
-# uruchomić: jednostka wskazuje wprost `current/.venv/bin/python`, więc restart
-# odbiłby się o brakujący plik, a smoke test powiedziałby tylko tyle, że
-# „wydanie nie odpowiada" — i trzeba by zgadywać, dlaczego. Kopia drzewa celowo
-# pomija `.venv` (siedzą w nim ścieżki bezwzględne poprzedniego katalogu), więc
-# --no-venv ma sens wyłącznie wtedy, gdy środowisko wstawi tam ktoś inny.
+# The unit names current/.venv/bin/python, so a release without it may not become `current`; --no-venv is for whoever puts it there.
 if [[ "$DRY_RUN" -eq 0 && ! -x "$release/.venv/bin/python" ]]; then
     if [[ "$USE_SERVICE" -eq 1 ]]; then
         die "Wydanie nie ma $release/.venv/bin/python, a jednostka $SERVICE właśnie tego pliku szuka — nie przełączam na nie \`current\`"
@@ -562,8 +506,7 @@ if [[ "$DRY_RUN" -eq 0 && ! -x "$release/.venv/bin/python" ]]; then
 fi
 
 step "Prawa dostępu"
-# Kod czyta usługa i PHP (to samo konto), ale nic w wydaniu nie jest dla nich
-# zapisywalne — zapis idzie wyłącznie do dowiązanego stanu.
+# The service and PHP read the code and may not write in it; they write only to the linked state.
 run chmod -R u=rwX,g=rX,o= "$release"
 if is_root; then
     run chown -R "root:$SERVICE_GROUP" "$release"

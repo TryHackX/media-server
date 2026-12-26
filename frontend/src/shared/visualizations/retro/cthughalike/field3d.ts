@@ -3,7 +3,7 @@
  * camera that circles it. Cthugha98's Glide build drew it so on a Voodoo card ("the image rendered
  * as a rotating height field"); its screenshots show smooth, lit surfaces whose colours run
  * through the palette up the slopes. Here a grid of vertices takes the picture's values; each cell
- * is two triangles filled back to front (a height field needs no depth buffer), with the value
+ * is two triangles filled front to back (a height field needs no depth buffer), with the value
  * and the light interpolated across them and the colour looked up per pixel, so a slope from dark
  * to hot passes through every colour in between. A point cloud is the other view.
  */
@@ -34,7 +34,7 @@ export interface FieldTarget {
 /** Light levels in the shade table; level 20 is the plain palette colour, above it highlights. */
 export const LIGHT_LEVELS = 32;
 const PLAIN_LEVEL = 20;
-/** Depth buckets for drawing back to front. */
+/** Depth buckets for drawing front to back. */
 const BUCKETS = 1024;
 /** The depth of a band of cells drawn together, in grid steps. */
 const BAND_STEPS = 3;
@@ -43,7 +43,7 @@ const BAND_STEPS = 3;
  * The shade table: for each light level, the 256 palette colours lit that much (as RGBA words,
  * little-endian), dark at level 0, plain at PLAIN_LEVEL, washed towards white above it.
  */
-export function shadeTable(rgb: Uint8Array, out: Int32Array, littleEndian = true): void {
+export function shadeTable(rgb: Uint8Array, out: Int32Array): void {
   for (let level = 0; level < LIGHT_LEVELS; level += 1) {
     const light = Math.min(1, level / PLAIN_LEVEL);
     const glare = Math.max(0, (level - PLAIN_LEVEL) / (LIGHT_LEVELS - 1 - PLAIN_LEVEL)) * 0.55;
@@ -55,9 +55,7 @@ export function shadeTable(rgb: Uint8Array, out: Int32Array, littleEndian = true
       const r = channel(0);
       const g = channel(1);
       const b = channel(2);
-      out[level * 256 + index] = littleEndian
-        ? (255 << 24) | (b << 16) | (g << 8) | r
-        : (r << 24) | (g << 16) | (b << 8) | 255;
+      out[level * 256 + index] = (255 << 24) | (b << 16) | (g << 8) | r;
     }
   }
 }
@@ -246,8 +244,8 @@ export class FieldRenderer {
   }
 
   /** The palette the field is coloured with (and lit through). */
-  setPalette(rgb: Uint8Array, littleEndian = true): void {
-    shadeTable(rgb, this.shades, littleEndian);
+  setPalette(rgb: Uint8Array): void {
+    shadeTable(rgb, this.shades);
     let dark = -1;
     while (dark < 255 && rgb[(dark + 1) * 3]! + rgb[(dark + 1) * 3 + 1]! + rgb[(dark + 1) * 3 + 2]! < 12) dark += 1;
     this.dark = dark;

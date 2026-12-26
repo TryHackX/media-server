@@ -250,13 +250,9 @@ function cellText(cell: Cell): string {
   const p = cell.param & 255;
   let command = "000";
   switch (cell.effect) {
-    case "slideUp": command = `1${hex(p, 2)}`; break;
-    case "slideDown": command = `2${hex(p, 2)}`; break;
     case "tonePorta": command = `3${hex(p, 2)}`; break;
     case "volumeSlide": command = `A${hex(p & 15, 2)}`; break;
-    case "volume": command = `C${hex(Math.min(64, p), 2)}`; break;
     case "speed": command = `F${hex(Math.min(31, p), 2)}`; break;
-    case "cut": command = `EC${hex(p & 15, 1)}`; break;
     default:
       // No volume column: a note not at full volume sets its volume with C.
       if (cell.note >= 0 && cell.note < 120 && cell.volume >= 0 && cell.volume < 0x38) command = `C${hex(cell.volume, 2)}`;

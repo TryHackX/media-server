@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import flow from "lodash-es/flow";
 import map from "lodash-es/map";
 import { default as pr } from "lodash-es/partialRight";
@@ -138,17 +138,18 @@ export enum BlendMode {
     MULTIPLY2,
     ADJUSTABLE,
     ALPHA,
-    // Fork: AVS has these, upstream did not. 11 is EffectList's IGNORE, and
-    // EffectList hands its modes to ShaderProgram as these very numbers.
-    MINIMUM = 12,
-    XOR = 13,
+    // Fork: an effect list that draws over nothing, and two modes of AVS that upstream did not have.
+    IGNORE,
+    MINIMUM,
+    XOR,
 }
 
 /**
  * Fork: webvsc (the converter) and webvs (the renderer) name AVS's blend modes
  * differently. Unknown names became undefined and layers mixed in ways the
- * author never chose — white or black screens. The line/pixel interleaves have
- * no GPU equivalent and look like a 50/50 mix from any distance.
+ * author never chose — white or black screens. The line/pixel interleaves come
+ * out as a 50/50 mix, which they look like from any distance; EffectList draws
+ * them exactly.
  */
 export function avsBlend(name: any): string {
     switch (String(name || "").toUpperCase()) {
@@ -185,20 +186,6 @@ export enum Source {
 }
 
 /**
- * Returns a random string of given length
- * @param count number of characters
- * @param chars character set to choose from
- */
-export function randString(count: number, chars: string): string {
-    const randStr = [];
-    chars = chars || "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    for (let i = 0; i < count; i++) {
-        randStr.push(chars.charAt(Math.floor(Math.random() * chars.length)));
-    }
-    return randStr.join("");
-}
-
-/**
  * WebGL data types
  */
 export enum WebGLVarType {
@@ -225,53 +212,6 @@ export function isTypedArray(array: any): array is TypedArray {
         array instanceof Float32Array ||
         array instanceof Float64Array
     );
-}
-
-/**
- * Clamp number between range
- * @param num number to clamp
- * @param min min value of the range
- * @param max max value of the range
- */
-export function clamp(num: number, min: number, max: number): number {
-  return Math.min(Math.max(num, min), max);
-}
-
-/**
- * Returns the value of property given its (dot separated) path in an object
- * @param obj object with the property
- * @param name name of the property
- */
-export function getProperty(obj: any, name: string | string[]): any {
-    if (typeof name === "string") {
-        name = name.split(".");
-    }
-    const value = obj[name.shift()];
-    if (value) {
-        if (name.length > 0) {
-            return getProperty(value, name);
-        } else {
-            return value;
-        }
-    }
-}
-
-/**
- * Sets a property, given its (dot separated) path in an object
- * @param obj the object in which the property is to be set
- * @param name name of the property
- * @param value value of the property
- */
-export function setProperty(obj: any, name: string | string[], value: any): void {
-    if (typeof name === "string") {
-        name = name.split(".");
-    }
-    const propertyName = name.shift();
-    if (name.length === 0) {
-        obj[propertyName] = value;
-    } else {
-        setProperty(obj[propertyName], name, value);
-    }
 }
 
 /**

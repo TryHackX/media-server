@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Dynamic Distance Modifier, after Nullsoft's vis_avs r_ddm.cpp (BSD licence, see
  * ../LICENSE-vis_avs.txt).
@@ -17,10 +17,11 @@
  */
 import Component from "../Component";
 import compileExpr from "../expr/compileExpr";
-import { avsBlend4Glsl, HIGH_PRECISION, simpleBlend } from "../avsSupport";
+import { avsBlend4Glsl, HIGH_PRECISION, levelAtGlsl, simpleBlend } from "../avsSupport";
 import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { GridDistanceModifier } from "./Extras";
+import { unsmoothed } from "../webgl/textures";
 
 const SQ_TABLE = Uint8Array.from((
     "0,16,22,27,32,35,39,42,45,48,50,53,55,57,59,61,64,65,67,69,71,73,75,76,78,80,81,83,84,86,87,89,"
@@ -85,8 +86,8 @@ export default class DistanceModifier extends Component {
         const code = this.opts.code || {};
         this.code = compileExpr(
             { init: code.init || "", onBeat: code.onBeat || "", perFrame: code.perFrame || "", perPoint: code.perPoint || "" },
-            ["init", "onBeat", "perFrame", "perPoint"], [], [],
-        ).codeInst;
+            ["init", "onBeat", "perFrame", "perPoint"],
+        );
         this.code.setup(this.main);
         this.code.d = 0;
         this.code.b = 0;
@@ -107,10 +108,7 @@ export default class DistanceModifier extends Component {
                 uniform sampler2D u_table;
                 uniform float u_tableSize;
                 ${avsBlend4Glsl()}
-                vec3 levelsAt(vec2 pixel) {
-                    vec2 uv = (pixel + 0.5) / u_resolution;
-                    return floor(texture2D(u_srcTexture, vec2(uv.x, 1.0 - uv.y)).rgb * 255.0 + 0.5);
-                }
+                ${levelAtGlsl()}
                 void main() {
                     vec2 frag = floor(gl_FragCoord.xy);
                     float row = u_resolution.y - 1.0 - frag.y;
@@ -127,11 +125,11 @@ export default class DistanceModifier extends Component {
                     ${this.opts.bilinear !== false ? `
                     if (source.x < 0.0) { source.x = 0.0; } else if (source.x >= u_resolution.x - 1.0) { source.x = u_resolution.x - 2.0; }
                     if (source.y < 0.0) { source.y = 0.0; } else if (source.y >= u_resolution.y - 1.0) { source.y = u_resolution.y - 2.0; }
-                    color = avsBlend4(levelsAt(source), levelsAt(source + vec2(1.0, 0.0)),
-                                      levelsAt(source + vec2(0.0, 1.0)), levelsAt(source + vec2(1.0, 1.0)),
+                    color = avsBlend4(levelAt(source), levelAt(source + vec2(1.0, 0.0)),
+                                      levelAt(source + vec2(0.0, 1.0)), levelAt(source + vec2(1.0, 1.0)),
                                       fraction.x, fraction.y);` : `
                     source = clamp(source, vec2(0.0), u_resolution - 1.0);
-                    color = levelsAt(source);`}
+                    color = levelAt(source);`}
                     ${average ? "color = floor(color * 0.5) + floor(floor(getSrcColor().rgb * 255.0 + 0.5) * 0.5);" : ""}
                     setFragColor(vec4(color / 255.0, 1.0));
                 }`,
@@ -221,10 +219,7 @@ export default class DistanceModifier extends Component {
         const gl = this.main.getRctx().getGl();
         const texture = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        unsmoothed(gl);
         return texture;
     }
 

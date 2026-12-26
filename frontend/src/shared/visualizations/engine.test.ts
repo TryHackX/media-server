@@ -47,7 +47,6 @@ function fake(id: string, presets: string[], { load = 0, packs, badDestroy = fal
   made.plugin = {
     id,
     label: id,
-    render: () => undefined,
     external: async (_analyser, options = {}) => {
       made.mounts.push(options);
       if (made.refusals.length) throw made.refusals.shift();
@@ -302,7 +301,7 @@ test("the lock and the star take the preset on screen, not the one on its way", 
 test("nothing is fetched or drawn before the panel is started, whatever its size does", async () => {
   const only = fake(`waiting-${round}`, names(3));
   const { engine, box } = closedPanel(only);
-  engine.resize(true);
+  engine.resize();
   await clock.pass(500);
   assert.deepEqual([only.mounts.length, box.children.length], [0, 1]);
   engine.start();

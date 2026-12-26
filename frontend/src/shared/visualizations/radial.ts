@@ -1,81 +1,56 @@
-import type { VisualizerPlugin } from "./types";
+import type { FlatVisualization } from "./types";
 import { clear, frequencyAverage, frequencyValue, hsla, title } from "./utils";
 
-interface RadialOptions { id: string; label: string; hue: number; rings?: number; orbit?: boolean; warp?: boolean }
+const HUE = 226;
+const RINGS = 4;
 
-function radial(options: RadialOptions): VisualizerPlugin {
-  return {
-    id: options.id,
-    label: options.label,
-    fftSize: 4096,
-    smoothing: 0.87,
-    render(frame) {
-      const { context, width, height, waveform, time } = frame;
-      clear(frame, `hsl(${options.hue} 62% 12%)`);
-      const centerX = width / 2;
-      const centerY = height / 2;
-      const base = Math.min(width, height) * (options.orbit ? 0.12 : 0.21);
-      const volume = frequencyAverage(frame);
-      const ringCount = options.rings ?? (options.orbit ? 3 : 1);
-      context.save();
-      context.shadowColor = hsla(options.hue + time / 110, 0.75, 64);
-      context.shadowBlur = options.orbit ? 12 + volume * 18 : options.warp ? 8 + volume * 14 : 0;
-      for (let ring = 0; ring < ringCount; ring += 1) {
-        const radius = base * (1 + ring * (options.orbit ? 0.85 : 0.22));
-        const points = options.warp ? 180 : 128;
-        context.beginPath();
-        for (let index = 0; index <= points; index += 1) {
-          const progress = index / points;
-          const value = options.warp
-            ? Math.abs((waveform[Math.floor(progress * (waveform.length - 1))] ?? 128) - 128) / 128
-            : frequencyValue(frame, progress);
-          const angle = progress * Math.PI * 2 + (options.orbit ? time / (2100 + ring * 420) : 0);
-          const pulse = radius + value * base * (0.28 + ring * 0.08) + (options.warp ? Math.sin(angle * 8 + time / 260) * base * 0.08 : 0);
-          const x = centerX + Math.cos(angle) * pulse;
-          const y = centerY + Math.sin(angle) * pulse;
-          if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
-        }
-        context.closePath();
-        context.lineWidth = options.orbit ? 1.2 + volume * 2 : 2 + volume * 3;
-        context.strokeStyle = hsla(options.hue + ring * 94 + time / 90, 0.6 + volume * 0.35, 64);
-        context.stroke();
-      }
-      context.restore();
-      if (options.orbit) {
-        context.save();
-        context.globalCompositeOperation = "lighter";
-        for (let satellite = 0; satellite < 18; satellite += 1) {
-          const band = frequencyValue(frame, satellite / 17);
-          const ring = satellite % ringCount;
-          const orbitRadius = base * (1 + ring * 0.85);
-          const angle = time / (1250 + ring * 390) + satellite / 18 * Math.PI * 2;
-          const radius = Math.max(1.5, base * (0.025 + band * 0.085));
-          const x = centerX + Math.cos(angle) * orbitRadius;
-          const y = centerY + Math.sin(angle) * orbitRadius;
-          const glow = context.createRadialGradient(x, y, 0, x, y, radius * 3.2);
-          glow.addColorStop(0, hsla(options.hue + satellite * 19, 0.9, 82));
-          glow.addColorStop(1, hsla(options.hue + satellite * 19, 0, 55));
-          context.fillStyle = glow;
-          context.beginPath();
-          context.arc(x, y, radius * 3.2, 0, Math.PI * 2);
-          context.fill();
-        }
-        context.restore();
-      }
-      const glow = base * (0.16 + volume * 0.38);
-      const gradient = context.createRadialGradient(centerX, centerY, 0, centerX, centerY, glow * 2.4);
-      gradient.addColorStop(0, hsla(options.hue + 34, 0.9, 88));
-      gradient.addColorStop(1, hsla(options.hue, 0, 55));
-      context.fillStyle = gradient;
+const ringWarp: FlatVisualization = {
+  id: "ring-warp",
+  label: "Ring Warp",
+  fftSize: 4096,
+  smoothing: 0.87,
+  render(frame) {
+    const { context, width, height, waveform, time } = frame;
+    clear(frame, `hsl(${HUE} 62% 12%)`);
+    const centerX = width / 2;
+    const centerY = height / 2;
+    const base = Math.min(width, height) * 0.21;
+    const volume = frequencyAverage(frame);
+    context.save();
+    context.shadowColor = hsla(HUE + time / 110, 0.75, 64);
+    context.shadowBlur = 8 + volume * 14;
+    for (let ring = 0; ring < RINGS; ring += 1) {
+      const radius = base * (1 + ring * 0.22);
+      const points = 180;
       context.beginPath();
-      context.arc(centerX, centerY, glow * 2.4, 0, Math.PI * 2);
-      context.fill();
-      title(frame, options.label);
+      for (let index = 0; index <= points; index += 1) {
+        const progress = index / points;
+        const value = Math.abs((waveform[Math.floor(progress * (waveform.length - 1))] ?? 128) - 128) / 128;
+        const angle = progress * Math.PI * 2;
+        const pulse = radius + value * base * (0.28 + ring * 0.08) + Math.sin(angle * 8 + time / 260) * base * 0.08;
+        const x = centerX + Math.cos(angle) * pulse;
+        const y = centerY + Math.sin(angle) * pulse;
+        if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+      }
+      context.closePath();
+      context.lineWidth = 2 + volume * 3;
+      context.strokeStyle = hsla(HUE + ring * 94 + time / 90, 0.6 + volume * 0.35, 64);
+      context.stroke();
     }
-  };
-}
+    context.restore();
+    const glow = base * (0.16 + volume * 0.38);
+    const gradient = context.createRadialGradient(centerX, centerY, 0, centerX, centerY, glow * 2.4);
+    gradient.addColorStop(0, hsla(HUE + 34, 0.9, 88));
+    gradient.addColorStop(1, hsla(HUE, 0, 55));
+    context.fillStyle = gradient;
+    context.beginPath();
+    context.arc(centerX, centerY, glow * 2.4, 0, Math.PI * 2);
+    context.fill();
+    title(frame, "Ring Warp");
+  }
+};
 
-const orbitAnalyzer: VisualizerPlugin = {
+const orbitAnalyzer: FlatVisualization = {
   id: "orbit-analyzer",
   label: "Orbit Analyzer",
   fftSize: 2048,
@@ -157,7 +132,7 @@ const orbitAnalyzer: VisualizerPlugin = {
   }
 };
 
-export const radialVisualizers: VisualizerPlugin[] = [
+export const radialVisualizers: FlatVisualization[] = [
   orbitAnalyzer,
-  radial({ id: "ring-warp", label: "Ring Warp", hue: 226, rings: 4, warp: true })
+  ringWarp
 ];

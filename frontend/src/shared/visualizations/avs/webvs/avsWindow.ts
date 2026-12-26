@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * AVS drew in a window some 480 lines tall, and its presets were made for that. A taller frame
  * stands for such a window, `scale` times as large: whatever AVS counted in pixels (a line's width,

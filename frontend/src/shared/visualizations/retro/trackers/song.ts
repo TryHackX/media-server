@@ -22,24 +22,20 @@ import type { RetroAudio, RetroTrack } from "../types";
 export const ROWS = 64;
 /** A note: 0 is C-0 (16.35 Hz), 57 A-4 (440 Hz); NOTE_NONE an empty note column. */
 export const NOTE_NONE = -1;
-/** A note off (Fasttracker's and Impulse Tracker's) and a note cut (Scream Tracker's "^^"). */
+/** A note off (Fasttracker's and Impulse Tracker's). */
 export const NOTE_OFF = 254;
-export const NOTE_CUT = 253;
 
-export type Role = "kick" | "snare" | "hats" | "bass" | "lead" | "chord";
+type Role = "kick" | "snare" | "hats" | "bass" | "lead" | "chord";
 /** What a channel plays: a detector's notes, or the lead's echo three rows later. */
-export type Part = Role | "echo";
+type Part = Role | "echo";
 
 /** The effects the module writes, in no program's notation yet (notation.ts spells them). */
-export const EFFECTS = [
-  "none", "arpeggio", "slideUp", "slideDown", "tonePorta", "vibrato", "volumeSlide", "volume",
-  "speed", "tempo", "offset", "retrigger", "cut", "panning"
-] as const;
+const EFFECTS = ["none", "arpeggio", "tonePorta", "vibrato", "volumeSlide", "speed", "tempo"] as const;
 export type Effect = (typeof EFFECTS)[number];
 
 /** One cell of a pattern, read with Song.cell. */
 export interface Cell {
-  /** NOTE_NONE, 0–119, NOTE_OFF or NOTE_CUT. */
+  /** NOTE_NONE, 0–119 or NOTE_OFF. */
   note: number;
   /** 0 for none. */
   instrument: number;
@@ -232,6 +228,10 @@ export function chordOf(spectrum: ArrayLike<number>, binHz: number): { root: num
   return best && best.strength > 0.45 ? best : null;
 }
 
+const FALLBACK_BPM = 125;
+const LOWEST_BPM = 80;
+const HIGHEST_BPM = 180;
+
 /**
  * The tempo from the kicks: the median of their recent spacings, each halved or doubled into
  * 80–180 BPM (a kick on every other beat, or on the off-beats too, reads as the beat), moved
@@ -239,19 +239,9 @@ export function chordOf(spectrum: ArrayLike<number>, binHz: number): { root: num
  * does not shake it.
  */
 export class TempoTracker {
-  bpm: number;
-  readonly fallback: number;
-  readonly low: number;
-  readonly high: number;
+  bpm = FALLBACK_BPM;
   private readonly spacings: number[] = [];
   private last = -1;
-
-  constructor(fallback = 125, low = 80, high = 180) {
-    this.fallback = fallback;
-    this.low = low;
-    this.high = high;
-    this.bpm = fallback;
-  }
 
   /** A kick heard at `time` seconds. */
   beat(time: number): void {
@@ -260,19 +250,19 @@ export class TempoTracker {
     if (last < 0) return;
     let spacing = time - last;
     if (spacing < 0.15 || spacing > 2.4) return;
-    while (spacing > 60 / this.low) spacing /= 2;
-    while (spacing < 60 / this.high) spacing *= 2;
+    while (spacing > 60 / LOWEST_BPM) spacing /= 2;
+    while (spacing < 60 / HIGHEST_BPM) spacing *= 2;
     this.spacings.push(spacing);
     if (this.spacings.length > 12) this.spacings.shift();
     if (this.spacings.length < 3) return;
     const median = middleOf(this.spacings);
     const spread = middleOf(this.spacings.map((value) => Math.abs(value - median))) / median;
-    const target = Math.max(this.low, Math.min(this.high, 60 / median));
+    const target = Math.max(LOWEST_BPM, Math.min(HIGHEST_BPM, 60 / median));
     this.bpm += (target - this.bpm) * (spread < 0.03 || Math.abs(target - this.bpm) > 12 ? 0.6 : 0.25);
   }
 
   reset(): void {
-    this.bpm = this.fallback;
+    this.bpm = FALLBACK_BPM;
     this.spacings.length = 0;
     this.last = -1;
   }
@@ -322,7 +312,7 @@ const LEVEL_MEMORY = 5;
 const BAND_FLOOR = 0.0025;
 
 /** One band of the music, listened to sample by sample. */
-export class Detector {
+class Detector {
   readonly role: Role;
   readonly spec: DetectorSpec;
   private readonly hpLeft = new Biquad("pass");
@@ -474,7 +464,7 @@ export class Detector {
  * A channel of the screen: the parts it plays, in order of precedence (a part's note may push a
  * later part's waiting note out), and its side. A part goes to the first channel that has room.
  */
-export interface ChannelSpec {
+interface ChannelSpec {
   parts: readonly Part[];
   /** −1 a left channel, 1 a right one: a part heard on that side goes there first. */
   side?: number;

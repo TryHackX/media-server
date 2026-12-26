@@ -84,9 +84,6 @@ export function securitySection(panel: Panel, data: AdminData): Section {
   const outcome = outcomeLine();
   const submit = el("button", { className: "button button--primary", attrs: { type: "submit" } }, icon("check"), t("Zapisz"));
   const form = el("form", { className: "admin-settings admin-settings--security" },
-    group("registration", t("Rejestracja"), "", grid(
-      toggle(registration, t("Rejestracja otwarta")),
-      toggle(activation, t("Wymagaj potwierdzenia adresu e-mail")))),
     group("bots", t("Ochrona przed robotami"), t("Klucz prywatny jest zapisywany, ale nigdy nie jest odsyłany do przeglądarki."),
       grid(field(t("Kto sprawdza"), provider), scoreField, el("div", { className: "admin-settings__explained" },
         field(t("Trudność wbudowanego zadania (więcej = dłużej)"), difficulty),
@@ -94,14 +91,17 @@ export function securitySection(panel: Panel, data: AdminData): Section {
       keyFields,
       grid(field(t("Pytanie przy logowaniu"), loginMode), field(t("Po ilu nieudanych próbach"), loginAfter), toggle(protectRegister, t("Chroń rejestrację"))),
       hint),
+    group("twofa", t("Logowanie"), t("Weryfikację dwuetapową każde konto może włączyć w „Moje konto”. Gdy jest wymagana od administratorów, administrator bez niej ustawi ją przy następnym logowaniu."),
+      grid(field(t("Po ilu dniach bez używania wylogować"), idleDays), toggle(requireTwoFactor, t("Weryfikacja dwuetapowa administratorów")))),
+    group("registration", t("Rejestracja"), "", grid(
+      toggle(registration, t("Rejestracja otwarta")),
+      toggle(activation, t("Wymagaj potwierdzenia adresu e-mail")))),
     group("limits", t("Limity pobierania"), t("Ile plików i archiwów zwykłe konto może pobrać w podanym czasie. Grupa może mieć jeszcze własny limit. Administratorów limity nie obejmują."), grid(
       field(t("Pobrań w oknie (0 = bez limitu)"), downloadLimit),
       field(t("Okno czasu (minuty)"), downloadWindow))),
-    abuse.element,
-    group("twofa", t("Logowanie"), t("Weryfikację dwuetapową każde konto może włączyć w „Moje konto”. Gdy jest wymagana od administratorów, administrator bez niej ustawi ją przy następnym logowaniu."),
-      grid(field(t("Po ilu dniach bez używania wylogować"), idleDays), toggle(requireTwoFactor, t("Weryfikacja dwuetapowa administratorów")))),
     group("sharing", t("Udostępnianie na zewnątrz"), t("Link gościnny otwiera jeden folder albo jedną playlistę osobie bez konta. Po wyłączeniu przestają działać także linki już wydane."),
       grid(toggle(guestLinks, t("Zezwól na linki gościnne")))),
+    abuse.element,
     el("div", { className: "admin-settings__actions" }, submit, outcome.element));
   const changes = fieldChanges(form);
 

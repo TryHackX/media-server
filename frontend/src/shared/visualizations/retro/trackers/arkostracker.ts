@@ -752,8 +752,6 @@ export function createArkosTracker(): RetroScene {
       case "arpeggio": out.push([`b${hex(p, 2)}-`, EFFECT_ARPEGGIO]); break;
       case "vibrato": out.push([`p${hex(1 + ((p & 15) % 3), 2)}-`, EFFECT_PITCH]); break;
       case "tonePorta": out.push([`g${hex(p << 4, 3)}`, EFFECT_PITCH]); break;
-      case "slideUp": out.push([`u${hex(p << 2, 3)}`, EFFECT_PITCH]); break;
-      case "slideDown": out.push([`d${hex(p << 2, 3)}`, EFFECT_PITCH]); break;
       case "volumeSlide": out.push([`o${hex(Math.max(1, p & 15) << 4, 3)}`, EFFECT_VOLUME]); break;
       default: break;
     }

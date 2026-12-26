@@ -54,12 +54,11 @@ export function librarySettingsSection(panel: Panel, { settings }: AdminData): S
   const outcome = outcomeLine();
   const submit = el("button", { className: "button button--primary", attrs: { type: "submit" } }, icon("check"), t("Zapisz ustawienia"));
   const form = el("form", { className: "admin-settings" },
-    el("div", { className: "admin-settings__grid" },
+    el("div", { className: "admin-settings__grid admin-settings__grid--wide" },
       field(t("Domyślne sortowanie muzyki"), musicSort),
       field(t("Domyślne sortowanie filmów"), moviesSort),
       field(t("Pozycji na stronę konta"), pageSize),
-      field(t("Próg zaliczenia odtworzenia (%)"), threshold)),
-    el("div", { className: "admin-settings__grid admin-settings__grid--wide" },
+      field(t("Próg zaliczenia odtworzenia (%)"), threshold),
       sound.element,
       picture.element,
       el("div", { className: "admin-settings__explained" },

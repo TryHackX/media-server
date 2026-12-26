@@ -28,6 +28,13 @@ const applyBase = {
   },
 };
 
+/**
+ * What comes from the owner's packs goes to assets/vendor/, which Apache gives only to whoever is signed in (deploy/apache).
+ * The icons stay with the rest: the sign-in page shows them.
+ */
+const place = (sources: readonly string[], name: string): string =>
+  sources.some((source) => /[\\/]vendor[\\/](?!fontawesome-pro)/.test(source)) ? `assets/vendor/${name}` : `assets/${name}`;
+
 export default defineConfig({
   base,
   plugins: [
@@ -87,6 +94,10 @@ export default defineConfig({
         admin: "admin/index.html",
         // A page for people with no account: one shared folder or playlist.
         guest: "guest/index.html"
+      },
+      output: {
+        chunkFileNames: ({ moduleIds }) => place(moduleIds, "[name]-[hash].js"),
+        assetFileNames: ({ originalFileNames }) => place(originalFileNames, "[name]-[hash][extname]")
       }
     }
   }

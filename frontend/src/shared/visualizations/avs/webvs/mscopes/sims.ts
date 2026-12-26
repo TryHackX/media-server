@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * mscopes' GPU simulations (core/effects/SimEffects.cpp, kernels sim_* in
  * core/gpu/metal/GpuFx.mm), in WebGL 1 with float textures:
@@ -22,8 +22,9 @@
  */
 import { MscopesAudioFrame } from "./audio";
 import MscopesEffect from "./base";
-import { clearTarget, drawQuad, glCaps, GLSL_COMMON, into, lightType, PRELUDE, Program, Target } from "./gl";
+import { clearTarget, glCaps, into, lightType, PRELUDE, Target } from "./gl";
 import { xorshift } from "./draw";
+import { unsmoothed } from "../webgl/textures";
 
 // ---- the processor's side: mscopes' hash, gradient noise and colours -------------
 
@@ -373,10 +374,7 @@ export class MscopesFlowParticles extends MscopesEffect {
             this.gradTexture = gl.createTexture();
         }
         gl.bindTexture(gl.TEXTURE_2D, this.gradTexture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        unsmoothed(gl);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, columns, rows * 2, 0, gl.RGBA, gl.FLOAT, data);
         return { x0, y0, z0, columns, rows };
     }
@@ -447,12 +445,6 @@ export class MscopesFlowParticles extends MscopesEffect {
             gl.disable(gl.BLEND);
         });
         composite(this, light.texture, 1, 0, true);
-    }
-
-    private widthScale(): number {
-        const canvas = this.gl.canvas as HTMLCanvasElement;
-        const shown = canvas && canvas.clientWidth;
-        return shown > 0 ? Math.max(1, this.gl.drawingBufferWidth / shown) : 1;
     }
 }
 
@@ -587,6 +579,10 @@ export class MscopesFluid extends MscopesEffect {
     private hits: number;
     private grids;
     private gridSize: string;
+    /** Which of the two grids of the velocity, the dye and the pressure is read. */
+    private vi: number;
+    private di: number;
+    private ri: number;
 
     protected setup() {
         needFloats(glCaps(this.gl).half);

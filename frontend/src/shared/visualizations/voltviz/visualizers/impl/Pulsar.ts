@@ -720,11 +720,6 @@ const Pulsar: VisualizerFactory = async ({ container, gpuBackend }) => {
   }
 
   // --- animation state -------------------------------------------------------------------------
-  // `?shot=<name>` holds one shot, `?palette=<name>` one palette (tuning, preview capture).
-  const params = new URLSearchParams(window.location.search);
-  const lockedPal = PALETTES.find(p => p.name === params.get('palette')) ?? null;
-  const locked = SHOTS.findIndex(s => s.name === params.get('shot'));
-
   let shotIdx = 0, shotTime = 0, seed = Math.random(), mirror = 1, beatsInShot = 0;
   let zoom0 = 1, push = 0.03, pushT = 0, driftX = 0, driftY = 0, roll = 0;
   let focus: [number, number] = [0, 0];
@@ -732,7 +727,7 @@ const Pulsar: VisualizerFactory = async ({ container, gpuBackend }) => {
   let drift = 0, stepTarget = 0, stepCur = 0;
   let pulse = 0, kickS = 0, snareS = 0, hatS = 0, bassS = 0, midS = 0, trebleS = 0, energyS = 0;
   let eFast = -1, eSlow = 0, eWarm = 0, drop = 0, dropArmed = true;
-  let palFrom = lockedPal ?? PALETTES[0], palTo = palFrom, palMix = 1;
+  let palFrom = PALETTES[0], palTo = palFrom, palMix = 1;
   const specBars = new Float32Array(32);
   const barLo = new Float32Array(32), barHi = new Float32Array(32).fill(0.3);
 
@@ -745,7 +740,7 @@ const Pulsar: VisualizerFactory = async ({ container, gpuBackend }) => {
     seed = Math.random();
     const r = mulberry32(Math.floor(seed * 2 ** 32));
     SHOTS[idx].enter(r);
-    mirror = locked >= 0 ? 1 : sgn(r);
+    mirror = sgn(r);
     zoom0 = range(r, 0.92, 1.08);
     push = range(r, 0.02, 0.05);
     pushT = 0;
@@ -769,18 +764,14 @@ const Pulsar: VisualizerFactory = async ({ container, gpuBackend }) => {
   /** A drop: a white flash, a new shot, then a few bars of fast cuts. */
   function dropCut() {
     white = 1;
-    if (!lockedPal) {
-      palFrom = palette();
-      palTo = Math.random() < 0.35 ? pickPalette(palTo.name) : PALETTES[0];
-      palMix = palTo === palFrom ? 1 : 0;
-    }
-    if (locked < 0) {
-      stutter = 16;
-      cut(false);
-    }
+    palFrom = palette();
+    palTo = Math.random() < 0.35 ? pickPalette(palTo.name) : PALETTES[0];
+    palMix = palTo === palFrom ? 1 : 0;
+    stutter = 16;
+    cut(false);
   }
 
-  enterShot(locked >= 0 ? locked : 0);
+  enterShot(0);
 
   // --- audio -----------------------------------------------------------------------------------
   function readAudio(audio: AudioFrame, sens: number, dt: number, speed: number) {
@@ -790,7 +781,7 @@ const Pulsar: VisualizerFactory = async ({ container, gpuBackend }) => {
       const st = Math.min(1, beatStrength(audio) * sens);
       pulse = Math.max(pulse, st);
       stepTarget += (Math.PI / 10) * st * Math.min(2, speed);
-      if (beatStrength(audio) >= STRONG_BEAT && locked < 0) {
+      if (beatStrength(audio) >= STRONG_BEAT) {
         beatsInShot++;
         if (stutter > 0) {
           // like the reference: a new shot every other beat
@@ -832,7 +823,7 @@ const Pulsar: VisualizerFactory = async ({ container, gpuBackend }) => {
 
     // calm passages (or a shot held too long): the next shot after a while
     if (calm) stutter = 0;
-    if (locked < 0 && stutter === 0 && shotTime > 13 / Math.max(0.3, speed) && (calm || shotTime > 30)) cut(calm);
+    if (stutter === 0 && shotTime > 13 / Math.max(0.3, speed) && (calm || shotTime > 30)) cut(calm);
 
     // the beams turn: a slow drift and a tick on every beat
     stepCur += (stepTarget - stepCur) * (1 - tau(0.09));

@@ -19,6 +19,5 @@ export const retroVisualizers: VisualizerPlugin[] = [{
   catalog: async () => {
     const { retroPresetGroups, retroPresets } = await import("./retro/catalog");
     return retroPresetGroups(retroPresets(), () => true, t);
-  },
-  render: () => undefined
+  }
 }];

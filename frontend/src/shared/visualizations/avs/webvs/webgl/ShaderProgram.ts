@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import defaults from "lodash-es/defaults";
 import each from "lodash-es/each";
 import indexOf from "lodash-es/indexOf";
@@ -108,7 +108,7 @@ export interface IShaderOpts<ValueType = any> {
      * variables and functions available in fragment shaders:
      * + `v_position`: a [0-1,0-1] varying of the position
      * + `getSrcColor()`: equivalent to `getSrcColorAtPos(v_position)`
-     * + `setFragColor(vec3 color)`: sets gl_FragColor with correct blending
+     * + `setFragColor(vec4 color)`: sets gl_FragColor with correct blending
      */
     fragmentShader: string | string[];
     /**
@@ -151,8 +151,7 @@ export interface IShaderOpts<ValueType = any> {
     bindings?: IBindings;
     /**
      * A hook function that'd called instead of the default draw call behavior.
-     * drawHook can also return a falsy value to indicate that draw has not been
-     * handled, causing the shader to fallback to default draw call behavior.
+     * It can also return true to have the default draw call made after all.
      */
     drawHook?: (values: ValueType, gl: WebGLRenderingContext, shader: ShaderProgram) => any;
 }

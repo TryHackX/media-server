@@ -1,5 +1,5 @@
 /**
- * The palettes of VSG+ (DOS), "press P": sixteen colours each, as 0xRRGGBB, written from each
+ * The palettes of VSG+ (DOS), where P changed them: sixteen colours each, as 0xRRGGBB, written from each
  * machine's own colour values. No imports, so the tests run it as it is (vsg.test.ts).
  *
  * The effects draw with the sixteen colour numbers of the VGA's text and EGA modes: 0 black,
@@ -12,7 +12,7 @@
 
 export interface VsgPalette {
   readonly id: string;
-  /** Shown by the harness; a proper name. */
+  /** A proper name. */
   readonly name: string;
   /** Sixteen 0xRRGGBB values, colour number 0 (always black) first. */
   readonly colors: readonly number[];

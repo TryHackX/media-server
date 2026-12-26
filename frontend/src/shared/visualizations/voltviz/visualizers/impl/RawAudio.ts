@@ -1,7 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /**
  * Raw Audio — an inspector for the audio engine. One tile per row of the "Which audio field for
- * which effect" table in .github/skills/adding-visualizer/SKILL.md: the field's exact API, its
+ * which effect" table of voltviz's own guide: the field's exact API, its
  * live value and a small demo of the effect it is meant for. Values are shown raw, so the four
  * user settings are deliberately not applied. The shared arrays are only read, never written.
  */
@@ -48,7 +48,6 @@ const RawAudio: VisualizerFactory = ({ container }) => {
   let beatSource = '—';
   let hitStrength = 0; // beatStrength(audio) of the last hit
   let strengthFlash = 0;
-  let downbeatFlash = 0;
   const onsetFlash = { kick: 0, snare: 0, hat: 0 };
   let fps = 60;
   let stereoScale = 0.05;
@@ -185,12 +184,11 @@ const RawAudio: VisualizerFactory = ({ container }) => {
       ['beat.bpm', b.divisor > 1 ? `${fmt(b.bpm, 1)} (half-time)` : fmt(b.bpm, 1)],
       ['beat.tempo', fmt(b.tempo, 1)],
       ['period · phase', `${fmt(b.period, 3)} s · ${fmt(b.phase)}`],
-      // barKnown: the bar comes from the AI's downbeats, else fired beats are counted in fours
-      ['beat.barBeat', `${b.barBeat + 1}/4 · ${b.barKnown ? 'AI' : 'counted'}`],
+      ['beat.barBeat', `${b.barBeat + 1}/4`],
       ['style', a.style],
     ]);
     const h = area.h - used;
-    // Four bar dots, the current one lit; a known "1" (barKnown) is ringed and flashes on `downbeat`
+    // Four bar dots, the current one lit
     const dot = Math.max(3, Math.min(area.w / 16, h / 6));
     if (h < dot * 2 + 16) return; // too short for the demo: the numbers above say it all
     for (let i = 0; i < 4; i++) {
@@ -199,19 +197,6 @@ const RawAudio: VisualizerFactory = ({ container }) => {
       ctx.arc(cx, area.y + dot, dot, 0, Math.PI * 2);
       ctx.fillStyle = i === b.barBeat ? PURPLE : TRACK;
       ctx.fill();
-      if (i === 0 && b.barKnown) {
-        if (downbeatFlash > 0.01) {
-          ctx.globalAlpha = downbeatFlash;
-          ctx.fillStyle = GREEN;
-          ctx.fill();
-          ctx.globalAlpha = 1;
-        }
-        ctx.beginPath();
-        ctx.arc(cx, area.y + dot, dot + 2, 0, Math.PI * 2);
-        ctx.strokeStyle = GREEN;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
     }
     // Phase progress bar
     hbar(area.x, area.y + dot * 2 + 8, area.w, Math.max(4, dot * 0.8), b.phase, PURPLE);
@@ -406,12 +391,11 @@ const RawAudio: VisualizerFactory = ({ container }) => {
       // the beat grid: beats fire only on hits heard on it, while it is locked and confident
       ['grid', s.locked ? `locked · ${fmt(s.bpm, 1)} BPM` : 'searching'],
       ['tempo estimate', s.tempoCandidateBpm > 0 ? `${fmt(s.tempoCandidateBpm, 1)} · salience ${fmt(s.tempoSalience)}` : '–'],
-      ['neural', e.neural === 'ready' ? `ready · ${fmt(e.neuralMs, 0)} ms · ${s.neural.lastDecision}` : e.neural],
       ['songChanges', s.songChanges > 0 ? `${s.songChanges} · ${fmt(s.time - s.songChangeAt, 0)} s ago` : '0'],
       ['latency', `${fmt(e.latency * 1000, 1)} ms`],
       ['dt · fps', `${fmt(a.dt * 1000, 1)} ms · ${fmt(fps, 0)}`],
       ['time · sampleRate', `${fmt(a.time, 1)} s · ${a.sampleRate} Hz`],
-    ], e.neural === 'error' ? RED : INK);
+    ]);
   }
 
   const TILES = [onTheBeat, strength, tempo, onsets, growDecay, loudness, bands, spectrum, oscilloscope, stereo, quiet, engine];
@@ -434,8 +418,6 @@ const RawAudio: VisualizerFactory = ({ container }) => {
         beatFlash *= Math.exp(-dt / 0.12);
         strengthFlash *= Math.exp(-dt / 0.12);
       }
-      if (audio.beat.downbeat) downbeatFlash = 1;
-      else downbeatFlash *= Math.exp(-dt / 0.3);
       for (const k of ONSET_KEYS) {
         if (audio.onsets[k].hit) onsetFlash[k] = 1;
         else onsetFlash[k] *= Math.exp(-dt / 0.12);

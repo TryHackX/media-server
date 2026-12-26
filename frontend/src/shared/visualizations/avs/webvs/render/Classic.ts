@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * AVS's classic render effects, ported from Nullsoft's vis_avs 2.81d (BSD licence):
  * Simple (r_simple.cpp), Dot Grid (r_dotgrid.cpp), Oscilloscope Star (r_oscstar.cpp),
@@ -16,7 +16,7 @@
  * lines) and is drawn scaled up, as the Starfield is. At up to 480 lines that is
  * AVS's frame exactly.
  */
-import { AVS_BLEND_GLSL, AVS_MAX_COLORS, avsChannel, avsColor, avsCycleColor, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, BLEND_AVERAGE, BLEND_REPLACE, int32, matrixApply, matrixMultiply, matrixRotate, matrixTranslate, plotDenseDot, plotDot } from "../avsDraw";
+import { AVS_BLEND_GLSL, AVS_MAX_COLORS, avsChannel, avsColor, avsColorTable, avsCycleColor, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, BLEND_AVERAGE, BLEND_REPLACE, int32, matrixApply, matrixMultiply, matrixRotate, matrixTranslate, plotDenseDot, plotDot } from "../avsDraw";
 import { avsFrame } from "../avsWindow";
 import Component from "../Component";
 import { WebGLVarType } from "../utils";
@@ -79,7 +79,7 @@ export class Simple extends Component {
         const plotter = avsPlotter(this.main);
         plotter.begin(w, h);
         if (dots) {
-            const size = Math.max(1, Math.round(this.main.avsScale || 1));
+            const size = Math.max(1, Math.round(this.main.avsScale));
             if (kind === 2) {
                 // dot scope
                 const yh = yPos === 2 ? Math.trunc(h / 4) : Math.trunc((yPos * h) / 2);
@@ -761,23 +761,7 @@ export class DotFountain extends Component {
         this.floats = new Float32Array(buffer);
         this.ints = new Int32Array(buffer);
         const opts = this.opts;
-        const colors = [opts.colorTop, opts.colorHigh, opts.colorMid, opts.colorLow, opts.colorBottom].map(avsColor);
-        // initcolortab(): 16 steps from each colour to the next, in 16.16 fixed point.
-        this.colorTab = new Int32Array(64);
-        for (let t = 0; t < 4; t++) {
-            let r = (colors[t] & 255) << 16;
-            let g = ((colors[t] >> 8) & 255) << 16;
-            let b = ((colors[t] >> 16) & 255) << 16;
-            const dr = Math.trunc((((colors[t + 1] & 255) - (colors[t] & 255)) << 16) / 16);
-            const dg = Math.trunc(((((colors[t + 1] >> 8) & 255) - ((colors[t] >> 8) & 255)) << 16) / 16);
-            const db = Math.trunc(((((colors[t + 1] >> 16) & 255) - ((colors[t] >> 16) & 255)) << 16) / 16);
-            for (let x = 0; x < 16; x++) {
-                this.colorTab[t * 16 + x] = (r >> 16) | ((g >> 16) << 8) | ((b >> 16) << 16);
-                r += dr;
-                g += dg;
-                b += db;
-            }
-        }
+        this.colorTab = avsColorTable([opts.colorTop, opts.colorHigh, opts.colorMid, opts.colorLow, opts.colorBottom].map(avsColor));
         // The rotation the preset was saved at (r · 32).
         this.rotation = f(int32(Number(opts.rotation) || 0) / f(32));
     }

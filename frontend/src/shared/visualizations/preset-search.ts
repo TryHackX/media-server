@@ -2,7 +2,7 @@ import type { PickerHeading, PickerOption, PickerRow } from "../list-picker-mode
 import type { PresetCatalogEntry, PresetGroup } from "./types";
 
 /**
- * The panel's search across the visualizers (11.11.2026): typing in the preset list also finds the
+ * The panel's search across the visualizers: typing in the preset list also finds the
  * presets of every other visualizer the panel offers, under a heading per visualizer below the
  * list's own matches. This is its arithmetic, apart from the DOM and the fetching
  * (preset-catalogs.ts), so it can be tested on its own: a catalog folded once, what a query leaves

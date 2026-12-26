@@ -191,11 +191,10 @@ export function halftoneOverlay(container: HTMLElement, api: HalftoneApi, look: 
     api.setShape(value);
     changed();
   });
-  // Upstream's neon classes come before the plain ones in Tailwind's order and lose to them:
-  // the button keeps its look and says which colours are on, as in voltviz.
+  // The button keeps its look and says which colours are on, as in voltviz.
   const neon = button("");
   const renderNeon = (): void => {
-    neon.className = `flex items-center justify-center gap-2 ${field} focus-visible:ring-2 focus-visible:ring-purple-500 ${current.neon ? "bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200" : ""}`.trim();
+    neon.className = `flex items-center justify-center gap-2 ${field} focus-visible:ring-2 focus-visible:ring-purple-500`;
     neon.replaceChildren(lucide(Palette, "palette", "w-4 h-4"), current.neon ? t("Kolory: neon") : t("Kolory: źródło"));
     neon.setAttribute("aria-pressed", String(current.neon));
   };

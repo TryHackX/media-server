@@ -1,11 +1,11 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * AVS's random numbers.
  *
  * Presets roll dice in their code (rand(x)) and some effects do on beats (where a
  * Moving Particle heads, which channels Channel Shift swaps …). Normally any good
  * generator does. To compare frames with a reference build of AVS
- * (grandchild/vis_avs) the test page sets `globalThis.__avsTestRandom`, and then
+ * (grandchild/vis_avs) the test page sets `__avsTestRandom` (debug.ts), and then
  * both draw the same numbers in the same order from Microsoft's C rand() (seed 1,
  * holdrand · 214013 + 2531011, bits 16…30), as AVS 2.81 did:
  *
@@ -16,10 +16,11 @@
  *
  * Main.loadPreset starts it afresh, as a new AVS process does.
  */
+import { debug } from "../debug";
 
 /** Whether the comparison harness asked for AVS's own generators. */
 export function testRandom(): boolean {
-    return Boolean(globalThis.__avsTestRandom);
+    return Boolean(debug.__avsTestRandom);
 }
 
 /** rand(x) in preset code: a whole number 0 … floor(x) − 1 (0 below 1). */

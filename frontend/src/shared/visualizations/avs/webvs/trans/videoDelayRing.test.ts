@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { newDelayRing, resizeDelayRing, stepDelayRing, trimDelayRing } from "./videoDelayRing.ts";
+import { lcg } from "../../../../../../scripts/test-random.mjs";
 
 /**
  * r_videodelay.cpp's render() from `virtualbuffersize = framedelay*framemem` on, byte for byte
@@ -61,14 +62,6 @@ function literal(framemem: number) {
 }
 
 /** A small deterministic generator for the test's sequences. */
-function lcg(seed: number) {
-    let state = seed >>> 0;
-    return (n: number) => {
-        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-        return (state >>> 8) % n;
-    };
-}
-
 test("a fixed delay shows black for its first frames, then the frame from that many frames ago", () => {
     const ring = newDelayRing<number>();
     const shown: (number | null)[] = [];

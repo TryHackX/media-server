@@ -159,7 +159,7 @@ export async function mount(): Promise<void> {
   // rest of the overview has nothing new to show.
   const entryPanels: Array<{ section: "recent" | "favorites" | "rated"; kind: LibraryKind; reload: () => Promise<void> }> = [];
   const entries = (title: string, section: "recent" | "favorites" | "rated", kind: LibraryKind, emptyText: string): HTMLElement => {
-    const built = accountEntriesPanel(title, section, kind, emptyText, shell.session.settings.account_page_size, username, account.profile.is_own);
+    const built = accountEntriesPanel({ title, section, kind, empty: emptyText, usualSize: shell.session.settings.account_page_size, username, own: account.profile.is_own });
     entryPanels.push({ section, kind, reload: built.reload });
     return built.panel;
   };

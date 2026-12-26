@@ -25,8 +25,6 @@ import type { PixelImage, RetroFrame, RetroScene } from "../types";
 
 export type View3d = "orbit" | "low" | "top" | "points";
 
-export const VIEWS_3D: readonly View3d[] = ["orbit", "low", "top", "points"];
-
 /** How often each view comes up: the straight-down one, the least 3D, least often. */
 const VIEW_WEIGHTS: readonly (readonly [View3d, number])[] = [["orbit", 3], ["low", 3], ["points", 2], ["top", 1]];
 
@@ -241,7 +239,7 @@ function choosePath(random: Random, view: View3d): CameraPath {
 }
 
 export function createCthugha98(settings: Cthugha98Settings): RetroScene & { describe(): string } {
-  // A seed set on globalThis (the offline harness's --cseed) replays a run exactly.
+  // A seed set on globalThis replays a run exactly.
   const random = seeded(settings.seed ?? (globalThis as { cthughaSeed?: number }).cthughaSeed ?? freshSeed());
   const is3d = settings.build === "3dfx";
   const [pictureWidth, pictureHeight] = is3d ? FIELD_PICTURE : [WIDTH, HEIGHT];

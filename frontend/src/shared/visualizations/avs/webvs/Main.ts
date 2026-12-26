@@ -1,8 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
-import clone from "lodash-es/clone";
-import defaults from "lodash-es/defaults";
-import pick from "lodash-es/pick";
-// stats.js (debug overlay) removed in this fork: the showStat option is ignored.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import AnalyserAdapter from "./analyser/AnalyserAdapter";
 import { restartRandom } from "./avsRandom";
 import builtinResourcePack from "./builtinResourcePack";
@@ -11,13 +7,11 @@ import ComponentRegistry from "./ComponentRegistry";
 import EffectList from "./EffectList";
 import IMain from "./IMain";
 import BufferSave from "./misc/BufferSave";
-import GlobalVar from "./misc/GlobalVar";
 import Model from "./Model";
 import ClearScreen from "./render/ClearScreen";
 // Fork: AVS's Picture and Picture II (render/AvsPicture.ts) instead of webvs's sprite.
 import { AvsPicture, PictureII } from "./render/AvsPicture";
 import SuperScope from "./render/SuperScope";
-import Texer from "./render/Texer";
 import ResourceManager from "./ResourceManager";
 import ChannelShift from "./trans/ChannelShift";
 import ColorClip from "./trans/ColorClip";
@@ -56,7 +50,6 @@ import { trimKept } from "./avsSupport";
 import { applyAvsTrans, components } from "./avsTrans";
 import { windowScale } from "./avsWindow";
 import { presetEelDialect } from "../eel2-parser";
-import Buffer from "./webgl/Buffer";
 import CopyProgram from "./webgl/CopyProgram";
 import RenderingContext from "./webgl/RenderingContext";
 import TextureSetManager from "./webgl/TextureSetManager";
@@ -76,10 +69,6 @@ export interface IMainOpts {
      * an analyser that will provide music data for the visualizations
      */
     analyser: AnalyserAdapter;
-    /**
-     * show or hide performance stats
-     */
-    showStat?: boolean;
     /**
      * Custom requestAnimationFrame. Useful for testing/custom frame-rate control.
      * Use together with [[cancelAnimationFrame]]
@@ -102,8 +91,7 @@ export interface IMainOpts {
  * const analyser = new Webvs.WebAudioAnalyser();
  * const webvs = new Webvs.Main({
  *     canvas: document.getElementById("canvas"),
- *     analyser: analyser,
- *     showStat: true
+ *     analyser: analyser
  * });
  * webvs.loadPreset({
  *   "clearFrame": true,
@@ -163,11 +151,8 @@ export default class Main extends Model implements IMain {
 
     private canvas: HTMLCanvasElement;
     private isStarted: boolean;
-    private stats: any;
-    private meta: any;
     private rootComponent: Component;
     private animReqId: number;
-    private buffers: {[name: string]: Buffer};
     private requestAnimationFrame: (callback: () => void) => any;
     private cancelAnimationFrame: (reqId: any) => void;
     private presetResourceKeys: string[] = [];
@@ -176,6 +161,14 @@ export default class Main extends Model implements IMain {
      * (loadPreset with carryFrame; the root EffectList draws it and lets it go).
      */
     public avsCarried: WebGLTexture | null = null;
+    // Fork: see IMain.
+    public avsScale: number;
+    public avsRenderMode: IMain["avsRenderMode"];
+    public avsWrittenBuffers: Set<string>;
+    public avsCpuRunNext: boolean;
+    public avsMirrorStatics: IMain["avsMirrorStatics"];
+    public avsFrameTime?: number;
+    public avsFrameInterval: number;
 
     /**
      * Constructs a Webvs Main object that can load and render visualization presets
@@ -184,9 +177,6 @@ export default class Main extends Model implements IMain {
     constructor(options: IMainOpts) {
         super();
         checkRequiredOptions(options, ["canvas", "analyser"]);
-        options = defaults(options, {
-            showStat: false,
-        });
         this.canvas = options.canvas;
         this.analyser = options.analyser;
         this.isStarted = false;
@@ -197,10 +187,7 @@ export default class Main extends Model implements IMain {
             this.requestAnimationFrame = window.requestAnimationFrame.bind(window);
             this.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
         }
-        // showStat is not supported in this fork (no stats.js dependency).
 
-        this.meta = {};
-        this.buffers = {};
         this._initComponentRegistry();
         this._initResourceManager();
         this._initGl();
@@ -291,8 +278,6 @@ export default class Main extends Model implements IMain {
             this.presetResourceKeys = [];
         }
 
-        // load meta
-        this.meta = clone(preset.meta);
         // Fork: buffers saved by this preset (AVS reads an unsaved one as missing).
         this.avsWrittenBuffers = new Set();
         // Fork: the Mirrors' shared fade state (r_mirror.cpp's statics), as in a fresh AVS.
@@ -316,46 +301,6 @@ export default class Main extends Model implements IMain {
     }
 
     /**
-     * Cache webgl Buffers. Useful to store buffers that can be shared. e.g. geometries.
-     * @param name Name of the buffer
-     * @param buffer Buffer to be cached
-     */
-    public cacheBuffer(name: string, buffer: Buffer) {
-        this.buffers[name] = buffer;
-    }
-
-    /**
-     * Returns buffer cached under given name
-     * @param name Name of the buffer
-     * @returns The buffer cached under given name. `undefined` if not found.
-     */
-    public getBuffer(name: string): Buffer {
-        return this.buffers[name];
-    }
-
-    /**
-     * Gets the current value of a preset property. Eg. `main.get("meta")`
-     * @param key preset property to be returned
-     */
-    public get(key: string) {
-        if (key === "meta") {
-            return this.meta;
-        }
-    }
-
-    /**
-     * Generates and returns the instantaneous preset JSON representation
-     * @returns JSON representaton of the preset
-     */
-    public toJSON(): any {
-        let preset = this.rootComponent.toJSON();
-        preset = pick(preset, "clearFrame", "components");
-        preset.resources = this.rsrcMan.toJSON();
-        preset.meta = clone(this.meta);
-        return preset;
-    }
-
-    /**
      * Destroys and cleans up all resources
      */
     public destroy() {
@@ -365,21 +310,10 @@ export default class Main extends Model implements IMain {
         this.rootComponent = null;
         this.dropCarried();
         this.copier.destroy();
-        for (const bufName in this.buffers) {
-            if (!this.buffers.hasOwnProperty(bufName)) {
-                continue;
-            }
-            this.buffers[bufName].destroy();
-        }
         this.tempTSM.destroy();
         this.tempTSM = null;
         this.rctx.destroy();
         this.rctx = null;
-        if (this.stats) {
-            const statsDomElement = this.stats.domElement;
-            statsDomElement.parentNode.removeChild(statsDomElement);
-            this.stats = null;
-        }
         this.rsrcMan = null;
         this.stopListening();
     }
@@ -444,14 +378,6 @@ export default class Main extends Model implements IMain {
     /** Fork: the track's name for Text's $(title), null before the first one. */
     public getTrack(): { title: string; artist: string } | null { return this.track ? this.track() : null; }
 
-    protected setAttribute(key: string, value: any, options: any) {
-        if (key === "meta") {
-            this.meta = value;
-            return true;
-        }
-        return false;
-    }
-
     // event handlers
     private handleRsrcWait() {
         if (this.isStarted) {
@@ -473,7 +399,6 @@ export default class Main extends Model implements IMain {
             MovingParticle,
             AvsPicture,
             SuperScope,
-            Texer,
 
             ChannelShift,
             ColorClip,
@@ -496,7 +421,6 @@ export default class Main extends Model implements IMain {
             UniqueTone,
 
             BufferSave,
-            GlobalVar,
 
             // Fork: mscopes' modern effects and simulations (mscopes/, BSD-3).
             ...mscopesComponents,
@@ -515,6 +439,7 @@ export default class Main extends Model implements IMain {
             if (!gl) {
                 throw new Error("context is falsy");
             }
+            this.avsScale = windowScale(gl.drawingBufferHeight);
             this.rctx = new RenderingContext(gl);
             this.copier = new CopyProgram(this.rctx, true);
             // Fork: every preset ends on the screen through it; without it there is nothing to start.
@@ -538,7 +463,7 @@ export default class Main extends Model implements IMain {
     }
 
     private _startAnimation() {
-        let drawFrame = () => {
+        const drawFrame = () => {
             this.analyser.update(this.avsFrameTime);
             // Fork: Set render mode lasts until the end of the frame it was set in.
             this.avsRenderMode = null;
@@ -549,16 +474,6 @@ export default class Main extends Model implements IMain {
             this.rootComponent.draw();
             this.animReqId = this.requestAnimationFrame(drawFrame);
         };
-
-        // Wrap drawframe in stats collection if required
-        if (this.stats) {
-            const oldDrawFrame = drawFrame;
-            drawFrame = () => {
-                this.stats.begin();
-                oldDrawFrame();
-                this.stats.end();
-            };
-        }
         this.animReqId = this.requestAnimationFrame(drawFrame);
     }
 

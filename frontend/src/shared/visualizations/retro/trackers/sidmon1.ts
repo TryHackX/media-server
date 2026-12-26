@@ -304,7 +304,7 @@ export function createSidMon1(): RetroScene {
       titleSeen = frame.track.title;
       sequence.clear();
     } else if (now !== position && position >= 0) {
-      sequence.keep(position, sequence.entries(rows, true));
+      sequence.entries(rows, true);
     }
     position = now;
     for (let channel = 0; channel < CHANNELS; channel += 1) {

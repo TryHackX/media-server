@@ -9,7 +9,7 @@ const said: string[] = [];
 stub(new URL("../toast.ts", import.meta.url), { showToast: (text: string) => { said.push(text); } });
 const pack = (id: string, count: number) => ({ id, name: id, count, categories: [] });
 stub("virtual:avs-presets", { default: { index: "/avs/index.json", packs: [pack("P", 30), pack("Q", 30)] }, resources: "/avs/r/", images: [] });
-const { failedPresets } = await import("./failed-presets.ts");
+const { failedPresets, heavyPresets } = await import("./failed-presets.ts");
 const { createAvs } = await import("./avs/index.ts");
 const POOL = "media-visualizer-pack:avs";
 const PRESET = "media-visualizer-preset:avs";
@@ -190,4 +190,18 @@ test("opened without the network AVS waits for it instead of giving up", async (
   packs();
   await play(avs, 8000, 50);
   assert.equal(avs.current(), id("n6"));
+});
+
+test("a preset that asks for few frames a second is not taken for one too heavy", async () => {
+  const { components } = scope();
+  packs({ "P:n1": scope({ components: [{ type: "FramerateLimiter", limit: 8 }, ...components] }) });
+  const drawnBy = async (name: string): Promise<number> => {
+    const avs = await open({ preset: id(name) });
+    await play(avs, 15_000, 16);
+    const count = draws(avs);
+    avs.destroy();
+    return count;
+  };
+  assert.ok(await drawnBy("n1") < await drawnBy("n2") / 4, "the limiter works");
+  assert.equal(heavyPresets("avs").has(id("n1")), false);
 });

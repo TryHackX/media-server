@@ -219,7 +219,8 @@ export function indexingSection(data: AdminData): Section {
     element: sectionPanel(
       sectionHeading(t("Indeksowanie"), t("Wszystko, co dzieje się w tle"), t("Panele odświeżają się same, dopóki ta sekcja jest otwarta.")),
       // Folders are chosen on the server: a borrowed administrator session must not be a way to put a whole disk in the library.
-      el("div", { className: "admin-catalog" }, cards, el("p", { className: "admin-catalog__note", text: t("Foldery bibliotek zmienia się na komputerze z serwerem, w instalatorze: na Windows uruchom Zainstaluj.cmd i wybierz „Foldery z mediami”, na Debianie sudo bash zainstaluj-debian.sh --zmien foldery. Z panelu nie da się ich zmienić, żeby przejęte konto administratora nie wystawiło całego dysku.") })),
+      el("div", { className: "admin-catalog" }, cards),
+      el("p", { className: "admin-catalog__note", text: t("Foldery bibliotek zmienia się na komputerze z serwerem, w instalatorze: na Windows uruchom Zainstaluj.cmd i wybierz „Foldery z mediami”, na Debianie sudo bash zainstaluj-debian.sh --zmien foldery. Z panelu nie da się ich zmienić, żeby przejęte konto administratora nie wystawiło całego dysku.") }),
       el("div", { className: "admin-jobs" }, metadata.element, titlesPanel(data), subtitles.element, cleaningPanel(data)),
       el("div", { className: "table-wrap" }, el("table", { className: "data-table" },
         el("thead", {}, el("tr", {}, ...["ID", t("Źródło"), t("Status"), t("Pozycje"), t("Pominięte"), t("Zakończenie")].map((text) => el("th", { text })))),

@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Drawing the way AVS's own render effects drew (Nullsoft's vis_avs, BSD licence:
  * linedraw.cpp, r_defs.h, matrix.cpp), pixel for pixel.
@@ -18,12 +18,13 @@
  *   `fa_data` an effect read from it, its centre made as AVS made it.
  */
 import { avsCenter, createVisdata } from "../winamp-visdata";
-import { HIGH_PRECISION } from "./avsSupport";
+import { HIGH_PRECISION, XOR_GLSL } from "./avsSupport";
 import { cpuFrameRunOf, plotterFast } from "./cpuFrameRun";
 import type { CpuFrameRun } from "./cpuFrameRun";
 import { WebGLVarType } from "./utils";
 import Buffer from "./webgl/Buffer";
 import ShaderProgram from "./webgl/ShaderProgram";
+import { unsmoothed } from "./webgl/textures";
 
 /** BLEND_LINE's modes (r_defs.h) by the names avsBlend() gives Set Render Mode's. */
 const LINE_MODES = {
@@ -42,7 +43,7 @@ export const BLEND_AVERAGE = 3;
  */
 export function avsLineMode(main): { mode: number; adjust: number; width: number; avsWidth: number } {
     const set = main.avsRenderMode;
-    const scale = main.avsScale || 1;
+    const scale = main.avsScale;
     if (!set) {
         return { adjust: 0, avsWidth: 1, mode: 0, width: Math.max(1, Math.round(scale)) };
     }
@@ -105,6 +106,21 @@ export function avsCycleColor(colors: number[], position: number): number {
     const r2 = Math.floor((((c1 >> 8) & 255) * (63 - r) + ((c2 >> 8) & 255) * r) / 64);
     const r3 = Math.floor((((c1 >> 16) & 255) * (63 - r) + ((c2 >> 16) & 255) * r) / 64);
     return r1 | (r2 << 8) | (r3 << 16);
+}
+
+/** initcolortab() of Dot Plane and Dot Fountain: 16 steps from each of five colours to the next, in 16.16 fixed point. */
+export function avsColorTable(colors: number[]): Int32Array {
+    const table = new Int32Array(64);
+    for (let t = 0; t < 4; t++) {
+        for (let shift = 0; shift < 24; shift += 8) {
+            const from = (colors[t] >> shift) & 255;
+            const step = Math.trunc(((((colors[t + 1] >> shift) & 255) - from) << 16) / 16);
+            for (let x = 0; x < 16; x++) {
+                table[t * 16 + x] |= (((from << 16) + step * x) >> 16) << shift;
+            }
+        }
+    }
+    return table;
 }
 
 export interface IAvsVisdata {
@@ -324,8 +340,8 @@ export function avsLine(plotter, x1: number, y1: number, x2: number, y2: number,
 }
 
 /**
- * linedraw.cpp's line() as before 10.11, pixel by pixel: every pixel written goes to
- * plotter.plotRun(offset, count, step, color) (the plotter's lists for __avsPlotterFast = false,
+ * linedraw.cpp's line(), pixel by pixel: every pixel written goes to
+ * plotter.plotRun(offset, count, step, color) (the plotter's lists,
  * and the reference avsLine is tested against).
  */
 export function avsLinePixels(plotter, x1: number, y1: number, x2: number, y2: number,
@@ -503,17 +519,7 @@ export const AVS_BLEND_GLSL = `
         if (a == 195.0 && b == 153.0) t -= 1.0;
         return t;
     }
-    vec3 avsXor(vec3 x, vec3 y) {
-        vec3 result = vec3(0.0);
-        float bit = 1.0;
-        for (int i = 0; i < 8; i++) {
-            result += mod(mod(x, 2.0) + mod(y, 2.0), 2.0) * bit;
-            x = floor(x * 0.5);
-            y = floor(y * 0.5);
-            bit *= 2.0;
-        }
-        return result;
-    }
+    ${XOR_GLSL}
     vec3 avsBlendLine(int mode, vec3 d, vec3 s, float adjust) {
         if (mode == 1) return min(d + s, vec3(255.0));
         if (mode == 2) return max(d, s);
@@ -829,10 +835,9 @@ export function blendRectsCpu(px: Uint32Array, width: number, height: number, r1
  * - everything else (XOR, a few passes of 50/50 …) goes through the pixel lists as before.
  * For 50/50, multiply and adjustable the rectangles are expanded into the pixel lists with the
  * pass count in the same loop (expandCounted), so a flush that stays on the GPU costs what it did.
- * __avsPlotterFast = false on a test page keeps the pixel lists for every flush.
  */
 export class AvsPlotter {
-    /** This frame's writes go in as rectangles (else the pixel lists, the way before 10.11). */
+    /** This frame's writes go in as rectangles (else the pixel lists). */
     public fast = false;
     private rectBytes = new ArrayBuffer(12 * 4096);
     private rect16 = new Uint16Array(this.rectBytes);
@@ -847,7 +852,6 @@ export class AvsPlotter {
     private rectProgram: ShaderProgram;
     private rectBuffer: Buffer;
     private cornerBuffer: Buffer;
-    private program: ShaderProgram;
     private points: Buffer;
     private colors: Buffer;
     private width = 0;
@@ -866,9 +870,8 @@ export class AvsPlotter {
     private gl: WebGLRenderingContext;
     private readBuffer: WebGLFramebuffer | null = null;
     private pixels: Uint8Array = new Uint8Array(0);
-    // Modes GL's blending computes exactly on 8-bit channels, drawn straight into the frame.
-    private direct: ShaderProgram;
-    // The direct modes' writes as they came: offsets and colours unpacked by the vertex shader.
+    // The writes of the modes GL's blending computes exactly on 8-bit channels, as they came: offsets
+    // and colours unpacked by the vertex shader.
     private packed: ShaderProgram;
     private offsetBuffer: Buffer;
     private rgbBuffer: Buffer;
@@ -885,49 +888,6 @@ export class AvsPlotter {
         this.gl = rctx.getGl();
         this.points = new Buffer(rctx);
         this.colors = new Buffer(rctx);
-        this.program = new ShaderProgram(rctx, {
-            bindings: {
-                attribs: {
-                    colors: { name: "a_color", size: 3 },
-                    points: { name: "a_position" },
-                },
-                uniforms: {
-                    adjust: { name: "u_adjust", valueType: WebGLVarType._1F },
-                    // The frame being drawn on, bound by this program after the swap's
-                    // copy (the copier works on texture unit 0, u_srcTexture's: a blend
-                    // read from there once saw black).
-                    dest: { name: "u_dest", valueType: WebGLVarType.TEXTURE2D },
-                    mode: { name: "u_mode", valueType: WebGLVarType._1I },
-                },
-            },
-            copyOnSwap: true,
-            drawHook: (values, gl) => {
-                gl.drawArrays(gl.POINTS, 0, values.count);
-            },
-            fragmentShader: `
-                ${AVS_BLEND_GLSL}
-                uniform int u_mode;
-                uniform float u_adjust;
-                uniform sampler2D u_dest;
-                varying vec3 v_color;
-                void main() {
-                    vec3 dest = floor(texture2D(u_dest, gl_FragCoord.xy / u_resolution).rgb * 255.0 + 0.5);
-                    vec3 src = floor(v_color * 255.0 + 0.5);
-                    setFragColor(vec4(avsBlendLine(u_mode, dest, src, u_adjust) / 255.0, 1.0));
-                }
-            `,
-            swapFrame: true,
-            vertexShader: `
-                attribute vec2 a_position;
-                attribute vec3 a_color;
-                varying vec3 v_color;
-                void main() {
-                    gl_PointSize = 1.0;
-                    setPosition(a_position);
-                    v_color = a_color;
-                }
-            `,
-        });
         this.minmax = this.gl.getExtension("EXT_blend_minmax");
         this.frames = cpuFrameRunOf(rctx);
         this.instancing = LITTLE_ENDIAN ? this.gl.getExtension("ANGLE_instanced_arrays") : null;
@@ -1016,37 +976,6 @@ export class AvsPlotter {
                 }
             `,
         });
-        this.direct = new ShaderProgram(rctx, {
-            bindings: {
-                attribs: {
-                    colors: { name: "a_color", size: 3 },
-                    points: { name: "a_position" },
-                },
-            },
-            drawHook: (values, gl) => {
-                this.glBlend(values.mode);
-                gl.drawArrays(gl.POINTS, 0, values.count);
-                gl.blendEquation(gl.FUNC_ADD);
-                gl.blendFunc(gl.ONE, gl.ZERO);
-            },
-            fragmentShader: `
-                varying vec3 v_color;
-                void main() {
-                    setFragColor(vec4(v_color, 1.0));
-                }
-            `,
-            swapFrame: false,
-            vertexShader: `
-                attribute vec2 a_position;
-                attribute vec3 a_color;
-                varying vec3 v_color;
-                void main() {
-                    gl_PointSize = 1.0;
-                    setPosition(a_position);
-                    v_color = a_color;
-                }
-            `,
-        });
         this.blend = new ShaderProgram(rctx, {
             bindings: {
                 attribs: {
@@ -1092,7 +1021,7 @@ export class AvsPlotter {
      * The frame's pixels under the rectangle of these writes, copied into the scratch texture
      * (same size and place as the frame) for the blend to read: the frame is the target.
      */
-    private copyRect(at: Int32Array, from: number, to: number): boolean {
+    private copyRect(at: Int32Array, from: number, to: number) {
         const gl = this.gl;
         const width = this.width;
         const height = this.height;
@@ -1102,10 +1031,7 @@ export class AvsPlotter {
             }
             gl.bindTexture(gl.TEXTURE_2D, this.scratch);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
             this.scratchWidth = width;
             this.scratchHeight = height;
         }
@@ -1122,14 +1048,10 @@ export class AvsPlotter {
             if (row < minRow) minRow = row;
             if (row > maxRow) maxRow = row;
         }
-        if (maxX < 0) {
-            return false;
-        }
         // GL rows count from the bottom.
         const y = height - 1 - maxRow;
         gl.bindTexture(gl.TEXTURE_2D, this.scratch);
         gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, minX, y, minX, y, maxX - minX + 1, maxRow - minRow + 1);
-        return true;
     }
 
     /**
@@ -1139,9 +1061,6 @@ export class AvsPlotter {
      * frame to read it: the writes go straight into it, pass after pass in AVS's order.
      */
     private isDirect(mode: number): boolean {
-        if ((globalThis as any).__avsPlotterDirect === false) {
-            return false;
-        }
         return mode === 0 || mode === 1 || mode === 4 || mode === 5 || ((mode === 2 || mode === 9) && Boolean(this.minmax));
     }
 
@@ -1518,7 +1437,7 @@ export class AvsPlotter {
     }
 
     /**
-     * The pixel lists' flush (every flush before 10.11): writes in plot()'s order.
+     * The pixel lists' flush: writes in plot()'s order.
      */
     private flushPixels(tsm, mode: number, adjust: number) {
         const total = this.count;
@@ -1526,13 +1445,12 @@ export class AvsPlotter {
         if (!total) {
             return;
         }
-        if (this.isDirect(mode) && !FOLDED[mode] && (globalThis as any).__avsPlotterAll !== false) {
+        if (this.isDirect(mode) && !FOLDED[mode]) {
             // Subtractive 2 (source − frame) does not fold, so it went in passes, one per write to
             // the busiest pixel (thousands for wide lines). GL blends a draw's fragments in the
             // order of its points and this mode needs only the frame's pixel and the write: every
             // write in AVS's order, in one draw, is AVS's result. (The folding modes keep folding:
             // drawing every write of a wide line instead of each pixel once was far slower.)
-            // (A test page may set __avsPlotterAll = false for the passes.)
             this.drawAll(tsm, total, mode);
             return;
         }
@@ -1597,8 +1515,7 @@ export class AvsPlotter {
         const value = this.value;
         const pass = this.pass;
         const direct = this.isDirect(mode);
-        // (A test page may set __avsPlotterPasses to compare both ways.)
-        if (!direct && passes > ((globalThis as any).__avsPlotterPasses ?? MAX_PASSES)) {
+        if (!direct && passes > MAX_PASSES) {
             if (rects > 0 && this.frames.acquireTexture(tsm, this.width, this.height)) {
                 for (let i = 0; i < total; i++) {
                     seen[offsets[i]] = -1;
@@ -1673,8 +1590,6 @@ export class AvsPlotter {
         this.rectProgram.destroy();
         this.rectBuffer.destroy();
         this.cornerBuffer.destroy();
-        this.program.destroy();
-        this.direct.destroy();
         this.blend.destroy();
         if (this.scratch) {
             this.gl.deleteTexture(this.scratch);
@@ -1753,7 +1668,7 @@ export class AvsPlotter {
         if (n <= 0) {
             return;
         }
-        if (this.isDirect(mode) && (globalThis as any).__avsPlotterAll !== false) {
+        if (this.isDirect(mode)) {
             // The same points, packed: two floats a point instead of five worked out here.
             this.drawPacked(tsm, at, value, from, to, mode);
             return;
@@ -1780,17 +1695,8 @@ export class AvsPlotter {
         }
         this.points.setData(points);
         this.colors.setData(colors);
-        if (this.isDirect(mode)) {
-            this.direct.run(tsm, { colors: this.colors, count: n, mode, points: this.points });
-            return;
-        }
-        if ((globalThis as any).__avsPlotterDirect !== false && this.copyRect(at, from, to)) {
-            this.blend.run(tsm, { adjust, colors: this.colors, count: n, dest: this.scratch, mode, points: this.points });
-            return;
-        }
-        // (The way before: the whole frame copied by a swap — kept for comparing, see isDirect.)
-        const dest = tsm.getCurrentTexture();
-        this.program.run(tsm, { adjust, colors: this.colors, count: n, dest, mode, points: this.points });
+        this.copyRect(at, from, to);
+        this.blend.run(tsm, { adjust, colors: this.colors, count: n, dest: this.scratch, mode, points: this.points });
     }
 }
 

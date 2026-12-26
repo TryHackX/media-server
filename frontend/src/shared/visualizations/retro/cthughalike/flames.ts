@@ -18,7 +18,7 @@ export type FlameRule = "decay" | "boil" | "swell";
 export interface FlameSpec {
   kernel: FlameKernel;
   rule: FlameRule;
-  /** decay: subtracted each step; boil: added (wraps); swell: subtracted after a gain of 1/16. */
+  /** decay: subtracted each step; boil: added (wraps); swell: subtracted after a gain of 17/16. */
   amount: number;
   /** Speckle: up to this much more taken off at random, a pixel here and there (0 for none). */
   speckle?: number;

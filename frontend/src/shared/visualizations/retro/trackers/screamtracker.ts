@@ -2,7 +2,7 @@ import type { PixelImage, RetroFrame, RetroScene } from "../types";
 import { VGA } from "./fonts";
 import { decimal, hex, letterEffect, noteText } from "./notation";
 import { printable, rgb, sheet, Surface, Target } from "./raster";
-import { emptyCell, NOTE_CUT, NOTE_OFF, ROWS, Song, type SongSpec } from "./song";
+import { emptyCell, NOTE_OFF, ROWS, Song, type SongSpec } from "./song";
 
 /**
  * Scream Tracker 3.21 (DOS, 1994) playing along: its Pattern Editor (F2) on the 80 × 50 text
@@ -184,7 +184,7 @@ export function createScreamTracker(): RetroScene {
   /** One channel's cell as Scream Tracker writes it: "C-4 01 32 J37", dots where empty. */
   const cellText = (channel: number, row: number): string => {
     song.cell(channel, row, cell);
-    const note = cell.note === NOTE_OFF || cell.note === NOTE_CUT ? "^^." : noteText(cell.note, "...");
+    const note = cell.note === NOTE_OFF ? "^^." : noteText(cell.note, "...");
     const instrument = cell.instrument ? decimal(cell.instrument, 2) : "..";
     const volume = cell.volume >= 0 && cell.volume < 64 && cell.note >= 0 ? decimal(cell.volume, 2) : "..";
     return `${note} ${instrument} ${volume} ${letterEffect(cell.effect, cell.param) ?? ".00"}`;

@@ -660,6 +660,7 @@
     'log.services.already' = 'Usługa {0} startuje już automatycznie'
     'log.bundle.files' = 'Paczka dla VPS w {0}: {1}'
     'log.state.write' = 'Zapis stanu instalacji: {0}'
+    'log.packs.open' = 'Własne presety i tekstury może pobrać każdy, bez logowania: plik Apache {0} nie ma bloku TRYHACKX_PACKS_KEY. Skopiuj go z {1} i uruchom Apache ponownie'
     'log.verify.page' = 'Strona główna odpowiada'
     'log.verify.page.failed' = 'Strona główna nie odpowiada poprawnie ({0})'
     'log.verify.bridge' = 'Most (API) odpowiada'

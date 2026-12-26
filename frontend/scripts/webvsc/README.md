@@ -3,7 +3,7 @@
 Copy of [`@visbot/webvsc`](https://github.com/grandchild/AVS-File-Decoder) 2.3.0
 (MIT, see `LICENSE-webvsc.txt`), the converter from Winamp AVS presets (`.avs`)
 to webvs JSON, used by `../avs-presets.mjs` at build time. Kept here because
-of fixes the published package does not have; each is marked `Fork (TryHackX)`:
+of fixes the published package does not have; each is marked `Fork` in the code, and the main ones are:
 
 - `lib/util.js` `getBufferNum`: called with the preset's bytes, it took the
   byte array for the buffer number. The value came out as the first byte of the
@@ -14,6 +14,9 @@ of fixes the published package does not have; each is marked `Fork (TryHackX)`:
   output 12), was missing; such lists came without the option.
 - `lib/log.js`: plain console output instead of chalk, so the copy has no
   dependencies.
+- `lib/components.js`, `lib/tables.js`: without the fields of six plug-ins whose
+  config goes to the engine as bytes (`RAW_APE_IDS` in `browser.js`), and
+  without `node.js` and `lib/util-node.js`: a build uses `browser.js` only.
 - `browser.js` `decode_movement`: Movement's fields were read a byte early (the
   new-version marker was not skipped), so 39 of 101 rectangular movements came
   out polar; a leading `!rect ` is taken off the code, "source mapped" and its

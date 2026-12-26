@@ -25,21 +25,14 @@ const BackgroundImageSendspin: VisualizerFactory = ({ container, metadata: initi
   const ctx = c.ctx;
 
   let currentBg: string | null = null;
-  let uploaded: string | null = null;
-  let lastMetadata = initialMetadata;
-  // An uploaded image, else the artwork of the Sendspin track, else the dummy cover
+  // The artwork of the Sendspin track, else the dummy cover
   const applyMetadata = (m: ServerStateMetadata | null) => {
-    lastMetadata = m;
-    const bgImage = uploaded ?? m?.artwork_url ?? dummyCover;
+    const bgImage = m?.artwork_url ?? dummyCover;
     if (bgImage === currentBg) return;
     currentBg = bgImage;
     bgDiv.style.backgroundImage = `url(${bgImage})`;
   };
   applyMetadata(initialMetadata);
-  const setImage = (url: string) => {
-    uploaded = url;
-    applyMetadata(lastMetadata);
-  };
 
   return {
     resize: (w, h, dpr) => c.resize(w, h, dpr),
@@ -104,7 +97,6 @@ const BackgroundImageSendspin: VisualizerFactory = ({ container, metadata: initi
     dispose() {
       wrapper.remove();
     },
-    api: { setImage },
   };
 };
 

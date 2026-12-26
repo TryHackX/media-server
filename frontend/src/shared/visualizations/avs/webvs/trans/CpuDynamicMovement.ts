@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Dynamic Movement with the per-pixel code run on the CPU, the way AVS runs it
  * (grandchild/vis_avs e_dynamicmovement.cpp, BSD licence).
@@ -27,11 +27,11 @@ import Component from "../Component";
 import compileExpr from "../expr/compileExpr";
 import Buffer from "../webgl/Buffer";
 import { BlendMode, WebGLVarType } from "../utils";
-import { avsBilinearGlsl, avsBlend4Glsl, HIGH_PRECISION } from "../avsSupport";
+import { avsBilinearGlsl, avsBlend4Glsl, HIGH_PRECISION, levelAtGlsl } from "../avsSupport";
 import { movedFrame } from "../avsWindow";
 import ShaderProgram from "../webgl/ShaderProgram";
-import DynamicMovement from "./DynamicMovement";
 import { dmoveGrid, dmoveGridArray, dmovePixels, dmoveResolution, dmoveRows } from "./dmoveTable";
+import { unsmoothed } from "../webgl/textures";
 
 const MAX_GRID = 161;
 
@@ -70,25 +70,14 @@ const WALK_GLSL = `
 export default class CpuDynamicMovement extends Component {
     public static componentName: string = "DynamicMovement";
     public static componentTag: string = "trans";
-    protected static optUpdateHandlers = {
-        bFilter: "updateProgram",
-        blend: "updateProgram",
-        code: "updateCode",
-        coord: "updateCode",
-        gridH: "updateGrid",
-        gridW: "updateGrid",
-        noGrid: "updateGrid",
-    };
     protected static defaultOptions = {
         alphaOnly: false,
         bFilter: true,
         blend: false,
         code: { init: "", onBeat: "", perFrame: "", perPixel: "" },
-        compat: false,
         coord: "POLAR",
         gridH: 16,
         gridW: 16,
-        noGrid: false,
         wrap: false,
     };
 
@@ -112,10 +101,6 @@ export default class CpuDynamicMovement extends Component {
     private walk: { cells: number; columns: Float32Array; rows: Float32Array };
     private grid: Int32Array;
     private pixels: Float32Array;
-
-    constructor(main, parent, opts) {
-        super(main, parent, DynamicMovement.fromConverter(opts));
-    }
 
     public init() {
         this.exact = Boolean(this.main.getRctx().getGl().getExtension("OES_texture_float"));
@@ -159,7 +144,7 @@ export default class CpuDynamicMovement extends Component {
         if (beat) {
             code.onBeat();
         }
-        if (this.exact && !this.opts.noGrid) {
+        if (this.exact) {
             this.drawExact(input, w, h, Boolean(buffer));
             return;
         }
@@ -291,10 +276,7 @@ export default class CpuDynamicMovement extends Component {
         const gl = this.main.getRctx().getGl();
         const upload = (texture: WebGLTexture, width: number, height: number, data: Float32Array) => {
             gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.FLOAT, data);
         };
         if (!this.table) {
@@ -370,10 +352,7 @@ export default class CpuDynamicMovement extends Component {
                 uniform sampler2D u_table;
                 uniform float u_fromFrame;
                 ${avsBlend4Glsl()}
-                vec3 levelAt(vec2 pixel) {
-                    vec2 uv = (pixel + 0.5) / u_resolution;
-                    return floor(texture2D(u_input, vec2(uv.x, 1.0 - uv.y)).rgb * 255.0 + 0.5);
-                }
+                ${levelAtGlsl("u_input")}
                 ${walk ? WALK_GLSL : ""}
                 void main() {
                     vec2 frag = floor(gl_FragCoord.xy);
@@ -393,9 +372,7 @@ export default class CpuDynamicMovement extends Component {
     }
 
     private updateCode() {
-        // Every section to JavaScript, per-pixel included: no GLSL translation.
-        const compileResult = compileExpr(this.opts.code, ["init", "onBeat", "perFrame", "perPixel"], [], []);
-        const code = compileResult.codeInst;
+        const code = compileExpr(this.opts.code, ["init", "onBeat", "perFrame", "perPixel"]);
         code.setup(this.main);
         for (const name of ["x", "y", "d", "r", "b", "alpha"]) {
             if (code[name] === undefined) {
@@ -409,8 +386,8 @@ export default class CpuDynamicMovement extends Component {
     private updateGrid() {
         // AVS: grid_w + 1 points across (and grid_h + 1 down), never fewer than 2.
         const opts = this.opts;
-        const cols = opts.noGrid ? 97 : Math.max(2, Math.min(MAX_GRID, Math.round(Number(opts.gridW) || 0) + 1));
-        const rows = opts.noGrid ? 73 : Math.max(2, Math.min(MAX_GRID, Math.round(Number(opts.gridH) || 0) + 1));
+        const cols = Math.max(2, Math.min(MAX_GRID, Math.round(Number(opts.gridW) || 0) + 1));
+        const rows = Math.max(2, Math.min(MAX_GRID, Math.round(Number(opts.gridH) || 0) + 1));
         this.cols = cols;
         this.rows = rows;
         const cells = (cols - 1) * (rows - 1);
@@ -503,7 +480,7 @@ export default class CpuDynamicMovement extends Component {
                        : `float level = floor(clamp(v_alpha, 0.0, 1.0) * 255.0);
                    vec3 result = floor(next * level / 255.0) + floor(current * (255.0 - level) / 255.0);`}
                    setFragColor(vec4(result / 255.0, 1.0));`;
-        const program = new ShaderProgram(rctx, {
+        this.program = new ShaderProgram(rctx, {
             blendMode: BlendMode.REPLACE,
             bindings: {
                 attribs: {
@@ -541,9 +518,5 @@ export default class CpuDynamicMovement extends Component {
                 }
             `,
         });
-        if (this.program) {
-            this.program.destroy();
-        }
-        this.program = program;
     }
 }

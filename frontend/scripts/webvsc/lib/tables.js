@@ -94,11 +94,6 @@ var blendmodeColorMap = {
     '9': 'ADJUSTABLE',
 };
 exports.blendmodeColorMap = blendmodeColorMap;
-var blendmodeTexer = {
-    '0': 'TEXTURE',
-    '1': 'MASKED_TEXTURE'
-};
-exports.blendmodeTexer = blendmodeTexer;
 var colorMapKey = {
     '0': 'RED',
     '1': 'GREEN',
@@ -166,32 +161,6 @@ var multiFilterEffect = {
     '3': 'INFINITE_ROOT_MULTIPLIER_AND_SMALL_BORDER_CONVOLUTION',
 };
 exports.multiFilterEffect = multiFilterEffect;
-var bufferBlendMode = {
-    '0': 'REPLACE',
-    '1': 'ADDITIVE',
-    '2': 'MAXIMUM',
-    '3': 'FIFTY_FIFTY',
-    '4': 'SUB_DEST_SRC',
-    '5': 'SUB_SRC_DEST',
-    '6': 'MULTIPLY',
-    '7': 'ADJUSTABLE',
-    '8': 'XOR',
-    '9': 'MINIMUM',
-    '10': 'ABSOLUTE_DIFFERENCE',
-};
-exports.bufferBlendMode = bufferBlendMode;
-var bufferBlendBuffer = {
-    '0': 'buffer1',
-    '1': 'buffer2',
-    '2': 'buffer3',
-    '3': 'buffer4',
-    '4': 'buffer5',
-    '5': 'buffer6',
-    '6': 'buffer7',
-    '7': 'buffer8',
-    '8': 'CURRENT',
-};
-exports.bufferBlendBuffer = bufferBlendBuffer;
 var particleSystemAccelerationType = {
     '0': 'CONSTANT',
     '1': 'FADE_OUT_BY_0_9',

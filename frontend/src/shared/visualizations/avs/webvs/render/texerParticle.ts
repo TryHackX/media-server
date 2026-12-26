@@ -16,6 +16,7 @@
  * it, one blend switch a pixel, channels unrolled, the bitmap padded with zeros so a filter tap past
  * its end reads 0 as the port's `?? 0` did); the arithmetic is the port's.
  */
+import { cInt } from "../numbers";
 
 export const REPLACE = 0, ADDITIVE = 1, MAXIMUM = 2, AVERAGE = 3, SUB1 = 4, SUB2 = 5, MULTIPLY = 6, ADJUSTABLE = 7, XOR = 8, MINIMUM = 9;
 
@@ -34,11 +35,6 @@ export function fistp(value: number): number {
     const floor = Math.floor(value);
     const fraction = value - floor;
     return fraction > 0.5 || (fraction === 0.5 && floor % 2 !== 0) ? floor + 1 : floor;
-}
-
-/** C's (int) of a double: towards zero, 0x80000000 out of range. */
-export function cInt(value: number): number {
-    return value > -2147483649 && value < 2147483648 ? Math.trunc(value) : -2147483648;
 }
 
 /** A bitmap (RGBA) upside down, mirrored and both, a pixel at a time as one 32-bit number. */

@@ -941,7 +941,6 @@ const BlobTracker: VisualizerFactory = async ({ container, metadata: initialMeta
   const bars = new Float32Array(32), peaks = new Float32Array(32);
   const barLo = new Float32Array(32), barHi = new Float32Array(32).fill(0.3);
   let palFrom = PALETTES[0], palTo = PALETTES[0], palMix = 1;
-  const lockedPal = PALETTES.find(p => p.name === new URLSearchParams(window.location.search).get('palette')) ?? null;
   let sceneIdx = 0, beatsInScene = 0, seed = Math.random();
   let counter = 6141;
   let cur = 0;
@@ -979,7 +978,7 @@ const BlobTracker: VisualizerFactory = async ({ container, metadata: initialMeta
     barsInScene = 0;
     seed = Math.random();
     const name = SCENES[idx].name;
-    setPalette(lockedPal ?? (name === 'blue' ? PALETTES[0] : pickPalette(palTo.name, name === 'equalizer')), false);
+    setPalette(name === 'blue' ? PALETTES[0] : pickPalette(palTo.name, name === 'equalizer'), false);
     if (name === 'count') renderRow(ROW_DIGITS, digitsText(), true);
     if (name === 'ticker') {
       const t = metaWords === FALLBACK_WORDS
@@ -1005,10 +1004,7 @@ const BlobTracker: VisualizerFactory = async ({ container, metadata: initialMeta
     flash = 0.6;
   }
 
-  // `?scene=<name>` / `?palette=<name>` hold one scene / one palette (tuning, preview capture).
-  const params = new URLSearchParams(window.location.search);
-  const locked = SCENES.findIndex(sc => sc.name === params.get('scene'));
-  enterScene(locked >= 0 ? locked : order[0]);
+  enterScene(order[0]);
 
   // --- per-frame uniforms ----------------------------------------------------------------------
   function writeUniforms(sc: SceneOut, pal: Palette, time: number, hue: number, dt: number) {
@@ -1200,7 +1196,7 @@ const BlobTracker: VisualizerFactory = async ({ container, metadata: initialMeta
     if (barsInScene % 2) invert = Math.max(invert, 0.75 * st);
     else wash = Math.max(wash, 0.3 * st);
     // every other bar the colours move on (the blue scene stays blue)
-    if (barsInScene % 2 === 0 && !lockedPal && SCENES[sceneIdx].name !== 'blue') setPalette(pickPalette(palTo.name, SCENES[sceneIdx].name === 'equalizer'), true);
+    if (barsInScene % 2 === 0 && SCENES[sceneIdx].name !== 'blue') setPalette(pickPalette(palTo.name, SCENES[sceneIdx].name === 'equalizer'), true);
   }
 
   function readAudio(audio: AudioFrame, sens: number, dt: number) {
@@ -1306,7 +1302,7 @@ const BlobTracker: VisualizerFactory = async ({ container, metadata: initialMeta
       sceneTime += dt;
 
       const s = SCENES[sceneIdx];
-      if (locked < 0 && (beatsInScene >= s.beats || sceneTime > 16 / Math.max(0.3, settings.speed))) cut();
+      if (beatsInScene >= s.beats || sceneTime > 16 / Math.max(0.3, settings.speed)) cut();
 
       const pal = palette();
       const sc = SCENES[sceneIdx].build({

@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); webvs 3.0.0's Mirror replaced.
+// Part of this project's webvs fork (MIT); webvs 3.0.0's Mirror replaced.
 /**
  * Mirror, as r_mirror.cpp of AVS 2.81d (Nullsoft's vis_avs source, BSD licence) draws it: up to
  * four passes over the frame — left half onto the right, right onto left, top onto bottom, bottom

@@ -48,13 +48,10 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
   let backdrop: HTMLCanvasElement | null = null;
   let disposed = false;
   let requestedUrl: string | null = null;
-  let uploaded: string | null = null;
-  let lastMetadata = initialMetadata;
 
-  // An uploaded image, else the artwork of the Sendspin track, else the dummy cover
+  // The artwork of the Sendspin track, else the dummy cover
   const applyMetadata = (m: ServerStateMetadata | null) => {
-    lastMetadata = m;
-    const url = uploaded ?? m?.artwork_url ?? dummyCover;
+    const url = m?.artwork_url ?? dummyCover;
     if (url === requestedUrl) return;
     requestedUrl = url;
     const img = new Image();
@@ -70,10 +67,6 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
     img.src = url;
   };
   applyMetadata(initialMetadata);
-  const setImage = (url: string) => {
-    uploaded = url;
-    applyMetadata(lastMetadata);
-  };
 
   // Fork: as dense as the screen, and no more than the adapter allows; everything is drawn in CSS pixels.
   let w = 1;
@@ -323,7 +316,6 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
       offCanvas.height = 0;
       wrapper.remove();
     },
-    api: { setImage },
   };
 };
 

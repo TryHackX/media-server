@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * mscopes' drawing effects: Scope, Starfield (BuiltinEffects.cpp), Ring
  * (RenderEffects.cpp), Particles and Vectorscope (ModernEffects.cpp).
@@ -15,7 +15,7 @@
  */
 import { bandAt, MscopesAudioFrame, WAVEFORM_SAMPLES, SPECTRUM_BINS } from "./audio";
 import MscopesEffect from "./base";
-import { clearTarget, drawQuad, into, lightType, PRELUDE, Program } from "./gl";
+import { clearTarget, into, lightType, PRELUDE } from "./gl";
 
 const SEGMENT = 0;
 const DOT = 1;
@@ -325,13 +325,6 @@ export class MscopesDrawEffect extends MscopesEffect {
 
     protected start() {}
 
-    /** Render pixels per "point": a one-point line stays one point wide (DrawQuality.widthScale). */
-    protected widthScale(): number {
-        const canvas = this.gl.canvas as HTMLCanvasElement;
-        const shown = canvas && canvas.clientWidth;
-        return shown > 0 ? Math.max(1, this.gl.drawingBufferWidth / shown) : 1;
-    }
-
     private drawBatch(replace: boolean): void {
         const gl = this.gl;
         const program = this.program("draw", FRAGMENT, VERTEX);
@@ -341,7 +334,7 @@ export class MscopesDrawEffect extends MscopesEffect {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
         gl.bufferData(gl.ARRAY_BUFFER, this.batch.array(), gl.STREAM_DRAW);
         const stride = FLOATS * 4;
-        const attributes = [["a_corner", 2, 0], ["a_seg", 4, 2], ["a_info", 4, 6], ["a_color", 3, 10]];
+        const attributes: [name: string, size: number, offset: number][] = [["a_corner", 2, 0], ["a_seg", 4, 2], ["a_info", 4, 6], ["a_color", 3, 10]];
         const enabled = [];
         for (const [name, size, offset] of attributes) {
             const location = program.attribute(name);

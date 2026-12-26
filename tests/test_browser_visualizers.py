@@ -131,7 +131,7 @@ def _show(listener: Listener, visualizer: str, preset: str = "") -> None:
 
 
 def test_escape_goes_one_step_back_at_a_time(listener: Listener) -> None:
-    """One Escape in the list of presets put the whole visualizer out, with what had been typed (M08-N12)."""
+    """What was typed first, then the list of presets, and only then the visualizer."""
     page = listener.page
     _show(listener, "retro")
     trigger = page.get_by_role("combobox", name="Preset")
@@ -152,7 +152,7 @@ def test_escape_goes_one_step_back_at_a_time(listener: Listener) -> None:
 
 
 def test_a_preset_of_ones_own_is_removed_without_a_mouse(listener: Listener) -> None:
-    """The first press asked "sure?" and took the button away from under the keyboard."""
+    """The question "sure?" must not take the button away from under the keyboard."""
     page = listener.page
     _show(listener, "geiss-classic")
     page.locator(".geiss-presets__toggle").click()

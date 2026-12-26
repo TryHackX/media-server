@@ -4,6 +4,20 @@ A dozen lines or so for each release: what a user will notice, and what has to b
 
 ## Unreleased
 
+## 1.5.0 (26.12.2026)
+
+**Before updating**
+- Packs of your own (presets, textures, ports) go only to somebody signed in. With an Apache file of your own, copy the `TRYHACKX_PACKS_KEY` block from the example in `deploy/apache` and restart Apache.
+
+**Visualizers**
+- 24 new AVS presets made for this project come with every installation, as the pack “Starter”.
+- Auto passes over presets too heavy for the device, such as a television or an older phone; you can still choose them. The panel has a quality button: adapting, saving or full.
+
+**The page**
+- The queue closes when you press anywhere beside it, the player included.
+- The lists on “My account” can be searched and filtered and are read a page at a time. The browser remembers how long a page you like.
+- The administrator's panel fills a wide window, and what is on or off is a switch.
+
 ## 1.4.0 (26.12.2026)
 
 **Before updating**

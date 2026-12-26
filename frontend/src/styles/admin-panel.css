@@ -156,7 +156,7 @@
   /* --- Sources --- */
   .admin-catalog {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
     gap: var(--space-4);
   }
 
@@ -243,13 +243,9 @@
     border-top: 1px solid var(--color-border);
   }
 
-  .admin-catalog__note {
-    align-self: start;
-  }
-
   .admin-catalog__note,
   .admin-settings__note {
-    max-width: 78ch;
+    max-width: 110ch;
     margin: 0;
     color: var(--color-text-muted);
     font-size: 0.8rem;
@@ -287,8 +283,12 @@
 
   .admin-users {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 42rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--card, 28rem)), 1fr));
     gap: var(--space-4);
+  }
+
+  .admin-users--groups {
+    --card: 36rem;
   }
 
   .admin-user {
@@ -342,10 +342,17 @@
 
   .admin-user__controls {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
     align-content: start;
     align-items: end;
     gap: var(--space-3);
+  }
+
+  /* A group's name, and beside it room for the words about it. */
+  @media (min-width: 34.01rem) {
+    .admin-users--groups .admin-user__controls {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    }
   }
 
   .admin-user__controls > :is(.toggle-field, .muted) {
@@ -386,7 +393,7 @@
   .admin-group__limits {
     display: grid;
     grid-column: 1 / -1;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
     align-items: end;
     gap: var(--space-3);
   }
@@ -498,6 +505,8 @@
 
   .icon-preview {
     display: flex;
+    width: fit-content;
+    max-width: 100%;
     flex-wrap: wrap;
     gap: var(--space-2);
     padding: var(--space-3);
@@ -655,53 +664,36 @@
     text-transform: none;
   }
 
+  /* Two or three columns, each card as high as what is in it. */
   @container admin-security (min-width: 56rem) {
     .admin-settings--security {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-template-areas: "bots registration"
-        "bots limits"
-        "ladder ladder"
-        "twofa sharing"
-        "actions actions";
+      display: block;
+      columns: 2;
+      column-gap: var(--space-4);
+    }
+
+    .admin-settings--security > .admin-settings__group {
+      margin-bottom: var(--space-4);
+      break-inside: avoid;
+    }
+
+    .admin-settings--security > :is(.admin-settings__group--ladder, .admin-settings__actions) {
+      column-span: all;
     }
 
     .admin-settings__group--registration {
-      grid-area: registration;
-    }
-
-    .admin-settings__group--bots {
-      grid-area: bots;
-    }
-
-    .admin-settings__group--limits {
-      grid-area: limits;
-    }
-
-    .admin-settings__group--ladder {
-      grid-area: ladder;
-    }
-
-    .admin-settings__group--twofa {
-      grid-area: twofa;
-    }
-
-    .admin-settings__group--sharing {
-      grid-area: sharing;
-    }
-
-    .admin-settings--security > .admin-settings__actions {
-      grid-area: actions;
+      break-before: column;
     }
   }
 
-  /* A wide screen: the subjects on the left, the long table of limits beside them. */
   @container admin-security (min-width: 100rem) {
     .admin-settings--security {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      grid-template-areas: "bots registration ladder"
-        "bots limits ladder"
-        "twofa sharing ladder"
-        "actions actions actions";
+      columns: 3;
+    }
+
+    .admin-settings--security > .admin-settings__group--ladder {
+      break-before: column;
+      column-span: none;
     }
   }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { music, TUNE } from "../../../../scripts/test-fakes.mjs";
 import { RetroAnalysis, WINDOW } from "./analysis.ts";
 import { AMIGA, AMIGA_TINY, FT_NOTES, FT_SMALL, FT_UI, VGA } from "./trackers/fonts.ts";
 import { clock, decimal, fieldText, hex, letterEffect, modEffect, noteText } from "./trackers/notation.ts";
@@ -98,7 +99,6 @@ test("notes, numbers and effects are spelled as each tracker spelled them", () =
   assert.equal(decimal(46, 3), "046");
   assert.equal(modEffect("none", 0), "000");
   assert.equal(modEffect("arpeggio", 0x37), "037");
-  assert.equal(modEffect("volume", 0x20), "C20");
   assert.equal(modEffect("speed", 6), "F06");
   assert.equal(modEffect("tempo", 125), "F7D");
   assert.equal(modEffect("volumeSlide", 4), "A04");
@@ -188,28 +188,6 @@ test("a low-pass filter keeps the bass and drops the treble", () => {
   assert.ok(amplitude(4000) < 0.01);
 });
 
-/** Kicks on every beat, hats between, a bass note an eighth: test music at `bpm`. */
-function music(seconds: number, bpm: number, silentFrom = Infinity): { left: Float32Array; right: Float32Array } {
-  const length = Math.round(seconds * RATE);
-  const left = new Float32Array(length);
-  const right = new Float32Array(length);
-  const beat = 60 / bpm;
-  const bass = [55, 55, 110, 55, 65.4, 65.4, 130.8, 49];
-  for (let index = 0; index < length; index += 1) {
-    const t = index / RATE;
-    if (t >= silentFrom) break;
-    const inBeat = t % beat;
-    const kick = Math.sin(2 * Math.PI * (45 * inBeat + 4 * (1 - Math.exp(-inBeat * 18)))) * Math.exp(-inBeat * 14) * 0.8;
-    const eighth = Math.floor((t / beat) * 2);
-    const inEighth = t % (beat / 2);
-    const hat = Math.sin(index * 2.7) * Math.sin(index * 1.31) * Math.exp(-inEighth * 60) * (eighth % 2 ? 0.25 : 0);
-    const low = Math.sin(2 * Math.PI * bass[eighth % bass.length]! * t) * 0.3 * (0.6 + 0.4 * Math.exp(-inEighth * 6));
-    left[index] = kick + hat + low;
-    right[index] = kick + hat * 0.6 + low;
-  }
-  return { left, right };
-}
-
 const SPEC: SongSpec = {
   channels: [{ parts: ["kick", "snare"] }, { parts: ["bass"] }, { parts: ["lead"] }, { parts: ["snare", "hats", "chord"] }],
   low: 12,
@@ -292,9 +270,44 @@ test("rows played keep what was written in them; the bass is read as notes", () 
   assert.ok(bassNotes >= 4, `${bassNotes} bass notes`);
 });
 
+test("every part of the band is written where and as it was played", () => {
+  const every: SongSpec = { ...SPEC, channels: (["kick", "snare", "hats", "bass", "lead", "chord", "echo"] as const).map((part) => ({ parts: [part] })) };
+  const isNote = (note: number, frequency: number): boolean => (note - Math.round(noteFromFrequency(frequency))) % 12 === 0;
+  const near = (beat: number, step: number): number[] => [Math.floor(beat / step + 0.1), Math.round(beat / step)];
+  const right = {
+    snare: (beat: number) => Math.round(beat) % 2 === 1 && Math.abs(beat - Math.round(beat)) < 0.25,
+    hats: (beat: number) => Math.abs((beat % 1) - 0.5) < 0.25,
+    bass: (beat: number, note: number) => near(beat, 0.5).some((at) => isNote(note, TUNE.bass[at % 8]!)),
+    lead: (beat: number, note: number) => near(beat, 1).some((at) => isNote(note, TUNE.lead[at % 4]!)),
+    echo: (beat: number, note: number) => near(beat - 0.75, 1).some((at) => isNote(note, TUNE.lead[at % 4]!)),
+    chord: (_: number, note: number) => TUNE.chord.some(([root]) => isNote(note, root!))
+  };
+  for (const part of ["snare", "hats", "bass", "lead", "echo", "chord"] as const) {
+    const song = new Song(every);
+    const played = music(16, 125, { parts: ["kick", part === "echo" ? "lead" : part] });
+    const channel = every.channels.findIndex(({ parts }) => parts[0] === part);
+    const cell = emptyCell();
+    const began = new Map<number, number>();
+    let [notes, good, last, speed] = [0, 0, -1, 0];
+    play(song, played.left, played.right, "Test", (time) => {
+      if (!began.has(song.current)) began.set(song.current, time);
+      const settled = song.current - 2;
+      if (settled <= last || song.row < 2) return;
+      last = settled;
+      for (let each = 0; each < song.channels; each += 1) if (song.cell(each, song.row - 2, cell).effect === "speed") speed = cell.param;
+      song.cell(channel, song.row - 2, cell);
+      if (time < 5 || !cell.instrument) return;
+      notes += 1;
+      if (right[part](began.get(settled)! / (60 / 125), cell.note)) good += 1;
+    });
+    assert.ok(notes >= 8 && good / notes >= 0.7, `${part}: ${good} of ${notes} right`);
+    assert.equal(speed, 6);
+  }
+});
+
 test("in silence the rows stop and the meters fall; a new track starts the song again", () => {
   const song = new Song(SPEC);
-  const { left, right } = music(9, 125, 5);
+  const { left, right } = music(9, 125, { until: 5 });
   let rowAtSilence = -1;
   play(song, left, right, "One", (time) => {
     if (time > 5.6 && rowAtSilence < 0) rowAtSilence = song.current;

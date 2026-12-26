@@ -599,10 +599,11 @@ export type AccountEntrySort =
   | "all_plays_desc"
   | "random";
 
+export type AccountEntryFilter = "all" | "unfinished" | "rated" | "unrated" | "favorites";
+
 export interface AccountEntryPage {
   items: AccountEntry[];
-  page: number;
-  has_more: boolean;
+  total: number;
 }
 
 export interface CollectionRules {

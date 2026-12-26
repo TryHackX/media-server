@@ -24,7 +24,8 @@ when the panel is first opened (`loadVisualizers()` in `player/visualizer-panel.
 | File | What it does |
 |---|---|
 | `choice.ts` | what should be on the screen: a pinned preset or the one Auto deals. The visualizer asks `due()` every frame and says how it went: `shown`, `fail`, `miss` or `gone` |
-| `failed-presets.ts` | presets that failed in this browser |
+| `failed-presets.ts` | presets that failed in this browser, and those too heavy for the device |
+| `quality.ts`, `adaptive.ts` | how large a picture may be: the panel's quality button, and the size that follows the frame time |
 | `stage.ts` | a stage with a cross-fade |
 | `engine.ts` | mounts one visualizer, remembers the ‹ › history and comes back after the graphics card was lost |
 | `fetching.ts`, `storage.ts` | downloads with a time limit, and the browser's storage |
@@ -33,6 +34,8 @@ when the panel is first opened (`loadVisualizers()` in `player/visualizer-panel.
 ### What a visitor sees
 
 - **Auto** is a deck of cards: every preset once before any comes back. “Favourites only” works from two favourites on the list.
+- **A preset too heavy for the device** (under about 22 frames a second for some ten seconds) stays on the list, but Auto goes on from it and passes it
+  over for a month. When six in a row are slow, the device is to blame and none of them is remembered. “Full” quality switches this off.
 - **‹ and ›** walk through the history of presets shown. At its end › draws the next one in Auto, or takes the next on the list, and with the dice
   switched on a random one. A double click on the picture does what › does.
 - **A preset that failed** leaves the list, Auto and the search until the next version of the page, for 30 days at most. “Bring back the skipped
@@ -119,15 +122,17 @@ The engine is a fork of webvs (`avs/webvs/`). What differs most:
 - It counts like AVS 2.81 and not like the newer EEL2: `%`, `&` and `|` on rounded values, true from 0.00001, eight characters in a variable's name,
   `sin` and `cos` as in the coprocessor.
 - **A field set in `init()` is only declared.** The base constructor calls `init()` before the initialisers of fields, so a value beside the field
-  would wipe out what `init()` set. `webvs/componentFields.test.ts` watches over it.
+  would wipe out what `init()` set. `avs-effects.test.ts`, which runs every effect, watches over it.
 - Effects webvs did not have are ported from the published sources of AVS. Ports of plug-ins without sources may live only in
   `frontend/vendor/avs-apes/`.
-- Every build has the 17 presets of mscopes. `scripts/avs-presets.mjs` converts `.avs` files of your own packs; their identifier is “Name, pack and
+- Every build has the 24 presets of the pack “Starter” (`avs/starter.json`), made for this project, and the 17 of mscopes. `scripts/avs-presets.mjs` converts `.avs` files of your own packs; their identifier is “Name, pack and
   folders”, so moving a file loses its favourites.
 - `webvs/avsWindow.ts` says how many pixels a line, a dot, an image and a text have: on a large screen they grow as if the window had 480 lines.
 - The code of a preset has a limit of work per frame (`WORK` in `avs/eel.ts`), so no loop hangs the page.
 - Programs and the second texture of an effect list are shared (`takeProgram`, `takeSpare`). An effect that switches the texture has to paint the whole
   frame or copy the one before (`copyOver`).
+- The switches in `avs/debug.ts` are for the tests and for a page that compares with Winamp, which is not in the repository. The built page does not
+  read them.
 
 ## VoltViz
 

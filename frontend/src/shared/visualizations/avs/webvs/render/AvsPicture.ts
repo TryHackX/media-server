@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * AVS's two picture effects, after Nullsoft's vis_avs (BSD licence, see
  * LICENSE-vis_avs.txt): Render / Picture (r_picture.cpp) and the Picture II APE
@@ -15,11 +15,12 @@
  * names, so presets with a picture (the AVSociety intros) showed a dot, and
  * Picture II drew nothing at all.
  */
-import Component, { IContainer } from "../Component";
-import IMain from "../IMain";
+import Component from "../Component";
 import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { blendTwoGlsl, HIGH_PRECISION } from "../avsSupport";
+import { unsmoothed } from "../webgl/textures";
+import { imagePixels } from "./bitmap";
 
 /** The picture's pixels: RGBA, row 0 at the top. */
 interface IPixels {
@@ -99,16 +100,11 @@ abstract class PictureBase extends Component {
                 if (this.loading !== name || !this.programs) {
                     return;
                 }
-                const canvas = document.createElement("canvas");
-                canvas.width = image.naturalWidth || image.width;
-                canvas.height = image.naturalHeight || image.height;
-                if (!canvas.width || !canvas.height) {
+                const pixels = imagePixels(image);
+                if (!pixels) {
                     return;
                 }
-                const context = canvas.getContext("2d");
-                context.drawImage(image, 0, 0);
-                const data = context.getImageData(0, 0, canvas.width, canvas.height);
-                this.pixels = { width: canvas.width, height: canvas.height, data: data.data };
+                this.pixels = pixels;
                 this.invalidate();
             });
         } catch (missing) {
@@ -122,10 +118,7 @@ abstract class PictureBase extends Component {
         if (!this.texture) {
             this.texture = gl.createTexture();
             gl.bindTexture(gl.TEXTURE_2D, this.texture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
         } else {
             gl.bindTexture(gl.TEXTURE_2D, this.texture);
         }
@@ -236,8 +229,7 @@ export class AvsPicture extends PictureBase {
                     continue;
                 }
                 // StretchBlt with COLORONCOLOR samples at pixel centres: source ⌊(d + ½)·s / D⌋,
-                // measured on GDI itself (scratch/avs-reference/tools/gdi_stretch.py, 60 of 60
-                // axes; ⌊d·s / D⌋ matched 15).
+                // measured on GDI itself.
                 const sourceX = Math.floor(((2 * (x - xStart) + 1) * pixels.width) / (2 * outWidth));
                 const sourceY = Math.floor(((2 * (y - yStart) + 1) * pixels.height) / (2 * outHeight));
                 pixelAt(pixels, sourceX, sourceY, out, index);

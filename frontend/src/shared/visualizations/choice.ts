@@ -1,7 +1,8 @@
 import { t } from "../i18n";
 import { showToast } from "../toast";
 import { onCalmChange } from "./calm";
-import { failedPresets, type FailedPresets } from "./failed-presets";
+import { failedPresets, heavyPresets, type FailedPresets, type HeavyPresets } from "./failed-presets";
+import { quality } from "./quality";
 import { amongFavorites } from "./random-next";
 import { readStored, writeStored } from "./storage";
 import type { ExternalOptions } from "./types";
@@ -23,6 +24,14 @@ const COMEBACK_MS = 1000;
 const LOSSES = 3;
 /** Failures in a row after which Auto waits: it is the machine then, not the presets. */
 const STREAK = 6;
+/**
+ * A preset is too heavy for this device when it gives fewer than some 22 frames a second over two such
+ * stretches in a row: in the first its programs may still compile, and its picture gets smaller (adaptive.ts).
+ */
+const SLOW_FRAME_MS = 45;
+const STRETCH_MS = 5000;
+/** A frame this long, alone, is a pause: a hidden tab, a page busy with something else. */
+const PAUSE_MS = 1000;
 
 export interface ChoiceSetup {
   /** The visualizer's id: its failed presets are kept under it. */
@@ -60,6 +69,7 @@ export interface ChoiceSetup {
  * - Auto deals like a shuffled deck, every preset once before any comes back, among the favourites
  *   when the list has at least two of them: one favourite is not a choice.
  * - A preset that failed leaves the list; the choice remembered in the browser is not touched.
+ * - One too heavy for this device stays in the list too, and Auto goes on from it and passes it over.
  * - A preset that could not be fetched stays in the list. Auto passes it over for a while; a pinned
  *   one is asked for again, and in the end what played before the choice comes back.
  */
@@ -79,6 +89,12 @@ export class PresetChoice {
   private readonly seen = new Set<string>();
   private readonly failed: FailedPresets;
   private readonly aside = new Map<string, number>();
+  private readonly heavy: HeavyPresets;
+  /** Of the stretch being watched: when it began, its frames, and whether the one before it was slow. */
+  private stretch = { from: 0, frames: 0, slow: false };
+  private paused = false;
+  /** The presets that proved too heavy one after another. */
+  private heavies: string[] = [];
   private tries = 0;
   private streak = 0;
   private losses: number[] = [];
@@ -98,6 +114,7 @@ export class PresetChoice {
     this.persist = options.persist !== false;
     this.random = setup.random ?? Math.random;
     this.failed = failedPresets(visualizer);
+    this.heavy = heavyPresets(visualizer);
     this.favorites = options.autoFilter?.length ? new Set(options.autoFilter) : null;
     this.resume = options.resume;
     const wanted = options.preset !== undefined && this.offers(options.preset) ? options.preset : readStored(key) ?? setup.fallback ?? AUTO;
@@ -183,9 +200,11 @@ export class PresetChoice {
   /** What to start now, or null to go on. */
   public due(time: number): string | null {
     // A closed panel or a hidden tab draws no frames, and nothing is late meanwhile.
-    this.waited += Math.min(100, Math.max(0, time - this.now));
+    const passed = Math.max(0, time - this.now);
+    this.waited += Math.min(100, passed);
     this.now = time;
     if (this.setup.lost?.()) return null;
+    this.watch(passed);
     if (this.coming && this.waited > LOAD_LIMIT_MS) this.miss(this.coming);
     if (!this.auto && !this.offers(this.pinned)) this.pinned = AUTO;
     if (this.coming && this.wants(this.coming) && this.offers(this.coming)) return null;
@@ -210,6 +229,7 @@ export class PresetChoice {
   /** `id` is on screen: Auto keeps it for its time, or for `times` as long. */
   public shown(id: string, times = 1): void {
     this.onScreen = id;
+    this.stretch = { from: this.now, frames: 0, slow: false };
     if (this.coming === id) this.coming = "";
     this.seen.add(this.cardOf(id));
     this.aside.delete(id);
@@ -293,6 +313,28 @@ export class PresetChoice {
     return this.now >= (this.aside.get(id) ?? 0);
   }
 
+  /** Whether this device keeps up with the preset on screen; when it does not, Auto goes on. */
+  private watch(passed: number): void {
+    const pause = passed > PAUSE_MS && !this.paused;
+    this.paused = pause;
+    if (pause || !this.onScreen || this.coming || quality() === "full") {
+      this.stretch = { from: this.now, frames: 0, slow: false };
+      return;
+    }
+    this.stretch.frames += 1;
+    const { from, frames, slow: before } = this.stretch;
+    if (this.now - from < STRETCH_MS) return;
+    const slow = (this.now - from) / frames > SLOW_FRAME_MS;
+    this.stretch = { from: this.now, frames: 0, slow };
+    if (!slow) this.heavies = [];
+    if (!slow || !before || this.heavies.length >= STREAK || this.heavies.includes(this.onScreen)) return;
+    this.heavies.push(this.onScreen);
+    this.heavy.add(this.onScreen);
+    // Everything is slow: it is the machine, and nothing is to be learnt of presets until one runs well.
+    if (this.heavies.length === STREAK) this.heavy.forget(this.heavies);
+    else if (this.auto) this.hurry();
+  }
+
   private cardOf(id: string): string {
     return this.setup.card?.(id) ?? id;
   }
@@ -306,7 +348,9 @@ export class PresetChoice {
     const { dealt } = this.setup;
     const possible = (among ?? list).filter((id) => id !== this.onScreen && this.reachable(id));
     const fitting = !among && dealt ? possible.filter(dealt) : possible;
-    const pool = fitting.length ? fitting : possible;
+    const willing = fitting.length ? fitting : possible;
+    const light = quality() === "full" ? willing : willing.filter((id) => !this.heavy.has(id));
+    const pool = light.length ? light : willing;
     let fresh = pool.filter((id) => !this.seen.has(this.cardOf(id)));
     if (!fresh.length) {
       this.seen.clear();

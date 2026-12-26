@@ -59,22 +59,6 @@ test("the table: 491 bytes of rand() & 255, then the place rand() % 491", () => 
     assert.equal(calls(), 492);
 });
 
-test("a byte steps on, and jumps on by rand() % 73 at every 16th place", () => {
-    const { rand, calls } = msRand();
-    const dice = new GrainDice(rand);
-    dice.position = 14;
-    assert.equal(dice.byte(rand), dice.table[14]);
-    assert.equal(dice.position, 15);
-    const before = calls();
-    dice.byte(rand);
-    assert.equal(calls(), before + 1);
-    assert.ok(dice.position >= 16 && dice.position < 16 + 73);
-    // From the end the place wraps round.
-    dice.position = 490;
-    dice.byte(rand);
-    assert.equal(dice.position, 0);
-});
-
 test("moving grain: the plug-in's bytes in its order, over lit pixels only, every blend mode", () => {
     const random = msRand();
     const width = 61;

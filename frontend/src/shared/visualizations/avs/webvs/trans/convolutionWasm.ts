@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * A frame of a Convolution Filter on the processor (convolutionCpu.ts) as WebAssembly SIMD, made
  * for one kernel: the generated code's MMX instructions have SIMD twins (paddw `i16x8.add`, paddusw
@@ -10,40 +10,11 @@
  * reads, columns 3 … w − 4 two pixels a step (eight words), unless a pixel reads the one just
  * before it (a second pass with a weight at row 4, column 3), since the frame is filtered in place.
  * Without WebAssembly SIMD (or while a large module compiles in the background) convolveAvs does
- * the same in JavaScript. (No imports, so that Node runs its test as it is.)
+ * the same in JavaScript.
  */
+import { section, sleb, uleb } from "../../wasm-encode";
 
 const SIMD = 0xfd;
-
-function unsigned(value: number, out: number[]) {
-    do {
-        let byte = value & 0x7f;
-        value >>>= 7;
-        if (value) {
-            byte |= 0x80;
-        }
-        out.push(byte);
-    } while (value);
-}
-
-function signed(value: bigint | number, out: number[]) {
-    let v = BigInt(value);
-    for (;;) {
-        const byte = Number(v & 0x7fn);
-        v >>= 7n;
-        if ((v === 0n && !(byte & 0x40)) || (v === -1n && byte & 0x40)) {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
-    }
-}
-
-function section(id: number, body: number[], out: number[]) {
-    out.push(id);
-    unsigned(body.length, out);
-    out.push(...body);
-}
 
 /** Two pixels a step unless a pixel reads the one before it (second pass, row 4, column 3). */
 export function convolutionStep(plan): number {
@@ -60,7 +31,7 @@ export function convolutionStep(plan): number {
  * - `edge(i, w2, out, c0 … c6)`: the pixel at column i (0 … 2 or w − 3 … w − 1), its terms'
  *   columns clamped to 0 … w2 (= w − 2) as the generated code's first and last three blocks do.
  */
-export function convolutionModule(plan, step: number, pages: number): Uint8Array {
+export function convolutionModule(plan, step: number, pages: number): Uint8Array<ArrayBuffer> {
     // v128 locals for the constants (splats), then the pass value; then i64 and i32 scratch, the column.
     const values = [0];
     const want = (value: number) => {
@@ -92,19 +63,19 @@ export function convolutionModule(plan, step: number, pages: number): Uint8Array
         const op = (...bytes: number[]) => code.push(...bytes);
         const simd = (opcode: number) => {
             code.push(SIMD);
-            unsigned(opcode, code);
+            uleb(opcode, code);
         };
         const get = (index: number) => {
             code.push(0x20);
-            unsigned(index, code);
+            uleb(index, code);
         };
         const set = (index: number) => {
             code.push(0x21);
-            unsigned(index, code);
+            uleb(index, code);
         };
         const i32 = (value: number) => {
             op(0x41);
-            signed(value, code);
+            sleb(value, code);
         };
         // A term's pixel(s), widened to words.
         const load = (x: number, y: number) => {
@@ -113,8 +84,8 @@ export function convolutionModule(plan, step: number, pages: number): Uint8Array
                 get(0);
                 op(0x6a); // i32.add
                 simd(kind === 2 ? 0x5d : 0x5c); // v128.load64_zero / v128.load32_zero
-                unsigned(0, code);
-                unsigned(x * 4, code);
+                uleb(0, code);
+                uleb(x * 4, code);
             } else {
                 // column min(max(i + x − 3, 0), w − 2)
                 get(0);
@@ -138,8 +109,8 @@ export function convolutionModule(plan, step: number, pages: number): Uint8Array
                 op(0x74); // i32.shl
                 op(0x6a);
                 simd(0x5c);
-                unsigned(0, code);
-                unsigned(0, code);
+                uleb(0, code);
+                uleb(0, code);
             }
             simd(0x89); // i16x8.extend_low_i8x16_u
         };
@@ -230,7 +201,7 @@ export function convolutionModule(plan, step: number, pages: number): Uint8Array
             simd(0x1d); // i64x2.extract_lane 0
             op(0);
             op(0x42); // i64.const: alpha 255 in both pixels
-            signed(0xff000000ff000000n - (1n << 64n), code);
+            sleb(0xff000000ff000000n - (1n << 64n), code);
             op(0x84); // i64.or
             set(WIDE);
             get(2);
@@ -268,7 +239,7 @@ export function convolutionModule(plan, step: number, pages: number): Uint8Array
         }
         op(0x0b);
         const fn: number[] = [3];
-        unsigned(values.length + 1, fn);
+        uleb(values.length + 1, fn);
         fn.push(0x7b, 1, 0x7e, 2, 0x7f); // v128 …, i64, i32 × 2
         fn.push(...code);
         return fn;
@@ -276,14 +247,14 @@ export function convolutionModule(plan, step: number, pages: number): Uint8Array
     const out: number[] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
     section(1, [1, 0x60, 10, ...new Array(10).fill(0x7f), 0], out);
     const imports = [1, 1, 0x6d, 6, ...Array.from("memory", (c) => c.charCodeAt(0)), 0x02, 0x00];
-    unsigned(pages, imports);
+    uleb(pages, imports);
     section(2, imports, out);
     section(3, [3, 0, 0, 0], out);
     const name = (text: string, index: number) => [text.length, ...Array.from(text, (c) => c.charCodeAt(0)), 0x00, index];
     section(7, [3, ...name("row", 0), ...name("row1", 1), ...name("edge", 2)], out);
     const bodies = [3];
     for (const fn of [body(step), body(1), body(0)]) {
-        unsigned(fn.length, bodies);
+        uleb(fn.length, bodies);
         bodies.push(...fn);
     }
     section(10, bodies, out);

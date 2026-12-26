@@ -1,10 +1,7 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import { apeComponentType } from "./ape/apeHost";
 import { fromConverter } from "./converterCompat";
-import defaults from "lodash-es/defaults";
-import isString from "lodash-es/isString";
-import Component, { IComponentConstructor, IContainer } from "./Component";
-import ComponentRegistry from "./ComponentRegistry";
+import Component, { IContainer } from "./Component";
 import IMain from "./IMain";
 import TextureSetManager from "./webgl/TextureSetManager";
 
@@ -73,108 +70,6 @@ export default abstract class Container extends Component implements IContainer 
         for (const component of this.components) {
             component.destroy();
         }
-    }
-
-    /**
-     * Adds new sub component in this Container
-     *
-     * Once component is inserted, an `addComponent` event is fired with the following arguments:
-     * 1. The newly created component
-     * 2. This container
-     * 3. Additional params passed in to this call
-     *
-     * @param componentOpts options for the new sub-component
-     * @param pos the position at which the sub-component should be inserted. Defaults to appending
-     * @param params additional params to be passed down the the `addComponent` event
-     */
-    public addComponent(componentOpts: any, pos: number = this.components.length, params: any = {}): Component {
-        let component;
-        if (componentOpts instanceof Component) {
-            component = componentOpts;
-            component.setParent(this);
-        } else {
-            const componentClass = this.main.getComponentRegistry().getComponentClass(apeComponentType(componentOpts));
-            if (!componentClass) {
-                // tslint:disable-next-line:no-console
-                console.warn(`Unknown ComponentClass: ${componentOpts.type}.`);
-                return null;
-            }
-            component = new componentClass(this.main, this, fromConverter(componentOpts));
-        }
-        this.components.splice(pos, 0, component);
-
-        params = defaults({pos}, params);
-        this.emit("addComponent", component, this, params);
-        return component;
-    }
-
-    /**
-     * Detaches a component from this container and returns it.
-     *
-     * Once component is detached, a `detachComponent` event is fired with following arguments.
-     * 1. The newly created component
-     * 2. This container
-     * 3. Additional params passed in to this call
-     *
-     * @param pos The position from which component should be detached
-     * @param params additional params to be passed down the the `detachComponent` event
-     */
-    public detachComponent(pos: number, params: any = {}): Component {
-        if (isString(pos)) {
-            const id = pos;
-            let i;
-            for (i = 0; i < this.components.length; i++) {
-                if (this.components[i].getId() === id) {
-                    pos = i;
-                    break;
-                }
-            }
-            if (i === this.components.length) {
-                return;
-            }
-        }
-        const component = this.components[pos];
-        this.components.splice(pos, 1);
-
-        params = defaults({pos}, params);
-        this.emit("detachComponent", component, this, params);
-        return component;
-    }
-
-    /**
-     * Returns a sub-component under hierarchy of this Container with the given id
-     * @param id id of the component to find
-     */
-    public findComponent(id: string): Component {
-        for (const component of this.components) {
-            if (component.getId() === id) {
-                return component;
-            }
-        }
-
-        // search in any subcontainers
-        for (const container of this.components) {
-            if (!(container instanceof Container)) {
-                continue;
-            }
-            const subComponent = container.findComponent(id);
-            if (subComponent) {
-                return subComponent;
-            }
-        }
-    }
-
-    /**
-     * Returns the JSON representation of the component options.
-     */
-    public toJSON(): any {
-        const opts = super.toJSON();
-
-        opts.components = [];
-        for (const component of this.components) {
-            opts.components.push(component.toJSON());
-        }
-        return opts;
     }
 
     /**

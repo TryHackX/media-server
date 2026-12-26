@@ -9,7 +9,8 @@ import { calmMode, onCalmChange, setCalmMode } from "../visualizations/calm";
 import type { PresetState, VisualizerEngine, VisualizerProblem } from "../visualizations/engine";
 import type { PresetSearch } from "../visualizations/preset-catalogs";
 import { parseFoundValue } from "../visualizations/preset-search";
-import { readStored, writeStored } from "../visualizations/storage";
+import { QUALITIES, quality, setQuality, type Quality } from "../visualizations/quality";
+import { readStored, VISUALIZER_KEY, writeStored } from "../visualizations/storage";
 import type { Track } from "../visualizations/track";
 import type { PresetPool, VisualizerPlugin } from "../visualizations/types";
 import type { VisualizerHost } from "./contracts";
@@ -34,6 +35,12 @@ function problemText(problem: VisualizerProblem): string {
 
 /** The visualizers themselves, fetched when the panel is first opened (visualizations/kit.ts). */
 type VisualizerKit = typeof import("../visualizations/kit");
+
+function qualityText(chosen: Quality): string {
+  if (chosen === "low") return t("Jakość: oszczędna. Obraz jest mniejszy, a urządzenie ma mniej pracy.");
+  if (chosen === "full") return t("Jakość: pełna. Obraz ma zawsze pełny rozmiar, a Auto pokazuje wszystkie presety.");
+  return t("Jakość: sama się dopasowuje. Auto omija presety za ciężkie dla tego urządzenia.");
+}
 
 /**
  * The visualizer panel: the picture over the page, its toolbar, and the audio
@@ -80,6 +87,8 @@ export class VisualizerPanel {
   private readonly favorite: HTMLButtonElement;
   /** The calm mode (visualizations/calm.ts). */
   private readonly calm: HTMLButtonElement;
+  /** How much work the pictures may give this device (visualizations/quality.ts). */
+  private readonly quality: HTMLButtonElement;
   /** Asked before the first picture in this browser: as they are, or calm. Nothing is drawn until then. */
   private warning: HTMLElement | null = null;
   private warned = false;
@@ -111,7 +120,6 @@ export class VisualizerPanel {
   private track: Track | null = null;
   private engine: VisualizerEngine | null = null;
   private resizeFrame = 0;
-  private resetPending = false;
   /** The visualizers this account is offered, and every one there is — both empty until the kit has loaded. */
   private plugins: VisualizerPlugin[] = [];
   private allPlugins: VisualizerPlugin[] = [];
@@ -133,7 +141,7 @@ export class VisualizerPanel {
     this.mode.append(el("option", { text: t("Wczytywanie wizualizacji…"), attrs: { value: "" } }));
     this.mode.disabled = true;
     this.mode.addEventListener("change", () => {
-      localStorage.setItem("media-visualizer-mode", this.mode.value);
+      writeStored(VISUALIZER_KEY, this.mode.value);
       this.engine?.select(this.mode.value);
     });
     // The preset list, searchable; a choice made with the pointer leaves no focus behind, so the
@@ -181,6 +189,14 @@ export class VisualizerPanel {
     this.favorite.classList.add("visualizer-panel__favorite", "hidden");
     this.calm = this.control("leaf", t("Tryb łagodny"), () => setCalmMode(!calmMode()));
     this.calm.classList.add("visualizer-panel__calm");
+    this.quality = this.control("gauge", t("Jakość obrazu"), () => {
+      setQuality(QUALITIES[(QUALITIES.indexOf(quality()) + 1) % QUALITIES.length]!);
+      this.renderQuality();
+      // A finger sees no tooltip.
+      if (this.element.dataset.input === "pointer" && this.pointerType !== "mouse") showToast(qualityText(quality()));
+    });
+    this.quality.classList.add("visualizer-panel__quality");
+    this.renderQuality();
     this.renderCalm();
     onCalmChange(() => this.renderCalm());
     // AVS lists some 770 packs and folders.
@@ -205,7 +221,7 @@ export class VisualizerPanel {
       const next = this.plugins[nextIndex];
       if (!next) return;
       this.mode.value = next.id;
-      localStorage.setItem("media-visualizer-mode", next.id);
+      writeStored(VISUALIZER_KEY, next.id);
       this.engine?.select(next.id);
     };
     this.element = el(
@@ -230,6 +246,7 @@ export class VisualizerPanel {
         this.favorite,
         this.control("next", t("Następna wizualizacja"), () => shift(1)),
         this.calm,
+        this.quality,
         ...(canFullscreen(document.documentElement) ? [this.control("fullscreen", t("Pełny ekran"), () => {
           const operation = document.fullscreenElement === this.element ? document.exitFullscreen() : requestFullscreen(this.element);
           void operation.catch(() => undefined);
@@ -266,7 +283,7 @@ export class VisualizerPanel {
       if (this.warning || (event.target as Element | null)?.closest(".visualizer-panel__toolbar, .visualizer-panel__overlay, .visualizer-panel__notice")) return;
       this.engine?.stepPresetForward();
     });
-    document.addEventListener("fullscreenchange", () => this.scheduleResize(true));
+    document.addEventListener("fullscreenchange", () => this.scheduleResize());
     window.addEventListener("resize", () => this.scheduleResize());
     if ("ResizeObserver" in window) new ResizeObserver(() => this.scheduleResize()).observe(this.element);
   }
@@ -307,7 +324,7 @@ export class VisualizerPanel {
       return;
     }
     this.play();
-    this.scheduleResize(true);
+    this.scheduleResize();
   }
 
   /**
@@ -324,7 +341,7 @@ export class VisualizerPanel {
       this.mode.append(el("option", { text: t("{name} (podgląd)", { name: plugin.label }), attrs: { value: id } }));
     }
     this.mode.value = id;
-    localStorage.setItem("media-visualizer-mode", id);
+    writeStored(VISUALIZER_KEY, id);
     this.engine?.select(id);
     this.play();
   }
@@ -346,7 +363,7 @@ export class VisualizerPanel {
         this.warning = null;
         this.element.focus({ preventScroll: true });
         this.play();
-        this.scheduleResize(true);
+        this.scheduleResize();
       });
       return button;
     };
@@ -356,6 +373,12 @@ export class VisualizerPanel {
       el("div", { className: "visualizer-panel__answers" }, answer(t("Łagodnie, bez błysków"), true), answer(t("Tak jak są"), false))
     );
     this.notice.after(this.warning);
+  }
+
+  private renderQuality(): void {
+    this.quality.classList.toggle("is-active", quality() !== "auto");
+    this.quality.setAttribute("aria-label", qualityText(quality()));
+    this.quality.dataset.tooltip = qualityText(quality());
   }
 
   private renderCalm(): void {
@@ -380,7 +403,7 @@ export class VisualizerPanel {
       this.search = new kit.PresetSearch(() => this.preset.refreshSearch());
       this.mode.disabled = false;
       // A choice saved before Internal took the player's own visualizations over names one of them.
-      const saved = kit.canonicalVisualizerId(localStorage.getItem("media-visualizer-mode") ?? "");
+      const saved = kit.canonicalVisualizerId(readStored(VISUALIZER_KEY) ?? "");
       if (saved && this.plugins.some((plugin) => plugin.id === saved)) this.mode.value = saved;
       return kit;
     }).catch((error: unknown) => {
@@ -408,14 +431,11 @@ export class VisualizerPanel {
     });
   }
 
-  private scheduleResize(reset = false): void {
+  private scheduleResize(): void {
     if (!this.isOpen()) return;
-    this.resetPending ||= reset;
     window.cancelAnimationFrame(this.resizeFrame);
     this.resizeFrame = window.requestAnimationFrame(() => {
-      const shouldReset = this.resetPending;
-      this.resetPending = false;
-      this.engine?.resize(shouldReset);
+      this.engine?.resize();
       this.resizeFrame = window.requestAnimationFrame(() => {
         this.resizeFrame = 0;
         this.engine?.resize();
@@ -613,7 +633,7 @@ export class VisualizerPanel {
   private chooseFoundPreset(visualizer: string, preset: string, keyboard: boolean): void {
     if (!this.plugins.some((plugin) => plugin.id === visualizer)) return;
     this.mode.value = visualizer;
-    localStorage.setItem("media-visualizer-mode", visualizer);
+    writeStored(VISUALIZER_KEY, visualizer);
     this.engine?.select(visualizer, preset);
     if (keyboard) this.mode.focus({ preventScroll: true });
   }

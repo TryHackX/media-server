@@ -1,8 +1,10 @@
 {
-  "//": "webvs was written for TypeScript's old class-field semantics: fields declared only for their type (even `[\"constructor\"]`) must not be initialised to undefined. This folder alone keeps them.",
+  "//": "webvs was written for TypeScript's old class-field semantics (fields declared only for their type, even `[\"constructor\"]`, must not be initialised to undefined) and without its strict checks. This folder alone keeps both; scripts/check-types.mjs checks it by this file.",
   "extends": "../../../../../tsconfig.json",
   "compilerOptions": {
+    "strict": false,
+    "noUncheckedIndexedAccess": false,
     "useDefineForClassFields": false
   },
-  "include": ["./**/*.ts"]
+  "include": ["./**/*.ts", "../../../../vite-env.d.ts"]
 }

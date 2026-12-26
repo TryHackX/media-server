@@ -375,11 +375,6 @@ function finishGraph(passes) {
   return { buffers, previous, output: passes.at(-1).draw };
 }
 
-function stripPass(pass) {
-  const { defaults, ...rest } = pass;
-  return { ...rest, defaults };
-}
-
 export function buildVolts(root, warn = () => undefined) {
   const shaders = join(root, "shaders");
   const fx = join(root, "fx");
@@ -417,7 +412,7 @@ export function buildVolts(root, warn = () => undefined) {
         blacklist: conf.list("fx-blacklist").map((entry) => entry.toLowerCase()),
         switchHint: conf.value("playlist", "switchtimehint", ""),
         program: {
-          passes: passes.map(stripPass),
+          passes,
           ...graph,
           swap: "frame",
           limit: Number.parseInt(conf.value("shader", "renderresolutionlimit", "0"), 10) || 0,
@@ -455,7 +450,6 @@ export function buildVolts(root, warn = () => undefined) {
         const fragmentPath = findFile(fxFolders, columns[2], ".frag");
         if (!fragmentPath) throw new Error(`${columns[2]} not found`);
         const stages = passStages(null, fragmentPath, "VertexQuad", libs, cache);
-        // passStages gives the point fragment for null; an effect's vertex stage is the quad.
         passes.push({ draw, inputs, vertex: QUAD_VERTEX, fragment: stages.fragment, defaults: stages.defaults, geometry: { type: "quad" }, uniforms: {} });
       }
       if (passes.length < 2) throw new Error("no passes");
@@ -473,7 +467,7 @@ export function buildVolts(root, warn = () => undefined) {
         description: conf.value("fx", "description"),
         audio: confAudio(conf, problems).length > 0,
         program: {
-          passes: passes.map((pass) => (pass.primary ? pass : stripPass(pass))),
+          passes,
           ...graph,
           swap: "frame",
           limit: Number.parseInt(conf.value("fx", "renderresolutionlimit", "0"), 10) || 0,
@@ -632,11 +626,9 @@ export function geometryToVertex(source, header) {
   body = tokens.map((token) => token.text).join("")
     .replace(/^([ \t]*)(flat\s+|smooth\s+|noperspective\s+)?out\s+/gm, "$1");
   const all = [{ type: "vec4", name: "Position" }, ...outputs.map((output) => ({ ...output, name: output.name }))];
-  const varName = (prefix, output) => (output.name === "Position" ? `${prefix}Position` : `${prefix}${output.name}`);
-  const copy = (to, from) => all.map((output) => `${varName(to, output)} = ${varName(from, output)};`).join(" ");
-  const zero = (type) => (type === "float" || type === "int" || type === "uint" ? `${type}(0)` : `${type}(0)`);
+  const copy = (to, from) => all.map((output) => `${to}${output.name} = ${from}${output.name};`).join(" ");
   const emulation = `
-${all.map((output) => `${output.type} ${varName("sl_h0_", output)}, ${varName("sl_h1_", output)}, ${varName("sl_c_", output)};`).join("\n")}
+${all.map((output) => `${output.type} sl_h0_${output.name}, sl_h1_${output.name}, sl_c_${output.name};`).join("\n")}
 int sl_target;
 int sl_corner;
 int sl_strip = 0;
@@ -667,7 +659,7 @@ void main() {
     ${outputs.map((output) => `${output.name} = sl_c_${output.name};`).join("\n    ")}
   } else {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    ${outputs.map((output) => `${output.name} = ${zero(output.type)};`).join("\n    ")}
+    ${outputs.map((output) => `${output.name} = ${output.type}(0);`).join("\n    ")}
   }
 }
 `;
@@ -874,13 +866,14 @@ export function buildCatalog({ directory, prefix, base, logger }) {
   }
   const entries = [];
   for (const preset of presets) {
-    const { program, ...meta } = preset;
+    // Its author's words stay in the source; the list shows the name and the authors.
+    const { program, byline: _, description: __, ...meta } = preset;
     const source = JSON.stringify(program);
     const fileName = `${prefix}${hash(source).slice(0, 12)}.json`;
     files.set(fileName, source);
     const missing = missingTextures(program, images);
     if (missing) warnings.push(`${preset.id}: left out of the list, it needs ${missing} the build does not have`);
-    entries.push({ ...meta, url: `${base}${fileName}`, multipass: program.passes.length > 1, ...(missing ? { missing } : {}) });
+    entries.push({ ...meta, url: `${base}${fileName}`, ...(missing ? { missing } : {}) });
   }
   let crossfades = null;
   if (voltsResult.crossfades.length) {

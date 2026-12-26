@@ -5,7 +5,14 @@ Pomyłki nie zgłasza nic: ``configtest`` mówi „Syntax OK”, a zwykłe trasy
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -148,3 +155,67 @@ def test_a_file_that_keeps_its_name_is_asked_about(config: Path) -> None:
     for file in public.glob("*.png"):
         assert [directive for pattern, directive in rules if pattern.search(file.name)][-1] == 'Header always set Cache-Control "no-cache"', file.name
     assert [directive for pattern, directive in rules if pattern.search("main-Ab12.js")][-1].endswith('immutable"')
+
+
+def _httpd() -> Path | None:
+    known = [os.environ.get("MEDIA_SERVER_TEST_HTTPD"), shutil.which("apache2"), shutil.which("httpd"), *sorted(map(str, Path("C:/wamp64/bin/apache").glob("*/bin/httpd.exe")))]
+    return next((Path(path) for path in known if path and Path(path).is_file()), None)
+
+
+@pytest.mark.parametrize("config", BRIDGE_CONFIGS, ids=lambda p: p.name)
+def test_the_owners_packs_are_for_those_who_are_signed_in(config: Path, tmp_path: Path) -> None:
+    """The rule as it stands in the example, asked by a real Apache on a port of its own."""
+    httpd = _httpd()
+    if httpd is None:
+        pytest.skip("needs Apache")
+    text = config.read_text(encoding="utf-8")
+    block = re.search(r'<LocationMatch "\^/assets/.*?</LocationMatch>', text, re.S)
+    assert block and "Define TRYHACKX_PACKS_KEY" in text[:block.start()]
+    site, key = tmp_path / "site", tmp_path / "a folder" / "packs-key"
+    for name in ("avs/preset.json", "vendor/port.js", "main.js"):
+        file = site / "assets" / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("x", encoding="utf-8")
+    key.parent.mkdir()
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    modules = Path("/usr/lib/apache2/modules") if os.name != "nt" else httpd.parents[1] / "modules"
+    wanted = ["authz_core", "authz_host", "headers"] + ([] if os.name == "nt" else ["mpm_event"])
+    conf = tmp_path / "httpd.conf"
+    conf.write_text("\n".join([
+        f'ServerRoot "{tmp_path.as_posix()}"', f"Listen 127.0.0.1:{port}", "ServerName localhost", 'PidFile "httpd.pid"', 'ErrorLog "error.log"',
+        *(f'LoadModule {name}_module "{(modules / f"mod_{name}.so").as_posix()}"' for name in wanted),
+        f'Define TRYHACKX_PACKS_KEY "{key.as_posix()}"', f'DocumentRoot "{site.as_posix()}"', f'<Directory "{site.as_posix()}">', "Require local",
+        '<FilesMatch "\\.(js|json)$">', 'Header always set Cache-Control "public, max-age=31536000, immutable"', "</FilesMatch>", "</Directory>", block.group(),
+    ]), encoding="utf-8")
+    server = subprocess.Popen([str(httpd), "-X", "-f", conf.as_posix()], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    def ask(path: str, cookie: str = "") -> tuple[int, str | None]:
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/assets/{path}", headers={"Cookie": cookie} if cookie else {})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as answer:
+                return answer.status, answer.headers["Cache-Control"]
+        except urllib.error.HTTPError as refused:
+            return refused.code, refused.headers["Cache-Control"]
+
+    try:
+        deadline = time.monotonic() + 20
+        while True:
+            try:
+                before = ask("avs/preset.json")
+                break
+            except urllib.error.URLError:
+                assert server.poll() is None and time.monotonic() < deadline, server.stderr.read().decode("utf-8", "replace") if server.poll() is not None else "Apache did not start"
+                time.sleep(0.1)
+        kept = "private, max-age=31536000, immutable"
+        assert before == (200, kept), "nobody has signed in yet, so there is nothing to compare with"
+        key.write_text("0123456789abcdef" * 2, encoding="ascii")
+        for path in ("avs/preset.json", "vendor/port.js"):
+            # A refusal that a browser kept for a year would outlast the sign-in.
+            assert ask(path) == ask(path, "TRYHACKXPACKS=" + "f" * 32) == (403, "no-store")
+            assert ask(path, "one=1; TRYHACKXPACKS=" + "0123456789abcdef" * 2 + "; two=2") == (200, kept)
+        assert ask("main.js") == (200, "public, max-age=31536000, immutable")
+    finally:
+        server.kill()
+        server.communicate(timeout=10)

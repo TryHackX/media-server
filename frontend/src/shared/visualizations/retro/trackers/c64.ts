@@ -13,9 +13,9 @@ export const C64_WIDTH = 384;
 export const C64_HEIGHT = 272;
 /** Where the text screen starts inside the border, and its size in characters. */
 export const SCREEN_LEFT = 32;
-export const SCREEN_TOP = 35;
-export const COLUMNS = 40;
-export const LINES = 25;
+const SCREEN_TOP = 35;
+const COLUMNS = 40;
+const LINES = 25;
 
 /** The C64's colours that the editors use, as the reference screenshots show them. */
 export const PALETTE = {

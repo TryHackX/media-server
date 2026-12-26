@@ -4,16 +4,9 @@ import type { Post } from "./post";
 import type { Source } from "./source";
 
 /**
- * What a Fable visualization is to its host (the harness here; a WebGL 2 preset kind of
- * Internal later): a definition the panel can list, and instances that draw frames.
+ * What a Fable visualization is to its host (host.ts): a definition the panel can list, and
+ * instances that draw frames.
  */
-
-export interface FvPreset {
-  id: string;
-  /** As the panel shows it. */
-  labelPl: string;
-  labelEn: string;
-}
 
 /** What every instance shares: one context, one post chain, the listener's picture. */
 export interface FvEnvironment {
@@ -47,20 +40,10 @@ export interface FvInstance {
   destroy(): void;
 }
 
+/** What a visualization's module says of itself; its names and the rest are in catalog.ts. */
 export interface FvDefinition {
   id: string;
-  /** Its place in the list, 1–10. */
-  order: number;
-  kind: "vivid" | "psychedelic";
-  labelPl: string;
-  labelEn: string;
-  /** One line, as the owner will read it. */
-  descriptionPl: string;
-  /** Works on the cover or the listener's picture or video when there is one. */
-  usesSource: boolean;
-  /** Gentle mode is the default for it. */
-  gentleByDefault: boolean;
-  presets: readonly FvPreset[];
+  presets: readonly string[];
   /** `seed` varies what the preset leaves free, so "Auto" does not repeat itself. */
   create(environment: FvEnvironment, preset: string, seed: number): FvInstance;
 }

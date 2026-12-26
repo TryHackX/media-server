@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { FFT } from './fft';
 import type { FrameHistory } from './ring';
 
@@ -145,19 +145,6 @@ export class TempoEstimator {
     const refined = this.peakNear(k * best, Math.max(1, k));
     const period = refined.pos / k;
     return { period, bpm: (60 * this.frameRate) / period, salience };
-  }
-
-  /**
-   * Score of the latest estimate at a beat period (frames): the prior-weighted harmonic score
-   * (best within +-1 frame) and the raw normalized autocorrelation there. 0 outside the range.
-   */
-  scoreAt(period: number): { score: number; acf: number } {
-    const lag = Math.round(period);
-    if (lag - 1 < this.minLag || lag + 1 >= this.score.length) return { score: 0, acf: 0 };
-    return {
-      score: Math.max(this.score[lag - 1], this.score[lag], this.score[lag + 1]),
-      acf: Math.max(this.acf[lag - 1], this.acf[lag], this.acf[lag + 1]),
-    };
   }
 
   /** Parabolic-interpolated ACF peak within +-radius frames of `center`. */

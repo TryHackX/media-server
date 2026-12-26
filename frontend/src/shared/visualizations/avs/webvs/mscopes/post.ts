@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * mscopes' one-pass GPU effects (core/effects/GpuEffects.cpp, ModernEffects.cpp,
  * BuiltinEffects.cpp; kernels fx_* in core/gpu/metal/GpuFx.mm), each the Metal kernel

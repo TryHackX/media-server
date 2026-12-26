@@ -194,12 +194,9 @@ export function createNoiseTracker(): RetroScene {
     let effect = "000";
     switch (cell.effect) {
       case "arpeggio":
-      case "slideUp":
-      case "slideDown":
       case "tonePorta":
       case "vibrato":
       case "volumeSlide":
-      case "volume":
         effect = modEffect(cell.effect, cell.param);
         break;
       case "speed":

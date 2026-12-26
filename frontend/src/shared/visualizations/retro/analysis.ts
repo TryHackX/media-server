@@ -96,20 +96,6 @@ export function loudness(samples: Float32Array, count: number): { rms: number; p
   return { rms: Math.sqrt(sum / Math.max(1, samples.length - from)), peak };
 }
 
-/** The 12-tone note of a frequency: 0 is C-0 (16.35 Hz), 57 is A-4 (440 Hz). */
-export function noteOf(frequency: number): number {
-  if (!(frequency > 0)) return -1;
-  return Math.round(12 * Math.log2(frequency / 440) + 57);
-}
-
-/** A note as trackers write it: "C-4", "F#2"; out of 0–119, "---". */
-export function noteName(note: number, sharp = "#"): string {
-  if (!Number.isInteger(note) || note < 0 || note > 119) return "---";
-  const names = ["C-", "C", "D-", "D", "E-", "F-", "F", "G-", "G", "A-", "A", "B-"];
-  const name = names[note % 12]!;
-  return `${name.length === 1 ? name + sharp : name}${Math.floor(note / 12)}`;
-}
-
 /**
  * The music as the scenes hear it, moved on once a frame by `update`: the caller has written
  * the newest WINDOW samples of each channel into `left` and `right`.

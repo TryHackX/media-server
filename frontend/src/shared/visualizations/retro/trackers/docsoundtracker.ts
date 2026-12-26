@@ -14,8 +14,8 @@ import { emptyCell, ROWS, Song, type SongSpec } from "./song";
  *
  * The analyzer is the program's own: no spectrum but a bar per pitch, lifted by every note a
  * channel strikes (soundtracker-parts.ts). Fifteen samples, one hex digit each; effects 0
- * (arpeggio), 1 and 2 (slides), C (volume) and F (speed up to 0F). Drawn from this project's own
- * font (fonts.ts) and these coordinates.
+ * (arpeggio), C (the volume of a note that is not at full) and F (speed up to 0F). Drawn from this
+ * project's own font (fonts.ts) and these coordinates.
  */
 
 const WIDTH = 320;
@@ -195,9 +195,6 @@ export function createDocSoundTracker(): RetroScene {
     let effect = "000";
     switch (cell.effect) {
       case "arpeggio": effect = `0${hex(p, 2)}`; break;
-      case "slideUp": effect = `1${hex(p, 2)}`; break;
-      case "slideDown": effect = `2${hex(p, 2)}`; break;
-      case "volume": effect = `C${hex(Math.min(64, p), 2)}`; break;
       case "speed": effect = `F${hex(Math.max(1, Math.min(15, p)), 2)}`; break;
       default:
         // No volume column: a note not at full volume sets its volume with C.

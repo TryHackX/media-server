@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * Trans / Interferences, ported from Nullsoft's vis_avs 2.81d (r_interf.cpp, BSD
  * licence): the frame laid over itself `numberOfLayers` times, each copy moved
@@ -129,7 +129,7 @@ export default class Interferences extends Component {
         const reach = distance + Math.trunc(f(f(distance2 - distance) * s));
 
         let a = f(f(f(f(this.rotation) / 255) * f(PI)) * 2);
-        const scale = this.main.avsScale || 1;
+        const scale = this.main.avsScale;
         const offsets = new Float32Array(MAX_POINTS * 2);
         for (let i = 0; i < points; i++) {
             offsets[i * 2] = Math.round(Math.trunc(Math.cos(a) * reach) * scale);

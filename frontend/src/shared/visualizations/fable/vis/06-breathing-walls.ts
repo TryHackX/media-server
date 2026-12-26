@@ -62,7 +62,6 @@ interface Look {
   /** Form constants: strength, whether they cover everything (1) or surface in flat patches (0), and which (-1: the seed's). */
   lattice: number;
   latticeAll: number;
-  latticeKind: number;
   /** The honeycombs drawn as a net of lines (1) or as rings (0). */
   latticeNet: number;
   /** Tracers: seconds they last, how bright they begin, their drift outward and along the contours, how fast their hue turns. */
@@ -83,28 +82,28 @@ const LOOKS: Record<string, Look> = {
   breath: {
     swell: 1.0, ripple: 0.1, crawl: 0.02, crawlSpeed: 1.0, drip: 0.0, hue: 0.6, film: 0.95, sat: 1.5, clarity: 0.5,
     compress: 1.0, black: 0.36, gain: 1.6, strand: 0.5, disperse: 0.4, aura: 0.8, rim: 0.2, line: 1.3,
-    lattice: 0.6, latticeAll: 0.0, latticeKind: -1, latticeNet: 0, trail: 0.4, wake: 0.4, trailZoom: 0.02, trailAlong: 0.3, trailHue: 1.2,
+    lattice: 0.6, latticeAll: 0.0, latticeNet: 0, trail: 0.4, wake: 0.4, trailZoom: 0.02, trailAlong: 0.3, trailHue: 1.2,
     ring: 1.0, shade: 1.0, exposure: 1.25, bloom: 0.5
   },
   // The texture runs along its contours and sags; the strands are thick.
   melt: {
     swell: 0.8, ripple: 0.16, crawl: 0.06, crawlSpeed: 1.6, drip: 0.035, hue: 0.75, film: 0.95, sat: 1.5, clarity: 0.4,
     compress: 1.0, black: 0.36, gain: 1.6, strand: 0.7, disperse: 0.5, aura: 0.5, rim: 0.2, line: 1.2,
-    lattice: 0.3, latticeAll: 0.0, latticeKind: -1, latticeNet: 0, trail: 0.6, wake: 0.45, trailZoom: 0.0, trailAlong: 1.0, trailHue: 1.0,
+    lattice: 0.3, latticeAll: 0.0, latticeNet: 0, trail: 0.6, wake: 0.45, trailZoom: 0.0, trailAlong: 1.0, trailHue: 1.0,
     ring: 0.9, shade: 1.0, exposure: 1.25, bloom: 0.5
   },
   // Long tracers that turn through the rainbow as they go.
   tracers: {
     swell: 1.0, ripple: 0.1, crawl: 0.025, crawlSpeed: 1.0, drip: 0.0, hue: 0.8, film: 0.95, sat: 1.5, clarity: 0.5,
     compress: 1.0, black: 0.36, gain: 1.6, strand: 0.4, disperse: 0.5, aura: 1.0, rim: 0.25, line: 1.4,
-    lattice: 0.35, latticeAll: 0.0, latticeKind: -1, latticeNet: 0, trail: 1.1, wake: 0.65, trailZoom: 0.11, trailAlong: 0.4, trailHue: 2.4,
+    lattice: 0.35, latticeAll: 0.0, latticeNet: 0, trail: 1.1, wake: 0.65, trailZoom: 0.11, trailAlong: 0.4, trailHue: 2.4,
     ring: 1.3, shade: 1.0, exposure: 1.25, bloom: 0.55
   },
   // Form constants forward.
   geometry: {
     swell: 0.85, ripple: 0.08, crawl: 0.016, crawlSpeed: 1.0, drip: 0.0, hue: 0.6, film: 0.95, sat: 1.5, clarity: 0.5,
     compress: 1.0, black: 0.36, gain: 1.6, strand: 0.3, disperse: 0.4, aura: 0.5, rim: 0.2, line: 1.4,
-    lattice: 1.0, latticeAll: 1.0, latticeKind: -1, latticeNet: 1, trail: 0.45, wake: 0.4, trailZoom: 0.02, trailAlong: 0.3, trailHue: 1.4,
+    lattice: 1.0, latticeAll: 1.0, latticeNet: 1, trail: 0.45, wake: 0.4, trailZoom: 0.02, trailAlong: 0.3, trailHue: 1.4,
     ring: 1.0, shade: 1.0, exposure: 1.25, bloom: 0.5
   }
 };
@@ -562,7 +561,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   const lightAngle = random() * Math.PI * 2;
   const light = [Math.cos(lightAngle), Math.sin(lightAngle)];
   const filmBase = random() * 1120;
-  const form = lattice(look.latticeKind >= 0 ? look.latticeKind : Math.floor(random() * 4), look.latticeNet > 0.5, random);
+  const form = lattice(Math.floor(random() * 4), look.latticeNet > 0.5, random);
   const kmag = Math.hypot(form.waves[0]!, form.waves[1]!);
   const latticeTurn = (random() < 0.5 ? -1 : 1) * (0.012 + random() * 0.012);
   const latticeRun = (random() < 0.5 ? -1 : 1) * (0.02 + random() * 0.02);
@@ -713,20 +712,4 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   };
 }
 
-export const definition: FvDefinition = {
-  id: "breathing-walls",
-  order: 6,
-  kind: "psychedelic",
-  labelPl: "Oddychające ściany",
-  labelEn: "Breathing Walls",
-  descriptionPl: "Okładka żyje: faluje w rytm oddechu, jej faktury pełzną po własnych konturach, a w gładkich miejscach wypływają opalizujące plastry i spirale.",
-  usesSource: true,
-  gentleByDefault: true,
-  presets: [
-    { id: "breath", labelPl: "Oddech", labelEn: "Breath" },
-    { id: "melt", labelPl: "Roztopy", labelEn: "Thaw" },
-    { id: "tracers", labelPl: "Smugi", labelEn: "Tracers" },
-    { id: "geometry", labelPl: "Geometria", labelEn: "Geometry" }
-  ],
-  create
-};
+export const definition: FvDefinition = { id: "breathing-walls", presets: ["breath", "melt", "tracers", "geometry"], create };

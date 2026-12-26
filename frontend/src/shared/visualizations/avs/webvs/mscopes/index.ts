@@ -1,4 +1,4 @@
-// @ts-nocheck — part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
+// Part of this project's webvs fork (MIT); the mscopes ports are BSD-3 (LICENSE-mscopes.txt).
 /**
  * The components ported from GarAlex/mscopes (BSD-3, LICENSE-mscopes.txt): its modern
  * layer (GPU post effects, trails, particles, a vectorscope, the GPU simulations and

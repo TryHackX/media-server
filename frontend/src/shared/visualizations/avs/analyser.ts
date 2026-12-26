@@ -19,8 +19,8 @@ import { AVS_SAMPLES, avsCenter, avsVisdataFrom, createVisdata, type AvsVisdata 
  * against a peak that decays, a beat when it is 1/16 above it. AVS also wanted the level
  * above a fixed 1/8 of full scale; that floor here follows the track's own loudness instead,
  * so a quiet song or a lowered volume still beats — presets that only move on beats stood
- * still on them. A beat also keeps the next one away for 100 ms, or one kick counted twice
- * or three times.
+ * still on them. A beat also keeps the next one away for a few frames, or one kick counted
+ * twice or three times.
  *
  * Winamp's 576 samples were 13 ms of a 44.1 kHz track. A context at 96 or 192 kHz is read
  * as if it ran at 48 kHz (audio-rate.ts): the newest 576 × factor samples averaged down to

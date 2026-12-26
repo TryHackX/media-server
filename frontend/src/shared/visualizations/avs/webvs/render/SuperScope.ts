@@ -1,9 +1,8 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); the drawing is this project's fork.
-import each from "lodash-es/each";
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); the drawing is this project's fork.
 import map from "lodash-es/map";
 import Component, {IContainer} from "../Component";
 import CodeInstance from "../expr/CodeInstance";
-import compileExpr, { ICompileResult } from "../expr/compileExpr";
+import compileExpr from "../expr/compileExpr";
 import { EelPort } from "../../eel-wasm-backend";
 import IMain from "../IMain";
 import { AVS_MAX_COLORS, avsChannel, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, plotDot } from "../avsDraw";
@@ -61,10 +60,6 @@ export interface ISuperScopeOpts {
         perPoint: string,
     };
     /**
-     * Blend mode for superscope. Default: `REPLACE`
-     */
-    blendMode: string;
-    /**
      * Channel for scope values. Default: `CENTER`
      */
     channel: string;
@@ -77,24 +72,11 @@ export interface ISuperScopeOpts {
      */
     drawMode: string;
     /**
-     * Thickness of dots/line. Default: 1
-     */
-    thickness: number;
-    /**
-     * Number of times this superscope instance should be cloned. Default: 1
-     */
-    clone: number;
-    /**
      * Colors that the superscope should cycle through.
      * RGB values set through EEL override this color.
      * Default: `["#FFFFFF"]`
      */
     colors: string[];
-    /**
-     * Speed at which superscope colors will be cycled.
-     * Default: `0.01`
-     */
-    cycleSpeed: number;
 }
 
 interface ISSCodeInstance extends CodeInstance {
@@ -107,6 +89,9 @@ interface ISSCodeInstance extends CodeInstance {
     v: number;
     x: number;
     y: number;
+    skip: number;
+    linesize: number;
+    drawmode: number;
     init: () => void;
     perFrame: () => void;
     onBeat: () => void;
@@ -119,19 +104,8 @@ interface ISSCodeInstance extends CodeInstance {
 export default class SuperScope extends Component {
     public static componentName: string = "SuperScope";
     public static componentTag: string = "render";
-    protected static optUpdateHandlers = {
-        channel: "updateChannel",
-        clone: "updateClones",
-        code: [ "updateCode", "updateClones"],
-        colors: "updateColors",
-        cycleSpeed: "updateSpeed",
-        drawMode: "updateDrawMode",
-        source: "updateSource",
-    };
     protected static defaultOptions: ISuperScopeOpts = {
-        blendMode: "REPLACE",
         channel: "CENTER",
-        clone: 1,
         code: {
             init: "n=800",
             onBeat: "",
@@ -139,14 +113,12 @@ export default class SuperScope extends Component {
             perPoint: "d=i+v*0.2; r=t+i*$PI*4; x=cos(r)*d; y=sin(r)*d",
         },
         colors: ["#ffffff"],
-        cycleSpeed: 0.01,
         drawMode: "LINES",
         source: "SPECTRUM",
-        thickness: 1,
     };
 
     protected opts: ISuperScopeOpts;
-    private code: ISSCodeInstance[];
+    private code: ISSCodeInstance;
     private inited: boolean;
     // Fork: the point's variables (POINT) through one port, rebound for each code instance drawn.
     private port: EelPort;
@@ -155,10 +127,7 @@ export default class SuperScope extends Component {
     private drawMode: SuperScopeDrawMode;
     private fa: Uint8Array;
     private colors: Color[];
-    private curColorId: number;
     private colorPosition: number;
-    private maxStep: number;
-    private curStep: number;
 
     constructor(main: IMain, parent: IContainer, opts: any) {
         super(main, parent, opts);
@@ -168,12 +137,8 @@ export default class SuperScope extends Component {
         this.updateDrawMode();
         this.updateSource();
         this.updateCode();
-        this.updateClones();
-        this.updateSpeed();
         this.updateColors();
         this.updateChannel();
-        this.listenTo(this.main, "resize", () => this.handleResize());
-
     }
 
     public draw() {
@@ -187,9 +152,7 @@ export default class SuperScope extends Component {
                 return;
             }
             const color = this._makeColor();
-            each(this.code, (code) => {
-                this.drawScope(code, color, !this.inited, run);
-            });
+            this.drawScope(this.code, color, !this.inited, run);
             this.inited = true;
         } finally {
             run.finish(this.main);
@@ -298,7 +261,7 @@ export default class SuperScope extends Component {
         const code = compileExpr(
             this.opts.code,
             ["init", "onBeat", "perFrame", "perPoint"],
-        ).codeInst as ISSCodeInstance;
+        ) as ISSCodeInstance;
         code.n = 100;
         code.setup(this.main);
         // Fork: AVS registers x and y at 0 and keeps whatever the code last left in them; code
@@ -310,28 +273,12 @@ export default class SuperScope extends Component {
             }
         }
         this.inited = false;
-        this.code = [code];
-    }
-
-    private updateClones() {
-        this.code = CodeInstance.clone(this.code, this.opts.clone) as ISSCodeInstance[];
+        this.code = code;
     }
 
     private updateColors() {
         this.colors = this.opts.colors.length > AVS_MAX_COLORS ? [] : map(this.opts.colors, parseColorNorm);
-        this.curColorId = 0;
         this.colorPosition = 0;
-    }
-
-    private updateSpeed() {
-        const oldMaxStep = this.maxStep;
-        this.maxStep = Math.floor(1 / this.opts.cycleSpeed);
-        if (this.curStep) {
-            // curStep adjustment when speed changes
-            this.curStep = Math.floor((this.curStep / oldMaxStep) * this.maxStep);
-        } else {
-            this.curStep = 0;
-        }
     }
 
     private updateChannel() {
@@ -368,11 +315,5 @@ export default class SuperScope extends Component {
             color[i] = Math.floor((a * (63 - r) + b * r) / 64) / 255;
         }
         return color;
-    }
-
-    private handleResize() {
-        each(this.code, (code) => {
-            code.updateDimVars(this.main);
-        });
     }
 }

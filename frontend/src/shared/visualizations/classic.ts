@@ -1,7 +1,7 @@
-import type { VisualizerPlugin } from "./types";
+import type { FlatVisualization } from "./types";
 import { amplitude, frequencyAverage, frequencyValue, title } from "./utils";
 
-const powerAmp: VisualizerPlugin = {
+const powerAmp: FlatVisualization = {
   id: "poweramp",
   label: "PowerAmp",
   fftSize: 16384,
@@ -71,7 +71,7 @@ const powerAmp: VisualizerPlugin = {
   }
 };
 
-const solarFlare: VisualizerPlugin = {
+const solarFlare: FlatVisualization = {
   id: "solar-flare",
   label: "Solar Flare",
   fftSize: 16384,
@@ -146,7 +146,7 @@ interface FlowParticle {
 /** Blackness laid over each frame. Lower means longer wakes; 0.1 is the original. */
 const TRAIL_FADE = 0.1;
 
-function createFlowField(): VisualizerPlugin {
+function createFlowField(): FlatVisualization {
   let particles: FlowParticle[] = [];
   let fieldWidth = 0;
   let fieldHeight = 0;
@@ -287,4 +287,4 @@ function createFlowField(): VisualizerPlugin {
   };
 }
 
-export const classicVisualizers: VisualizerPlugin[] = [powerAmp, solarFlare, createFlowField()];
+export const classicVisualizers: FlatVisualization[] = [powerAmp, solarFlare, createFlowField()];

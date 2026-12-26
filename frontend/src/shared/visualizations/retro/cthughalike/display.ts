@@ -10,8 +10,6 @@
 
 export type DisplayKind = "normal" | "mirror" | "mirrorFlip" | "mirrorDown" | "quad" | "kaleido";
 
-export const DISPLAY_KINDS: readonly DisplayKind[] = ["normal", "mirror", "mirrorFlip", "mirrorDown", "quad", "kaleido"];
-
 /** For each screen pixel, the picture pixel the kaleidoscope shows there. */
 export function kaleidoMap(width: number, height: number): Int32Array {
   const map = new Int32Array(width * height);

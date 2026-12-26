@@ -13,7 +13,7 @@ const main = () => ({
 });
 type Instance = Record<string, unknown> & { setup(main: object): void; init(): void; perFrame(): void };
 const compile = (code: object): Instance => {
-  const instance = compileExpr(code, ["init", "onBeat", "perFrame"], [], []).codeInst as unknown as Instance;
+  const instance = compileExpr(code, ["init", "onBeat", "perFrame"]) as unknown as Instance;
   instance.setup(main());
   return instance;
 };

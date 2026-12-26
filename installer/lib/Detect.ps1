@@ -654,7 +654,7 @@ function Add-SetupInstallation {
     if (-not $existing.Update -and (Test-Path -LiteralPath $marker)) { $existing.Update = @{} }
     $existing.VenvPython = Join-Path $root '.venv\Scripts\python.exe'
     $existing.HasVenv = Test-Path -LiteralPath $existing.VenvPython
-    # Present is not working: a .venv whose base Python is gone answers nothing (P2-3).
+    # Present is not working: a .venv whose base Python is gone answers nothing.
     $existing.VenvWorks = $existing.HasVenv -and (Test-SetupPythonStarts $existing.VenvPython)
     $existing.Version = Get-SetupVersion $root
     $existing.State = Read-SetupJsonFile (Join-Path $root $script:SetupNames.StateFile)

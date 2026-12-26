@@ -233,7 +233,8 @@ export function fakeGl(canvas) {
     texImage2D: () => { state.uploads += 1; },
     drawArrays: () => { state.draws += 1; },
     drawElements: () => { state.draws += 1; },
-    drawArraysInstanced: () => { state.draws += 1; }
+    drawArraysInstanced: () => { state.draws += 1; },
+    drawElementsInstanced: () => { state.draws += 1; }
   };
   return new Proxy(known, {
     get(target, name) {
@@ -350,6 +351,42 @@ export function fakeAnalyser(sampleRate = 48_000) {
     createAnalyser: node, createGain: node, createChannelSplitter: node, createChannelMerger: node, createScriptProcessor: node
   };
   return node();
+}
+
+/** The notes `music` plays: a bass note an eighth, a melody note a beat, a chord eight beats. */
+export const TUNE = { bass: [55, 55, 110, 55, 65.4, 65.4, 130.8, 49], lead: [440, 523.25, 659.25, 587.33], chord: [[220, 261.63, 329.63], [174.61, 220, 261.63]] };
+
+const noteAt = (notes, step) => notes[Math.floor(step) % notes.length];
+const hiss = (index) => {
+  const mixed = Math.imul(index ^ 0x9e3779b9, 0x85ebca6b);
+  return (Math.imul(mixed ^ (mixed >>> 13), 0xc2b2ae35) >>> 0) / 2 ** 31 - 1;
+};
+const sine = (frequency, time) => Math.sin(2 * Math.PI * frequency * time);
+/** Each instrument at sample `index`, `time` seconds into the music, the beat `beat` seconds long. */
+const PLAYERS = {
+  kick: (index, time, beat) => sine(1, 45 * (time % beat) + 4 * (1 - Math.exp(-(time % beat) * 18))) * Math.exp(-(time % beat) * 14) * 0.8,
+  snare: (index, time, beat) => (Math.floor(time / beat) % 2 ? (hiss(index) + sine(190, time % beat)) * 0.4 * Math.exp(-(time % beat) * 22) : 0),
+  hats: (index, time, beat) => (Math.floor((time / beat) * 2) % 2 ? Math.sin(time * 129_600) * Math.sin(time * 62_880) * Math.exp(-(time % (beat / 2)) * 60) * 0.25 : 0),
+  bass: (index, time, beat) => sine(noteAt(TUNE.bass, (time / beat) * 2), time) * 0.3 * (0.6 + 0.4 * Math.exp(-(time % (beat / 2)) * 6)),
+  lead: (index, time, beat) => {
+    const [note, since] = [noteAt(TUNE.lead, time / beat), time % beat];
+    return (sine(note, since) + 0.4 * sine(note * 2, since)) * Math.exp(-since * 4) * Math.min(1, since * 300) * 0.35;
+  },
+  chord: (index, time, beat) => noteAt(TUNE.chord, time / beat / 8).reduce((sum, note) => sum + sine(note, time) + 0.3 * sine(note * 2, time), 0) * 0.1
+};
+
+/** `seconds` of a band at `bpm`, the same in every run: kicks on the beats, a snare on every other, hats between; silence from `until` on. */
+export function music(seconds, bpm, { parts = ["kick", "hats", "bass"], until = Infinity, rate = 48_000 } = {}) {
+  const left = new Float32Array(Math.round(seconds * rate));
+  const right = new Float32Array(left.length);
+  for (let index = 0; index < Math.min(left.length, until * rate); index += 1) {
+    for (const part of parts) {
+      const value = PLAYERS[part](index, index / rate, 60 / bpm);
+      left[index] += value;
+      right[index] += part === "hats" ? value * 0.6 : value;
+    }
+  }
+  return { left, right };
 }
 
 /** What VoltViz's audio engine gives a visualization for a frame (voltviz/audio/types.ts): the same tone, a beat every half a second. */

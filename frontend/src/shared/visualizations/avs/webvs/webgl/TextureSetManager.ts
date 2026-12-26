@@ -1,6 +1,4 @@
-// @ts-nocheck — vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
-import isNumber from "lodash-es/isNumber";
-import isString from "lodash-es/isString";
+// Vendored from webvs 3.0.0 (MIT, see LICENSE-webvs.txt); kept close to upstream.
 import isUndefined from "lodash-es/isUndefined";
 import RenderingContext from "./RenderingContext";
 import ShaderProgram from "./ShaderProgram";
@@ -258,9 +256,9 @@ export default class TextureSetManager {
 
     private findIndex(arg: string | number): number {
         let index;
-        if (isString(arg) && arg in this.names) {
+        if (typeof arg === "string" && arg in this.names) {
             index = this.names[arg].index;
-        } else if (isNumber(arg) && arg >= 0 && arg < this.textures.length) {
+        } else if (typeof arg === "number" && arg >= 0 && arg < this.textures.length) {
             index = arg;
         } else {
             // Fork: no console.log of every texture first. The kept buffers (avsSupport.ts) and

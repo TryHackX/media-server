@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 // Fork: a context faster than 48 kHz is read as if it ran at 44.1/48 kHz (see ./rate).
 import type { FftSize } from '../types';
 import { giveAnalyser, takeAnalyser } from '../../../analysers';

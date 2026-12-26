@@ -83,8 +83,7 @@
      page gives them: Tailwind's preflight for its elements, the "modern" skin's font-sans and
      white text, html's line-height. Below are the utilities their class names use that the
      rules above do not have (.border, .bg-black/60, .text-sm and the like serve both), as
-     Tailwind 4.3.3 writes them and in its order, which decides between two of a kind: the neon
-     button's fuchsia classes come before the white ones and lose to them, as upstream. */
+     Tailwind 4.3.3 writes them and in its order, which decides between two of a kind. */
   .voltviz-overlay,
   .voltviz-overlay * {
     box-sizing: border-box;
@@ -142,9 +141,7 @@
   .voltviz-stage .gap-3 { gap: 0.75rem; }
   .voltviz-stage .rounded-2xl { border-radius: 1rem; }
   .voltviz-stage .rounded-full { border-radius: calc(infinity * 1px); }
-  .voltviz-stage .border-fuchsia-400\/50 { border-color: color-mix(in oklab, oklch(74% 0.238 322.16) 50%, transparent); }
   .voltviz-stage .border-white\/20 { border-color: color-mix(in oklab, #fff 20%, transparent); }
-  .voltviz-stage .bg-fuchsia-500\/20 { background-color: color-mix(in oklab, oklch(66.7% 0.295 322.15) 20%, transparent); }
   .voltviz-stage .bg-gray-900 { background-color: oklch(21% 0.034 264.665); }
   .voltviz-stage .bg-white\/10 { background-color: color-mix(in oklab, #fff 10%, transparent); }
   .voltviz-stage .p-2 { padding: 0.5rem; }
@@ -155,7 +152,6 @@
   .voltviz-stage .py-2 { padding-block: 0.5rem; }
   .voltviz-stage .pr-9 { padding-right: 2.25rem; }
   .voltviz-stage .pl-4 { padding-left: 1rem; }
-  .voltviz-stage .text-fuchsia-200 { color: oklch(90.3% 0.076 319.62); }
   .voltviz-stage .text-white { color: #fff; }
   .voltviz-stage .text-white\/70 { color: color-mix(in oklab, #fff 70%, transparent); }
   .voltviz-stage .backdrop-blur-sm { -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }

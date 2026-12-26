@@ -1,11 +1,10 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 // Fork: no `/// <reference lib="webworker" />` (it clashes with the app's DOM lib; the globals
 // are declared below), and the processor ends once its engine is disposed (the context stays).
 /**
  * AudioWorklet host of the analysis core. Runs the complete DSP analysis on the audio
  * thread, independent of the render frame rate, and posts compact results to the engine.
  */
-import type { StyleId } from '../core/styles';
 import { AnalysisCore } from './analysisCore';
 import type { EngineToHost } from './protocol';
 
@@ -21,14 +20,9 @@ class VoltvizAnalysisProcessor extends AudioWorkletProcessor {
   private readonly core: AnalysisCore;
   private alive = true;
 
-  constructor(options: { processorOptions?: { neural?: boolean; style?: StyleId } }) {
+  constructor(options?: unknown) {
     super(options);
-    this.core = new AnalysisCore(
-      sampleRate,
-      (m, transfer) => this.port.postMessage(m, transfer ?? []),
-      !!options.processorOptions?.neural,
-      options.processorOptions?.style,
-    );
+    this.core = new AnalysisCore(sampleRate, (m, transfer) => this.port.postMessage(m, transfer ?? []));
     this.port.onmessage = (e: MessageEvent<EngineToHost>) => {
       if (e.data.type === 'dispose') this.alive = false;
       else this.core.onMessage(e.data);

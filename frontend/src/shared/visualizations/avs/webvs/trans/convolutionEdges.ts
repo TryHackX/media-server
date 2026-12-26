@@ -1,145 +1,24 @@
-// @ts-nocheck — part of this project's webvs fork (MIT), not upstream.
+// Part of this project's webvs fork (MIT), not upstream.
 /**
  * The edges of a Convolution Filter that runs in place (convolutionCpu.ts) but reads pixels it
- * has already written only there: the GPU's pass over a copy is right everywhere else, and the
- * processor computes the last column and the last two rows as AVS does, from what they read.
- *
- * ConvolutionEdgesGpu (below) does it with two more GPU passes and no read-back; this class, for
- * frames wider than its loop: read() takes, before the GPU pass, the frame's last 8 columns (the
- * edge reads columns w − 5 … w − 1) and row h − 2, as they are; draw(), after it, runs the filter
- * over those pixels in AVS's order (`convolveAvs` with `edgesOnly`) and draws the result over the
- * frame: column w − 1 of the rows above the last two, and the last two rows. FrameTransfer (at
- * the end) moves a whole frame for the recursive kernels.
+ * has already written only there: the GPU's pass over a copy is right everywhere else, and two
+ * more passes draw the last column and the last two rows as AVS does. FrameTransfer (at the end)
+ * moves a whole frame for the recursive kernels.
  */
 import { HIGH_PRECISION } from "../avsSupport";
 import { WebGLVarType } from "../utils";
 import Buffer from "../webgl/Buffer";
 import ShaderProgram from "../webgl/ShaderProgram";
-import { convolutionGlsl, convolveAvs } from "./convolutionCpu";
+import { convolutionGlsl } from "./convolutionCpu";
+import { unsmoothed } from "../webgl/textures";
 
 const STRIP = 8;
-
-export class ConvolutionEdges {
-    private gl: WebGLRenderingContext;
-    private program: ShaderProgram;
-    private quad: Buffer;
-    private texture: WebGLTexture | null = null;
-    private width = 0;
-    private height = 0;
-    /** The frame top row first, only the columns and row read are filled. */
-    private frame = new Uint8Array(0);
-    private strip = new Uint8Array(0);
-    private column = new Uint8Array(0);
-    private vertices = new Float32Array(24);
-
-    constructor(rctx) {
-        this.gl = rctx.getGl();
-        this.quad = new Buffer(rctx);
-        this.program = new ShaderProgram(rctx, {
-            bindings: {
-                attribs: {
-                    quad: { name: "a_position", size: 2 },
-                },
-                uniforms: {
-                    picture: { name: "u_picture", valueType: WebGLVarType.TEXTURE2D },
-                },
-            },
-            drawHook: (values, gl) => {
-                gl.drawArrays(gl.TRIANGLES, 0, 12);
-            },
-            fragmentShader: `
-                ${HIGH_PRECISION}
-                uniform sampler2D u_picture;
-                void main() {
-                    setFragColor(vec4(texture2D(u_picture, (floor(gl_FragCoord.xy) + 0.5) / u_resolution).rgb, 1.0));
-                }
-            `,
-            swapFrame: false,
-            vertexShader: `
-                attribute vec2 a_position;
-                void main() {
-                    setPosition(a_position);
-                }
-            `,
-        });
-    }
-
-    /** Whether the frame is large enough for the generated code's layout. */
-    public static fits(width: number, height: number): boolean {
-        return width >= STRIP && height >= STRIP;
-    }
-
-    /** Before the GPU pass, from the bound frame: its last columns and row h − 2. */
-    public read(width: number, height: number) {
-        const gl = this.gl;
-        if (this.width !== width || this.height !== height) {
-            this.width = width;
-            this.height = height;
-            this.frame = new Uint8Array(width * height * 4);
-            this.strip = new Uint8Array(STRIP * height * 4);
-            this.column = new Uint8Array(height * 4);
-            if (!this.texture) {
-                this.texture = gl.createTexture();
-            }
-            gl.bindTexture(gl.TEXTURE_2D, this.texture);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        }
-        const frame = this.frame;
-        const strip = this.strip;
-        const stride = STRIP * 4;
-        gl.readPixels(width - STRIP, 0, STRIP, height, gl.RGBA, gl.UNSIGNED_BYTE, strip);
-        // GL's row r is the frame's row h − 1 − r.
-        for (let r = 0; r < height; r++) {
-            frame.set(strip.subarray(r * stride, (r + 1) * stride), ((height - 1 - r) * width + width - STRIP) * 4);
-        }
-        gl.readPixels(0, 1, width, 1, gl.RGBA, gl.UNSIGNED_BYTE, frame.subarray((height - 2) * width * 4, (height - 1) * width * 4));
-    }
-
-    /** After the GPU pass: AVS's last column and last two rows over the frame (the current target). */
-    public draw(tsm, plan) {
-        const { gl, width, height, frame } = this;
-        convolveAvs(plan, frame, frame, width, height, true);
-        gl.bindTexture(gl.TEXTURE_2D, this.texture);
-        // Texture rows as GL's: rows 0 and 1 are the frame's last two (h − 1, h − 2).
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, 1, gl.RGBA, gl.UNSIGNED_BYTE, frame.subarray((height - 1) * width * 4, height * width * 4));
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 1, width, 1, gl.RGBA, gl.UNSIGNED_BYTE, frame.subarray((height - 2) * width * 4, (height - 1) * width * 4));
-        // Column w − 1 of GL rows 2 … h − 1 (the frame's rows h − 3 … 0).
-        const column = this.column;
-        for (let r = 2; r < height; r++) {
-            const from = ((height - 1 - r) * width + width - 1) * 4;
-            column.set(frame.subarray(from, from + 4), (r - 2) * 4);
-        }
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, width - 1, 2, 1, height - 2, gl.RGBA, gl.UNSIGNED_BYTE, column.subarray(0, (height - 2) * 4));
-        const v = this.vertices;
-        const split = (2 / height) * 2 - 1;
-        const left = ((width - 1) / width) * 2 - 1;
-        // The two bottom rows, then the last column above them: two quads.
-        v.set([-1, -1, 1, -1, -1, split, -1, split, 1, -1, 1, split,
-            left, split, 1, split, left, 1, left, 1, 1, split, 1, 1]);
-        this.quad.setData(v);
-        this.program.run(tsm, { picture: this.texture, quad: this.quad });
-    }
-
-    public destroy() {
-        this.program.destroy();
-        this.quad.destroy();
-        if (this.texture) {
-            this.gl.deleteTexture(this.texture);
-            this.texture = null;
-        }
-    }
-}
 
 /** Frames up to this wide: the row's recurrence runs as a loop of at most this many steps. */
 export const EDGE_LOOP = 16384;
 
 /**
- * The same edges with no read-back (the processor's version above stays for frames wider than
- * EDGE_LOOP). Every edge pixel AVS computes from pixels already written depends on them in a chain
+ * The edges, drawn. Every edge pixel AVS computes from pixels already written depends on them in a chain
  * the GPU can follow:
  * - row h − 2 reads itself to the left (the rows below clamp to it): a recurrence along the row,
  *   at most three pixels back, not linear (saturation, division, packing), so not a scan. One pass
@@ -251,7 +130,7 @@ export class ConvolutionEdgesGpu {
                     row: { name: "u_row", valueType: WebGLVarType.TEXTURE2D },
                 },
             },
-            drawHook: (values, gl) => {
+            drawHook: (_values, gl) => {
                 gl.drawArrays(gl.TRIANGLES, 0, 12);
             },
             fragmentShader: `
@@ -314,10 +193,7 @@ export class ConvolutionEdgesGpu {
             }
             gl.bindTexture(gl.TEXTURE_2D, this.row);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
             const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING);
             gl.bindFramebuffer(gl.FRAMEBUFFER, this.rowBuffer);
             gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.row, 0);
@@ -402,10 +278,7 @@ export class FrameTransfer {
         if (this.size !== size) {
             this.size = size;
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, view);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            unsmoothed(gl);
         } else {
             gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, view);
         }

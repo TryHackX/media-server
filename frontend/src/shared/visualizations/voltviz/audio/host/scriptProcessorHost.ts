@@ -1,4 +1,4 @@
-// @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
+// Vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 /**
  * Main-thread fallback host for contexts without AudioWorklet (AudioWorklet requires a
  * secure context, e.g. Sendspin over plain http on a LAN). Uses the same AnalysisCore; the
@@ -6,7 +6,6 @@
  * main thread.
  */
 import { giveProcessor, takeProcessor } from '../../../analysers';
-import type { StyleId } from '../core/styles';
 import { AnalysisCore } from './analysisCore';
 import type { EngineToHost, HostToEngine } from './protocol';
 
@@ -17,12 +16,12 @@ export interface AnalysisHost {
   dispose(): void;
 }
 
-export function createScriptProcessorHost(ctx: AudioContext, neural: boolean, style: StyleId, onMessage: (m: HostToEngine) => void): AnalysisHost {
+export function createScriptProcessorHost(ctx: AudioContext, onMessage: (m: HostToEngine) => void): AnalysisHost {
   const node = takeProcessor(ctx); // Fork: used again, see ../../../analysers
   const sink = ctx.createGain();
   sink.gain.value = 0;
   node.connect(sink).connect(ctx.destination); // must be pulled to run
-  const core = new AnalysisCore(ctx.sampleRate, m => queueMicrotask(() => onMessage(m)), neural, style);
+  const core = new AnalysisCore(ctx.sampleRate, m => queueMicrotask(() => onMessage(m)));
   const channels: Float32Array[] = [];
   node.onaudioprocess = e => {
     channels.length = 0;
@@ -40,7 +39,7 @@ export function createScriptProcessorHost(ctx: AudioContext, neural: boolean, st
   };
 }
 
-export async function createWorkletHost(ctx: AudioContext, moduleUrl: string, neural: boolean, style: StyleId, onMessage: (m: HostToEngine) => void): Promise<AnalysisHost> {
+export async function createWorkletHost(ctx: AudioContext, moduleUrl: string, onMessage: (m: HostToEngine) => void): Promise<AnalysisHost> {
   await ctx.audioWorklet.addModule(moduleUrl);
   const node = new AudioWorkletNode(ctx, 'voltviz-analysis', {
     numberOfInputs: 1,
@@ -48,7 +47,6 @@ export async function createWorkletHost(ctx: AudioContext, moduleUrl: string, ne
     channelCount: 2,
     channelCountMode: 'explicit',
     channelInterpretation: 'speakers',
-    processorOptions: { neural, style },
   });
   node.port.onmessage = (e: MessageEvent<HostToEngine>) => onMessage(e.data);
   node.onprocessorerror = () => onMessage({ type: 'error', message: 'analysis worklet crashed' });
