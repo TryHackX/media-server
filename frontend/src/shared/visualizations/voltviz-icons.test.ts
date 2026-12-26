@@ -1,21 +1,8 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import test from "node:test";
 
+import "../../../scripts/test-hooks.mjs";
 import { outlineOf, type Outline } from "./voltviz/outline.ts";
-
-// impl/Icons.ts (vendored voltviz) imports its neighbours without extensions: resolved here
-// (tests only), then loaded.
-registerHooks({
-  resolve(specifier, context, next) {
-    try {
-      return next(specifier, context);
-    } catch (error) {
-      if (specifier.startsWith(".") && !specifier.endsWith(".ts")) return next(`${specifier}.ts`, context);
-      throw error;
-    }
-  }
-});
 
 const { ICON_POOL, parseIcon } = await import("./voltviz/visualizers/impl/Icons.ts");
 

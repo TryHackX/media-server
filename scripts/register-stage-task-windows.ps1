@@ -16,20 +16,22 @@ $ConfigPath = Join-Path $ProjectRoot 'config\config.local.toml'
 $SupervisorPath = Join-Path $PSScriptRoot 'run-stage-supervisor-windows.ps1'
 
 if (-not (Test-Path -LiteralPath $MediaPython)) {
-    throw 'Missing .venv. Run python scripts\install.py first.'
+    throw "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw."
 }
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    throw 'Missing private config\config.local.toml.'
+    throw "Brak prywatnej konfiguracji: $ConfigPath"
 }
 if (-not (Test-Path -LiteralPath $SupervisorPath)) {
-    throw 'Missing scripts\run-stage-supervisor-windows.ps1.'
+    throw "Brak pliku $SupervisorPath. Wgraj program jeszcze raz (Zainstaluj.cmd, Aktualizacja)."
 }
 
 $Existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($Existing -and -not $Replace) {
-    throw "Scheduled task already exists: $TaskName. Use -Replace to recreate it."
+    throw "Zadanie $TaskName juz istnieje. Dodaj -Replace, zeby utworzyc je od nowa."
 }
 if ($Existing -and $Replace -and $PSCmdlet.ShouldProcess($TaskName, 'replace scheduled task')) {
+    # Removing a task does not end the program it started.
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
 
@@ -58,5 +60,5 @@ if ($PSCmdlet.ShouldProcess($TaskName, 'register supervised startup task')) {
         -Principal $Principal `
         -Settings $Settings `
         -Description 'Supervised local TryHackX Media Server transfer service; loopback only.' | Out-Null
-    Write-Output "Registered scheduled task: $TaskName ($Identity, S4U, limited privileges, priority $Priority)."
+    Write-Output "Zadanie $TaskName jest zarejestrowane (konto $Identity)."
 }

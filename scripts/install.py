@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import csv
 import getpass
 import ipaddress
 import json
@@ -18,6 +17,12 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = PROJECT_ROOT / "config" / "config.local.toml"
+# The same rule as media_server.config: a name it refuses would make a file nobody can read.
+_ROOT_ID = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+
+
+class InstallError(RuntimeError):
+    """Something the person can act on; the message is the whole output."""
 
 
 def _toml_string(value: str) -> str:
@@ -33,12 +38,15 @@ def _absolute_directory(raw: str, label: str) -> Path:
 
 def _root_argument(raw: str) -> tuple[str, Path]:
     root_id, separator, path = raw.partition("=")
+    root_id = root_id.lower()
     if not separator or not root_id or not path:
-        raise argparse.ArgumentTypeError("Źródło wymaga formatu ID=ŚCIEŻKA")
-    if not root_id.replace("_", "a").replace("-", "a").isalnum() or not root_id[0].isalpha():
-        raise argparse.ArgumentTypeError("ID źródła może zawierać litery, cyfry, _ i -")
+        raise argparse.ArgumentTypeError("Źródło wymaga formatu ID=ŚCIEŻKA, np. filmy=E:/Filmy")
+    if not _ROOT_ID.fullmatch(root_id):
+        raise argparse.ArgumentTypeError(
+            "ID źródła zaczyna się od litery i ma najwyżej 32 znaki: a-z bez polskich liter, cyfry, _ i -, np. ksiazki=E:/Książki"
+        )
     try:
-        return root_id.lower(), _absolute_directory(path, f"Źródło {root_id}")
+        return root_id, _absolute_directory(path, f"Źródło {root_id}")
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
@@ -87,6 +95,16 @@ def _python_in_venv(directory: Path) -> Path:
     return directory / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+def _venv_is_usable(python: Path) -> bool:
+    """An interrupted creation leaves an interpreter that starts and has no pip."""
+    if not python.is_file():
+        return False
+    try:
+        return subprocess.run([str(python), "-m", "pip", "--version"], capture_output=True, check=False).returncode == 0
+    except OSError:
+        return False
+
+
 def _portable_path(path: Path) -> str:
     """Store paths inside the project tree relative to it (POSIX form), so the private
     config keeps working when the whole tree is moved out of DocumentRoot; anything
@@ -104,9 +122,19 @@ def _ffmpeg_config_value(raw: str) -> str:
     return _portable_path(Path(raw).expanduser())
 
 
-def _prompt_path(label: str, default: str) -> Path:
-    value = input(f"{label} [{default}]: ").strip() or default
-    return _absolute_directory(value, label)
+def _prompt_path(label: str, example: str) -> Path | None:
+    while True:
+        value = input(f"{label}, np. {example} (Enter = pomiń): ").strip()
+        if not value:
+            return None
+        try:
+            path = _absolute_directory(value, label)
+        except ValueError as exc:
+            print(exc)
+            continue
+        if path.is_dir():
+            return path
+        print(f"Nie ma takiego folderu: {path}")
 
 
 def _build_config(
@@ -187,19 +215,12 @@ def _restrict_config_permissions(path: Path) -> None:
         path.chmod(0o600)
         return
 
-    identity = subprocess.run(
-        ["whoami", "/user", "/fo", "csv", "/nh"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    try:
-        row = next(csv.reader([identity.stdout.strip()]))
-        current_sid = row[1]
-    except (IndexError, StopIteration) as exc:
-        raise RuntimeError("Cannot determine the current Windows account SID") from exc
-    if not current_sid.startswith("S-1-"):
-        raise RuntimeError("Windows returned an invalid account SID")
+    # Bytes: the account name comes in the console's code page, and only the ASCII number matters.
+    identity = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], check=True, capture_output=True)
+    match = re.search(rb'"(S-1-[0-9-]+)"', identity.stdout)
+    if match is None:
+        raise InstallError("Nie udało się odczytać numeru (SID) bieżącego konta Windows")
+    current_sid = match.group(1).decode("ascii")
 
     subprocess.run(
         [
@@ -213,7 +234,6 @@ def _restrict_config_permissions(path: Path) -> None:
         ],
         check=True,
         capture_output=True,
-        text=True,
     )
 
 
@@ -246,7 +266,18 @@ def _write_private_config(path: Path, text: str) -> None:
         raise
 
 
-def _python_dependency_commands(python: Path, *, dev: bool, no_lock: bool) -> list[list[str]]:
+def _run_pip(commands: list[list[str]]) -> None:
+    for command in commands:
+        if subprocess.run(command, cwd=PROJECT_ROOT, check=False).returncode != 0:
+            raise InstallError(
+                "Nie udało się pobrać albo zainstalować paczek Pythona. Sprawdź połączenie z internetem i spróbuj ponownie. "
+                "Pełny powód jest wyżej."
+            )
+
+
+def _python_dependency_commands(
+    python: Path, *, dev: bool, no_lock: bool, packages: Path | None = None
+) -> list[list[str]]:
     """Return the pip invocations that populate the private venv.
 
     The default path installs pinned, hash-verified dependencies from the universal
@@ -254,7 +285,8 @@ def _python_dependency_commands(python: Path, *, dev: bool, no_lock: bool) -> li
     ``scripts/lock-deps.py``) and then installs the project itself in editable mode
     without build isolation, so the build backend also comes from the lock. ``--no-lock``
     falls back to the version ranges declared in ``pyproject.toml`` (for platforms
-    without wheels); it is never chosen implicitly.
+    without wheels); it is never chosen implicitly. ``packages`` is a folder filled by
+    ``pip download``: the hashes are still checked, and nothing is fetched.
     """
     pip = [str(python), "-m", "pip", "install", "--disable-pip-version-check"]
     if no_lock:
@@ -263,12 +295,13 @@ def _python_dependency_commands(python: Path, *, dev: bool, no_lock: bool) -> li
     lock_name = "requirements-dev.lock" if dev else "requirements.lock"
     lock_path = PROJECT_ROOT / lock_name
     if not lock_path.is_file():
-        raise RuntimeError(
+        raise InstallError(
             f"Brak {lock_name}; instalacja musi być reprodukowalna. "
             "Wygeneruj lock przez scripts/lock-deps.py albo użyj jawnie --no-lock."
         )
+    source = ["--no-index", "--find-links", str(packages)] if packages is not None else []
     return [
-        pip + ["--require-hashes", "-r", str(lock_path)],
+        pip + source + ["--require-hashes", "-r", str(lock_path)],
         pip + ["--no-deps", "--no-build-isolation", "-e", "."],
     ]
 
@@ -301,11 +334,11 @@ def _build_frontend() -> None:
     frontend = PROJECT_ROOT / "frontend"
     lockfile = frontend / "package-lock.json"
     if not lockfile.is_file():
-        raise RuntimeError("Brak frontend/package-lock.json; build musi być reprodukowalny")
+        raise InstallError("Brak frontend/package-lock.json; build musi być reprodukowalny")
 
     npm = next((path for name in ("npm.cmd", "npm") if (path := shutil.which(name))), None)
     if npm is None:
-        raise RuntimeError("Nie znaleziono npm; zainstaluj wspieraną wersję Node.js")
+        raise InstallError("Nie znaleziono npm; zainstaluj wspieraną wersję Node.js")
 
     subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=frontend, check=True)
     subprocess.run([npm, "run", "build"], cwd=frontend, check=True)
@@ -358,6 +391,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Instaluj z zakresów pyproject.toml zamiast z requirements*.lock (bez weryfikacji hashy)",
     )
+    parser.add_argument(
+        "--packages",
+        type=Path,
+        metavar="KATALOG",
+        help="Instaluj z paczek pobranych wcześniej przez pip download, bez łączenia się z internetem",
+    )
     parser.add_argument("--migrate", action="store_true", help="Zastosuj migracje po instalacji")
     parser.add_argument("--dry-run", action="store_true")
     return parser
@@ -379,7 +418,18 @@ def _allow_polish_output() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     _allow_polish_output()
-    args = _parser().parse_args(argv)
+    try:
+        return _install(_parser().parse_args(argv))
+    except (InstallError, ValueError) as exc:
+        sys.stdout.flush()
+        print(exc, file=sys.stderr)
+    except subprocess.CalledProcessError as exc:
+        sys.stdout.flush()
+        print(f"Polecenie {Path(str(exc.cmd[0])).name} zakończyło się kodem {exc.returncode}. Szczegóły są wyżej.", file=sys.stderr)
+    return 1
+
+
+def _install(args: argparse.Namespace) -> int:
     if args.config_only and args.build_frontend:
         print("--config-only i --build-frontend nie mogą być użyte razem", file=sys.stderr)
         return 1
@@ -411,12 +461,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     else:
         if not roots and not args.non_interactive:
-            if os.name == "nt":
-                roots["music"] = _prompt_path("Katalog muzyki", "E:/Muzyka")
-                roots["movies"] = _prompt_path("Katalog filmów", "E:/Filmy Video")
-            else:
-                roots["music"] = _prompt_path("Katalog muzyki", "/srv/media/music")
-                roots["movies"] = _prompt_path("Katalog filmów", "/srv/media/movies")
+            examples = ("D:/Muzyka", "D:/Filmy") if os.name == "nt" else ("/srv/media/muzyka", "/srv/media/filmy")
+            for root_id, label, example in (("music", "Folder z muzyką", examples[0]), ("movies", "Folder z filmami", examples[1])):
+                path = _prompt_path(label, example)
+                if path is not None:
+                    roots[root_id] = path
         if not roots:
             print("Podaj przynajmniej jedno źródło przez --root, --music-root lub --movies-root", file=sys.stderr)
             return 1
@@ -461,25 +510,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     venv_path = PROJECT_ROOT / ".venv"
-    if not venv_path.exists():
+    python = _python_in_venv(venv_path)
+    if not _venv_is_usable(python):
         print(f"Tworzenie środowiska Python: {venv_path}")
         if not args.dry_run:
-            venv.EnvBuilder(with_pip=True).create(venv_path)
-    python = _python_in_venv(venv_path)
-    try:
-        commands = _python_dependency_commands(python, dev=args.dev, no_lock=args.no_lock)
-    except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
+            venv.EnvBuilder(with_pip=True, clear=True).create(venv_path)
+    commands = _python_dependency_commands(python, dev=args.dev, no_lock=args.no_lock, packages=args.packages)
     if args.no_lock:
         print("Instalacja zależności w prywatnym venv z zakresów pyproject.toml (bez weryfikacji hashy)")
     else:
         print("Instalacja zależności w prywatnym venv z locka z hashami")
     if not args.dry_run:
-        for command in commands:
-            subprocess.run(command, cwd=PROJECT_ROOT, check=True)
+        _run_pip(commands)
         check_command = [str(python), "-m", "media_server", "--config", str(config_path), "check"]
-        checked = subprocess.run(check_command, cwd=PROJECT_ROOT, check=False)
+        checked = subprocess.run(
+            check_command, cwd=PROJECT_ROOT, check=False, stderr=subprocess.PIPE, encoding="utf-8", errors="replace"
+        )
+        print(checked.stderr or "", end="", file=sys.stderr)
         if checked.returncode == 2:
             # `check` answers 2 for one thing only: a media folder it cannot see (a drive
             # unplugged, a share asleep). The environment is ready all the same, so an update
@@ -490,7 +537,8 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         elif checked.returncode != 0:
-            print(f"Sprawdzenie konfiguracji nie powiodło się (kod {checked.returncode}) — szczegóły wyżej.", file=sys.stderr)
+            reason = (checked.stderr or "").strip().rpartition("\n")[2] or f"Kod {checked.returncode}."
+            print(f"Konfiguracja nie przeszła sprawdzenia. {reason}", file=sys.stderr)
             return checked.returncode
         if args.migrate:
             subprocess.run(

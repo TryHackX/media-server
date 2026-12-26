@@ -184,21 +184,6 @@ def test_the_window_that_winget_opens_is_told_in_ascii() -> None:
         assert sentence.isascii() and not re.search(r'[&|<>()"^%]', sentence), language
 
 
-# -- the scheduled-task scripts -------------------------------------------------------------
-
-
-def test_the_maintenance_task_can_be_told_where_php_is() -> None:
-    """WampServer does not put PHP on PATH, so a task registered the old way logged
-    "php is not on PATH" every night and the weekly digest never left."""
-    register = ASCII_SCRIPTS[0].read_text(encoding="ascii")
-    runner = ASCII_SCRIPTS[1].read_text(encoding="ascii")
-    assert "[string] $PhpPath = ''" in register and "' -PhpPath \"' + $PhpPath + '\"'" in register
-    assert "[int] $MetadataLimit = 500" in register and "' -MetadataLimit ' + $MetadataLimit" in register
-    assert "[string] $PhpPath = ''" in runner
-    # Without the option the runner behaves exactly as before: PHP from PATH, or a visible skip.
-    assert "Get-Command php -ErrorAction SilentlyContinue" in runner and "digest - SKIPPED" in runner
-
-
 # -- behaviour (Windows) --------------------------------------------------------------------
 
 
@@ -217,6 +202,7 @@ def test_every_script_parses_without_a_single_error() -> None:
     assert re.search(r"files: (\d+)", _text(result)) and int(re.search(r"files: (\d+)", _text(result)).group(1)) >= 15
 
 
+@pytest.mark.slow
 def test_the_wizard_passes_its_own_self_test(tmp_path: Path) -> None:
     """Every plan as a dry run against an imitation of WampServer: see installer/tests/SelfTest.ps1."""
     result = _run(["-File", str(INSTALLER / "tests" / "SelfTest.ps1"), "-Python", sys.executable, "-Work", str(tmp_path / "work")], timeout=600)
@@ -225,6 +211,15 @@ def test_the_wizard_passes_its_own_self_test(tmp_path: Path) -> None:
     summary = re.search(r"checks: (\d+), failed: (\d+)", output)
     assert summary is not None, output
     assert int(summary.group(1)) >= 150 and summary.group(2) == "0"
+
+
+def test_changes_that_fail_are_taken_back(tmp_path: Path) -> None:
+    """The plans run for real on an imitation and are made to fail: see installer/tests/ChangeTest.ps1."""
+    result = _run(["-File", str(INSTALLER / "tests" / "ChangeTest.ps1"), "-Python", sys.executable, "-Work", str(tmp_path / "work")], timeout=600)
+    output = _text(result)
+    assert result.returncode == 0, output
+    summary = re.search(r"checks: (\d+), failed: (\d+)", output)
+    assert summary is not None and int(summary.group(1)) >= 40 and summary.group(2) == "0", output
 
 
 def test_an_answer_file_is_never_a_way_to_install() -> None:

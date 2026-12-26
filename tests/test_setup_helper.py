@@ -751,3 +751,67 @@ def test_the_helper_runs_isolated_the_way_the_wizard_starts_it() -> None:
         {"id": "muzyka", "path": r"E:\Muzyka", "kind": "music"},
         {"id": "filmy_zolte", "path": r"E:\Filmy Żółte", "kind": "movies"},
     ]}
+
+
+# -- is the database as new as the program --------------------------------------------------------
+
+
+@pytest.fixture
+def migrations(tmp_path: Path) -> Path:
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    for name in ("001_first.sql", "002_second.sql", "010_tenth.sql", "notes.sql"):
+        (folder / name).write_text("SELECT 1;\n", encoding="utf-8")
+    return folder
+
+
+def _schema_answer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, migrations: Path, answer: object) -> tuple[dict, dict]:
+    config = tmp_path / "config.local.toml"
+    config.write_text('[database]\nport = 3399\nname = "biblioteka"\npassword = "zażółć-gęślą"\n', encoding="utf-8")
+    asked: dict[str, object] = {}
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+        cursor = __enter__
+
+        def execute(self, _sql: str) -> None:
+            if isinstance(answer, Exception):
+                raise answer
+
+        def fetchall(self) -> object:
+            return answer
+
+    def connect(**arguments: object) -> Connection:
+        asked.update(arguments)
+        return Connection()
+
+    monkeypatch.setattr("pymysql.connect", connect)
+    return helper_cli.run("schema-state", {"config": str(config), "migrations": str(migrations)}), asked
+
+
+def test_the_missing_migrations_are_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, migrations: Path) -> None:
+    answer, asked = _schema_answer(monkeypatch, tmp_path, migrations, ((1,), (2,)))
+    assert answer == {"ok": True, "pending": ["010_tenth.sql"], "applied": 2, "files": 10}
+    assert asked["port"] == 3399 and asked["database"] == "biblioteka" and asked["password"] == "zażółć-gęślą".encode()
+
+    answer, _ = _schema_answer(monkeypatch, tmp_path, migrations, ((1,), (2,), (10,), (11,)))
+    assert answer["pending"] == [] and answer["applied"] == 11
+
+
+def test_a_database_without_the_register_has_everything_ahead(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, migrations: Path) -> None:
+    import pymysql
+
+    answer, _ = _schema_answer(monkeypatch, tmp_path, migrations, pymysql.err.ProgrammingError(1146, "Table doesn't exist"))
+    assert answer["ok"] and len(answer["pending"]) == 3
+
+
+def test_a_database_that_does_not_answer_is_said_without_the_password(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, migrations: Path) -> None:
+    import pymysql
+
+    answer, _ = _schema_answer(monkeypatch, tmp_path, migrations, pymysql.err.OperationalError(2003, "Can't connect to MySQL server"))
+    assert answer == {"ok": False, "error": "Can't connect to MySQL server"}

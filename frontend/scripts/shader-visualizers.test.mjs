@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -110,6 +110,13 @@ test("uniform initial values go to the caller; non-constant globals are set when
   assert.ok(!code.includes("#version"));
 });
 
+test("a uniform's initial value is read past layout(…), and a parameter without a name shifts no types", () => {
+  const { code, defaults } = rewriteDeclarations("layout(location = 1) uniform float moc = 0.5;\nvoid main() { }\n");
+  assert.deepEqual(defaults, { moc: 0.5 });
+  assert.doesNotMatch(code, /=\s*0\.5/);
+  assert.match(converted("float h(int, float x) { return x * 2 + 1; }"), /return x \* 2\.0 \+ 1\.0;/);
+});
+
 test("reserved double underscores are renamed; 1D textures read as N×1 2D ones", () => {
   assert.equal(esIdentifiers("float __to_srgb(float x); int v = __VERSION__;"), "float _u2_to_srgb(float x); int v = __VERSION__;");
   const code = twoDimensional("float f(sampler1D s, float x) { return texture(s, x).r + texture(iSoundL, x).r; }", ["iSoundL"]);
@@ -154,6 +161,30 @@ test("without the folders there is nothing to offer", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("files outside the pack are never read: not by a name that leads out of it, not through a link", (t) => {
+  const root = fixture({
+    "secret/config.local.toml": "password = 'hunter2'",
+    "vendor/volts-laboratory/shaders/good.conf": "[shader]\nFragmentShaderFilename=good.frag\n",
+    "vendor/volts-laboratory/shaders/good.frag": "out vec4 c; void main() { c = vec4(1.0); }",
+    "vendor/volts-laboratory/shaders/evil.conf": "[shader]\nFragmentShaderFilename=../../../../secret/config.local.toml\n",
+    "vendor/volts-laboratory/shaders/lost.conf": "[shader]\n[multipass]\n0 * gone\n",
+    "vendor/music_visualizer/src/shaders/image.frag": "out vec4 c; void main() { c = vec4(1.0); }"
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const catalog = () => buildCatalog({ directory: join(root, "vendor"), prefix: "assets/shaders/", base: "/" });
+  const built = catalog();
+  assert.equal(built.info.count, 2);
+  assert.deepEqual(built.failed.sort(), [
+    "volts-laboratory/shaders/evil.conf: ../../../../secret/config.local.toml lies outside the pack",
+    "volts-laboratory/shaders/lost.conf: gone.conf not found"
+  ]);
+  assert.ok([...built.files.values()].every((source) => !String(source).includes("hunter2")));
+  symlinkSync(join(root, "secret"), join(root, "vendor", "volts-laboratory", "libraries"), "junction");
+  const linked = catalog();
+  assert.equal(linked.info.count, 1);
+  assert.match(linked.warnings.join(), /volts-laboratory: not used, it has links in it \(libraries\)/);
 });
 
 test("a multipass visualizer, an effect and a crossfade become programs with their buffers", () => {

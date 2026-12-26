@@ -40,7 +40,7 @@ of its named author, and none of them is part of this repository. The build conv
 [milkdrop-preset-utils](https://github.com/jberg/milkdrop-preset-utils) (both MIT, Jordan Berg —
 the parts of milkdrop-preset-converter), with this project's own corrections in
 `frontend/scripts/milkdrop-hlsl.mjs` and `milkdrop-convert.mjs`; their equations are read by
-`frontend/src/shared/visualizations/milkdrop-eel.ts`, a reimplementation of the parsing rules of
+`frontend/scripts/milkdrop-eel.mjs`, a reimplementation of the parsing rules of
 ns-eel2, MilkDrop's expression compiler (Cockos/Nullsoft, zlib licence), not of its code.
 butterchurn itself is patched at build time (`frontend/scripts/butterchurn-patches.mjs`, as its
 MIT licence allows). Those patches port code of MilkDrop 2 (BSD 3-Clause, Copyright 2005-2013

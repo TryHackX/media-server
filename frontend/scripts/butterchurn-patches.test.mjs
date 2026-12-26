@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 
-import { BUTTERCHURN_VERSION, eelCompilerModule, engineHelpers, PATCHES, patchButterchurn, patchedButterchurnSource } from "./butterchurn-patches.mjs";
+import {
+  BUTTERCHURN_VERSION, butterchurnPatches, eelCompilerModule, engineHelpers, PATCHES, patchButterchurn, patchedButterchurnSource
+} from "./butterchurn-patches.mjs";
 
 const require = createRequire(import.meta.url);
-let source = null;
+let installed = true;
 try {
-  source = patchedButterchurnSource(require);
-} catch (error) {
-  // Not installed (no node_modules): the tests below say so. A patch that does not fit throws its own message.
-  if (!/Cannot find module|ENOENT/.test(String(error?.message))) throw error;
+  require.resolve("butterchurn/package.json");
+} catch {
+  installed = false;
 }
-const skip = !source && "butterchurn is not installed";
+const source = installed ? patchedButterchurnSource(require) : null;
+const skip = !installed && "butterchurn is not installed";
 
 test("every patch fits the installed butterchurn exactly as often as it expects", { skip }, () => {
   assert.equal(require("butterchurn/package.json").version, BUTTERCHURN_VERSION);
@@ -21,6 +24,21 @@ test("every patch fits the installed butterchurn exactly as often as it expects"
   assert.ok(PATCHES.every((patch) => patch.id && patch.why && typeof patch.find === "string"));
   assert.equal(new Set(PATCHES.map((patch) => patch.id)).size, PATCHES.length);
   assert.throws(() => patchButterchurn("not butterchurn"), /does not fit butterchurn/);
+});
+
+test("a build whose butterchurn the patches never saw fails instead of shipping it unpatched", { skip }, () => {
+  const build = (file, code) => {
+    const plugin = butterchurnPatches();
+    const patched = plugin.transform(code, `/site/node_modules/butterchurn/${file}`);
+    let failure = null;
+    plugin.buildEnd.call({ error: (message) => { failure = message; } });
+    return { patched: Boolean(patched), failure };
+  };
+  const original = readFileSync(require.resolve("butterchurn/dist/butterchurn.js"), "utf8");
+  assert.deepEqual(build("dist/butterchurn.js", original), { patched: true, failure: null });
+  const renamed = build("dist/butterchurn.es.js?v=1", original);
+  assert.equal(renamed.patched, false);
+  assert.match(renamed.failure, /butterchurn\.es\.js/);
 });
 
 async function compiler() {

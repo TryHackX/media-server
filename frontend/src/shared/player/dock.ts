@@ -55,6 +55,8 @@ export class PlayerDock {
   private readonly bar: HTMLElement;
   private readonly title: HTMLElement;
   private readonly subtitle: HTMLElement;
+  /** The track line as the track fills it: artist, album, length. */
+  private description = t("Kolejka jest pusta");
   private readonly technical: HTMLButtonElement;
   private technicalViews: string[] = [];
   private technicalViewIndex = 0;
@@ -97,7 +99,7 @@ export class PlayerDock {
   public constructor(private readonly session: SessionResponse, private readonly handlers: DockHandlers) {
     this.title = el("strong", { className: "audio-dock__title", text: t("Wybierz utwór") });
     this.sourceLink = el("a", { className: "audio-dock__source hidden", attrs: { href: appUrl("music/") } }) as HTMLAnchorElement;
-    this.subtitle = el("span", { className: "audio-dock__subtitle", text: t("Kolejka jest pusta") });
+    this.subtitle = el("span", { className: "audio-dock__subtitle", text: this.description });
     this.technical = el("button", {
       className: "audio-dock__technical",
       attrs: { type: "button", "aria-label": t("Przełącz szczegóły utworu") }
@@ -314,7 +316,8 @@ export class PlayerDock {
   private describe(item: MediaItem): void {
     this.title.textContent = item.title;
     this.title.title = item.title;
-    this.subtitle.textContent = [item.artist, item.album, formatDuration(item.duration_ms)].filter(Boolean).join(" · ");
+    this.description = [item.artist, item.album, formatDuration(item.duration_ms)].filter(Boolean).join(" · ");
+    this.subtitle.textContent = this.description;
   }
 
   private setArtwork(url: string): void {
@@ -322,17 +325,24 @@ export class PlayerDock {
     this.ambient.src = url;
   }
 
-  public setSubtitle(text: string): void {
-    this.subtitle.textContent = text;
+  /** What the track line says while something is wrong; null gives the artist back. */
+  public setStatus(text: string | null): void {
+    this.subtitle.textContent = text ?? this.description;
+    this.subtitle.classList.toggle("is-status", text !== null);
   }
 
   /** A short message in the track line, which then gets its artist back. */
   public flashStatus(text: string): void {
-    const previous = this.subtitle.textContent;
-    this.subtitle.textContent = text;
+    this.setStatus(text);
     window.setTimeout(() => {
-      if (this.subtitle.textContent === text) this.subtitle.textContent = previous;
+      if (this.subtitle.textContent === text) this.setStatus(null);
     }, 4000);
+  }
+
+  /** The track is on its way: a ring turns around the play button. */
+  public setBusy(busy: boolean): void {
+    this.root.classList.toggle("is-busy", busy);
+    this.playButton.setAttribute("aria-busy", String(busy));
   }
 
   public setPlaying(playing: boolean): void {

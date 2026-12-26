@@ -494,11 +494,17 @@ Wymagany jest Node zgodny z aktualnym Vite. Zależności są przypięte przez `p
 cd frontend
 npm ci
 npm run build
-npm run test:ui
+npm test
 ```
 
 Na Debianie polecenia są identyczne. Node jest potrzebny do budowania ze źródeł, ale nie do
 serwowania gotowych statycznych plików wydania.
+
+`npm test` uruchamia każdy plik `src/**/*.test.ts` i `scripts/**/*.test.mjs` (od Node 22.18), więc
+nowego testu nie trzeba nigdzie dopisywać. `scripts/test-hooks.mjs` pozwala w nich wczytać dowolny
+moduł strony: rozwiązuje importy bez rozszerzeń, kompiluje TypeScript tak jak Vite i podstawia puste
+style, obrazki oraz moduły `virtual:`. `stub()` z tego pliku podmienia wybrany moduł. Jeden plik:
+`node --import ./scripts/test-hooks.mjs --test src/shared/qr.test.ts`.
 
 ## Własne paczki (`frontend/vendor`)
 
@@ -893,7 +899,7 @@ górnym rogu, a ekran 4K z przyciętą rozdzielczością — lewy górny wycinek
   - Przy pierwszym wejściu ulubione z przeglądarki (`media-visualizer-favorites:<id>`) przechodzą
     na konto i znikają z `localStorage`. Brakujące nazwy uzupełnia lista wizualizacji, gdy ta
     się pokaże (`nameFavorites`).
-  - Gość i instalacja bez migracji trzymają ulubione w przeglądarce, jak wcześniej.
+  - Gość trzyma ulubione w przeglądarce, jak wcześniej.
     „Auto — tylko ulubione” (`media-visualizer-auto-favorites:<id>`) to zawsze wybór
     przeglądarki.
   - „Tylko ulubione” obowiązuje od pierwszego presetu: silnik podaje listę ulubionych już przy
@@ -1049,7 +1055,7 @@ tylko preset z trybem 9 lub wyższym.
 **Konwersja** odbywa się przy buildzie, w wątkach roboczych (`scripts/milkdrop-presets.mjs`,
 `milkdrop-convert.mjs`, `milkdrop-hlsl.mjs`):
 
-- **Równania** (`src/shared/visualizations/milkdrop-eel.ts`) czyta się dokładnie tak, jak czyta
+- **Równania** (`scripts/milkdrop-eel.mjs`) czyta się dokładnie tak, jak czyta
   je MilkDrop: preprocesor ns-eel2 (`?:`, `x[i]`, `$pi`, `!`, `%`…) i jego gramatyka (poziomy
   `| & + - * /` z tablic parsera), potem zapis w pełni w nawiasach dla eel-wasm, który `&&`
   i porównania grupuje inaczej (`a == 1 && b == 2` dawało tam 0); `memcpy`, `memset`, `invsqrt`,
@@ -1123,12 +1129,17 @@ tylko preset z trybem 9 lub wyższym.
   nazwy (`get_fft()`, q33–q64, `sysTime`, `mouse`, `aspect_sd` — `beatdropShaderNames`), a ich
   `FFTAttack`/`FFTDecay` i zmienne silnika zapisuje w polu `md` presetu. Pominięty byłby tylko
   preset z kształtem lub falą powyżej 16 (`beyondMilkdrop2`; w paczkach nie ma żadnego).
-- **Cache:** wyniki trafiają do `frontend/node_modules/.cache/milkdrop-presets/` (kluczem jest
+- **Cache:** wyniki trafiają do `frontend/.cache/milkdrop-presets/` (kluczem jest
   zawartość pliku, silnik paczki i wersja konwertera), więc kolejny build tylko je odczytuje.
   Pierwszy build trwa ok. 2 minut dłużej (konwersja z próbną kompilacją równań), kolejne ok.
-  2–3 s dłużej niż bez paczek. Presety,
-  których nie da się przełożyć wiernie, są pomijane i wypisane w `failed.txt` w tym katalogu —
-  build nigdy przez nie nie pada.
+  2–3 s dłużej niż bez paczek. Folder `.cache` leży poza `node_modules`, bo `npm ci` go czyści;
+  zmienna `MEDIA_BUILD_CACHE` przenosi go gdzie indziej. Można go skasować w każdej chwili.
+- **Złe pliki** są pomijane i wypisane w `failed.txt` w tym katalogu: preset, którego nie da się
+  przełożyć wiernie, plik bez prawa odczytu, dowiązanie, plik, na którym konwerter pracował ponad
+  20 s. Build przez nie nie pada, a w logu jest ostrzeżenie, gdy paczka straciła ponad 5% presetów.
+  Awaria samego konwertera nie jest zapamiętywana, następny build próbuje jeszcze raz.
+  `MEDIA_BUILD_STRICT=1` (ustawiają ją instalatory) przerywa build kodem 1, gdy z całej paczki nie
+  został ani jeden preset. To samo dotyczy paczek AVS i shaderów.
 
 **Wynik:** `assets/milkdrop/<paczka>/index-<hash>.json` (nazwy, kategorie i grupy; dla Cream of
 the Crop ok. 600 KB) oraz porcje `<hash>.json` po najwyżej 32 presety (zwykle ok. 130 KB).
@@ -1375,7 +1386,7 @@ zostają). Bez licencji, więc tylko w `vendor/` (zob. `NOTICE.md`).
   paczek 1 218 czyta tekstury, których butterchurn nie ma, i wszystkie 1 218 dostają wszystkie
   (08.11: 910 z 1 076); 113 ze 115 sprite'ów ma swój obrazek (bez `jello2.png`); `Pattern_047`
   („MilkDrop2077 - AVS swirling3”) był tylko w instalatorze. Lista brakujących:
-  `node_modules/.cache/milkdrop-presets/textures-missing.txt`. W przeglądarce 65 presetów
+  `.cache/milkdrop-presets/textures-missing.txt`. W przeglądarce 65 presetów
   z teksturami przeszło porównanie z tym samym presetem bez nich (ta sama losowość i dźwięk):
   każdy dostał swoje tekstury, a 52 wyglądają po 1,5 s wyraźnie inaczej.
 
@@ -2002,7 +2013,7 @@ tekstowe shaderów i z `textures/` tylko 57 obrazów i filmów, które wymieniaj
   `assets/shaders/` (~1,6 MB) i obrazy z filmami w `assets/shaders/textures/` (57 plików, ~25 MB),
   zapisane obok bundla i pobierane dopiero przy otwarciu
   wtyczki i gdy preset ma zagrać. Czego nie da się przekonwertować, ląduje w
-  `node_modules/.cache/shader-visualizers/failed.txt`; build się nie zatrzymuje.
+  `.cache/shader-visualizers/failed.txt`; build się nie zatrzymuje.
 - **Runner (nasz, MIT):** jeden kontekst WebGL 2. Przebiegi `[multipass]` z buforami (wejście
   liczbowe to bufor z tej klatki, literowe — z poprzedniej, jak w Monkey Hi Hat), VertexQuad
   i VertexIntegerArray (`vertexId`, `vertexCount`, tryby rysowania), uniformy Monkey Hi Hat
@@ -2874,8 +2885,9 @@ grupy (jak w MilkDrop). Build (`scripts/avs-presets.mjs`) konwertuje każdy `.av
 i pakuje je paczkami: jeden indeks `assets/avs/index-<hash>.json` (paczka → grupy → nazwa
 i numer kawałka) i kawałki `<paczka>/<hash>.json` po najwyżej 40 presetów albo 192 kB, ładowane
 na żądanie (8 ostatnich w pamięci, `chunkLoader`). Konwersje leżą w
-`node_modules/.cache/avs-presets` pod sha256 pliku, więc przebudowa bez zmian w presetach trwa
-ok. 6 s zamiast 13 s. Identyfikator presetu zostaje „Nazwa — paczka / foldery”, więc zapisane
+`.cache/avs-presets` pod sha256 pliku, więc przebudowa bez zmian w presetach trwa
+ok. 6 s zamiast 13 s (konwertuje je
+`scripts/avs-convert.mjs` w osobnych wątkach). Identyfikator presetu zostaje „Nazwa — paczka / foldery”, więc zapisane
 wybory dalej działają. Panel ma pule jak MilkDrop: „Wszystkie paczki” (domyślnie) albo jedna
 paczka i jej kategorie (`avs/packs.ts`, testy w `packs.test.ts`); preset zmienia się
 asynchronicznie, z przejściem, gdy jego kawałek dojdzie. Plik, którego nazwa zaczyna się od

@@ -59,6 +59,12 @@ function Get-MaintainStatusRows {
     param([hashtable] $State)
     $existing = $State.Env.Existing
     $rows = @()
+    $package = [string] $State.Version
+    if ($existing.Update) {
+        $from = if ($existing.Update.from) { [string] $existing.Update.from } else { '?' }
+        $to = if ($existing.Update.to) { [string] $existing.Update.to } else { $package }
+        $rows += @{ Status = 'error'; Title = (T 'status.update'); Detail = (T 'status.update.unfinished' $from $to) }
+    }
     $health = $existing.Health
     if ($health.Ready) { $rows += @{ Status = 'ok'; Title = (T 'status.service'); Detail = (T 'status.service.ready' $existing.Port) } }
     elseif ($health.Running) { $rows += @{ Status = 'warn'; Title = (T 'status.service'); Detail = (T 'status.service.notReady' $existing.Port) } }
@@ -102,9 +108,16 @@ function Get-MaintainStatusRows {
     if ($existing.HasVenv -and -not $existing.VenvWorks) { $rows += @{ Status = 'error'; Title = (T 'status.python'); Detail = (T 'status.python.broken') } }
     elseif (-not $existing.HasVenv) { $rows += @{ Status = 'error'; Title = (T 'status.python'); Detail = (T 'status.python.missing') } }
 
-    $package = [string] $State.Version
+    $details = $existing.Details
+    if ($details -and $details.Schema) {
+        $pending = @($details.Schema.pending | Where-Object { $_ }).Count
+        if ($pending -gt 0) { $rows += @{ Status = 'error'; Title = (T 'status.schema'); Detail = (T 'status.schema.pending' $pending) } }
+        else { $rows += @{ Status = 'ok'; Title = (T 'status.schema'); Detail = (T 'status.schema.ok' $details.Schema.applied) } }
+    } elseif ($details -and $details.SchemaError) { $rows += @{ Status = 'warn'; Title = (T 'status.schema'); Detail = (T 'status.schema.unknown' $details.SchemaError) } }
+
     if ($existing.SameTree) { $rows += @{ Status = 'ok'; Title = (T 'status.version'); Detail = (T 'status.version.same' $existing.Version $existing.Root) } }
     elseif ((Compare-SetupVersion $package $existing.Version) -gt 0) { $rows += @{ Status = 'info'; Title = (T 'status.version'); Detail = (T 'status.version.newer' $existing.Version $package) } }
+    elseif ((Compare-SetupVersion $package $existing.Version) -lt 0) { $rows += @{ Status = 'warn'; Title = (T 'status.version'); Detail = (T 'status.version.older' $existing.Version $package) } }
     else { $rows += @{ Status = 'ok'; Title = (T 'status.version'); Detail = (T 'status.version.other' $existing.Version $existing.Root $package) } }
 
     $roots = @($State.Roots)
@@ -165,12 +178,13 @@ function Build-PageStatus {
 
     # Folders, access and a new administrator all run the installation's own Python.
     $ready = [bool] $State.Env.Existing.VenvWorks
-    $updateText = if ($State.Env.Existing.SameTree) { T 'tile.update.same' } else { T 'tile.update.other' $State.Version }
+    $older = ((Compare-SetupVersion ([string] $State.Version) ([string] $State.Env.Existing.Version)) -lt 0)
+    $updateText = if ($older) { T 'tile.update.older' $State.Version } elseif ($State.Env.Existing.SameTree) { T 'tile.update.same' } else { T 'tile.update.other' $State.Version }
     $tiles = @(
         @(0xED25, (T 'tile.folders'), (T 'tile.folders.text'), 'folders', $ready),
         @(0xE774, (T 'tile.access'), (T 'tile.access.text'), 'access', $ready),
         @(0xE8FA, (T 'tile.admin'), (T 'tile.admin.text'), 'admin', $ready),
-        @(0xE895, (T 'tile.update'), $updateText, 'update', $true),
+        @(0xE895, (T 'tile.update'), $updateText, 'update', (-not $older)),
         @(0xE90F, (T 'tile.repair'), (T 'tile.repair.text'), 'repair', $true),
         @(0xE74D, (T 'tile.uninstall'), (T 'tile.uninstall.text'), 'uninstall', $true)
     )
@@ -198,7 +212,7 @@ function Start-MaintainFlow {
     $state.Results = @{}
     $state.PlanResult = $null
     $state.BackupDir = $null
-    $state.ApacheChanged = $false
+    Clear-SetupUndo $state
     if ($Flow -eq 'admin') { $state.Admin = @{ Username = ''; Email = ''; Password = '' } }
     if ($Flow -eq 'update') { $state.InPlace = [bool] $state.Env.Existing.SameTree }
     if ($Flow -eq 'repair' -or $Flow -eq 'uninstall') { $state.InPlace = $true }

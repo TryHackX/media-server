@@ -635,6 +635,7 @@ def create_app(config: AppConfig) -> FastAPI:
         if reading:
             await asyncio.gather(*reading, return_exceptions=True)
         await application.state.compatible_processes.close_all()
+        LOGGER.info("service stopped", extra={"event": "service_stopped"})
 
     app = FastAPI(
         title="TryHackX Media Transfer",

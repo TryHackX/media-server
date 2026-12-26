@@ -15,7 +15,7 @@
 # asked, no network is used.
 set -u
 
-name="$(basename -- "$0")"
+name="${0##*/}"
 root="${TRYHACKX_SYSROOT:-}"
 
 if [[ -n "${THX_STUB_LOG:-}" ]]; then

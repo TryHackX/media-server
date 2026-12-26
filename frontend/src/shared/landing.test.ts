@@ -19,6 +19,14 @@ test("anything that leaves the origin goes home (the audit's open redirect and i
   }
 });
 
+test("a path on this origin that reads as another host once it stands alone goes home", () => {
+  for (const next of ["/.//evil.example/x", "/..//evil.example/x", "/music/..//evil.example/x", "/%2e//evil.example/x",
+    "/%2E%2e//evil.example/x", "/.\\\\evil.example/x", `${ORIGIN}//evil.example/x`]) {
+    assert.equal(land(next), "/", next);
+    assert.equal(new URL(land(next), ORIGIN).origin, ORIGIN, next);
+  }
+});
+
 test("outside the base, the sign-in page itself, nothing or garbage: home", () => {
   assert.equal(land("/other/", "/app/"), "/app/");
   assert.equal(land("/login/"), "/");

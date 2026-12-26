@@ -2,6 +2,7 @@
 """Local quality gate — the same checks CI runs, in one command.
 
     python scripts/check.py            # lint, tests, PHP lint, frontend type-check/build/tests, secrets
+    python scripts/check.py --fast     # the same without the slow installer tests (a release needs them all)
     python scripts/check.py --audit    # additionally audit Python and npm dependencies (network)
     python scripts/check.py --only ruff,pytest
 
@@ -36,7 +37,8 @@ PRIVATE_FILES = (LOCAL_CONFIG, LOCAL_PHP_CONFIG)
 
 TEXT_SUFFIXES = {
     ".py", ".php", ".ts", ".js", ".mjs", ".cjs", ".json", ".toml", ".yml", ".yaml", ".md", ".sql",
-    ".css", ".html", ".txt", ".lock", ".sh", ".ps1", ".bat", ".conf", ".example", ".service", ".ini",
+    ".css", ".html", ".txt", ".lock", ".sh", ".ps1", ".psd1", ".bat", ".cmd", ".conf", ".example", ".service", ".timer",
+    ".tmpl", ".ini",
     ".env", ".htaccess", ".editorconfig", ".gitattributes", ".gitignore",
 }
 SECRET_PATTERNS = (
@@ -86,8 +88,8 @@ def step_ruff(python: Path) -> None:
     _run([str(python), "-m", "ruff", "check", "."])
 
 
-def step_pytest(python: Path) -> None:
-    _run([str(python), "-m", "pytest", "-q"])
+def step_pytest(python: Path, fast: bool = False) -> None:
+    _run([str(python), "-m", "pytest", "-q", *(["-m", "not slow"] if fast else [])])
 
 
 def step_pip_check(python: Path) -> None:
@@ -195,7 +197,7 @@ def step_secrets() -> None:
         if file.suffix.lower() not in TEXT_SUFFIXES and file.name not in TEXT_SUFFIXES:
             continue
         try:
-            text = file.read_text(encoding="utf-8")
+            text = file.read_text(encoding="utf-8-sig")
         except (UnicodeDecodeError, OSError):
             continue
         scanned += 1
@@ -229,10 +231,10 @@ def step_npm_audit() -> None:
     _run([npm, "audit", "--audit-level=low"], cwd=FRONTEND)
 
 
-def build_steps(python: Path) -> list[Step]:
+def build_steps(python: Path, fast: bool = False) -> list[Step]:
     return [
         Step("ruff", lambda: step_ruff(python)),
-        Step("pytest", lambda: step_pytest(python)),
+        Step("pytest", lambda: step_pytest(python, fast)),
         Step("pip-check", lambda: step_pip_check(python)),
         Step("php-lint", step_php_lint),
         Step("frontend-types", step_frontend_types),
@@ -252,13 +254,14 @@ def main(argv: list[str] | None = None) -> int:
             reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--audit", action="store_true", help="Uruchom również audyty zależności (wymagają sieci)")
+    parser.add_argument("--fast", action="store_true", help="Pomiń wolne testy instalatorów (przed wydaniem potrzebne są wszystkie)")
     parser.add_argument("--only", help="Lista kroków rozdzielona przecinkami, np. ruff,pytest")
     parser.add_argument("--strict", action="store_true", help="Traktuj pominięte kroki jako błąd (CI)")
     parser.add_argument("--list", action="store_true", help="Wypisz dostępne kroki i zakończ")
     args = parser.parse_args(argv)
 
     python = _venv_python()
-    steps = build_steps(python)
+    steps = build_steps(python, args.fast)
     if args.list:
         for step in steps:
             print(f"{step.name}{'  (--audit)' if step.audit else ''}")

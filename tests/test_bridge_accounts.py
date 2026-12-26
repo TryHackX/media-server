@@ -12,6 +12,7 @@ import json
 import struct
 import time
 import zlib
+from datetime import datetime, timedelta
 
 from bridge_harness import TEST_PASSWORD
 
@@ -447,6 +448,7 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
     is somebody else's stays, and so do the catalogue's play totals and the audit trail.
     """
     bridge_library.scan("music", "music", ["Abba/Waterloo.mp3", "Abba/SOS.mp3"])
+    later = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
     root = bridge_db.user("root", role="super_admin")
     admin = bridge_db.user("admin", role="admin")
     listener = bridge_db.user("listener")
@@ -462,11 +464,11 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
     bridge_db.insert("user_collection_ratings", user_id=other, collection_id=mine, rating=4)
     bridge_db.insert("user_collection_ratings", user_id=listener, collection_id=theirs, rating=3)
     bridge_db.insert("guest_links", token_hash=hashlib.sha256(b"to-mine").digest(), created_by=other,
-                     target_kind="collection", target_id=mine, expires_at="2099-01-01 00:00:00")
+                     target_kind="collection", target_id=mine, expires_at=later)
     bridge_db.insert("guest_links", token_hash=hashlib.sha256(b"to-theirs").digest(), created_by=other,
-                     target_kind="collection", target_id=theirs, expires_at="2099-01-01 00:00:00")
+                     target_kind="collection", target_id=theirs, expires_at=later)
     bridge_db.insert("guest_links", token_hash=hashlib.sha256(b"by-listener").digest(), created_by=listener,
-                     target_kind="collection", target_id=theirs, expires_at="2099-01-01 00:00:00")
+                     target_kind="collection", target_id=theirs, expires_at=later)
     bridge_db.insert("playback_stats", user_id=listener, media_item_id=waterloo, last_position_ms=1000, play_count=3)
     bridge_db.insert("playback_queues", user_id=listener, device_id="phone")
     bridge_db.insert("user_sessions", user_id=listener, session_hash=hashlib.sha256(b"listener").digest())

@@ -34,7 +34,7 @@ pakietów Debiana.
      Node.js. Uruchamiasz `sudo bash zainstaluj-debian.sh` w rozpakowanym folderze.
    - **Klon z GitHuba.** Instalator zapyta o zgodę na Node.js i npm z pakietów Debiana i sam
      zbuduje interfejs w katalogu wydania — przy każdej instalacji i aktualizacji, więc po
-     `git pull` wchodzi interfejs pobranego kodu:
+     `git pull` wchodzi interfejs pobranego kodu. Budowanie potrzebuje około 2 GB wolnej pamięci:
 
      ```bash
      sudo apt install git
@@ -809,7 +809,9 @@ sudo bash scripts/release-debian.sh --build-frontend --migrate \
 ```
 
 Kolejność jest tu całą treścią: nowe wydanie powstaje **obok** działającego,
-dostaje własne `.venv`, przechodzi `media-server check`, dostaje migracje —
+dostaje własne `.venv`, przechodzi `media-server check`, skrypt robi kopię bazy
+(do `/var/backups/tryhackx-media-server/database/`, pięć najnowszych; gdy się nie uda,
+zatrzymuje się i niczego nie zmienia), potem idą migracje —
 i dopiero wtedy `current` przełącza się jednym `rename()`, usługa restartuje,
 a skrypt czeka na `health/ready`. Gdy nowe wydanie nie odpowie w zadanym czasie
 (`--timeout`, domyślnie 60 s), skrypt **sam wraca na poprzednie**, restartuje je
@@ -832,15 +834,15 @@ sudo bash scripts/release-debian.sh --switch 20260815-201500
 to, z którego wróciliśmy, więc drugie `--rollback` idzie z powrotem do przodu.
 Wybór dowolnego wydania z listy to `--switch`.
 
-**Rollback kodu nie cofa migracji.** Przed wydaniem robi się kopię SQL, a
-migracje pisze się tak, by starsze wydanie nadal na nich działało. To jedyny
-element, którego dowiązanie nie załatwia. Instalator (`--zmien aktualizacja`, `--zmien migracje`)
-robi tę kopię sam; ręcznie:
+**Rollback kodu nie cofa migracji.** Migracje pisze się tak, by starsze wydanie nadal na nich
+działało, więc zwykle nie trzeba ruszać bazy. Gdy trzeba: kopię zrobił skrypt wydania albo
+instalator, a jak ją przywrócić, opisuje `BACKUP.md`, „Przywrócenie kopii bazy”.
 
-```bash
-sudo install -d -m 0700 /var/backups/tryhackx-media-server/database
-sudo sh -c 'umask 077; mariadb-dump --single-transaction --quick --hex-blob media_server | gzip > /var/backups/tryhackx-media-server/database/media_server-$(date +%Y%m%d-%H%M%S).sql.gz'
-```
+## Kopia zapasowa
+
+Kopie bazy, które robią instalator i skrypt wydania, leżą na tym samym dysku co serwer. Zaraz po
+instalacji i po każdej większej zmianie ustawień zrób zaszyfrowaną kopię ustawień, kluczy i bazy
+i przenieś ją na inny komputer. Jak ją zrobić, sprawdzić i odtworzyć: `BACKUP.md`.
 
 ## Czego skrypt wydania nie robi
 

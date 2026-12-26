@@ -29,6 +29,7 @@ function New-SetupState {
         Uninstall = @{ DropDatabase = $false; RemoveData = $false; RemoveConfig = $false; ConfirmText = '' }
         Results = @{}
         SavedState = $null
+        Pending = $null
         Plan = @()
     }
     if ($Environment) { Set-SetupEnvironment $state $Environment }
@@ -137,6 +138,7 @@ function Initialize-SetupMaintainState {
     }
     $State.Options.HardenFolder = $false
     $State.Options.StartScan = $true
+    if ($saved -and $saved.firewall -and $null -ne $saved.firewall.disable_generic) { $State.Options.DisableGenericRules = [bool] $saved.firewall.disable_generic }
 }
 
 function Get-SetupGuessedKind {

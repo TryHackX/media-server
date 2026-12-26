@@ -34,23 +34,25 @@ $ConfigPath = Join-Path $ProjectRoot 'config\config.local.toml'
 $RunnerPath = Join-Path $PSScriptRoot 'run-maintenance-windows.ps1'
 
 if (-not (Test-Path -LiteralPath $MediaPython)) {
-    throw 'Missing .venv. Run python scripts\install.py first.'
+    throw "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw."
 }
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    throw 'Missing private config\config.local.toml.'
+    throw "Brak prywatnej konfiguracji: $ConfigPath"
 }
 if (-not (Test-Path -LiteralPath $RunnerPath)) {
-    throw 'Missing scripts\run-maintenance-windows.ps1.'
+    throw "Brak pliku $RunnerPath. Wgraj program jeszcze raz (Zainstaluj.cmd, Aktualizacja)."
 }
 if ($PhpPath -and -not (Test-Path -LiteralPath $PhpPath -PathType Leaf)) {
-    throw "PHP executable not found: $PhpPath"
+    throw "Nie ma programu PHP: $PhpPath"
 }
 
 $Existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($Existing -and -not $Replace) {
-    throw "Scheduled task already exists: $TaskName. Use -Replace to recreate it."
+    throw "Zadanie $TaskName juz istnieje. Dodaj -Replace, zeby utworzyc je od nowa."
 }
 if ($Existing -and $Replace -and $PSCmdlet.ShouldProcess($TaskName, 'replace scheduled task')) {
+    # Removing a task does not end the program it started.
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
 
@@ -82,5 +84,5 @@ if ($PSCmdlet.ShouldProcess($TaskName, 'register daily maintenance task')) {
         -Principal $Principal `
         -Settings $Settings `
         -Description 'Daily TryHackX Media Server maintenance: catalogue scan, metadata queue, film lookups, digest.' | Out-Null
-    Write-Output "Registered scheduled task: $TaskName ($Identity, S4U, daily at $At)."
+    Write-Output "Zadanie $TaskName jest zarejestrowane (konto $Identity, codziennie o $At)."
 }

@@ -23,6 +23,8 @@ param(
     [int] $TitlesLimit = 50,
     # php.exe for the digest when PHP is not on PATH (WampServer does not put it there).
     [string] $PhpPath = '',
+    [ValidateRange(0, 3600)]
+    [int] $DatabaseWaitSeconds = 300,
     [switch] $SkipDigest
 )
 
@@ -39,8 +41,8 @@ $LogPath = Join-Path $LogDirectory 'maintenance.log'
 $MaxLogBytes = 1MB
 $KeepLines = 400
 
-if (-not (Test-Path -LiteralPath $Python)) { throw "Missing $Python. Run python scripts\install.py first." }
-if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Missing private configuration: $ConfigPath" }
+if (-not (Test-Path -LiteralPath $Python)) { throw "Brak srodowiska Pythona ($Python). Uruchom Zainstaluj.cmd i wybierz Napraw." }
+if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Brak prywatnej konfiguracji: $ConfigPath" }
 if (-not (Test-Path -LiteralPath $LogDirectory)) { New-Item -ItemType Directory -Path $LogDirectory | Out-Null }
 
 # Add-Content -Encoding utf8 stamps a BOM into the middle of nothing on 5.1;
@@ -73,7 +75,7 @@ function Invoke-Step {
         $process = Start-Process -FilePath $Exe -ArgumentList $quoted -WorkingDirectory $ProjectRoot `
             -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $code = $process.ExitCode
-        Write-Log "$Label - exit code $code"
+        Write-Log "$Label - kod $code"
         foreach ($file in @($stdout, $stderr)) {
             $text = (Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
             if ($text) { Add-Log $text.TrimEnd() }
@@ -84,34 +86,78 @@ function Invoke-Step {
     }
 }
 
-Write-Log '--- maintenance run started ---'
+function Test-UpdateInProgress {
+    $marker = Join-Path $ProjectRoot 'config\installer.update.json'
+    if (-not (Test-Path -LiteralPath $marker)) { return $false }
+    try { return ((Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json).service -ne 'running') } catch { return $true }
+}
+
+function Get-DatabaseAddress {
+    $address = @{ Host = '127.0.0.1'; Port = 3306 }
+    $section = ''
+    foreach ($line in Get-Content -LiteralPath $ConfigPath -Encoding UTF8) {
+        if ($line -match '^\s*\[([^]]+)\]\s*$') { $section = $Matches[1]; continue }
+        if ($section -ne 'database') { continue }
+        if ($line -match '^\s*host\s*=\s*"([^"]+)"') { $address.Host = $Matches[1] }
+        if ($line -match '^\s*port\s*=\s*([0-9]{1,5})\s*$') { $address.Port = [int] $Matches[1] }
+    }
+    return $address
+}
+
+function Test-Port {
+    param([string] $Address, [int] $Port)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try { return ($client.ConnectAsync($Address, $Port).Wait(3000) -and $client.Connected) } catch { return $false } finally { $client.Dispose() }
+}
+
+Write-Log '--- przebieg rozpoczety ---'
+if (Test-UpdateInProgress) {
+    Write-Log '--- pominiety: trwa aktualizacja serwera ---'
+    exit 0
+}
+
+# A run missed while the computer was off starts together with Windows, often before the database does.
+$database = Get-DatabaseAddress
+$deadline = [DateTime]::UtcNow.AddSeconds($DatabaseWaitSeconds)
+while (-not (Test-Port $database.Host $database.Port)) {
+    if ([DateTime]::UtcNow -ge $deadline) {
+        Write-Log "--- przerwany: baza nie odpowiada na $($database.Host):$($database.Port), czekano $DatabaseWaitSeconds s. Uruchom WampServer ---"
+        exit 1
+    }
+    Start-Sleep -Seconds ([Math]::Min(10, [Math]::Max(1, $DatabaseWaitSeconds)))
+}
 
 $failures = 0
-$maintenanceCode = Invoke-Step -Label 'maintenance' -Exe $Python -Arguments @(
+$maintenanceCode = Invoke-Step -Label 'biblioteka' -Exe $Python -Arguments @(
     '-m', 'media_server', '--config', $ConfigPath, 'maintenance',
     '--metadata-limit', "$MetadataLimit", '--titles-limit', "$TitlesLimit"
 )
 if ($maintenanceCode -ne 0) { $failures++ }
 
 if ($SkipDigest) {
-    Write-Log 'digest - skipped (-SkipDigest)'
+    Write-Log 'przeglad nowosci - pominiety (-SkipDigest)'
 } else {
     $phpExe = $null
-    if ($PhpPath -and (Test-Path -LiteralPath $PhpPath -PathType Leaf)) {
-        $phpExe = $PhpPath
-    } else {
+    if (-not $PhpPath) {
         $php = (Get-Command php -ErrorAction SilentlyContinue)
         if ($null -ne $php) { $phpExe = $php.Source }
+    } elseif (Test-Path -LiteralPath $PhpPath -PathType Leaf) {
+        $phpExe = $PhpPath
+    } else {
+        # WampServer keeps each PHP in a folder of its own, and an update takes the old one away.
+        $failures++
+        $versions = Split-Path -Parent (Split-Path -Parent $PhpPath)
+        $phpExe = @(Get-ChildItem -Path (Join-Path $versions 'php8.*\php.exe') -ErrorAction SilentlyContinue |
+            Sort-Object { [version] ($_.Directory.Name -replace '[^0-9.]', '') } | ForEach-Object { $_.FullName }) | Select-Object -Last 1
+        Write-Log ("przeglad nowosci - BLAD: nie ma $PhpPath. " + $(if ($phpExe) { "Tym razem uzyto $phpExe. " } else { '' }) + 'Uruchom Zainstaluj.cmd i wybierz Napraw.')
     }
     if ($null -eq $phpExe) {
-        # Nobody is subscribed to the digest by default, so php missing from
-        # PATH is not a server failure - but it has to be visible, not silent.
-        Write-Log 'digest - SKIPPED: php is not on PATH (register the task with -PhpPath)'
+        if (-not $PhpPath) { Write-Log 'przeglad nowosci - POMINIETY: nie znaleziono PHP (zarejestruj zadanie z opcja -PhpPath)' }
     } else {
         $previous = $env:TRYHACKX_BRIDGE_CONFIG
         $env:TRYHACKX_BRIDGE_CONFIG = $ConfigPath
         try {
-            $digestCode = Invoke-Step -Label 'digest' -Exe $phpExe -Arguments @(
+            $digestCode = Invoke-Step -Label 'przeglad nowosci' -Exe $phpExe -Arguments @(
                 (Join-Path $ProjectRoot 'integrations\php\stage\digest.php')
             )
             if ($digestCode -ne 0) { $failures++ }
@@ -121,7 +167,7 @@ if ($SkipDigest) {
     }
 }
 
-Write-Log "--- maintenance run finished, failed steps: $failures ---"
+Write-Log "--- przebieg zakonczony, nieudane czesci: $failures ---"
 
 if ((Get-Item -LiteralPath $LogPath).Length -gt $MaxLogBytes) {
     $tail = Get-Content -LiteralPath $LogPath -Tail $KeepLines -Encoding UTF8

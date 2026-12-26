@@ -26,6 +26,9 @@ $ErrorActionPreference = 'Stop'
 $InstallerDir = Split-Path -Parent $PSScriptRoot
 $Repo = Split-Path -Parent $InstallerDir
 foreach ($library in @('Common.ps1', 'Detect.ps1', 'Steps.ps1', 'State.ps1', 'Preview.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
+. (Join-Path $PSScriptRoot 'Imitation.ps1')
+# The tasks of this machine are nobody's business here, not even to look at.
+function Get-ScheduledTask { }
 # The context first: it compiles the process runner that looking for Python relies on.
 $script:Lines = New-Object System.Collections.ArrayList
 $script:Failures = New-Object System.Collections.ArrayList
@@ -35,12 +38,7 @@ if (-not $Python) { $Python = (Find-SetupPython).Exe }
 if (-not $Python) { Write-Output 'SKIP: no Python 3.11+ on this machine'; exit 0 }
 if (-not $Work) { $Work = Join-Path ([System.IO.Path]::GetTempPath()) ('thx-selftest-' + [Guid]::NewGuid().ToString('N')) }
 New-Item -ItemType Directory -Path $Work -Force | Out-Null
-
-function Check {
-    param([string] $Name, [bool] $Condition, [string] $Detail = '')
-    $script:Checks++
-    if (-not $Condition) { [void] $script:Failures.Add("$Name $Detail".Trim()); Write-Output "FAIL  $Name  $Detail" }
-}
+New-ImitationWamp $Work
 
 function Get-TreeDigest {
     <# Path, size and SHA-256 of every file under a folder: equal digests mean nothing was written. #>
@@ -50,52 +48,6 @@ function Get-TreeDigest {
         '{0}|{1}|{2}' -f $_.FullName.Substring($Path.Length), $_.Length, (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
     }
     return (@($entries) -join "`n")
-}
-
-# -- an imitation of WampServer, enough for the text work ---------------------------------------
-$wampRoot = Join-Path $Work 'wamp64'
-$apacheDir = Join-Path $wampRoot 'bin\apache\apache2.4.62'
-New-Item -ItemType Directory -Path (Join-Path $apacheDir 'conf\extra'), (Join-Path $apacheDir 'bin'), (Join-Path $wampRoot 'alias') -Force | Out-Null
-$ascii = [System.Text.Encoding]::ASCII
-[System.IO.File]::WriteAllText((Join-Path $apacheDir 'conf\httpd.conf'), (@(
-            'ServerRoot "${SRVROOT}"', 'Listen 0.0.0.0:80', 'Listen [::0]:80',
-            'LoadModule alias_module modules/mod_alias.so', 'LoadModule authz_core_module modules/mod_authz_core.so',
-            'LoadModule authz_host_module modules/mod_authz_host.so', 'LoadModule dir_module modules/mod_dir.so',
-            'LoadModule env_module modules/mod_env.so', 'LoadModule headers_module modules/mod_headers.so',
-            'LoadModule mime_module modules/mod_mime.so', 'LoadModule proxy_module modules/mod_proxy.so',
-            'LoadModule proxy_http_module modules/mod_proxy_http.so', '#LoadModule socache_shmcb_module modules/mod_socache_shmcb.so',
-            '#LoadModule ssl_module modules/mod_ssl.so', 'Include conf/extra/httpd-vhosts.conf', 'IncludeOptional "${INSTALL_DIR}/alias/*"'
-        ) -join "`r`n") + "`r`n", $ascii)
-[System.IO.File]::WriteAllText((Join-Path $apacheDir 'conf\extra\httpd-vhosts.conf'), (@(
-            '# Virtual Hosts', '#', '<VirtualHost _default_:80>', '  ServerName localhost', '  ServerAlias localhost',
-            '  DocumentRoot "${INSTALL_DIR}/www"', '  <Directory "${INSTALL_DIR}/www/">', '    Require local', '  </Directory>', '</VirtualHost>'
-        ) -join "`r`n") + "`r`n", $ascii)
-[System.IO.File]::WriteAllText((Join-Path $wampRoot 'alias\adminer.conf'), "Alias /adminer `"c:/wamp64/apps/adminer/`"`r`n", $ascii)
-
-function New-TestState {
-    param([string] $Mode, [string] $Target)
-    $state = New-SetupSampleState -SourceRoot $Repo -Variant 'ok'
-    $state.SourceRoot = $Repo
-    $state.TargetRoot = $Target
-    $apache = $state.Env.Wamp.Apache
-    $apache.Dir = $apacheDir
-    $apache.Httpd = Join-Path $apacheDir 'bin\httpd.exe'
-    $apache.Conf = Join-Path $apacheDir 'conf\httpd.conf'
-    $apache.VhostsConf = Join-Path $apacheDir 'conf\extra\httpd-vhosts.conf'
-    $apache.OpenSsl = Join-Path $apacheDir 'bin\openssl.exe'
-    $apache.OpenSslConf = Join-Path $apacheDir 'conf\openssl.cnf'
-    $state.Env.Wamp.InstallDir = $wampRoot
-    $state.Env.Wamp.AliasDir = Join-Path $wampRoot 'alias'
-    $state.Env.Python = @{ Found = $true; Ok = $true; Exe = $Python; Version = '3.x' }
-    foreach ($root in $state.Roots) { if (-not $root.Id) { $root.Id = 'nagrania_z_wakacji' } }
-    Set-SetupSampleAccess $state $Mode
-    if ($Mode -eq 'direct') { $state.Access.SelfSigned = $true; $paths = Get-SetupPaths $state; $state.Access.CertificateFile = $paths.SelfCert; $state.Access.KeyFile = $paths.SelfKey }
-    if ($Mode -eq 'vps') { $state.Access.AllowLan = $true }
-    $state.Database.AppPassword = New-SetupPassword
-    $state.Admin.Password = 'self-test-' + (New-SetupPassword).Substring(0, 12)
-    $state.Database.AdminPassword = 'root-' + (New-SetupPassword).Substring(0, 12)
-    foreach ($secret in @($state.Database.AppPassword, $state.Admin.Password, $state.Database.AdminPassword)) { Add-SetupSecret $secret }
-    return $state
 }
 
 function Invoke-TestPlan {
@@ -167,6 +119,20 @@ Check 'database test: a missing answer is no answer' (-not (ConvertFrom-SetupDat
 # A newer Python is not a better one: the locked packages have wheels for 3.11-3.14.
 Check 'python: 3.14 preferred to 3.15' ((Get-SetupPythonRank @{ Is64 = $true; Version = '3.14.2' }) -gt (Get-SetupPythonRank @{ Is64 = $true; Version = '3.15.0' }))
 Check 'python: 32-bit last' ((Get-SetupPythonRank @{ Is64 = $false; Version = '3.13.1' }) -eq 0 -and (Get-SetupPythonRank @{ Is64 = $true; Version = '3.10.11' }) -eq 1)
+
+# An account called Lukasz with a crossed L: its folder is in the path of Python and of the temporary files.
+$personal = Join-Path $Work ([char] 0x0141 + 'ukasz')
+& $Python -m venv --without-pip (Join-Path $personal 'python')
+$own = Join-Path $personal 'python\Scripts\python.exe'
+$entry = Read-SetupPython $own
+Check 'python: a path with a Polish letter is remembered whole' ($entry -and $entry.Exe -eq $own -and (Test-Path -LiteralPath $entry.Exe)) ([string] $entry.Exe)
+$temporary = @($env:TEMP, $env:TMP)
+$env:TEMP = $personal; $env:TMP = $personal
+$secret = New-SetupSecretFile 'x'
+$env:TEMP = $temporary[0]; $env:TMP = $temporary[1]
+Check 'database sign-in: the file is where every client can open it' ($secret -match '^[\x20-\x7E]+$' -and [System.IO.File]::ReadAllText($secret) -eq 'x') $secret
+Remove-Item -LiteralPath $secret -Force
+Check 'python: the refusal names the versions that work' ((T 'error.noPython') -match '3\.11' -and (T 'error.noPython') -match '3\.14')
 
 # The language files are read as data, past the 500 keys Import-PowerShellDataFile allows on 5.1.
 $strings = Import-SetupStrings (Join-Path $InstallerDir 'lang\pl.psd1')
@@ -349,7 +315,7 @@ Check 'install/clone: frontend\ is left out of the copy' ($copyLine.Count -eq 1 
 $state.Flow = 'update'
 $state.Options.BackupDatabase = $false
 $ids = @(Get-SetupPlan $state | ForEach-Object { $_.Id })
-Check 'update/clone: built before the service stops' ($ids[0] -eq 'frontend' -and $ids[1] -eq 'stop')
+Check 'update/clone: built and downloaded before the service stops' (($ids[0..2] -join ',') -eq 'frontend,packages,stop')
 
 # -- 5. an existing, wizard-made installation: change, repair, remove ------------------------------
 $installed = Join-Path $Work 'installed'

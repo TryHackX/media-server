@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -248,7 +249,7 @@ test("a MilkDrop 2 preset becomes butterchurn's WebAssembly form, its shader tra
       assert.equal(preset.version, 2);
       // Defaults are left out (decay 0.98 is one), and so is the rating.
       assert.deepEqual(preset.baseVals, { zoom: 1.02 });
-      // The equations as MilkDrop reads them, written fully bracketed for eel-wasm (milkdrop-eel.ts).
+      // The equations as MilkDrop reads them, written fully bracketed for eel-wasm (milkdrop-eel.mjs).
       assert.equal(preset.frame_eqs_eel, "(q1 = ((bass + mid) + treb));");
       assert.equal(preset.pixel_eqs_eel, "(rot = (rot + (0.1 * rad)));");
       assert.equal(preset.init_eqs_eel, undefined);
@@ -345,7 +346,8 @@ test("textures are found by MilkDrop name, case ignored; the first of a name win
       ["worms", true, 512, 512, 1]
     ]);
     assert.equal(files.size, 3);
-    assert.equal(bytes, [...files.values()].reduce((total, data) => total + data.length, 0));
+    assert.equal(bytes, [...files.values()].reduce((total, { path }) => total + statSync(path).size, 0));
+    assert.equal([...files].find(([name]) => name.includes("/worms-"))[1].path, join(root, "projectm", "textures", "Worms.jpg"));
     assert.deepEqual(findTextures(join(root, "missing")), { textures: [], skipped: [] });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -444,6 +446,117 @@ test("a build with textures and no packs still lists the textures", async () => 
     assert.match(logged.join("\n"), /MilkDrop textures: 1 /);
     // Neither presets nor textures: nothing at all, as before.
     assert.deepEqual(await buildPacks({ directory: join(root, "none"), textureDirectory: join(root, "none"), cacheDirectory: join(root, "cache"), prefix: "a/", base: "/", logger }), { info: null, files: new Map() });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** buildPacks on a fixture's `presets`, with what it said. */
+async function build(root, options = {}) {
+  const said = [];
+  const logger = { info: (text) => said.push(text), warn: (text) => said.push(`! ${text}`) };
+  const { info, files } = await buildPacks({
+    directory: join(root, "presets"), textureDirectory: null, cacheDirectory: join(root, "cache"), prefix: "assets/milkdrop/", base: "/", workers: 2, logger, ...options
+  });
+  const failed = readFileSync(join(root, "cache", "failed.txt"), "utf8").split("\n").filter(Boolean);
+  return { info, files, failed, said: said.join("\n"), counts: Object.fromEntries((info?.packs ?? []).map(({ id, count }) => [id, count])) };
+}
+
+const noConverter = !tools && "hlslparser-js / milkdrop-preset-utils are not installed";
+
+test("a preset that does not convert is named, the rest are kept for the next build", { skip: noConverter }, async (t) => {
+  const root = fixture({
+    "presets/mine/a.milk": MILK2, "presets/mine/b.milk": MILK2.replace("zoom=1.020000", "zoom=1.030000"), "presets/mine/bad.milk": "fDecay=0.9\n",
+    // The same file in another pack is converted once.
+    "presets/other/also-a.milk": MILK2
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const first = await build(root);
+  assert.deepEqual(first.counts, { mine: 2, other: 1 });
+  assert.equal(first.failed.length, 1);
+  assert.match(first.failed[0], /^mine\/bad\.milk: .*\[preset00\]/);
+  assert.match(first.said, /3 converted now, 0 from cache/);
+  assert.match(first.said, /! MilkDrop: mine has 2 of its 3 presets/);
+  const second = await build(root);
+  assert.match(second.said, /0 converted now, 4 from cache/);
+  assert.deepEqual(second.failed, first.failed);
+  assert.deepEqual([...second.files], [...first.files]);
+});
+
+test("what the converter itself failed at is tried again by the next build", { skip: noConverter, timeout: 120_000 }, async (t) => {
+  const root = fixture({
+    "presets/mine/a.milk": MILK2, "presets/mine/crash.milk": MILK2.replace("zoom=1.020000", "zoom=1.030000"), "presets/mine/hang.milk": MILK2.replace("zoom=1.020000", "zoom=1.040000"),
+    "converter.mjs": `import { parentPort } from "node:worker_threads";
+      parentPort.on("message", ({ done, key, path }) => {
+        if (done) process.exit(0);
+        if (path.includes("crash")) throw new Error("out of memory");
+        if (path.includes("hang")) for (;;);
+        parentPort.postMessage({ key, preset: { version: 2, baseVals: {} } });
+      });`
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const first = await build(root, { converter: join(root, "converter.mjs"), timeout: 3000, workers: 1 });
+  assert.deepEqual(first.counts, { mine: 1 });
+  assert.deepEqual(first.failed, ["mine/crash.milk: converter stopped: out of memory", "mine/hang.milk: converter timed out"]);
+  const second = await build(root);
+  assert.deepEqual(second.counts, { mine: 3 });
+  assert.match(second.said, /2 converted now, 1 from cache/);
+  assert.deepEqual(second.failed, []);
+});
+
+test("a file that cannot be read, a link, and a cache that cannot be written cost no other preset", { skip: noConverter }, async (t) => {
+  const root = fixture({ "presets/mine/a.milk": MILK2, "presets/mine/locked.milk": MILK2, "cache/mine.json/in-the-way": "" });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  symlinkSync(join(root, "gone"), join(root, "presets", "mine", "nowhere"), "junction");
+  chmodSync(join(root, "presets", "mine", "locked.milk"), 0o000);
+  let readable = true;
+  try {
+    readFileSync(join(root, "presets", "mine", "locked.milk"));
+  } catch {
+    readable = false;
+  }
+  const { counts, failed, said } = await build(root);
+  assert.deepEqual(counts, { mine: readable ? 2 : 1 });
+  assert.equal(failed.length, readable ? 1 : 2);
+  assert.ok(failed.includes("mine/nowhere: a link, not followed"));
+  assert.match(said, /! Conversions not kept for the next build/);
+});
+
+test("a pack with nothing left stops a strict build", { skip: noConverter }, async (t) => {
+  const root = fixture({ "presets/bad/one.milk": "fDecay=0.9\n", "presets/good/a.milk": MILK2 });
+  t.after(() => {
+    delete process.env.MEDIA_BUILD_STRICT;
+    rmSync(root, { recursive: true, force: true });
+  });
+  assert.deepEqual((await build(root)).counts, { good: 1 });
+  process.env.MEDIA_BUILD_STRICT = "1";
+  await assert.rejects(build(root), /not one preset of bad could be used/);
+});
+
+test("x.milk and x.milk2 side by side are two presets with two names", { skip: noConverter }, async (t) => {
+  const root = fixture({ "presets/mine/Dance/taniec.milk": MILK2, "presets/mine/Dance/Taniec.milk2": MILK2.replace("zoom=1.020000", "zoom=1.030000"), "presets/mine/Slow/taniec.milk": MILK2 });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { info, files, counts } = await build(root);
+  assert.deepEqual(counts, { mine: 3 });
+  const index = JSON.parse(files.get(info.packs[0].index.slice(1)));
+  const listed = index.groups.flatMap(({ folder, presets }) => presets.map(([name, chunk]) => [folder ? `${folder}/${name}` : name, index.chunks[chunk]]));
+  assert.deepEqual(listed.map(([key]) => key).sort(), ["Dance/Taniec (.milk2)", "Dance/taniec", "Slow/taniec"]);
+  for (const [key, chunk] of listed) assert.ok(key in JSON.parse(files.get(`assets/milkdrop/mine/${chunk}`)), key);
+});
+
+test("packs are converted by a Node that cannot load TypeScript, as Debian 13's Node 20", { skip: noConverter }, () => {
+  const root = fixture({
+    "presets/mine/one.milk": MILK2,
+    "presets/mine/two.milk": MILK2.replace("zoom=1.020000", "zoom=1.030000"),
+    "build.mjs": `import { buildPacks } from ${JSON.stringify(new URL("./milkdrop-presets.mjs", import.meta.url).href)};
+      const [directory, cacheDirectory] = process.argv.slice(2);
+      const { info } = await buildPacks({ directory, textureDirectory: null, cacheDirectory, prefix: "a/", base: "/", workers: 1, logger: { info() {}, warn() {} } });
+      process.stdout.write(JSON.stringify(info));`
+  });
+  try {
+    const run = spawnSync(process.execPath, ["--no-experimental-strip-types", join(root, "build.mjs"), join(root, "presets"), join(root, "cache")], { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout)?.packs.map(({ id, count }) => [id, count]), [["mine", 2]]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

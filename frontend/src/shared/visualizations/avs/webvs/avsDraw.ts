@@ -57,6 +57,9 @@ export function avsLineMode(main): { mode: number; adjust: number; width: number
     };
 }
 
+/** The longest colour list AVS reads; a preset that claims more has none. */
+export const AVS_MAX_COLORS = 16;
+
 /** "#rrggbb" as AVS keeps a colour: 0x00RRGGBB (blue in the low byte). */
 export function avsColor(value): number {
     const match = /^#?([0-9a-f]{6})$/i.exec(String(value || "").trim());

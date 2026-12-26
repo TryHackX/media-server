@@ -14,7 +14,8 @@ This harness gives them a database of their own:
 * the classes run in a PHP process, and the bridge itself behind PHP's built-in server.
 
 Everything skips cleanly when PHP, MySQL or the port is not there, so the gate on a machine
-without MySQL passes without them. Runs side by side need a ``MEDIA_SERVER_TEST_DB_NAME`` each.
+without MySQL passes without them; with ``MEDIA_SERVER_TEST_DB_REQUIRED=1`` (CI) the same is a
+failure. Runs side by side need a ``MEDIA_SERVER_TEST_DB_NAME`` each.
 """
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, NoReturn
 
 import pymysql
 import pytest
@@ -50,17 +51,27 @@ _KEPT_TABLES = frozenset({"schema_migrations", "media_genres"})
 # Filled by migrations and changed by tests: emptied and refilled from a snapshot.
 _RESTORED_TABLES = ("permission_groups", "app_settings")
 
+# How long a second run on the same database waits for the first one to finish.
+_BUSY_SECONDS = 300
+
 # The password every test account shares; hashed once per session by PHP itself.
 TEST_PASSWORD = "correct horse battery staple"
+
+
+def unavailable(reason: str) -> NoReturn:
+    """Skip what this machine cannot run, or fail it where everything is promised to be there."""
+    if os.environ.get("MEDIA_SERVER_TEST_DB_REQUIRED") == "1":
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
 
 
 def database_config() -> DatabaseConfig:
     port = os.environ.get("MEDIA_SERVER_TEST_DB_PORT", "")
     if not port:
-        pytest.skip("MEDIA_SERVER_TEST_DB_PORT nie jest ustawione, a testy nie zgadują, której bazy wolno im użyć")
+        unavailable("MEDIA_SERVER_TEST_DB_PORT nie jest ustawione, a testy nie zgadują, której bazy wolno im użyć")
     name = os.environ.get("MEDIA_SERVER_TEST_DB_NAME", "media_server_test")
     if re.fullmatch(r"[A-Za-z0-9_]+_test", name) is None:
-        pytest.skip("MEDIA_SERVER_TEST_DB_NAME musi kończyć się na _test — testy nie dotykają żadnej innej bazy")
+        unavailable("MEDIA_SERVER_TEST_DB_NAME musi kończyć się na _test — testy nie dotykają żadnej innej bazy")
     return DatabaseConfig(
         host=os.environ.get("MEDIA_SERVER_TEST_DB_HOST", "127.0.0.1"),
         port=int(port),
@@ -73,7 +84,7 @@ def database_config() -> DatabaseConfig:
 def php_binary() -> str:
     php = shutil.which("php")
     if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
+        unavailable("PHP nie jest dostępne w PATH")
     return php
 
 
@@ -90,15 +101,19 @@ class BridgeDatabase:
                 connect_timeout=3, read_timeout=60, write_timeout=60,
                 cursorclass=pymysql.cursors.DictCursor,
             )
+            # Before the database is looked at: the run that made it also drops it.
+            self._wait_for_our_turn()
             if not self.rows("SELECT 1 FROM information_schema.schemata WHERE schema_name = %s", (config.name,)):
                 self.execute(f"CREATE DATABASE `{config.name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
                 self.created = True
             self.connection.select_db(config.name)
         except pymysql.MySQLError as error:
-            pytest.skip(f"baza testowa {config.name} jest niedostępna ({error.args[0]})")
+            unavailable(f"baza testowa {config.name} jest niedostępna ({error.args[0]})")
         self._snapshot: dict[str, list[dict[str, Any]]] = {}
         self._tables: list[str] = []
         self.password_hash = ""
+        # Where the server sees this machine: "localhost" beside it, a network address in front of a container.
+        self._client_host = str(self.value("SELECT SUBSTRING_INDEX(USER(), '@', -1)"))
         # The account PHP connects with: data only, like the application's own
         # (migrations run as an administrator, the bridge never does).
         self.app_user = ""
@@ -108,8 +123,6 @@ class BridgeDatabase:
 
     def rebuild(self) -> None:
         """Drop every table and run the migrations: the schema under test is the one in the tree."""
-        if self.value("SELECT GET_LOCK(%s, 0)", (self._own_name("tryhackx_media_test_"),)) != 1:
-            pytest.skip("baza testowa jest zajęta przez inny przebieg testów")
         with self.connection.cursor() as cursor:
             cursor.execute("SET FOREIGN_KEY_CHECKS = 0")
             cursor.execute("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'")
@@ -146,15 +159,21 @@ class BridgeDatabase:
         password = secrets.token_urlsafe(24)
         try:
             with self.connection.cursor() as cursor:
-                cursor.execute(f"CREATE USER IF NOT EXISTS '{user}'@'localhost' IDENTIFIED BY %s", (password,))
-                cursor.execute(f"ALTER USER '{user}'@'localhost' IDENTIFIED BY %s", (password,))
+                cursor.execute(f"CREATE USER IF NOT EXISTS '{user}'@%s IDENTIFIED BY %s", (self._client_host, password))
+                cursor.execute(f"ALTER USER '{user}'@%s IDENTIFIED BY %s", (self._client_host, password))
                 cursor.execute(
-                    f"GRANT SELECT, INSERT, UPDATE, DELETE ON `{self.config.name}`.* TO '{user}'@'localhost'"
+                    f"GRANT SELECT, INSERT, UPDATE, DELETE ON `{self.config.name}`.* TO '{user}'@%s", (self._client_host,)
                 )
         except pymysql.MySQLError as error:
-            pytest.skip(f"nie można przygotować konta bazy testowej ({error.args[0]})")
+            unavailable(f"nie można przygotować konta bazy testowej ({error.args[0]})")
         self.app_user = user
         self.app_password = password
+
+    def _wait_for_our_turn(self) -> None:
+        deadline = time.monotonic() + _BUSY_SECONDS
+        while self.value("SELECT GET_LOCK(%s, 20)", (self._own_name("tryhackx_media_test_"),)) != 1:
+            if time.monotonic() > deadline:
+                pytest.fail(f"baza testowa {self.config.name} jest zajęta przez inny przebieg testów", pytrace=False)
 
     def _own_name(self, prefix: str) -> str:
         """A server-wide name (a lock, an account) that belongs to this database only."""
@@ -176,7 +195,7 @@ class BridgeDatabase:
 
     def close(self) -> None:
         try:
-            self.execute(f"DROP USER IF EXISTS '{self._own_name('ms_test_')}'@'localhost'")
+            self.execute(f"DROP USER IF EXISTS '{self._own_name('ms_test_')}'@%s", (self._client_host,))
             if self.created:
                 self.execute(f"DROP DATABASE `{self.config.name}`")
             self.connection.close()
@@ -471,7 +490,7 @@ class BridgeServer:
             except OSError:
                 if self.process.poll() is not None or time.monotonic() > deadline:
                     self.stop()
-                    pytest.skip("wbudowany serwer PHP nie wystartował")
+                    pytest.fail(f"wbudowany serwer PHP nie wystartował: {self.errors()[-500:]}", pytrace=False)
                 time.sleep(0.05)
 
     def stop(self) -> None:

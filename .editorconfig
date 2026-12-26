@@ -6,10 +6,16 @@ end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
 
-[*.py]
+[*.{py,php}]
 indent_style = space
 indent_size = 4
 
-[*.{json,toml,yml,yaml,md,sql}]
+[*.{ts,mts,mjs,js,css,html,json,toml,yml,yaml,md,sql}]
 indent_style = space
 indent_size = 2
+
+[*.{ps1,psd1,cmd,bat}]
+end_of_line = crlf
+
+[installer/**.{ps1,psd1}]
+charset = utf-8-bom

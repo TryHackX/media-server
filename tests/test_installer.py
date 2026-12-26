@@ -232,6 +232,39 @@ def test_python_dependencies_install_from_hashed_lock(monkeypatch: pytest.Monkey
     ]
 
 
+def test_packages_downloaded_beforehand_are_installed_without_a_connection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(install, "PROJECT_ROOT", tmp_path)
+    (tmp_path / "requirements.lock").write_text("fastapi==1.0 --hash=sha256:00\n", encoding="utf-8")
+    locked, project = install._python_dependency_commands(
+        tmp_path / "python", dev=False, no_lock=False, packages=tmp_path / "wheels"
+    )
+    assert "--no-index" in locked and locked[locked.index("--find-links") + 1] == str(tmp_path / "wheels")
+    assert "--require-hashes" in locked, "a downloaded package is checked like any other"
+    assert "--find-links" not in project
+
+
+@pytest.mark.parametrize("left", ["interpreter without pip", "empty folder"])
+def test_an_environment_whose_creation_was_interrupted_is_made_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, left: str
+) -> None:
+    environment = tmp_path / ".venv"
+    if left == "empty folder":
+        environment.mkdir()
+    else:
+        install.venv.EnvBuilder(with_pip=False).create(environment)
+    config = tmp_path / "config.local.toml"
+    config.write_text("[server]\n", encoding="utf-8")
+    monkeypatch.setattr(install, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(install, "_validate_existing_config", lambda _path: None)
+    monkeypatch.setattr(install, "_python_dependency_commands", lambda *_args, **_kwargs: [])
+    real_run = subprocess.run
+    monkeypatch.setattr(install.subprocess, "run", lambda command, **kwargs: (
+        subprocess.CompletedProcess(command, 0) if command[-1] == "check" else real_run(command, **kwargs)))
+
+    assert install.main(["--config", str(config), "--non-interactive"]) == 0
+    assert install._venv_is_usable(install._python_in_venv(environment))
+
+
 def test_python_dependencies_refuse_missing_lock_unless_explicit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(install, "PROJECT_ROOT", tmp_path)
     python = tmp_path / ".venv" / "bin" / "python"
@@ -291,6 +324,83 @@ def test_the_private_config_is_restricted_before_anything_is_written_into_it(
         with pytest.raises(RuntimeError):
             install._write_private_config(fresh, "password = \"secret\"\n")
         assert not fresh.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="konta Windows")
+@pytest.mark.parametrize("utf8", ["0", "1"])
+def test_the_account_name_may_have_any_letters(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, utf8: str) -> None:
+    """``whoami`` answers in the console's code page: "ł" is a byte that is neither UTF-8 nor cp1250."""
+    monkeypatch.setenv("PYTHONUTF8", utf8)
+    asked: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        asked.append(command)
+        assert not kwargs.get("text"), "the answer is in no known encoding"
+        return subprocess.CompletedProcess(command, 0, stdout=b'"KOMP\\Pawe\x88","S-1-5-21-1-2-3-1001"\r\n', stderr=b"")
+
+    monkeypatch.setattr(install.subprocess, "run", run)
+    target = tmp_path / "config.local.toml"
+    install._write_private_config(target, "key = 1\n")
+    assert target.read_bytes() == b"key = 1\n"
+    assert [command[0] for command in asked] == ["whoami", "icacls"] and "*S-1-5-21-1-2-3-1001:(F)" in asked[1]
+
+
+@pytest.mark.parametrize("value", ["Książki=C:/Media", "1filmy=C:/Media", "filmy i seriale=C:/Media", "=C:/Media", f"{'a' * 33}=C:/Media"])
+def test_a_library_name_the_server_could_not_read_is_refused_at_once(value: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        install._root_argument(value)
+
+
+def test_a_library_name_the_server_reads_is_accepted(tmp_path: Path) -> None:
+    assert install._root_argument(f"Ksiazki={tmp_path}") == ("ksiazki", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("answers", "roots"),
+    [
+        (["", "{films}"], {"movies"}),
+        (["Muzyka", "{music}", "{films}"], {"music", "movies"}),
+        (["", ""], set()),
+    ],
+)
+def test_the_questions_take_one_library_and_forgive_a_slip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answers: list[str], roots: set[str]
+) -> None:
+    folders = {name: tmp_path / name for name in ("music", "films")}
+    for folder in folders.values():
+        folder.mkdir()
+    typed = iter([answer.format(**folders) for answer in answers])
+    monkeypatch.setattr("builtins.input", lambda _question: next(typed))
+    monkeypatch.setenv("MEDIA_SERVER_DB_PASSWORD", "test-password")
+    config = tmp_path / "config" / "config.local.toml"
+
+    code = install.main(["--config", str(config), "--config-only"])
+
+    assert "Traceback" not in capsys.readouterr().err
+    if not roots:
+        assert code == 1 and not config.exists()
+        return
+    assert code == 0
+    text = config.read_text(encoding="utf-8")
+    assert {line[7:-1] for line in text.splitlines() if line.startswith("[roots.")} == roots
+
+
+def test_a_relative_folder_is_a_sentence_not_a_trace(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert install.main(["--config", str(tmp_path / "config.local.toml"), "--non-interactive", "--music-root", "Muzyka"]) == 1
+    assert capsys.readouterr().err.strip() == "Music musi być ścieżką bezwzględną"
+
+
+def test_no_connection_ends_with_one_sentence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(install, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(install, "_validate_existing_config", lambda _path: None)
+    monkeypatch.setattr(install, "_venv_is_usable", lambda _python: True)
+    (tmp_path / "requirements.lock").write_text("", encoding="utf-8")
+    config = tmp_path / "config.local.toml"
+    config.write_text("", encoding="utf-8")
+    monkeypatch.setattr(install.subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 1))
+    assert install.main(["--config", str(config), "--non-interactive"]) == 1
+    error = capsys.readouterr().err.strip()
+    assert "\n" not in error and "połączenie z internetem" in error
 
 
 def test_the_private_config_is_created_with_its_mode_where_modes_exist(

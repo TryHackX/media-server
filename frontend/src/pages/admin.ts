@@ -5,6 +5,7 @@ import {
   retryMetadata, startMetadataWorker, startSubtitleCache, startTitleWorker, subtitleCacheStatus, updateUser,
   deleteUser, previewUserDeletion
 } from "../shared/api";
+import { CaptchaKeys, isKeyedProvider, type CaptchaKeyFields } from "../shared/captcha-keys";
 import { confirmDialog } from "../shared/confirm";
 import { arrive, el } from "../shared/dom";
 import { formatBytes, formatCount, formatDateTime } from "../shared/format";
@@ -90,6 +91,17 @@ function metric(name: IconName, value: number, label: string): HTMLElement {
     el("span", { className: "admin-metric__icon" }, icon(name)),
     el("div", {}, el("strong", { text: formatCount(value) }), el("span", { text: label }))
   );
+}
+
+function schemaNotice(schema: AdminData["schema"]): HTMLElement | null {
+  if (!schema || schema.program === null || schema.program === schema.database) return null;
+  const versions = { database: String(schema.database), program: String(schema.program) };
+  return el("div", {
+    className: "notice notice--error",
+    text: schema.database < schema.program
+      ? t("Baza danych ma wersję {database}, a program potrzebuje wersji {program}. Uruchom instalator i wybierz aktualizację.", versions)
+      : t("Baza danych ma wersję {database}, a program zna tylko wersje do {program}. Wgraj nowszą wersję programu.", versions)
+  });
 }
 
 /**
@@ -1852,17 +1864,8 @@ function securityForm(settings: AdminSettings): HTMLElement {
     option.selected = settings.captcha_provider === value;
     provider.append(option);
   }
-  // Every provider keeps its own pair on the server, so switching the select
-  // shows that provider's stored public key and whether its secret is set; what
-  // was typed for another provider stays in these drafts until saved.
-  const keyed = (value: string): value is KeyedCaptchaProvider =>
-    value === "recaptcha" || value === "recaptcha_v3" || value === "hcaptcha" || value === "turnstile";
-  const siteKeys: Partial<Record<KeyedCaptchaProvider, string>> = { ...(settings.captcha_site_keys ?? {}) };
-  if (keyed(settings.captcha_provider) && siteKeys[settings.captcha_provider] === undefined) {
-    siteKeys[settings.captcha_provider] = settings.captcha_site_key;
-  }
+  const keys = new CaptchaKeys(settings.captcha_site_keys ?? {});
   const secretsSet: Partial<Record<KeyedCaptchaProvider, boolean>> = { ...(settings.captcha_secrets_configured ?? {}) };
-  const secretDrafts: Partial<Record<KeyedCaptchaProvider, string>> = {};
   const siteKey = el("input", {
     className: "input",
     attrs: { type: "text", maxlength: 191, placeholder: t("Klucz publiczny (site key)") }
@@ -1884,19 +1887,17 @@ function securityForm(settings: AdminSettings): HTMLElement {
     field(t("Klucz prywatny"), secret)
   );
   const scoreField = field(t("Minimalny wynik reCAPTCHA v3 (0–1)"), minScore);
-  let shownProvider = provider.value;
+  const typedKeys = (): CaptchaKeyFields => ({ site: siteKey.value, secret: secret.value });
   const showKeys = (): void => {
-    if (keyed(shownProvider)) {
-      siteKeys[shownProvider] = siteKey.value.trim();
-      secretDrafts[shownProvider] = secret.value;
-    }
-    shownProvider = provider.value;
-    keyFields.hidden = !keyed(shownProvider);
-    scoreField.hidden = shownProvider !== "recaptcha_v3";
-    if (!keyed(shownProvider)) return;
-    siteKey.value = siteKeys[shownProvider] ?? "";
-    secret.value = secretDrafts[shownProvider] ?? "";
-    secret.placeholder = secretsSet[shownProvider] ? t("Zapisany — wpisz, aby zmienić") : t("Klucz prywatny (secret)");
+    const chosen = provider.value;
+    const shown = keys.choose(chosen, typedKeys());
+    siteKey.value = shown.site;
+    secret.value = shown.secret;
+    keyFields.hidden = !isKeyedProvider(chosen);
+    scoreField.hidden = chosen !== "recaptcha_v3";
+    secret.placeholder = isKeyedProvider(chosen) && secretsSet[chosen]
+      ? t("Zapisany — wpisz, aby zmienić")
+      : t("Klucz prywatny (secret)");
   };
   provider.addEventListener("change", showKeys);
   const loginMode = el("select", { className: "input" }) as HTMLSelectElement;
@@ -1940,7 +1941,7 @@ function securityForm(settings: AdminSettings): HTMLElement {
       hint.textContent = t("Wbudowany proof-of-work: przeglądarka rozwiązuje zadanie w tle, bez kluczy i skryptów z zewnątrz.");
       return;
     }
-    const ready = keyed(chosen) && siteKey.value.trim() !== "" && (secretsSet[chosen] === true || secret.value !== "");
+    const ready = isKeyedProvider(chosen) && siteKey.value.trim() !== "" && (secretsSet[chosen] === true || secret.value !== "");
     hint.textContent = ready
       ? t("Wyzwanie jest aktywne na stronie logowania; w aplikacji limity zawsze używają proof-of-work.")
       : t("Uzupełnij oba klucze — bez nich ochrona pozostaje nieaktywna, żeby nie zablokować logowania.");
@@ -2011,10 +2012,14 @@ function securityForm(settings: AdminSettings): HTMLElement {
     )
   );
 
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const button = form.querySelector<HTMLButtonElement>('button[type="submit"]');
-    if (button) button.disabled = true;
+  const save = async (): Promise<void> => {
+    const { patch: keyPatch, removed } = keys.changes(typedKeys());
+    if (removed.length > 0 && !await confirmDialog({
+      title: t("Usunąć klucz publiczny?"),
+      message: t("Bez klucza ochrona formularzy przez tego dostawcę przestanie działać. Klucz trzeba będzie wpisać od nowa."),
+      confirmLabel: t("Usuń klucz"),
+      danger: true
+    })) return;
     status.textContent = t("Zapisywanie…");
     const patch: Record<string, unknown> = {
       registration_enabled: registration.checked,
@@ -2031,34 +2036,26 @@ function securityForm(settings: AdminSettings): HTMLElement {
       dock_collapse_desktop: dockCollapseDesktop.checked,
       guest_links_enabled: guestLinks.checked,
       twofa_require_admins: requireTwoFactor.checked,
-      ...ladder.patch()
+      ...ladder.patch(),
+      ...keyPatch
     };
-    // Each provider's public key goes under its own name. A secret is omitted
-    // entirely when untouched, so an admin can save without retyping one the
-    // panel is not allowed to show them.
-    if (keyed(shownProvider)) {
-      siteKeys[shownProvider] = siteKey.value.trim();
-      secretDrafts[shownProvider] = secret.value;
+    try {
+      const updated = await saveAdminSettings(patch as Partial<AdminSettings>);
+      Object.assign(settings, updated);
+      Object.assign(secretsSet, updated.captcha_secrets_configured ?? {});
+      keys.saved(updated.captcha_site_keys ?? {});
+      showKeys();
+      status.textContent = t("Ustawienia zapisane.");
+      paintHint();
+    } catch {
+      status.textContent = t("Nie udało się zapisać ustawień.");
     }
-    for (const name of ["recaptcha", "recaptcha_v3", "hcaptcha", "turnstile"] as const) {
-      if (siteKeys[name] !== undefined) patch[`captcha_site_key_${name}`] = siteKeys[name];
-      if (secretDrafts[name]) patch[`captcha_secret_key_${name}`] = secretDrafts[name];
-    }
-
-    void saveAdminSettings(patch as Partial<AdminSettings>)
-      .then((updated) => {
-        Object.assign(settings, updated);
-        Object.assign(secretsSet, updated.captcha_secrets_configured ?? {});
-        Object.assign(siteKeys, updated.captcha_site_keys ?? {});
-        for (const name of Object.keys(secretDrafts) as KeyedCaptchaProvider[]) delete secretDrafts[name];
-        secret.value = "";
-        shownProvider = "none";
-        showKeys();
-        status.textContent = t("Ustawienia zapisane.");
-        paintHint();
-      })
-      .catch(() => { status.textContent = t("Nie udało się zapisać ustawień."); })
-      .finally(() => { if (button) button.disabled = false; });
+  };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const button = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (button) button.disabled = true;
+    void save().finally(() => { if (button) button.disabled = false; });
   });
   return form;
 }
@@ -2432,7 +2429,7 @@ export async function mount(): Promise<void> {
     shell.content.append(el("div", { className: "notice notice--error", text: t("Brak uprawnień administratora.") }));
     return;
   }
-  const metricsHost = el("div");
+  const metricsHost = el("div", { className: "stack" });
   const catalogHost = el("div", { className: "stack" });
   const catalogScanHost = el("div", { className: "stack" });
   const metadataQueueHost = el("div", { className: "stack" });
@@ -2465,7 +2462,8 @@ export async function mount(): Promise<void> {
       const pendingCount = data.users.filter((user) => user.email_verified_at === null && Boolean(user.email) && !user.disabled_at).length;
       const adminCount = data.users.filter((user) => user.role !== "user").length;
       const itemCount = data.catalog.reduce((sum, row) => sum + Number(row.items), 0);
-      metricsHost.replaceChildren(el("section", { className: "admin-metrics admin-metrics--quad" },
+      const outdated = schemaNotice(data.schema);
+      metricsHost.replaceChildren(...(outdated ? [outdated] : []), el("section", { className: "admin-metrics admin-metrics--quad" },
         metric("user", accountCount, tn(accountCount, { one: "konto", few: "konta", many: "kont" })),
         metric("check", activeCount, tn(activeCount, { one: "aktywne", few: "aktywne", many: "aktywnych" })),
         metric("history", pendingCount, tn(pendingCount, { one: "oczekujące", few: "oczekujące", many: "oczekujących" })),

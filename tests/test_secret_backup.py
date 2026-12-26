@@ -9,7 +9,8 @@ from __future__ import annotations
 import gzip
 import importlib.util
 import io
-import subprocess
+import json
+import os
 import sys
 import tarfile
 from pathlib import Path
@@ -32,6 +33,27 @@ def _load():
 
 backup = _load()
 PASSPHRASE = "correct horse battery staple"
+
+
+def _tool(folder: Path, *, wrote: str = "", said: str = "", code: int = 0) -> str:
+    """A ``mysqldump`` that notes how it was called, writes ``wrote``, complains with ``said`` and exits with ``code``."""
+    script = folder / "tool.py"
+    script.write_text(
+        "import json, pathlib, sys\n"
+        "options = pathlib.Path(sys.argv[1].split('=', 1)[1])\n"
+        f"pathlib.Path({str(folder / 'called.json')!r}).write_text(json.dumps(\n"
+        "    {'arguments': sys.argv[1:], 'options': str(options), 'text': options.read_text(encoding='utf-8')}), encoding='utf-8')\n"
+        f"sys.stdout.write({wrote!r}); sys.stderr.write({said!r}); sys.exit({code})\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        wrapper = folder / "mysqldump.cmd"
+        wrapper.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    else:
+        wrapper = folder / "mysqldump"
+        wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+        wrapper.chmod(0o700)
+    return str(wrapper)
 
 
 @pytest.fixture(autouse=True)
@@ -99,20 +121,121 @@ def test_a_short_passphrase_is_not_accepted() -> None:
 
 def test_only_private_files_are_collected(tmp_path: Path) -> None:
     root = _installation(tmp_path)
-    outside = tmp_path / "notes.txt"
+    config = root / "config" / "config.local.toml"
+    outside = tmp_path / "notes" / "notes.txt"
+    outside.parent.mkdir()
     outside.write_text("deploy notes", encoding="utf-8")
-    names = [name for name, _path in backup.collect_files(root, [str(outside), "config/installer.local.json"])]
+    (root / "docs").mkdir()
+    (root / "docs" / "mine.md").write_text("mine", encoding="utf-8")
+    names = [name for name, _path in backup.collect_files(
+        root, config, [str(outside), "config/installer.local.json", "docs/mine.md"])]
     assert names == [
         "config/config.local.toml", "config/installer.local.json", "config/origin/origin-cert.pem",
-        "config/origin/origin-key.pem", "external/notes.txt",
+        "config/origin/origin-key.pem", "docs/mine.md", "external/notes/notes.txt",
     ]
     with pytest.raises(backup.BackupError, match="Nie ma takiego pliku"):
-        backup.collect_files(root, ["config/nie-ma.toml"])
+        backup.collect_files(root, config, ["config/nie-ma.toml"])
+
+
+def test_files_of_the_same_name_from_different_folders_are_all_kept(tmp_path: Path) -> None:
+    root = _installation(tmp_path)
+    keys = [tmp_path / "apache" / "key.pem", tmp_path / "vps" / "key.pem",
+            tmp_path / "old" / "vps" / "key.pem", tmp_path / "vps" / "deeper" / "key.pem"]
+    for number, key in enumerate(keys):
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text(f"key {number}", encoding="utf-8")
+    files = backup.collect_files(root, root / "config" / "config.local.toml",
+                                 [str(keys[0]), str(keys[1]), str(keys[2].parent), str(keys[3].parent)])
+
+    restored = tmp_path / "restored"
+    backup.extract_archive(backup.build_archive(files, None), restored)
+
+    outside = {path.relative_to(restored / "external").as_posix(): path.read_text(encoding="utf-8")
+               for path in (restored / "external").rglob("*.pem")}
+    assert outside == {"apache/key.pem": "key 0", "vps/key.pem": "key 1", "vps-2/key.pem": "key 2", "deeper/key.pem": "key 3"}
+    listed = (restored / "external" / "spis.txt").read_text(encoding="utf-8").splitlines()
+    assert f"external/vps-2/key.pem  <-  {keys[2].resolve()}" in listed and len(listed) == 4
+
+
+def test_a_configuration_kept_outside_the_program_is_found_and_brings_what_stands_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Debian: the release holds the code, /etc the configuration, and the next release may delete this one."""
+    release = tmp_path / "opt" / "releases" / "20261226-010203"
+    release.mkdir(parents=True)
+    system = tmp_path / "etc" / "tryhackx-media-server"
+    (system / "origin").mkdir(parents=True)
+    for name in ("config.local.toml", "config.migrate.toml", "installer.json", "origin/origin-key.pem"):
+        (system / name).write_text(name, encoding="utf-8")
+    (system / "vps-bundle").mkdir()
+    (system / "vps-bundle" / "setup.sh").write_text("made again by the installer", encoding="utf-8")
+    monkeypatch.setattr(backup, "PROJECT_ROOT", release)
+    monkeypatch.setattr(backup, "SYSTEM_CONFIG", system / "config.local.toml")
+    monkeypatch.setattr(backup, "SYSTEM_BACKUPS", tmp_path / "var" / "backups")
+    monkeypatch.setenv("SECRET_BACKUP_PASSPHRASE", PASSPHRASE)
+
+    assert backup.main(["encrypt", "--no-database"]) == 0
+    assert list(release.iterdir()) == []
+    [sealed] = (tmp_path / "var" / "backups").iterdir()
+    payload = backup.decrypt_bytes(sealed.read_bytes(), PASSPHRASE)
+    assert [name for name, _size in backup.list_archive(payload)] == [
+        "config/config.local.toml", "config/config.migrate.toml", "config/installer.json", "config/origin/origin-key.pem",
+    ]
+    if os.name == "posix":
+        assert sealed.stat().st_mode & 0o777 == 0o600
+
+    elsewhere = tmp_path / "other" / "my.toml"
+    elsewhere.parent.mkdir()
+    elsewhere.write_text("mine", encoding="utf-8")
+    assert backup.main(["encrypt", "--no-database", "--config", str(elsewhere), "--output", str(tmp_path / "b.thxbak")]) == 0
+    payload = backup.decrypt_bytes((tmp_path / "b.thxbak").read_bytes(), PASSPHRASE)
+    assert [name for name, _size in backup.list_archive(payload)] == ["config/my.toml"]
+    capsys.readouterr()
+    assert backup.main(["encrypt", "--config", str(tmp_path / "none.toml")]) == 1
+    assert "none.toml" in capsys.readouterr().err
+
+
+@pytest.fixture
+def wamp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A machine with both engines' tools in WampServer's folders and none on PATH."""
+    base = tmp_path / "wamp64"
+    for tool in ("mysql/mysql8.4.10/bin/mysqldump.exe", "mysql/mysql8.4.7/bin/mysqldump.exe",
+                 "mariadb/mariadb11.4.9/bin/mysqldump.exe", "mariadb/mariadb11.4.9/bin/mariadb-dump.exe",
+                 "mariadb/mariadb10.11.2/bin/mysqldump.exe"):
+        (base / "bin" / tool).parent.mkdir(parents=True, exist_ok=True)
+        (base / "bin" / tool).write_bytes(b"")
+    monkeypatch.setattr(backup, "WAMP_ROOTS", (base,))
+    monkeypatch.setattr(backup.shutil, "which", lambda _name: None)
+    return base / "bin"
+
+
+@pytest.mark.parametrize(
+    ("server", "tool"),
+    [
+        ("11.4.9-MariaDB", "mariadb/mariadb11.4.9/bin/mariadb-dump.exe"),
+        ("10.11.2-MariaDB-log", "mariadb/mariadb10.11.2/bin/mysqldump.exe"),
+        ("11.8.9-MariaDB", "mariadb/mariadb11.4.9/bin/mariadb-dump.exe"),
+        ("8.4.7", "mysql/mysql8.4.7/bin/mysqldump.exe"),
+        ("8.0.40", "mysql/mysql8.4.10/bin/mysqldump.exe"),
+        ("", "mysql/mysql8.4.10/bin/mysqldump.exe"),
+    ],
+)
+def test_the_dump_tool_belongs_to_the_engine_that_is_running(wamp: Path, server: str, tool: str) -> None:
+    assert backup.find_mysqldump(server=server) == str(wamp / tool)
+
+
+def test_a_tool_of_the_wrong_engine_is_answered_with_the_right_one(wamp: Path, tmp_path: Path) -> None:
+    root = _installation(tmp_path)
+    said = "mysqldump: Couldn't execute '...': Unknown table 'column_statistics' in information_schema (1109)"
+    with pytest.raises(backup.BackupError) as caught:
+        backup.dump_database(root / "config" / "config.local.toml", _tool(tmp_path, said=said, code=2), io.BytesIO())
+    assert "MariaDB" in str(caught.value) and str(wamp / "mariadb/mariadb11.4.9/bin/mariadb-dump.exe") in str(caught.value)
 
 
 def test_the_archive_restores_into_an_empty_folder_and_overwrites_nothing(tmp_path: Path) -> None:
     root = _installation(tmp_path)
-    payload = backup.build_archive(backup.collect_files(root), b"-- dump\nCREATE TABLE x (id INT);\n", moment=1_780_000_000)
+    files = backup.collect_files(root, root / "config" / "config.local.toml")
+    payload = backup.build_archive(files, b"-- dump\nCREATE TABLE x (id INT);\n", moment=1_780_000_000)
     assert backup.list_archive(payload) == [
         ("config/config.local.toml", (root / "config/config.local.toml").stat().st_size),
         ("config/installer.local.json", 14),
@@ -144,41 +267,56 @@ def test_an_archive_that_tries_to_leave_its_folder_is_refused(tmp_path: Path, na
     assert not (tmp_path / "outside.txt").exists()
 
 
-def test_the_database_password_reaches_mysqldump_through_a_file_never_the_command_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_database_password_reaches_mysqldump_through_a_file_never_the_command_line(tmp_path: Path) -> None:
+    root = _installation(tmp_path)
+    sink = io.BytesIO()
+    backup.dump_database(root / "config" / "config.local.toml", _tool(tmp_path, wrote="-- dump of media_server"), sink)
+
+    assert sink.getvalue() == b"-- dump of media_server"
+    called = json.loads((tmp_path / "called.json").read_text(encoding="utf-8"))
+    arguments = called["arguments"]
+    assert arguments[0].startswith("--defaults-extra-file=") and arguments[-1] == "media_server"
+    assert "--single-transaction" in arguments and "--no-tablespaces" in arguments
+    assert not any("SECRET" in part for part in arguments)
+    assert 'password="DB-PASSWORD-THAT-MUST-STAY-SECRET"' in called["text"] and 'user="media_server"' in called["text"]
+    assert not Path(called["options"]).exists(), "the option file is removed as soon as the dump is taken"
+
+
+def test_a_failed_dump_says_so_and_leaves_no_password_file(tmp_path: Path) -> None:
+    root = _installation(tmp_path)
+    tool = _tool(tmp_path, said="mysqldump: Got error: 1045: Access denied\n", code=2)
+    with pytest.raises(backup.BackupError, match="1045"):
+        backup.dump_database(root / "config" / "config.local.toml", tool, io.BytesIO())
+    called = json.loads((tmp_path / "called.json").read_text(encoding="utf-8"))
+    assert not Path(called["options"]).exists()
+
+
+def test_a_plain_dump_keeps_the_newest_few_and_leaves_no_half_of_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = _installation(tmp_path)
-    seen: dict[str, object] = {}
+    monkeypatch.setattr(backup, "PROJECT_ROOT", root)
+    monkeypatch.setattr(backup, "server_version", lambda _config: "")
+    folder = tmp_path / "dumps"
+    folder.mkdir()
+    for day in range(1, 5):
+        old = folder / f"media_server-2026010{day}-000000.sql.gz"
+        old.write_bytes(b"old")
+        os.utime(old, (day, day))
+    (folder / "another_base-20260101-000000.sql.gz").write_bytes(b"not ours")
+    command = ["database", "--output-dir", str(folder), "--keep", "3", "--mysqldump"]
 
-    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        options = Path(command[1].split("=", 1)[1])
-        seen.update(command=command, options=options, text=options.read_text(encoding="utf-8"))
-        return subprocess.CompletedProcess(command, 0, stdout=b"-- dump of media_server\n", stderr=b"")
+    assert backup.main([*command, _tool(tmp_path, said="mysqldump: disk full", code=2)]) == 1
+    assert "disk full" in capsys.readouterr().err
+    assert len(list(folder.iterdir())) == 5, "a failed copy neither stays nor costs an older one"
 
-    monkeypatch.setattr(backup.subprocess, "run", fake_run)
-    dump = backup.dump_database(root / "config" / "config.local.toml", "mysqldump")
-
-    assert dump == b"-- dump of media_server\n"
-    command = seen["command"]
-    assert command[0] == "mysqldump" and command[1].startswith("--defaults-extra-file=") and command[-1] == "media_server"
-    assert "--single-transaction" in command and "--no-tablespaces" in command
-    assert not any("SECRET" in part for part in command)
-    assert 'password="DB-PASSWORD-THAT-MUST-STAY-SECRET"' in seen["text"] and 'user="media_server"' in seen["text"]
-    assert not seen["options"].exists(), "the option file is removed as soon as the dump is taken"
-
-
-def test_a_failed_dump_says_so_and_leaves_no_password_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = _installation(tmp_path)
-    files: list[Path] = []
-
-    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        files.append(Path(command[1].split("=", 1)[1]))
-        return subprocess.CompletedProcess(command, 2, stdout=b"", stderr=b"mysqldump: Got error: 1045: Access denied\n")
-
-    monkeypatch.setattr(backup.subprocess, "run", fake_run)
-    with pytest.raises(backup.BackupError, match="1045"):
-        backup.dump_database(root / "config" / "config.local.toml", "mysqldump")
-    assert files and not files[0].exists()
+    assert backup.main([*command, _tool(tmp_path, wrote="CREATE TABLE a (id INT);")]) == 0
+    dumps = sorted(folder.glob("media_server-*.sql.gz"))
+    assert [path.name for path in dumps[:2]] == ["media_server-20260103-000000.sql.gz", "media_server-20260104-000000.sql.gz"]
+    assert len(dumps) == 3 and gzip.decompress(dumps[2].read_bytes()) == b"CREATE TABLE a (id INT);"
+    assert (folder / "another_base-20260101-000000.sql.gz").exists()
+    if os.name == "posix":
+        assert dumps[2].stat().st_mode & 0o777 == 0o600
 
 
 def test_the_whole_command_from_installation_to_restored_folder(
@@ -186,8 +324,9 @@ def test_the_whole_command_from_installation_to_restored_folder(
 ) -> None:
     root = _installation(tmp_path)
     monkeypatch.setattr(backup, "PROJECT_ROOT", root)
-    monkeypatch.setattr(backup, "dump_database", lambda _config, _tool: b"-- DUMP-THAT-MUST-STAY-SECRET\n")
-    monkeypatch.setattr(backup, "find_mysqldump", lambda _explicit=None: "mysqldump")
+    monkeypatch.setattr(backup, "dump_database", lambda _config, _tool, sink: sink.write(b"-- DUMP-THAT-MUST-STAY-SECRET\n"))
+    monkeypatch.setattr(backup, "find_mysqldump", lambda _explicit=None, _server="": "mysqldump")
+    monkeypatch.setattr(backup, "server_version", lambda _config: "")
     monkeypatch.setenv("SECRET_BACKUP_PASSPHRASE", PASSPHRASE)
     sealed = tmp_path / "copy.thxbak"
 
@@ -236,7 +375,8 @@ def test_without_a_dump_tool_the_backup_says_how_to_continue(
 ) -> None:
     root = _installation(tmp_path)
     monkeypatch.setattr(backup, "PROJECT_ROOT", root)
-    monkeypatch.setattr(backup, "find_mysqldump", lambda _explicit=None: None)
+    monkeypatch.setattr(backup, "find_mysqldump", lambda _explicit=None, _server="": None)
+    monkeypatch.setattr(backup, "server_version", lambda _config: "")
     monkeypatch.setenv("SECRET_BACKUP_PASSPHRASE", PASSPHRASE)
     assert backup.main(["encrypt", "--output", str(tmp_path / "a.thxbak")]) == 1
     assert "--no-database" in capsys.readouterr().err

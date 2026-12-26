@@ -93,6 +93,7 @@ export async function findInPages<T extends { id: number }>(
 /** Where a restored track picks up, and whether it was playing and already counted. */
 export interface PlaybackPoint {
   position: number;
+  /** It was playing, and so lately that the page may carry on by itself. */
   playing: boolean;
   listenedSeconds: number;
   counted: boolean;
@@ -106,6 +107,9 @@ type StoredPoint = {
   playbackCounted?: unknown;
 };
 
+/** A page opened within this time of the last sound carries on by itself; later it waits for a press. */
+export const CARRY_ON_MS = 600_000;
+
 /**
  * The second the restored track resumes from.
  *
@@ -117,7 +121,8 @@ type StoredPoint = {
  */
 export function resumePoint(
   snapshot: StoredPoint & { currentId: number | null },
-  progress: (StoredPoint & { mediaItemId?: unknown }) | null
+  progress: (StoredPoint & { mediaItemId?: unknown }) | null,
+  now: number
 ): PlaybackPoint {
   const amount = (value: unknown): number => Math.max(0, Number(value) || 0);
   const fresher = progress !== null
@@ -127,7 +132,7 @@ export function resumePoint(
   const source: StoredPoint = fresher ? progress : snapshot;
   return {
     position: amount(source.position),
-    playing: source.playing === true,
+    playing: source.playing === true && now - amount(source.savedAt) <= CARRY_ON_MS,
     listenedSeconds: amount(source.listenedSeconds),
     counted: source.playbackCounted === true
   };

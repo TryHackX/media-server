@@ -156,6 +156,12 @@ function Write-SetupLog {
 
 $script:SetupPythonProbes = @{}
 
+function Test-SetupPip {
+    param([string] $Python)
+    if (-not $Python -or -not (Test-Path -LiteralPath $Python -PathType Leaf)) { return $false }
+    try { return ((Invoke-SetupProcess -File $Python -Arguments @('-m', 'pip', '--version') -Quiet -TimeoutSeconds 60).ExitCode -eq 0) } catch { return $false }
+}
+
 function Test-SetupPythonStarts {
     <#
         Does this interpreter start at all? A .venv whose base Python was upgraded or removed
@@ -363,8 +369,7 @@ function Backup-SetupFile {
     param([Parameter(Mandatory)] [hashtable] $State, [Parameter(Mandatory)] [string] $Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
     if (-not $State.Backups) { $State.Backups = New-Object System.Collections.ArrayList }
-    # "Try again" runs the plan a second time: by then the file holds the wizard's own
-    # version, and copying it would replace the saved original (audit P3-4). The first copy stays.
+    # One attempt may change a file twice (modules, then ServerTokens): the first copy is the original.
     foreach ($saved in $State.Backups) {
         if ($saved.Original -ieq $Path -and $saved.Copy) { return $saved.Copy }
     }
@@ -384,6 +389,14 @@ function Backup-SetupFile {
     } | Out-Null
     [void] $State.Backups.Add(@{ Original = $Path; Copy = $target; Existed = $true })
     return $target
+}
+
+function Read-SetupJsonFile {
+    param([string] $Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try {
+        return (ConvertTo-SetupHashtable (ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8))))
+    } catch { return $null }
 }
 
 function Write-SetupTextFile {

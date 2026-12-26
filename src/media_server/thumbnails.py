@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import os
 import subprocess
 import time
@@ -12,9 +13,12 @@ from .config import ThumbnailConfig
 from .mediatypes import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 from .paths import ResolvedItem
 
+LOGGER = logging.getLogger("media_server.thumbnails")
+
 _NEGATIVE_CACHE_SECONDS = 7 * 24 * 60 * 60
 # One frame out of one file. A healthy disk answers in well under a second.
 _FFMPEG_TIMEOUT_SECONDS = 45.0
+_unusable_folders: set[Path] = set()
 
 
 def is_image(item: ResolvedItem) -> bool:
@@ -24,11 +28,18 @@ def is_image(item: ResolvedItem) -> bool:
 def _cache_root(config: ThumbnailConfig) -> Path | None:
     if config.cache_path is None:
         return None
+    folder = config.cache_path.expanduser()
     try:
-        cache_root = config.cache_path.expanduser().resolve(strict=True)
-    except OSError:
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder.resolve(strict=True)
+    except OSError as exc:
+        if folder not in _unusable_folders:
+            _unusable_folders.add(folder)
+            LOGGER.error(
+                "the thumbnail folder cannot be used: %s", exc,
+                extra={"event": "thumbnail_folder_unusable", "path": str(folder)},
+            )
         return None
-    return cache_root if cache_root.is_dir() else None
 
 
 def _cache_names(item: ResolvedItem, config: ThumbnailConfig) -> tuple[str, str, str]:

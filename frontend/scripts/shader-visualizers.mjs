@@ -19,13 +19,13 @@
  * JavaScript bundle. Without the folders `virtual:shader-visualizers` is null and the visualizer
  * is not offered.
  *
- * What does not convert is left out and listed in node_modules/.cache/shader-visualizers/
- * failed.txt; it never stops the build.
+ * What does not convert is left out and listed in .cache/shader-visualizers/failed.txt; it never
+ * stops the build.
  */
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, extname, isAbsolute, join, relative } from "node:path";
 
+import { cacheFolder, hash, inside, linksIn, reason, strictBuild, writeFiles, writeList } from "./lib/build-files.mjs";
 import { applyConversions } from "./shader-glsl-types.mjs";
 import {
   appendLibrary, cleanSource, ES_HEADER, esIdentifiers, isCode, ONE_D_HELPERS, readDeclaration, rewriteDeclarations,
@@ -155,6 +155,7 @@ function findFile(folders, name, extension) {
   for (const folder of folders) {
     if (!existsSync(folder)) continue;
     const exact = join(folder, wanted);
+    if (!inside(folder, exact)) throw new Error(`${name} lies outside the pack`);
     if (existsSync(exact)) return exact;
     // Monkey Hi Hat runs on Windows, where names are not case-sensitive.
     const match = readdirSync(folder).find((entry) => entry.toLowerCase() === wanted.toLowerCase());
@@ -316,7 +317,9 @@ function visualizerPasses(path, folders, cache) {
     const inputs = readInputs(columns[1], passes, problems);
     if (columns.length === 3) {
       // A visualizer .conf (or * for this one) draws the pass, with its own uniforms.
-      const other = columns[2] === "*" ? own : readVisualizerConf(findFile(folders, columns[2], ".conf") ?? "", folders);
+      const confPath = columns[2] === "*" ? null : findFile(folders, columns[2], ".conf");
+      if (columns[2] !== "*" && !confPath) throw new Error(`${columns[2]}.conf not found`);
+      const other = confPath ? readVisualizerConf(confPath, folders) : own;
       const stages = passStages(other.vertexPath, other.fragmentPath, other.type, other.libraries, cache);
       passes.push({ draw, inputs, ...stages, geometry: geometryOf(other.type, other.count, other.mode), uniforms: other === own ? {} : other.uniforms });
       continue;
@@ -689,7 +692,8 @@ export function buildMusicVisualizer(root) {
     && readdirSync(folder).some((entry) => entry.endsWith(".frag") || existsSync(join(folder, entry, "image.frag"))));
   if (!base) return { presets, failed };
   const folders = [{ name: "default", path: base },
-    ...readdirSync(base).filter((entry) => statSync(join(base, entry)).isDirectory()).sort().map((entry) => ({ name: entry, path: join(base, entry) }))];
+    ...readdirSync(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name).sort()
+      .map((name) => ({ name, path: join(base, name) }))];
   for (const folder of folders) {
     if (!existsSync(join(folder.path, "image.frag"))) continue;
     try {
@@ -806,8 +810,6 @@ export function buildMusicVisualizer(root) {
 // ---------------------------------------------------------------------------------------------
 // Assets
 
-const hash = (text) => createHash("sha256").update(text).digest("hex");
-
 /** Image and video files the volts content names, if the owner put its textures/ folder there too. */
 function textureFiles(root, presets) {
   const folder = join(root, "textures");
@@ -815,6 +817,7 @@ function textureFiles(root, presets) {
   const wanted = new Set(presets.flatMap((preset) => preset.program.textures.flatMap((texture) => texture.files)));
   const found = new Map();
   for (const name of wanted) {
+    if (!inside(folder, join(folder, name))) continue;
     const path = findFile([folder], name, "");
     if (path && /\.(png|jpe?g|webp|mp4|webm)$/i.test(path)) found.set(name, path);
   }
@@ -847,8 +850,13 @@ export function buildCatalog({ directory, prefix, base, logger }) {
   const mv = join(directory, "music_visualizer");
   const started = performance.now();
   const warnings = [];
-  const voltsResult = existsSync(volts) ? buildVolts(volts, (message) => warnings.push(message)) : { presets: [], crossfades: [], failed: [] };
-  const mvResult = existsSync(mv) ? buildMusicVisualizer(mv) : { presets: [], failed: [] };
+  const usable = (root) => {
+    const links = existsSync(root) ? linksIn(root) : [];
+    if (links.length) warnings.push(`${basename(root)}: not used, it has links in it (${links.slice(0, 5).join(", ")})`);
+    return existsSync(root) && !links.length;
+  };
+  const voltsResult = usable(volts) ? buildVolts(volts, (message) => warnings.push(message)) : { presets: [], crossfades: [], failed: [] };
+  const mvResult = usable(mv) ? buildMusicVisualizer(mv) : { presets: [], failed: [] };
   const presets = [...voltsResult.presets, ...mvResult.presets];
   const failed = [...voltsResult.failed, ...mvResult.failed];
   const files = new Map();
@@ -856,10 +864,13 @@ export function buildCatalog({ directory, prefix, base, logger }) {
   // Images and videos, when present: hashed files of their own, referenced by name.
   const images = {};
   for (const [name, path] of textureFiles(volts, voltsResult.presets)) {
-    const data = readFileSync(path);
-    const fileName = `${prefix}textures/${hash(data).slice(0, 12)}${extname(path).toLowerCase()}`;
-    files.set(fileName, data);
-    images[name] = `${base}${fileName}`;
+    try {
+      const fileName = `${prefix}textures/${hash(readFileSync(path)).slice(0, 12)}${extname(path).toLowerCase()}`;
+      files.set(fileName, { path });
+      images[name] = `${base}${fileName}`;
+    } catch (error) {
+      failed.push(`volts-laboratory/textures/${name}: ${reason(error)}`);
+    }
   }
   const entries = [];
   for (const preset of presets) {
@@ -901,28 +912,21 @@ export function shaderVisualizers(options) {
     try {
       result = buildCatalog(settings);
     } catch (error) {
-      settings.logger.warn(`Shaders: left out — ${error instanceof Error ? error.message : String(error)}`);
+      if (strictBuild()) throw error;
+      settings.logger.warn(`Shaders: left out — ${reason(error)}`);
       result = { info: null, files: new Map(), failed: [], warnings: [] };
     }
-    // Written every time, empty when nothing was left out: an old list must not outlive its cause.
-    const lines = [...result.failed, ...result.warnings.map((line) => `(warning) ${line}`)];
-    mkdirSync(settings.cacheDirectory, { recursive: true });
-    writeFileSync(join(settings.cacheDirectory, "failed.txt"), lines.length ? `${lines.join("\n")}\n` : "");
-    if (result.failed.length) {
-      settings.logger.info(`Shaders: why — ${relative(process.cwd(), join(settings.cacheDirectory, "failed.txt"))}`);
-    }
+    const list = join(settings.cacheDirectory, "failed.txt");
+    writeList(list, [...result.failed, ...result.warnings.map((line) => `(warning) ${line}`)], settings.logger);
+    if (result.failed.length) settings.logger.info(`Shaders: why — ${relative(process.cwd(), list)}`);
     return result;
   };
   return {
     name: "tryhackx-shader-visualizers",
-    config() {
-      const folder = options.directory.replace(/\\/g, "/").replace(/\/+$/, "");
-      return { server: { watch: { ignored: [isAbsolute(options.directory) ? `${folder}/**` : `**/${folder}/**`] } } };
-    },
     configResolved(config) {
       settings = {
         directory: isAbsolute(options.directory) ? options.directory : join(config.root, options.directory),
-        cacheDirectory: join(config.root, "node_modules", ".cache", "shader-visualizers"),
+        cacheDirectory: cacheFolder(config.root, "shader-visualizers"),
         prefix: `${config.build.assetsDir}/shaders/`,
         base: config.base,
         logger: config.logger
@@ -938,27 +942,8 @@ export function shaderVisualizers(options) {
       if (id !== RESOLVED_ID) return null;
       return `export default ${JSON.stringify(prepare().info)};`;
     },
-    // Beside the bundle rather than in it, as the MilkDrop packs are: a few hundred files would
-    // fill Vite's report line by line.
     writeBundle(output) {
-      const directory = output.dir ?? dirname(output.file ?? "");
-      for (const [fileName, source] of prepare().files) {
-        const target = join(directory, fileName);
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, source);
-      }
-    },
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const path = (request.url ?? "").split("?")[0];
-        if (!settings || !path.startsWith(`${settings.base}${settings.prefix}`)) return next();
-        const source = prepare().files.get(path.slice(settings.base.length));
-        if (source === undefined) return next();
-        response.setHeader("Content-Type", path.endsWith(".json") ? "application/json; charset=utf-8"
-          : path.endsWith(".png") ? "image/png" : path.endsWith(".webp") ? "image/webp"
-            : path.endsWith(".mp4") ? "video/mp4" : path.endsWith(".webm") ? "video/webm" : "image/jpeg");
-        return response.end(source);
-      });
+      writeFiles(output, prepare().files);
     }
   };
 }

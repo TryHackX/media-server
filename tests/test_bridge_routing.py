@@ -10,7 +10,7 @@ import hashlib
 import re
 from datetime import datetime
 
-from bridge_harness import TEST_PASSWORD
+from bridge_harness import MIGRATIONS, TEST_PASSWORD
 
 MUSIC = ["Abba/Arrival/01 - Dancing Queen.mp3", "Abba/Arrival/02 - Money.mp3", "Loose.mp3"]
 
@@ -94,6 +94,58 @@ def test_admin_actions_are_refused_to_an_ordinary_account(bridge_http, bridge_db
     overview = operator.get("admin")
     assert overview.status == 200
     assert {user["username"] for user in overview.json["admin"]["users"]} == {"listener", "operator"}
+
+
+def test_a_service_that_is_not_running_is_named_and_its_address_stays_in_the_log(bridge_http, bridge_db) -> None:
+    bridge_db.user("operator", role="admin")
+    client = bridge_http.client()
+    assert client.sign_in("operator").status == 200
+    for action, payload in (("admin_scan", {"root": "music", "kind": "music"}), ("admin_stats", {"hours": 24})):
+        answer = client.post(action, payload)
+        assert answer.status == 503, action
+        assert answer.json == {
+            "error": "unavailable",
+            "message": "Usługa serwera multimediów nie odpowiada. Sprawdź, czy jest uruchomiona.",
+        }
+    assert "the media service does not answer" in bridge_http.errors()
+
+
+def test_a_database_behind_the_program_is_named_and_not_an_internal_error(bridge_http, bridge_db, bridge_library) -> None:
+    bridge_library.scan("music", "music", MUSIC)
+    bridge_db.user("operator", role="admin")
+    client = bridge_http.client()
+    assert client.sign_in("operator").status == 200
+    changes = [
+        ("RENAME TABLE bridge_cache TO bridge_cache_away", "RENAME TABLE bridge_cache_away TO bridge_cache"),
+        ("ALTER TABLE playback_stats RENAME COLUMN play_count TO plays",
+         "ALTER TABLE playback_stats RENAME COLUMN plays TO play_count"),
+    ]
+    for away, back in changes:
+        assert client.get("home").status == 200
+        bridge_db.execute(away)
+        try:
+            answer = client.get("home")
+        finally:
+            bridge_db.execute(back)
+        assert answer.status == 503 and answer.json == {
+            "error": "schema_outdated",
+            "message": "Baza danych nie jest zaktualizowana. Administrator musi dokończyć aktualizację.",
+        }
+
+
+def test_the_panel_is_told_which_schema_the_database_and_the_program_have(bridge_http, bridge_db) -> None:
+    bridge_db.user("operator", role="admin")
+    client = bridge_http.client()
+    assert client.sign_in("operator").status == 200
+    newest = max(int(path.name.split("_")[0]) for path in MIGRATIONS.glob("*.sql"))
+    assert client.get("admin").json["admin"]["schema"] == {"database": newest, "program": newest}
+    last = bridge_db.row("SELECT * FROM schema_migrations WHERE version = %s", (newest,))
+    bridge_db.execute("DELETE FROM schema_migrations WHERE version = %s", (newest,))
+    try:
+        behind = client.get("admin").json["admin"]["schema"]
+    finally:
+        bridge_db.insert("schema_migrations", **last)
+    assert behind["database"] < behind["program"] == newest
 
 
 def test_an_unknown_action_is_404_and_a_malformed_body_422(bridge_http, bridge_db) -> None:

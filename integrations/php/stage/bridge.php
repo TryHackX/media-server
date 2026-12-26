@@ -29,6 +29,17 @@ use TryHackX\Media\Integration\CatalogActions;
 use TryHackX\Media\Integration\PlaylistImporter;
 use TryHackX\Media\Integration\TrustedProxy;
 
+// Before anything of the program is loaded: the files may be only half replaced.
+$updateMarker = dirname(__DIR__, 3) . '/config/installer.update.json';
+if (is_file($updateMarker) && (json_decode((string) @file_get_contents($updateMarker), true)['site_open'] ?? false) !== true) {
+    http_response_code(503);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store, max-age=0');
+    header('Retry-After: 60');
+    echo '{"error":"updating","message":"Trwa aktualizacja serwera. Spróbuj za kilka minut."}';
+    exit;
+}
+
 require_once __DIR__ . '/../BridgeException.php';
 require_once __DIR__ . '/../BridgeTime.php';
 require_once __DIR__ . '/../LegacyIdentity.php';
@@ -248,11 +259,13 @@ function bridgeInternalPost(string $url, string $key, array $payload): array
         CURLOPT_POSTFIELDS => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
     ]);
     $response = curl_exec($handle);
+    if (!is_string($response)) {
+        error_log('TryHackX bridge: the media service does not answer: ' . curl_error($handle));
+        throw new BridgeUnavailableException('Usługa serwera multimediów nie odpowiada. Sprawdź, czy jest uruchomiona.');
+    }
     $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
-    $error = curl_error($handle);
-    curl_close($handle);
-    if (!is_string($response) || (($status < 200 || $status >= 300) && $status !== 409)) {
-        throw new RuntimeException('Usługa indeksowania odrzuciła zlecenie: ' . ($error !== '' ? $error : (string) $status));
+    if (($status < 200 || $status >= 300) && $status !== 409) {
+        throw new RuntimeException('Usługa indeksowania odrzuciła zlecenie: ' . $status);
     }
     $decoded = json_decode($response, true, 16, JSON_THROW_ON_ERROR);
     if (!is_array($decoded) || array_is_list($decoded)) {
@@ -1631,5 +1644,11 @@ try {
     bridgeResponse(422, ['error' => 'invalid_request']);
 } catch (Throwable $error) {
     error_log('TryHackX bridge failure: ' . $error::class . ': ' . $error->getMessage());
+    if ($error instanceof PDOException && in_array($error->getCode(), ['42S02', '42S22'], true)) {
+        bridgeResponse(503, [
+            'error' => 'schema_outdated',
+            'message' => 'Baza danych nie jest zaktualizowana. Administrator musi dokończyć aktualizację.',
+        ]);
+    }
     bridgeResponse(500, ['error' => 'internal_error']);
 }

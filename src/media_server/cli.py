@@ -5,6 +5,7 @@ import dataclasses
 import getpass
 import json
 import logging
+import os
 import re
 import shutil
 import sys
@@ -207,6 +208,13 @@ def _ffmpeg_report(config: AppConfig) -> dict[str, str | bool | None]:
     return {"configured": configured, "ffmpeg": resolved, "ffprobe": str(probe) if probe else None}
 
 
+def _thumbnail_folder_report(config: AppConfig) -> dict[str, str | bool | None]:
+    folder = config.thumbnails.cache_path
+    if folder is None:
+        return {"path": None, "ready": None}
+    return {"path": str(folder), "ready": folder.is_dir() and os.access(folder, os.W_OK)}
+
+
 def _normalised_base(value: str) -> str:
     """The path part of a base, always with one trailing slash: `/`, `/media-next/`."""
     path = urlsplit(value).path or "/"
@@ -262,6 +270,7 @@ def _check(config: AppConfig, with_database: bool) -> int:
         check_database(config.database)
         database_status = "ready"
     ffmpeg = _ffmpeg_report(config)
+    thumbnails = _thumbnail_folder_report(config)
     app_base = _app_base_report(config)
     print(json.dumps(
         {
@@ -269,6 +278,7 @@ def _check(config: AppConfig, with_database: bool) -> int:
             "roots": roots,
             "database": database_status,
             "ffmpeg": ffmpeg,
+            "thumbnails": thumbnails,
             "app_base": app_base,
         },
         indent=2,
@@ -281,6 +291,12 @@ def _check(config: AppConfig, with_database: bool) -> int:
             "Uwaga: nie znaleziono FFmpeg/ffprobe — bez nich nie ma miniatur, danych o ścieżkach\n"
             "wideo, napisów obrazkowych ani trybu zgodnego. Wskaż je przez stereo.ffmpeg_path\n"
             "albo dopisz do PATH.",
+            file=sys.stderr,
+        )
+    if thumbnails["ready"] is False:
+        print(
+            f"Uwaga: folder na miniatury nie istnieje albo nie da się w nim pisać: {thumbnails['path']}\n"
+            "Usługa spróbuje go założyć przy pierwszej miniaturze.",
             file=sys.stderr,
         )
     if app_base["agree"] is False:
@@ -500,10 +516,8 @@ def main(argv: list[str] | None = None) -> int:
                 server_header=False,
                 proxy_headers=False,
                 log_config=None,
-            )
-            logging.getLogger("media_server").info(
-                "service stopped",
-                extra={"event": "service_stopped"},
+                # An open film is one long answer; without a limit stopping would wait for its end.
+                timeout_graceful_shutdown=5,
             )
             return 0
         if command == "check":

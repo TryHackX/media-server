@@ -13,6 +13,8 @@ $script:SetupNames = @{
     FirewallGroup   = 'TryHackX Media Server'
     AliasFile       = 'tryhackx-media-server.conf'
     StateFile       = 'config\installer.local.json'
+    PendingFile     = 'config\installer.pending.json'
+    UpdateFile      = 'config\installer.update.json'
     WingetPython    = 'Python.Python.3.14'
     WingetFfmpeg    = 'Gyan.FFmpeg'
     WingetNode      = 'OpenJS.NodeJS.LTS'
@@ -300,9 +302,22 @@ function Get-SetupPythonRank {
 # The first Python version the locked dependencies are not known to have wheels for.
 $script:SetupPythonCeiling = '3.15'
 
+function Read-SetupPython {
+    <# What a python.exe says about itself; $null when it does not start. #>
+    param([string] $Candidate)
+    $script = 'import sys;print(sys.executable);print("%d.%d.%d" % sys.version_info[:3]);print(sys.maxsize > 2**32)'
+    # UTF-8: in the system code page a path with a Polish letter (C:\Users\<name>\...) arrives broken.
+    $probe = Invoke-SetupProbe -File $Candidate -Arguments @('-I', '-X', 'utf8', '-c', $script) -TimeoutSeconds 15
+    $lines = @($probe.Lines | Where-Object { $_ -and $_.Trim() })
+    # The Store's placeholder python.exe exits without printing a version.
+    if (-not $probe.Ok -or $lines.Count -lt 3 -or $lines[1] -notmatch '^\d+\.\d+\.\d+$') { return $null }
+    $exe = $lines[0].Trim()
+    if (-not (Test-Path -LiteralPath $exe)) { $exe = $Candidate }
+    return @{ Exe = $exe; Version = $lines[1].Trim(); Is64 = ($lines[2].Trim() -eq 'True') }
+}
+
 function Find-SetupPython {
     <# The newest 64-bit Python 3.11-3.14 that actually starts; another one only when there is none. #>
-    $script = 'import sys;print(sys.executable);print("%d.%d.%d" % sys.version_info[:3]);print(sys.maxsize > 2**32)'
     $candidates = New-Object System.Collections.ArrayList
     $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($launcher) {
@@ -327,11 +342,8 @@ function Find-SetupPython {
         if (-not $candidate -or $seen[$candidate.ToLowerInvariant()]) { continue }
         $seen[$candidate.ToLowerInvariant()] = $true
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
-        $probe = Invoke-SetupProbe -File $candidate -Arguments @('-I', '-c', $script) -TimeoutSeconds 15
-        $lines = @($probe.Lines | Where-Object { $_ -and $_.Trim() })
-        # The Store's placeholder python.exe exits without printing a version.
-        if (-not $probe.Ok -or $lines.Count -lt 3 -or $lines[1] -notmatch '^\d+\.\d+\.\d+$') { continue }
-        $entry = @{ Exe = $lines[0].Trim(); Version = $lines[1].Trim(); Is64 = ($lines[2].Trim() -eq 'True') }
+        $entry = Read-SetupPython $candidate
+        if (-not $entry) { continue }
         $entry.Rank = Get-SetupPythonRank $entry
         if (-not $best -or $entry.Rank -gt $best.Rank -or ($entry.Rank -eq $best.Rank -and (Compare-SetupVersion $entry.Version $best.Version) -gt 0)) { $best = $entry }
     }
@@ -506,15 +518,6 @@ function Test-SetupPrivateFile {
     return $true
 }
 
-function Read-SetupState {
-    param([string] $Root)
-    $file = Join-Path $Root $script:SetupNames.StateFile
-    if (-not (Test-Path -LiteralPath $file)) { return $null }
-    try {
-        return ConvertTo-SetupHashtable (ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8)))
-    } catch { return $null }
-}
-
 function Find-SetupExisting {
     <# An installation on this machine: the tree the wizard was started from, or the one the tasks and Apache point at. #>
     param([string] $SourceRoot, $Wamp)
@@ -540,20 +543,31 @@ function Find-SetupExisting {
         if ($candidate -and (Test-Path -LiteralPath (Join-Path $candidate 'config\config.local.toml'))) { $root = [System.IO.Path]::GetFullPath($candidate).TrimEnd('\'); break }
     }
     $existing = @{ Found = [bool] $root; Root = $root; Aliases = @($aliases); ServiceTask = $serviceTask; MaintenanceTask = $maintenanceTask }
-    if (-not $root) { return $existing }
-    $existing.Config = Join-Path $root 'config\config.local.toml'
+    if ($root) { Add-SetupInstallation $existing $SourceRoot }
+    return $existing
+}
+
+function Add-SetupInstallation {
+    param([hashtable] $Existing, [string] $SourceRoot)
+    $root = $Existing.Root
+    $Existing.Config = Join-Path $root 'config\config.local.toml'
     # Left by a first installation that never reached its end (Step-PythonEnvironment writes it,
     # Step-SaveState removes it): such a tree is offered to be finished, not maintained.
-    $existing.Unfinished = Test-Path -LiteralPath (Join-Path $root 'config\installer.pending.json')
+    $existing.Unfinished = Test-Path -LiteralPath (Join-Path $root $script:SetupNames.PendingFile)
+    $existing.Pending = Read-SetupJsonFile (Join-Path $root $script:SetupNames.PendingFile)
+    # An update that stopped half way (Step-StopService writes it, the last step removes it).
+    $marker = Join-Path $root $script:SetupNames.UpdateFile
+    $existing.Update = Read-SetupJsonFile $marker
+    if (-not $existing.Update -and (Test-Path -LiteralPath $marker)) { $existing.Update = @{} }
     $existing.VenvPython = Join-Path $root '.venv\Scripts\python.exe'
     $existing.HasVenv = Test-Path -LiteralPath $existing.VenvPython
     # Present is not working: a .venv whose base Python is gone answers nothing (P2-3).
     $existing.VenvWorks = $existing.HasVenv -and (Test-SetupPythonStarts $existing.VenvPython)
     $existing.Version = Get-SetupVersion $root
-    $existing.State = Read-SetupState $root
+    $existing.State = Read-SetupJsonFile (Join-Path $root $script:SetupNames.StateFile)
     $existing.OpenSecrets = @(Get-SetupSecretFiles $root | Where-Object { -not (Test-SetupPrivateFile $_) })
     $existing.SameTree = ([System.IO.Path]::GetFullPath($SourceRoot).TrimEnd('\') -ieq $root)
-    $alias = @($aliases | Where-Object { [System.IO.Path]::GetFullPath($_.Root).TrimEnd('\') -ieq $root } | Select-Object -First 1)
+    $alias = @($existing.Aliases | Where-Object { $_ -and [System.IO.Path]::GetFullPath($_.Root).TrimEnd('\') -ieq $root } | Select-Object -First 1)
     $existing.Alias = if ($alias.Count -gt 0) { $alias[0] } else { $null }
     # The service port, read the same way the start script reads it.
     $port = 8765
@@ -564,7 +578,6 @@ function Find-SetupExisting {
     }
     $existing.Port = $port
     $existing.Health = Get-SetupHealth $port
-    return $existing
 }
 
 function Get-SetupHealth {
@@ -585,7 +598,7 @@ function Get-SetupInstalledDetails {
        starts two processes and one of them waits for the database, so it belongs to detection,
        which runs in the background, and not to the window's thread. #>
     param($Environment)
-    $details = @{ Summary = $null; SummaryError = ''; Kinds = @{} }
+    $details = @{ Summary = $null; SummaryError = ''; Kinds = @{}; Schema = $null; SchemaError = '' }
     $existing = $Environment.Existing
     if (-not $existing -or -not $existing.Found) { return $details }
     try {
@@ -596,6 +609,10 @@ function Get-SetupInstalledDetails {
         $details.Summary = (Invoke-SetupHelper -Python $python -Command 'config-summary' -Request @{ config = $existing.Config }).summary
     } catch { $details.SummaryError = [string] $_.Exception.Message }
     if ($existing.VenvWorks) {
+        try {
+            $details.Schema = Invoke-SetupHelper -Python $existing.VenvPython -Command 'schema-state' -Request @{
+                config = $existing.Config; migrations = (Join-Path $existing.Root 'migrations') }
+        } catch { $details.SchemaError = [string] $_.Exception.Message }
         $kinds = $details.Kinds
         try {
             $listed = Invoke-SetupProcess -File $existing.VenvPython -WorkingDirectory $existing.Root -Quiet -TimeoutSeconds 30 `

@@ -15,7 +15,7 @@ zdobywa certyfikatu Let's Encrypt.
 
 1. **WampServer 64-bit** (Apache 2.4, PHP 8.1+, MySQL 8.0.19+ albo MariaDB 10.5.2+) razem z pakietami
    Visual C++, których wymaga — uruchomiony przynajmniej raz, z zieloną ikoną.
-2. **Python 3.11+** (64-bit) i — dla miniatur, danych o filmach, napisów obrazkowych i trybu
+2. **Python 3.11–3.14** (64-bit) i — dla miniatur, danych o filmach, napisów obrazkowych i trybu
    zgodnego — **FFmpeg**. Jeśli ich nie ma, kreator pokaże przycisk „Zainstaluj (winget)”,
    odnośnik do oficjalnej strony albo pozwoli wskazać istniejący `ffmpeg.exe`.
 3. **Program — jedna z dwóch dróg** (wynik ten sam):
@@ -188,7 +188,8 @@ najpierw pokazuje podsumowanie:
   i paczka dla VPS; „Wygeneruj certyfikat od nowa” wymienia certyfikat domowy.
 - **Dodaj administratora** (`23-admin.png`) — także wyjście awaryjne po zapomnianym haśle.
 - **Aktualizacja** (`24-update.png`) — z nowej paczki albo z klona po `git pull` (wtedy najpierw,
-  przed zatrzymaniem usługi, zbudowanie frontu od nowa): zatrzymanie usługi, **pełna kopia bazy**
+  przed zatrzymaniem usługi, zbudowanie frontu od nowa). Pobranie brakujących paczek Pythona,
+  zatrzymanie usługi i trwającego przebiegu okresowego, **pełna kopia bazy**
   (`mysqldump` kontem administratora do `backups\database\<baza>-<data>-before-<wersja>.sql`,
   folder dostępny tylko administratorom i SYSTEM; pole na stronie aktualizacji, domyślnie
   zaznaczone), podmiana plików programu (konfiguracja, baza i pamięć podręczna zostają), usunięcie
@@ -197,10 +198,11 @@ najpierw pokazuje podsumowanie:
   zależności, migracje kontem administratora, a dla instalacji zrobionej kreatorem także nowy plik
   Apache z szablonu nowej wersji i zapis stanu; zadania w Harmonogramie są rejestrowane od nowa
   (ręcznie zrobione zadanie okresowe zostaje, jak było), na końcu start. Uruchomiona z folderu
-  instalacji nie kopiuje plików. Kopię bazy przywraca się poleceniem
-  `mysql -u root <baza> < plik.sql`.
+  instalacji nie kopiuje plików. Od zatrzymania usługi do ostatniego kroku strona pokazuje „Trwa
+  aktualizacja serwera” (znacznik `config\installer.update.json`). Jak przywrócić kopię bazy:
+  `BACKUP.md`, „Przywrócenie kopii bazy”.
 - **Napraw** (`25-repair-summary.png`) — uprawnienia prywatnych plików (konfiguracja, jej kopie,
-  klucze), środowisko (`.venv`, którego Python nie startuje, powstaje od nowa), zadania, a dla
+  klucze), środowisko (`.venv`, w którym Python albo pip nie działa, powstaje od nowa), zadania, a dla
   instalacji zrobionej kreatorem także uprawnienia folderu (jeśli kreator je zakładał), plik Apache,
   reguły zapory i autostart usług WampServera.
 - **Odinstaluj** (`26-uninstall.png`, `27-uninstall-summary.png`) — zadania, plik w `alias\`,
@@ -223,6 +225,12 @@ o zgodę na wyłączenie istniejącego hosta `:443` w `httpd-vhosts.conf`.
   gwiazdkami). Na stronie „Wykonanie” jest „Zapisz dziennik…”.
 - Każdy krok można powtórzyć: „Spróbuj ponownie” zaczyna plan od początku, a kroki już wykonane
   niczego nie psują.
+- Nieudana albo przerwana zmiana cofa swoje pliki: WampServera, `config.local.toml` i certyfikat.
+  To, co udało się wcześniej w tym samym oknie, zostaje. Certyfikat wymieniony na nowy leży obok
+  jako `previous-<data>-cert.pem` i `previous-<data>-key.pem`.
+- Aktualizacja przerwana przed podmianą plików uruchamia starą wersję z powrotem. Przerwana później
+  zostawia usługę zatrzymaną: kliknij „Spróbuj ponownie” albo uruchom kreator jeszcze raz z folderu
+  nowej wersji, a zaproponuje dokończenie. „Napraw” nie zmienia bazy, więc jej nie dokończy.
 - „Apache odrzucił nową konfigurację” — pliki WampServera wróciły do poprzedniej postaci;
   komunikat cytuje `httpd -t`. Najczęściej to błąd, który był w `httpd.conf` już wcześniej.
 - Port 80 zajęty przez inny program (IIS, Skype, drugi serwer WWW) — kreator powie przez który
@@ -239,7 +247,7 @@ kreator robi pod spodem.
 
 ## Wymagania
 
-- Python 3.11 lub nowszy (sprawdzone na 3.14.6);
+- Python 3.11–3.14, 64-bit (sprawdzone na 3.14); do nowszych nie ma jeszcze gotowych paczek;
 - Node.js zgodny z wymaganiami Vite tylko przy budowaniu frontendu ze źródeł;
 - PHP 8.1+ z OpenSSL dla mostu tokenów;
 - MySQL 8.0.19+ lub MariaDB 10.5.2+ (migracje używają `DROP CONSTRAINT` i `RENAME COLUMN`);
@@ -283,8 +291,9 @@ automatycznie. Test konfiguracji:
 całego drzewa nie wymaga edycji configu. Katalogi mediów (`[roots.*]`) pozostają bezwzględne.
 
 Bramka jakości (to samo, co CI): `python scripts\check.py` — ruff, pytest, `php -l`, `tsc`, build
-frontendu do katalogu tymczasowego, testy node i skan sekretów; `--audit` dodaje `pip-audit`
-oraz `npm audit`. Locki odświeża `python scripts\lock-deps.py` (wymaga `uv`).
+frontendu do katalogu tymczasowego, testy node i skan sekretów; `--fast` pomija wolne testy
+instalatorów, a `--audit` dodaje `pip-audit` oraz `npm audit`. Locki odświeża
+`python scripts\lock-deps.py` (wymaga `uv`).
 
 Uruchomienie procesu w terminalu:
 
@@ -302,15 +311,13 @@ scripts\start-stage-windows.bat
 scripts\stop-stage-windows.bat
 ```
 
-Skrypty czytają port z TOML, sprawdzają PID i odmawiają zatrzymania obcego procesu.
+Skrypty czytają port z TOML i odmawiają zatrzymania obcego programu. Zadania z Harmonogramu
+używają tylko wtedy, gdy należy do tego samego folderu, więc dwie instalacje na jednym komputerze
+nie zatrzymują się nawzajem. Gdy zadania nie ma albo brakuje praw, żeby je uruchomić, usługa rusza
+bez niego i działa do wylogowania.
 
-**Druga instalacja na tej samej maszynie: uważaj na nazwę zadania.**
-`start-stage-windows.ps1` szuka zadania w Harmonogramie po **stałej nazwie**
-(`TryHackX Media Transfer Stage`) i jeśli je znajdzie, uruchamia **jego** drzewo
-— nie to, z którego skrypt odpalono. Przy dwóch kopiach na jednej maszynie
-(np. przy teście czystej instalacji) podaj drugiej własną nazwę:
-`-TaskName 'TryHackX Media Stage (test)'`. Nieistniejąca nazwa też jest
-poprawna — skrypt startuje wtedy proces wprost.
+Gdy usługa nie wstaje, powód jest w `logs\supervisor.log`: każdy start i koniec z kodem, a po
+szybkiej awarii wynik sprawdzenia konfiguracji.
 
 Adres w Apache włącza się dopiero po zbudowaniu strony i sprawdzeniu, że serwer odpowiada:
 
@@ -395,6 +402,9 @@ Polecenie pyta o hasło bez echa (w świeżym WampServerze `root` nie ma hasła 
 służy `--password-stdin` (pierwsza linia wejścia, może być pusta). Bez `--as-user` migracje idą kontem
 aplikacji, czyli działają tylko tam, gdzie dostało ono więcej niż DML.
 
+Przerwane polecenie uruchom jeszcze raz: zacznie od miejsca, w którym stanęło. Gdy zgłosi, że tabela
+jest zajęta, poczekaj, aż skończy się skan albo kopia bazy, i powtórz.
+
 Migracje twórz i uruchamiaj przeciw własnej bazie serwera; nie mieszaj ich z żadną inną bazą
 działającą na tej maszynie.
 
@@ -422,6 +432,11 @@ wystarczy konto aplikacji. Wpis trafia do dziennika aktywności panelu (`user.cr
 autora). `role` otwiera panel administracyjny; prawa do bibliotek i limity biorą się z grupy
 uprawnień i ustawia się je już w panelu.
 
+## Kopia zapasowa
+
+Zaraz po instalacji i po każdej większej zmianie ustawień zrób zaszyfrowaną kopię ustawień, kluczy
+i bazy i przenieś ją na inny dysk. Jak ją zrobić, sprawdzić i odtworzyć: `BACKUP.md`.
+
 ## Wyłączenie serwera
 
 1. Usuń wyłącznie `C:\wamp64\alias\media-next-stage.conf`.
@@ -445,6 +460,7 @@ Zadanie działa jako bieżący użytkownik, S4U i z ograniczonymi uprawnieniami.
 `run-stage-supervisor-windows.ps1`, który tworzy proces Pythona w stanie wstrzymanym, przypisuje go
 do Windows Job Object z `kill-on-close` i dopiero wtedy go wznawia. Awaria dziecka powoduje restart
 po trzech sekundach; pięć szybkich awarii w dziesięć minut kończy wrapper, aby uniknąć pętli.
+W czasie aktualizacji nadzorca czeka, aż program i baza będą kompletne.
 
 Po rejestracji zwykłe skrypty korzystają z zadania zamiast tworzyć drugi proces:
 
@@ -472,9 +488,14 @@ Get-Content logs\maintenance.log -Tail 40
 ```
 
 WampServer nie dodaje PHP do `PATH`, a przegląd nowości uruchamia `php` — bez wskazania go zadanie
-co noc zapisuje `digest - SKIPPED: php is not on PATH`. Dlatego przy rejestracji warto podać
+co noc zapisuje, że przegląd pominięto. Dlatego przy rejestracji warto podać
 `-PhpPath C:\wamp64\bin\php\php8.x.y\php.exe`; `-MetadataLimit N` zmienia porcję kolejki metadanych
-na jeden przebieg (domyślnie 500). Kreator podaje oba.
+na jeden przebieg (domyślnie 500). Kreator podaje oba. Gdy ta wersja PHP zniknie po aktualizacji
+WampServera, przebieg użyje najnowszej z tego samego folderu i skończy się błędem w dzienniku:
+wybierz wtedy „Napraw”.
+
+Przebieg, który ruszył razem z Windows, czeka na bazę do pięciu minut (`-DatabaseWaitSeconds`),
+a w czasie aktualizacji serwera nie rusza wcale.
 
 Źródło, którego nikt jeszcze nie skanował, zadanie pomija (nie zna jego rodzaju). Rodzaj można zapisać
 bez skanowania: `media-server roots sync --kind music=music --kind movies=movies`; `roots list` pokazuje

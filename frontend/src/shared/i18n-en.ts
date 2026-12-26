@@ -449,6 +449,8 @@ export const english: Record<string, string> = {
   "Rozwiń odtwarzacz": "Expand the player",
   "Zwiń odtwarzacz": "Collapse the player",
   "Nie udało się przygotować utworu": "The track could not be prepared",
+  "Brak sieci, czekam na połączenie": "No network, waiting for a connection",
+  "Serwer nie odpowiada, próbuję dalej": "The server is not answering, still trying",
   "Nie udało się odtworzyć „{title}” — przechodzę dalej.": "“{title}” would not play — moving on.",
   "Kilka utworów z rzędu nie dało się odtworzyć — odtwarzanie zatrzymane.":
     "Several tracks in a row would not play — playback stopped.",
@@ -720,6 +722,18 @@ export const english: Record<string, string> = {
   // Admin panel
   "Aktywność": "Activity",
   "Brak uprawnień administratora.": "No administrator rights.",
+  "Usługa serwera multimediów nie odpowiada. Sprawdź, czy jest uruchomiona.":
+    "The media server's service does not answer. Check that it is running.",
+  "Usunąć klucz publiczny?": "Remove the public key?",
+  "Bez klucza ochrona formularzy przez tego dostawcę przestanie działać. Klucz trzeba będzie wpisać od nowa.":
+    "Without the key this provider no longer protects the forms. The key would have to be entered again.",
+  "Usuń klucz": "Remove the key",
+  "Baza danych nie jest zaktualizowana. Administrator musi dokończyć aktualizację.":
+    "The database is not up to date. An administrator has to finish the update.",
+  "Baza danych ma wersję {database}, a program potrzebuje wersji {program}. Uruchom instalator i wybierz aktualizację.":
+    "The database is at version {database} and the program needs version {program}. Run the installer and choose the update.",
+  "Baza danych ma wersję {database}, a program zna tylko wersje do {program}. Wgraj nowszą wersję programu.":
+    "The database is at version {database} and the program only knows versions up to {program}. Install a newer version of the program.",
   "Brak zdarzeń dla tych filtrów.": "No events match these filters.",
   "Błąd zapisu": "Save failed",
   "Błędy": "Errors",
@@ -1966,6 +1980,8 @@ export const english: Record<string, string> = {
   "Spróbuj ponownie.": "Try again.",
   "{value} z 5": "{value} out of 5",
   "Brak oceny": "Not rated",
+  "Trwa aktualizacja serwera. Spróbuj za kilka minut.": "The server is being updated. Try again in a few minutes.",
+  "Chwilowa przerwa": "A short break",
   "Serwer nie odpowiada": "The server is not answering",
   "Brak połączenia z serwerem": "No connection to the server",
   "Biblioteka chwilowo nie działa. Spróbuj ponownie za moment.": "The library is not working right now. Try again in a moment.",

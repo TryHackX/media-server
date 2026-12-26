@@ -34,9 +34,8 @@ wartości**, bo każda z nich mówi to samo w innym miejscu:
 
 1. `MEDIA_APP_BASE=/media-next/ npm run build` — front i service worker.
    W PowerShellu: `$env:MEDIA_APP_BASE='/media-next/'; npm run build`.
-   **Nie w Git Bashu**: zamienia on wartość zaczynającą się od ukośnika na ścieżkę
-   Windows i front buduje się dla `C:/Program Files/Git/media-next/`. Sprawdzone;
-   błąd nie zgłasza się w żaden sposób poza tym, co wyląduje w `index.html`;
+   W Git Bashu poprzedź polecenie `MSYS_NO_PATHCONV=1`, bo zamienia on `/media-next/`
+   na ścieżkę Windows. Zła wartość przerywa budowanie;
 2. `Alias "/media-next/" "${TRYHACKX_MEDIA_ROOT}/public/assets/build/"` zamiast
    `DocumentRoot`, a w `media-next.conf` przedrostek w regule `AliasMatch`
    publicznego profilu (`^/media-next/account/[^/]+/?$`) — bez tego wejście

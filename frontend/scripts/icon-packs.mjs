@@ -21,9 +21,10 @@
  * against the package's own metadata: a style missing one would show an empty
  * square somewhere, and nobody would know why.
  */
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+
+import { hash, reason } from "./lib/build-files.mjs";
 
 /**
  * The styles the panel can offer — the four families that carry the whole Pro
@@ -63,25 +64,44 @@ export function usedIcons(iconsCss) {
 }
 
 /**
- * What an installed Pro package can offer this interface, or null without one.
+ * What an installed Pro package can offer this interface, or null without one;
+ * `complain` is then told what the folder lacks.
  *
  * `missing` explains every style left out, so a build log can say why the panel
  * shows fewer styles than the package has.
  */
-export function detectProPack(vendorDir, icons) {
+export function detectProPack(vendorDir, icons, complain = () => undefined) {
   const manifestPath = join(vendorDir, "manifest.json");
   const metadataDir = join(vendorDir, "metadata");
-  if (!existsSync(manifestPath) || !existsSync(metadataDir)) return null;
-  const version = String(JSON.parse(readFileSync(manifestPath, "utf8")).version ?? "");
-  if (!/^\d+\.\d+\.\d+$/.test(version)) return null;
+  const refuse = (why) => {
+    complain(why);
+    return null;
+  };
+  if (!existsSync(manifestPath)) return refuse("no manifest.json");
+  if (!existsSync(metadataDir)) return refuse("no metadata folder");
   const metadataFile = readdirSync(metadataDir).find((name) => /^icons(-search)?(-v[\d.]+)?\.json$/.test(name));
-  if (!metadataFile) return null;
-  const metadata = JSON.parse(readFileSync(join(metadataDir, metadataFile), "utf8"));
+  if (!metadataFile) return refuse("no metadata/icons.json");
+  let version;
+  let metadata;
+  try {
+    version = String(JSON.parse(readFileSync(manifestPath, "utf8")).version ?? "");
+    metadata = JSON.parse(readFileSync(join(metadataDir, metadataFile), "utf8"));
+  } catch (error) {
+    return refuse(reason(error));
+  }
+  if (!/^\d+\.\d+\.\d+$/.test(version)) return refuse("no version in manifest.json");
   const styles = [];
   const missing = [];
+  const hasFont = (style) => existsSync(join(vendorDir, "webfonts", style.file));
   for (const style of ICON_STYLES) {
-    if (!existsSync(join(vendorDir, "webfonts", style.file))) {
+    if (!hasFont(style)) {
       missing.push(`${style.id}: no webfonts/${style.file}`);
+      continue;
+    }
+    // Filled marks are drawn with the family's solid font, whatever the weight (proStylesheet).
+    const solid = ICON_STYLES.find((other) => other.family === style.family && other.weight === "solid");
+    if (!hasFont(solid)) {
+      missing.push(`${style.id}: no webfonts/${solid.file}`);
       continue;
     }
     const absent = [...icons].filter(([name, codePoint]) => {
@@ -92,7 +112,7 @@ export function detectProPack(vendorDir, icons) {
     if (absent.length > 0) missing.push(`${style.id}: ${absent.join(", ")}`);
     else styles.push(style);
   }
-  return styles.length > 0 ? { version, styles, missing } : null;
+  return styles.length > 0 ? { version, styles, missing } : refuse(`no style is complete (${missing.join("; ")})`);
 }
 
 /** The generated stylesheet: one @font-face per font file, one rule per style. */
@@ -139,11 +159,13 @@ export function iconPacks(options) {
       const resolve = (path) => (isAbsolute(path) ? path : join(config.root, path));
       vendorDir = resolve(options.vendorDir);
       base = config.base;
-      pack = existsSync(vendorDir) ? detectProPack(vendorDir, usedIcons(readFileSync(resolve(options.iconsCss), "utf8"))) : null;
+      pack = existsSync(vendorDir) ? detectProPack(vendorDir, usedIcons(readFileSync(resolve(options.iconsCss), "utf8")), (why) => {
+        config.logger.warn(`Font Awesome Pro left out: ${options.vendorDir} has ${why}. It should hold the "web" package of version 7, unchanged.`);
+      }) : null;
       if (!pack) return;
       directory = `${config.build.assetsDir}/iconpacks/fontawesome-pro-${pack.version}`;
       stylesheet = proStylesheet(pack);
-      fileName = `pro-${createHash("sha256").update(stylesheet).digest("hex").slice(0, 10)}.css`;
+      fileName = `pro-${hash(stylesheet).slice(0, 10)}.css`;
       for (const line of stylesheet.matchAll(/url\(webfonts\/([^)]+)\)/g)) files.add(line[1]);
       config.logger.info(`Font Awesome Pro ${pack.version}: ${pack.styles.length} styles on offer`
         + (pack.missing.length ? ` (left out — ${pack.missing.join("; ")})` : ""));
@@ -164,23 +186,6 @@ export function iconPacks(options) {
       for (const file of files) {
         this.emitFile({ type: "asset", fileName: `${directory}/webfonts/${file}`, source: readFileSync(join(vendorDir, "webfonts", file)) });
       }
-    },
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        if (!pack) return next();
-        const path = (request.url ?? "").split("?")[0];
-        const prefix = `${base}${directory}/`;
-        if (!path.startsWith(prefix)) return next();
-        const rest = path.slice(prefix.length);
-        if (rest === fileName) {
-          response.setHeader("Content-Type", "text/css; charset=utf-8");
-          return response.end(stylesheet);
-        }
-        const font = rest.startsWith("webfonts/") ? rest.slice("webfonts/".length) : "";
-        if (!files.has(font)) return next();
-        response.setHeader("Content-Type", "font/woff2");
-        return response.end(readFileSync(join(vendorDir, "webfonts", font)));
-      });
     }
   };
 }

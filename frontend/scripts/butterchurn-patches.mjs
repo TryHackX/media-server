@@ -1892,6 +1892,7 @@ export function eelCompilerModule(butterchurnSource) {
 }
 
 const BUTTERCHURN_FILE = /[\\/]node_modules[\\/]butterchurn[\\/]dist[\\/]butterchurn\.js$/;
+const BUTTERCHURN = /[\\/]node_modules[\\/]butterchurn[\\/]/;
 
 /** Reads the installed butterchurn, patched. */
 export function patchedButterchurnSource(require) {
@@ -1899,14 +1900,18 @@ export function patchedButterchurnSource(require) {
 }
 
 export function butterchurnPatches() {
+  const unpatched = new Set();
   return {
     name: "tryhackx-butterchurn-patches",
     enforce: "pre",
-    // The dev server would otherwise pre-bundle butterchurn without these transforms.
-    config: () => ({ optimizeDeps: { exclude: ["butterchurn"] } }),
     transform(code, id) {
-      if (!BUTTERCHURN_FILE.test(id.split("?")[0])) return null;
-      return { code: patchButterchurn(code), map: null };
+      const file = id.split("?")[0];
+      if (BUTTERCHURN_FILE.test(file)) return { code: patchButterchurn(code), map: null };
+      if (BUTTERCHURN.test(file)) unpatched.add(file);
+      return null;
+    },
+    buildEnd(error) {
+      if (!error && unpatched.size) this.error(`butterchurn comes from ${[...unpatched].join(", ")}, which its patches do not know`);
     }
   };
 }

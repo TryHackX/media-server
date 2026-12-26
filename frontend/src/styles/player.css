@@ -431,6 +431,29 @@
     box-shadow: var(--glow-accent);
   }
 
+  /* The track is on its way (dock.ts, setBusy): a ring around the button. */
+  .audio-dock.is-busy .player-control--primary::before {
+    position: absolute;
+    border: 2px solid color-mix(in srgb, var(--color-accent) 25%, transparent);
+    border-top-color: var(--color-accent);
+    border-radius: 50%;
+    content: "";
+    inset: -0.35rem;
+    pointer-events: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .audio-dock.is-busy .player-control--primary::before {
+      animation: dock-busy 900ms linear infinite;
+    }
+
+    @keyframes dock-busy {
+      to {
+        transform: rotate(1turn);
+      }
+    }
+  }
+
   /* A favourite keeps its own colour, in the dock as on a card. */
   .audio-dock__favorite.is-active {
     color: var(--color-favorite);

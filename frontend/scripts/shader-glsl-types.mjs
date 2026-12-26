@@ -912,7 +912,7 @@ export function findConversions(source) {
         return;
       }
       const bodyStart = at;
-      scopes = [globals, new Map(paramNames.filter(Boolean).map((paramName, index) => [paramName, params[index]]))];
+      scopes = [globals, new Map(paramNames.map((paramName, index) => [paramName, params[index]]).filter(([paramName]) => paramName))];
       const before = fixes.length;
       try {
         statement(type);

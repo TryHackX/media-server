@@ -129,6 +129,8 @@ function Set-SetupSampleMaintain {
         Found = $true; Root = $root; SameTree = $false; Config = "$root\config\config.local.toml"; VenvPython = "$root\.venv\Scripts\python.exe"; HasVenv = $true; VenvWorks = $true
         OpenSecrets = $(if ($problem) { @("$root\config\config.local.toml") } else { @() })
         Version = $(if ($problem) { '0.1.0' } else { $State.Version }); State = $State.SavedState; Port = 8765
+        Details = @{ Schema = $(if ($problem) { $null } else { @{ pending = @(); applied = 53; files = 53 } })
+            SchemaError = $(if ($problem) { "Can't connect to MySQL server on '127.0.0.1'" } else { '' }) }
         Health = @{ Running = (-not $problem); Ready = (-not $problem) }
         Alias = @{ File = 'C:\wamp64\alias\tryhackx-media-server.conf'; Root = $root; Managed = $true }
         Aliases = @(@{ File = 'C:\wamp64\alias\tryhackx-media-server.conf'; Root = $root; Managed = $true })
@@ -204,8 +206,21 @@ function Get-SetupPreviewShots {
                 $s.Results = @{ BundleDir = 'C:\TryHackX\MediaServer\runtime\vps-bundle'; GuideFile = ('C:\TryHackX\MediaServer\runtime\vps-bundle\' + $guide)
                     ScanStarted = $true; Warnings = (New-Object System.Collections.ArrayList) }
             }),
+        (& $shot '10-finish-warning' 'install' 'finish' { param($s)
+                Set-SetupSampleAccess $s 'lan'
+                $s.Results = @{ Errors = @((T 'log.verify.internal.failed' 'media-transfer/health/ready -> 200 (403)'))
+                    Warnings = @((T 'log.verify.page.failed' 'http://127.0.0.1/ -> 500'), (T 'log.service.notReady' 8765)) }
+            }),
+        (& $shot '10-finish-dry' 'install' 'finish' { param($s) $script:SetupContext.DryRun = $true }),
         (& $shot '20-status' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'ok' }),
         (& $shot '20-status-problem' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'problem' }),
+        (& $shot '20-status-update' 'status' 'status' { param($s)
+                Set-SetupSampleMaintain $s 'ok'
+                $s.Env.Existing.Update = @{ from = '1.0.0'; to = $s.Version; copied = $true }
+                $s.Env.Existing.Health = @{ Running = $false; Ready = $false }
+                $s.Env.Existing.Details.Schema = @{ pending = @('054.sql', '055.sql'); applied = 53; files = 55 }
+            }),
+        (& $shot '20-status-older' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.Existing.Version = '9.4.0' }),
         (& $shot '21-folders' 'folders' 'media' { param($s) Set-SetupSampleMaintain $s 'ok' }),
         (& $shot '22-access' 'access' 'access' { param($s) Set-SetupSampleMaintain $s 'ok' }),
         (& $shot '22-access-https' 'access' 'access' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.Wamp.Apache.HttpsHosts = @('home.example.org') }),
@@ -230,6 +245,7 @@ function Invoke-SetupPreview {
     try {
         foreach ($shot in @(Get-SetupPreviewShots)) {
             if ($Only.Count -gt 0 -and $Only -notcontains $shot.Name) { continue }
+            $script:SetupContext.DryRun = $false
             $state = New-SetupSampleState -SourceRoot $SourceRoot -Variant $shot.Variant
             $state.Flow = $shot.Flow
             if ($shot.Flow -ne 'install' -and $shot.Flow -ne 'status') { $state.Mode = 'maintain' }

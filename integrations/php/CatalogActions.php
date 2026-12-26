@@ -606,8 +606,7 @@ final class CatalogActions
     /**
      * The account's favourite visualizer presets, by visualizer, in the order they were starred.
      *
-     * `stored` is false for a guest and on an install that has not run migration 040: the
-     * panel then keeps the favourites in the browser, as it did before.
+     * `stored` is false for a guest: the panel then keeps the favourites in the browser.
      *
      * @return array{stored: bool, favorites: array<string, list<array{id: string, label: string}>>|object}
      */
@@ -2323,7 +2322,25 @@ final class CatalogActions
                     email_verified_at, last_login_at, created_at, updated_at
              FROM users ORDER BY username'
         )->fetchAll(PDO::FETCH_ASSOC);
-        return ['users' => $users] + $this->indexingStatus($identity) + ['settings' => $this->settingsSnapshot(true)];
+        return ['users' => $users] + $this->indexingStatus($identity)
+            + ['settings' => $this->settingsSnapshot(true), 'schema' => $this->schemaVersions()];
+    }
+
+    /**
+     * The newest migration the database has and the newest one this program brings (null when it cannot be read).
+     *
+     * @return array{database: int, program: int|null}
+     */
+    private function schemaVersions(): array
+    {
+        $program = null;
+        foreach (@scandir(dirname(__DIR__, 2) . '/migrations') ?: [] as $file) {
+            if (preg_match('/^(\d+)_.*\.sql$/D', $file, $match) === 1) {
+                $program = max($program ?? 0, (int) $match[1]);
+            }
+        }
+        $database = $this->database->query('SELECT MAX(version) FROM schema_migrations')->fetchColumn();
+        return ['database' => (int) $database, 'program' => $program];
     }
 
     /**

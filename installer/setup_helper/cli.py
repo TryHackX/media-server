@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import answers, apacheconf, debian, flat, naming, tomledit, vpsbundle
+from . import answers, apacheconf, debian, flat, naming, schema, tomledit, vpsbundle
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -105,6 +105,10 @@ def _private_writer(project_root: str) -> Callable[[Path, str], None]:
 
 def config_summary(request: dict[str, Any]) -> dict[str, Any]:
     return {"summary": tomledit.summary(_read(_need(request, "config")))}
+
+
+def schema_state(request: dict[str, Any]) -> dict[str, Any]:
+    return schema.schema_state(Path(_need(request, "config")), Path(_need(request, "migrations")))
 
 
 def config_roots(request: dict[str, Any]) -> dict[str, Any]:
@@ -559,6 +563,7 @@ def debian_password(request: dict[str, Any]) -> dict[str, Any]:
 
 COMMANDS: dict[str, Handler] = {
     "config-summary": config_summary,
+    "schema-state": schema_state,
     "config-roots": config_roots,
     "config-access": config_access,
     "assign-ids": assign_ids,

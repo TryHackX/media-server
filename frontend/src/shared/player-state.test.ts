@@ -209,21 +209,29 @@ test("the search stops at the end of the list and at its page budget", async () 
 });
 
 test("a restored track resumes from the newer record of the same track", () => {
+  const now = 20_000;
   const snapshot = { currentId: 7, savedAt: 1000, position: 12, playing: true, listenedSeconds: 10, playbackCounted: false };
   // Every few seconds of playback only the small record is written.
   assert.deepEqual(
-    resumePoint(snapshot, { mediaItemId: 7, savedAt: 9000, position: 95.5, playing: false, listenedSeconds: 90, playbackCounted: true }),
+    resumePoint(snapshot, { mediaItemId: 7, savedAt: 9000, position: 95.5, playing: false, listenedSeconds: 90, playbackCounted: true }, now),
     { position: 95.5, playing: false, listenedSeconds: 90, counted: true }
   );
   // A record about another track, or older than the snapshot, is ignored.
   const fromSnapshot = { position: 12, playing: true, listenedSeconds: 10, counted: false };
-  assert.deepEqual(resumePoint(snapshot, { mediaItemId: 8, savedAt: 9000, position: 95 }), fromSnapshot);
-  assert.deepEqual(resumePoint(snapshot, { mediaItemId: 7, savedAt: 500, position: 95 }), fromSnapshot);
-  assert.deepEqual(resumePoint(snapshot, null), fromSnapshot);
+  assert.deepEqual(resumePoint(snapshot, { mediaItemId: 8, savedAt: 9000, position: 95 }, now), fromSnapshot);
+  assert.deepEqual(resumePoint(snapshot, { mediaItemId: 7, savedAt: 500, position: 95 }, now), fromSnapshot);
+  assert.deepEqual(resumePoint(snapshot, null, now), fromSnapshot);
   // A snapshot written by an older build has no timestamp; a record is newer than it.
-  assert.equal(resumePoint({ currentId: 7, position: 3 }, { mediaItemId: 7, savedAt: 1, position: 40 }).position, 40);
+  assert.equal(resumePoint({ currentId: 7, position: 3 }, { mediaItemId: 7, savedAt: 1, position: 40 }, now).position, 40);
   // Garbage in storage never becomes a negative or NaN second.
-  assert.deepEqual(resumePoint({ currentId: null, position: "x", listenedSeconds: -4 }, null), { position: 0, playing: false, listenedSeconds: 0, counted: false });
+  assert.deepEqual(resumePoint({ currentId: null, position: "x", listenedSeconds: -4 }, null, now), { position: 0, playing: false, listenedSeconds: 0, counted: false });
+});
+
+test("a page opened long after the music stopped keeps the second and waits for a press", () => {
+  const now = Date.now();
+  const left = (minutes: number) => resumePoint({ currentId: 7, savedAt: now - minutes * 60_000, position: 12, playing: true }, null, now);
+  assert.deepEqual([left(5).playing, left(300).playing], [true, false]);
+  assert.equal(left(300).position, 12);
 });
 
 test("a volume read from storage is a level the element will take, whatever was stored", () => {

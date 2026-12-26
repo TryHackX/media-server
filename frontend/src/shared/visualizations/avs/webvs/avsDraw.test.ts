@@ -1,30 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
-// avsDraw.ts and its neighbours import without extensions (lodash-es by file too), and some have
-// enums: resolved and transformed here (tests only), then loaded.
-registerHooks({
-  resolve(specifier, context, next) {
-    try {
-      return next(specifier, context);
-    } catch (error) {
-      if (specifier.startsWith(".") && !specifier.endsWith(".ts")) return next(`${specifier}.ts`, context);
-      if (!specifier.startsWith(".") && !specifier.endsWith(".js")) return next(`${specifier}.js`, context);
-      throw error;
-    }
-  },
-  load(url, context, next) {
-    if (url.startsWith("file:") && url.endsWith(".ts") && !url.endsWith(".test.ts")) {
-      // webgl/Buffer.ts imports the type TypedArray with its values (a bundler drops it).
-      const source = readFileSync(fileURLToPath(url), "utf8").replace("import { isTypedArray, TypedArray } from", "import { isTypedArray } from");
-      return { format: "module", source: stripTypeScriptTypes(source, { mode: "transform" }), shortCircuit: true };
-    }
-    return next(url, context);
-  }
-});
+import "../../../../../scripts/test-hooks.mjs";
 
 const draw = await import("./avsDraw.ts");
 

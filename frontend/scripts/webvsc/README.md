@@ -58,6 +58,11 @@ of fixes the published package does not have; each is marked `Fork (TryHackX)`:
   4294967288 and the text was drawn off screen — 1,236 Text effects of the
   presets at hand (2026-11) have a negative shift.
 
+- `lib/util.js` `getColorList`: AVS reads no colours when a preset claims more than
+  16, and goes on right after the number; the list then comes out 17 long, which the
+  engine takes for none. `getColorMap` refuses a map of more than 256 colours. Read as
+  claimed, a damaged file of 41 bytes filled the memory of the whole build.
+
 Not changed here but worth knowing: what webvsc calls the Convolution Filter's
 `edgeMode` (`EXTEND`/`WRAP`) is AVS's "wrap" flag — a negative result wraps
 round to white — not an edge mode; AVS always extends the picture's edges. The

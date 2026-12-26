@@ -434,6 +434,10 @@ var getColorList = function (blob, offset) {
     var colors = [];
     var num = getUInt32(blob, offset);
     var size = sizeInt + num * sizeInt;
+    // Fork (TryHackX): AVS reads no colours when a preset claims more than its 16, only the number.
+    if (num > 16) {
+        return [new Array(17).fill('#000000'), sizeInt];
+    }
     while (num > 0) {
         offset += sizeInt;
         colors.push(getColor(blob, offset)[0]);
@@ -475,6 +479,10 @@ var getColorMaps = function (blob, offset) {
 };
 exports.getColorMaps = getColorMaps;
 var getColorMap = function (blob, offset, num) {
+    // Fork (TryHackX): a map has 256 positions; a damaged file may claim billions.
+    if (num > 256) {
+        throw new ConvertException('Color map with ' + num + ' colors');
+    }
     var colorMap = [];
     for (var i = 0; i < num; i++) {
         var pos = getUInt32(blob, offset);

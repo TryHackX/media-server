@@ -196,9 +196,10 @@ export function readDeclaration(tokens, structs = new Set()) {
     if (code[at].text === "layout") {
       let depth = 0;
       const start = at;
+      at += 1;
       do {
-        if (code[at].text === "(") depth += 1;
-        if (code[at].text === ")") depth -= 1;
+        if (code[at]?.text === "(") depth += 1;
+        if (code[at]?.text === ")") depth -= 1;
         at += 1;
       } while (at < code.length && depth > 0);
       qualifiers.push(join(code.slice(start, at)));

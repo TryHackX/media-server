@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 
+import { appBase } from "./scripts/app-base.mjs";
 import { avsApes } from "./scripts/avs-apes.mjs";
 import { avsPresets } from "./scripts/avs-presets.mjs";
 import { butterchurnPatches } from "./scripts/butterchurn-patches.mjs";
@@ -29,7 +30,7 @@ declare const process: { env: Record<string, string | undefined> };
  * `appUrl()` reads at runtime), and the service worker's scope. Keeping it in
  * one variable is the only reason they cannot drift apart.
  */
-const base = (process.env.MEDIA_APP_BASE || "/").replace(/\/*$/, "/");
+const base = appBase(process.env.MEDIA_APP_BASE);
 
 /** Put the same base into the pages, so nothing has to be edited by hand. */
 const applyBase = {

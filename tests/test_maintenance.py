@@ -153,8 +153,8 @@ def test_an_unreachable_catalogue_still_lets_the_metadata_queue_run(
     assert calls["titles"] == []
     assert len(calls["metadata"]) == 1
     assert _steps(report, "roots")[0]["status"] == "failed"
-    # Every root is reported as skipped, so the run never looks like it scanned.
-    assert {entry["status"] for entry in _steps(report, "scan")} == {"skipped"}
+    # Said once and by its name; the advice about choosing a kind is for a library nobody has scanned.
+    assert _steps(report, "scan") == [{"step": "scan", "status": "skipped", "reason": "baza nie odpowiada"}]
     assert report["status"] == "partial"
 
 

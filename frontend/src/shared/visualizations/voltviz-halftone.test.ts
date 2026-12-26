@@ -1,19 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import test from "node:test";
 
-// halftone.ts imports the interface language without an extension: resolved here (tests only).
-registerHooks({
-  resolve(specifier, context, next) {
-    try {
-      return next(specifier, context);
-    } catch (error) {
-      if (specifier.startsWith(".") && !specifier.endsWith(".ts")) return next(`${specifier}.ts`, context);
-      throw error;
-    }
-  }
-});
+import "../../../scripts/test-hooks.mjs";
 
 const { HALFTONE_MODES, HALFTONE_SHAPES, halftoneVariants } = await import("./voltviz/halftone.ts");
 const { provideDictionary, setLanguage } = await import("../i18n.ts");

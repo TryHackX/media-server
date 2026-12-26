@@ -27,6 +27,8 @@ function Get-SetupPaths {
         SelfKey     = Join-Path $root 'config\tls\selfsigned-key.pem'
         BundleDir   = Join-Path $root 'runtime\vps-bundle'
         StateFile   = Join-Path $root $script:SetupNames.StateFile
+        PendingFile = Join-Path $root $script:SetupNames.PendingFile
+        UpdateFile  = Join-Path $root $script:SetupNames.UpdateFile
         Scripts     = Join-Path $root 'scripts'
         # Templates are read from the tree the wizard runs from: before the copy
         # step (and in a dry run) the target does not have them yet.
@@ -64,7 +66,10 @@ function Get-SetupAccessValues {
 function New-SetupSecretFile {
     <# A temporary file only this account (and SYSTEM) can read, created empty and filled afterwards. #>
     param([string] $Content)
-    $path = Join-Path ([System.IO.Path]::GetTempPath()) ('thx-' + [Guid]::NewGuid().ToString('N') + '.cnf')
+    # mysql.exe of MySQL does not open an option file whose path has a letter outside ASCII (C:\Users\<name>\...).
+    $folder = [System.IO.Path]::GetTempPath()
+    if ($folder -match '[^\x20-\x7E]') { $folder = Join-Path $env:SystemRoot 'Temp' }
+    $path = Join-Path $folder ('thx-' + [Guid]::NewGuid().ToString('N') + '.cnf')
     [System.IO.File]::WriteAllBytes($path, (New-Object byte[] 0))
     $security = New-Object System.Security.AccessControl.FileSecurity
     $security.SetAccessRuleProtection($true, $false)
@@ -266,7 +271,7 @@ function Test-SetupAdminAccount {
 # Private files and everything a machine builds for itself stay behind: the target gets its
 # own environment, its own configuration and its own caches. Shared by the copy and its file list.
 $script:SetupCopyExcludeDirs = @('.git', '.venv', 'node_modules', 'runtime', 'logs', 'scratch', 'dist', 'backups', '.pytest_cache', '.ruff_cache', '__pycache__', '.claude', '.idea', '.vscode')
-$script:SetupCopyExcludeFiles = @('*.local.toml', '*.local.php', '*.local.json', 'installer.pending.json', '*.pyc', '*.log', '*.pid')
+$script:SetupCopyExcludeFiles = @('*.local.toml', '*.local.php', '*.local.json', 'installer.pending.json', 'installer.update.json', '*.pyc', '*.log', '*.pid')
 
 # Folders left behind only where they stand at the top of the tree. frontend\ holds the
 # interface's sources, the packs of frontend\vendor and node_modules - what Step-BuildFrontend
@@ -353,9 +358,43 @@ function Step-BuildFrontend {
     if (-not $script:SetupContext.DryRun -and -not (Test-Path -LiteralPath $index -PathType Leaf)) { throw (T 'error.frontend.noBuild' $index) }
 }
 
+function Save-SetupRecord {
+    <#
+        What a run switched off or on is written down at once, not at its end: a run that stops half
+        way can still be undone by a later one. A first installation keeps it in its own marker.
+    #>
+    param([hashtable] $State, [scriptblock] $Change)
+    $paths = Get-SetupPaths $State
+    $file = if ($State.Flow -eq 'install') { $paths.PendingFile } else { $paths.StateFile }
+    $record = Read-SetupJsonFile $file
+    if (-not $record) { $record = @{} }
+    & $Change $record
+    Invoke-SetupChange -What (T 'log.state.write' $file) -Do { Write-SetupTextFile $file (ConvertTo-Json -InputObject $record -Depth 6) } | Out-Null
+}
+
+function Set-SetupUpdateMarker {
+    <# While it is there the site says that an update is running, and the next start of the wizard offers to finish it. #>
+    param([hashtable] $State, [hashtable] $Change)
+    $file = (Get-SetupPaths $State).UpdateFile
+    $record = Read-SetupJsonFile $file
+    if (-not $record) { $record = @{ started = (Get-Date).ToString('s'); from = (Get-SetupVersion $State.TargetRoot); copied = [bool] $State.InPlace } }
+    $record.to = [string] $State.Version
+    $record.source = [string] $State.SourceRoot
+    foreach ($key in $Change.Keys) { $record[$key] = $Change[$key] }
+    Invoke-SetupChange -What (T 'log.update.marker' $file) -Do { Write-SetupTextFile $file (ConvertTo-Json -InputObject $record -Depth 2) } | Out-Null
+}
+
+function Clear-SetupUpdateMarker {
+    param([hashtable] $State)
+    $file = (Get-SetupPaths $State).UpdateFile
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    Invoke-SetupChange -What (T 'log.update.markerGone' $file) -Do { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } | Out-Null
+}
+
 function Step-CopyFiles {
     param([hashtable] $State)
     if ($State.InPlace) { Write-SetupLog (T 'log.copy.inPlace' $State.TargetRoot); return }
+    if ($State.Flow -eq 'update') { $State.Results.HalfDone = $true }
     $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
     $source = $State.SourceRoot.TrimEnd('\')
     $target = $State.TargetRoot.TrimEnd('\')
@@ -372,6 +411,7 @@ function Step-CopyFiles {
             -OemOutput -SuccessCodes @(0, 1, 2, 3, 4, 5, 6, 7) | Out-Null
     }
     Remove-SetupStaleFiles $State $target (Get-SetupPackageFiles $source)
+    if ($State.Flow -eq 'update') { Set-SetupUpdateMarker $State @{ copied = $true } }
 }
 
 function Get-SetupServiceAccountSids {
@@ -433,6 +473,30 @@ function Step-ProtectSecrets {
     if ($files.Count -eq 0) { Write-SetupLog (T 'log.secrets.none') 'ok' }
 }
 
+function Step-DownloadPackages {
+    param([hashtable] $State)
+    $paths = Get-SetupPaths $State
+    $lock = Join-Path $State.SourceRoot 'requirements.lock'
+    $python = if (Test-SetupPip $paths.VenvPython) { $paths.VenvPython } else { [string] $State.Env.Python.Exe }
+    if ($State.Results.Packages -and (Test-Path -LiteralPath $State.Results.Packages)) { return }
+    $pip = @('-m', 'pip', '--disable-pip-version-check')
+    $required = @('--require-hashes', '-r', $lock)
+    if ($python -eq $paths.VenvPython) {
+        $check = Invoke-SetupProcess -File $python -Arguments ($pip + @('install', '--dry-run', '--no-index', '--quiet') + $required) -Quiet -TimeoutSeconds 300
+        if ($check.ExitCode -eq 0) { Write-SetupLog (T 'log.packages.current') 'ok'; return }
+    }
+    $folder = Join-Path ([System.IO.Path]::GetTempPath()) ('thx-packages-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        Invoke-SetupCommand -File $python -Arguments ($pip + @('download', '--dest', $folder) + $required) -TimeoutSeconds 1800 `
+            -Environment @{ PYTHONIOENCODING = 'utf-8'; PYTHONUTF8 = '1' } | Out-Null
+    } catch {
+        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-SetupCancelled) { throw }
+        throw (T 'error.packages')
+    }
+    $State.Results.Packages = $folder
+}
+
 function Step-PythonEnvironment {
     param([hashtable] $State)
     $paths = Get-SetupPaths $State
@@ -440,30 +504,31 @@ function Step-PythonEnvironment {
     $arguments = @((Join-Path $paths.Scripts 'install.py'), '--non-interactive', '--port', [string] $State.ServicePort)
     $environment = @{ PYTHONIOENCODING = 'utf-8'; PYTHONUTF8 = '1' }
     $venvDir = Join-Path $paths.Root '.venv'
-    if ((Test-Path -LiteralPath $paths.VenvPython) -and -not (Test-SetupPythonStarts $paths.VenvPython -Fresh)) {
-        # install.py builds the environment only where there is none; one that no longer
-        # starts (its Python was upgraded or removed) has to go first, or Repair cannot help.
+    $packages = [string] $State.Results.Packages
+    if ($packages) { $arguments += @('--packages', $packages) }
+    if (@('update', 'repair') -contains $State.Flow) { $State.Results.HalfDone = $true }
+    if ((Test-Path -LiteralPath $venvDir) -and -not (Test-SetupPip $paths.VenvPython)) {
         Invoke-SetupChange -What (T 'log.venv.broken' $venvDir) -Do { Remove-Item -LiteralPath $venvDir -Recurse -Force } | Out-Null
     }
     if ($State.Flow -eq 'install') {
         # The folder is an installation in progress until Step-SaveState removes this: a run
         # that stops half way (a failed download, a closed window) is offered to be finished
         # next time instead of being taken for a finished installation (Detect, PagesInstall).
-        $pending = Join-Path $paths.Root 'config\installer.pending.json'
+        $pending = $paths.PendingFile
         if (-not (Test-Path -LiteralPath $pending)) {
             $marker = ConvertTo-Json -InputObject @{ started = (Get-Date).ToString('s'); source = [string] $State.SourceRoot } -Depth 2
-            Invoke-SetupChange -What (T 'log.pending.write' $pending) -Do {
-                New-Item -ItemType Directory -Path (Split-Path -Parent $pending) -Force | Out-Null
-                Write-SetupTextFile $pending $marker
-            } | Out-Null
+            Invoke-SetupChange -What (T 'log.pending.write' $pending) -Do { Write-SetupTextFile $pending $marker } | Out-Null
         }
     }
-    if ($State.Flow -eq 'install' -and ($State.Results.ConfigCreated -or $State.ResumeRoot) -and (Test-Path -LiteralPath $paths.Config)) {
-        # A second attempt of the same installation: the user may have gone back and
-        # changed the database or the folders, and install.py never rewrites a
-        # configuration that exists. The one from the first attempt is ours - no service
-        # has used its key yet - so it is made again from the current answers.
-        Invoke-SetupChange -What (T 'log.config.redo' $paths.Config) -Do { Remove-Item -LiteralPath $paths.Config -Force } | Out-Null
+    if ($State.Flow -eq 'install' -and (Test-Path -LiteralPath $paths.Config)) {
+        # install.py never rewrites a configuration that exists, and the answers may have changed since
+        # the last attempt. One from an earlier start of the wizard may have been in use: it is kept.
+        if ($State.Results.ConfigCreated) {
+            Invoke-SetupChange -What (T 'log.config.redo' $paths.Config) -Do { Remove-Item -LiteralPath $paths.Config -Force } | Out-Null
+        } elseif ($State.ResumeRoot) {
+            $copy = Join-Path (Split-Path -Parent $paths.Config) ('config.backup-{0}.local.toml' -f (Get-SetupStamp))
+            Invoke-SetupChange -What (T 'log.config.kept' $copy) -Do { Move-Item -LiteralPath $paths.Config -Destination $copy } | Out-Null
+        }
     }
     $fresh = -not (Test-Path -LiteralPath $paths.Config)
     if ($fresh) {
@@ -477,7 +542,12 @@ function Step-PythonEnvironment {
         $environment['MEDIA_SERVER_DB_PASSWORD'] = [string] $database.AppPassword
     }
     try {
-        Invoke-SetupCommand -File $python -Arguments $arguments -WorkingDirectory $paths.Root -Environment $environment -TimeoutSeconds 2400 | Out-Null
+        $result = Invoke-SetupCommand -File $python -Arguments $arguments -WorkingDirectory $paths.Root -Environment $environment -TimeoutSeconds 2400 -SuccessCodes @(0, 1)
+        # install.py ends a refusal with one sentence; the pip output above it stays in the log.
+        if ($result.ExitCode -ne 0) {
+            $reason = [string] (@($result.Output | Where-Object { $_ -and $_.Trim() }) | Select-Object -Last 1)
+            throw $(if ($reason) { $reason } else { T 'error.command' 'install.py' $result.ExitCode '' })
+        }
     } finally {
         # install.py writes the configuration first and builds the environment after:
         # when the download fails, the file is already there, and it is this run's.
@@ -487,6 +557,8 @@ function Step-PythonEnvironment {
         if (-not (Test-Path -LiteralPath $paths.Config)) { throw (T 'error.noConfig' $paths.Config) }
         if (-not (Test-Path -LiteralPath $paths.VenvPython)) { throw (T 'error.noVenv' $paths.VenvPython) }
     }
+    if ($packages) { Remove-Item -LiteralPath $packages -Recurse -Force -ErrorAction SilentlyContinue; $State.Results.Remove('Packages') }
+    if ($State.Flow -eq 'repair') { $State.Results.HalfDone = $false }
 }
 
 function Step-ConfigAccess {
@@ -503,10 +575,17 @@ function Step-ConfigAccess {
         config = $paths.Config; project_root = $State.SourceRoot; base_url = $values.BaseUrl; proxy_trusted = $values.Trusted
         require_https = $values.RequireHttps; dry_run = [bool] $script:SetupContext.DryRun
     }
-    if (-not $answer.changed) { Write-SetupLog (T 'log.config.unchanged') 'ok'; return }
+    Write-SetupConfigAnswer $State $answer
+}
+
+function Write-SetupConfigAnswer {
+    param([hashtable] $State, $Answer)
+    if (-not $Answer.changed) { Write-SetupLog (T 'log.config.unchanged') 'ok'; return }
     $level = if ($script:SetupContext.DryRun) { 'dry' } else { 'ok' }
-    foreach ($change in @($answer.changes)) { Write-SetupLog ("config.local.toml: $change") $level }
-    if ($answer.backup) { Write-SetupLog (T 'log.config.backup' $answer.backup) }
+    foreach ($change in @($Answer.changes)) { Write-SetupLog ("config.local.toml: $change") $level }
+    if (-not $Answer.backup) { return }
+    Write-SetupLog (T 'log.config.backup' $Answer.backup)
+    if ($State.Flow -ne 'install') { $State.ConfigBackup = @{ Path = (Get-SetupPaths $State).Config; Copy = [string] $Answer.backup } }
 }
 
 function Step-ConfigRoots {
@@ -516,10 +595,7 @@ function Step-ConfigRoots {
     $answer = Invoke-SetupHelper -Python (Get-SetupHelperPython $State) -Command 'config-roots' -Request @{
         config = $paths.Config; project_root = $State.SourceRoot; roots = $roots; dry_run = [bool] $script:SetupContext.DryRun
     }
-    if (-not $answer.changed) { Write-SetupLog (T 'log.config.unchanged') 'ok'; return }
-    $level = if ($script:SetupContext.DryRun) { 'dry' } else { 'ok' }
-    foreach ($change in @($answer.changes)) { Write-SetupLog ("config.local.toml: $change") $level }
-    if ($answer.backup) { Write-SetupLog (T 'log.config.backup' $answer.backup) }
+    Write-SetupConfigAnswer $State $answer
 }
 
 function Step-DatabaseCreate {
@@ -550,8 +626,8 @@ function Step-DatabaseMigrate {
     Invoke-SetupCommand -File $paths.VenvPython -WorkingDirectory $paths.Root -Environment @{ PYTHONIOENCODING = 'utf-8' } -Arguments @(
         '-m', 'media_server', '--config', $paths.Config, 'migrate', '--as-user', [string] $database.AdminUser, '--password-stdin'
     ) -StdinText ([string] $database.AdminPassword + "`n") -StdinNote (T 'log.stdin.adminPassword') -Uninterruptible | Out-Null
-    # No time limit and no cancel half way: DDL is not transactional in MySQL, and a migration
-    # killed in the middle leaves a schema no later run can apply cleanly.
+    # The program and its database agree again: from here on the service may be started.
+    $State.Results.HalfDone = $false
 }
 
 function Get-SetupDumpTool {
@@ -570,8 +646,8 @@ function Step-DatabaseBackup {
     <#
         Before an update migrates anything: the whole database, dumped with the administrator's
         sign-in into backups\database, a folder only the administrators, SYSTEM and this account
-        can open (audit P3-12). A migration that goes wrong is then a restore, not a loss:
-        mysql -u root <database> < <file>.
+        can open (audit P3-12). A migration that goes wrong is then a restore, not a loss
+        (docs\BACKUP.md).
     #>
     param([hashtable] $State)
     $paths = Get-SetupPaths $State
@@ -612,6 +688,8 @@ function Step-RegisterRoots {
     $arguments = @('-m', 'media_server', '--config', $paths.Config, 'roots', 'sync', '--disable-unconfigured')
     foreach ($root in @($State.Roots)) { $arguments += @('--kind', ('{0}={1}' -f $root.Id, $root.Kind)) }
     Invoke-SetupCommand -File $paths.VenvPython -WorkingDirectory $paths.Root -Environment @{ PYTHONIOENCODING = 'utf-8' } -Arguments $arguments -TimeoutSeconds 120 | Out-Null
+    # The configuration and the catalogue agree on the folders from here on.
+    if ($State.Flow -eq 'folders') { Clear-SetupUndo $State }
 }
 
 function Step-CreateAdmin {
@@ -712,6 +790,7 @@ function Step-Certificate {
     if ($access.Mode -eq 'vps' -and -not $access.Regenerate) {
         $adopted = Find-SetupAdoptableOrigin $State
         if ($adopted) {
+            Save-SetupCertificate $State $certificate $key
             Invoke-SetupChange -What (T 'log.cert.adopt' $adopted.Certificate $certificate) -Do {
                 Protect-SetupFolder $folder
                 Copy-Item -LiteralPath $adopted.Certificate -Destination $certificate -Force
@@ -722,6 +801,7 @@ function Step-Certificate {
         }
     }
     Invoke-SetupChange -What (T 'log.cert.folder' $folder) -Do { Protect-SetupFolder $folder } | Out-Null
+    Save-SetupCertificate $State $certificate $key
     # A server certificate, not an authority. `req -x509` with WampServer's openssl.cnf adds its
     # v3_ca extensions (CA:TRUE), and Firefox refuses a CA certificate presented by a server with no
     # way to proceed (MOZILLA_PKIX_ERROR_CA_CERT_USED_AS_END_ENTITY): for a self-signed site that is
@@ -759,10 +839,21 @@ function Update-SetupServerFile {
     [void] $State.ApacheChanges.Add(@{ Path = $Path; Backup = $backup; Existed = $existed })
 }
 
-function Restore-SetupServerFiles {
-    <# The rollback: every WampServer file this run touched goes back to what it was. #>
+function Clear-SetupUndo {
+    <# What has been done so far stays: a later failure no longer takes it back. #>
     param([hashtable] $State)
-    $changes = @($State.ApacheChanges)
+    $State.Backups = $null
+    $State.ApacheChanges = New-Object System.Collections.ArrayList
+    $State.ApacheChanged = $false
+    $State.ApacheRestarting = $false
+    $State.ConfigBackup = $null
+    $State.CertificateBackup = $null
+}
+
+function Undo-SetupChanges {
+    <# Every file this attempt changed and did not finish goes back: WampServer's, the private configuration, the certificate. #>
+    param([hashtable] $State)
+    $changes = @($State.ApacheChanges | Where-Object { $_ })
     [array]::Reverse($changes)
     foreach ($change in $changes) {
         try {
@@ -773,7 +864,44 @@ function Restore-SetupServerFiles {
             Write-SetupLog (T 'log.file.restoreFailed' $change.Path $_.Exception.Message) 'error'
         }
     }
-    $State.ApacheChanges.Clear()
+    $config = $State.ConfigBackup
+    if ($config) {
+        try {
+            # Written into the file that is there: it keeps its own permissions.
+            [System.IO.File]::WriteAllBytes($config.Path, [System.IO.File]::ReadAllBytes($config.Copy))
+            Remove-Item -LiteralPath $config.Copy -Force
+            Write-SetupLog (T 'log.file.restored' $config.Path) 'warn'
+        } catch { Write-SetupLog (T 'log.file.restoreFailed' $config.Path $_.Exception.Message) 'error' }
+    }
+    foreach ($file in @($State.CertificateBackup | Where-Object { $_ })) {
+        try {
+            if ($file.Copy) { Move-Item -LiteralPath $file.Copy -Destination $file.Path -Force }
+            else { Remove-Item -LiteralPath $file.Path -Force -ErrorAction SilentlyContinue }
+            Write-SetupLog (T 'log.file.restored' $file.Path) 'warn'
+        } catch { Write-SetupLog (T 'log.file.restoreFailed' $file.Path $_.Exception.Message) 'error' }
+    }
+    $restart = ([bool] $State.ApacheRestarting -and $changes.Count -gt 0)
+    Clear-SetupUndo $State
+    if ($restart) {
+        try { Restart-SetupService ([string] $State.Env.Wamp.Apache.Service.Name); [void] (Wait-SetupPort 80 40) }
+        catch { Write-SetupLog ([string] $_.Exception.Message) 'error' }
+    }
+}
+
+function Save-SetupCertificate {
+    <# The pair about to be replaced is kept beside it, for the rollback and for a VPS that still trusts it. #>
+    param([hashtable] $State, [string] $Certificate, [string] $Key)
+    $stamp = Get-SetupStamp
+    $saved = @()
+    foreach ($pair in @(@($Certificate, 'cert'), @($Key, 'key'))) {
+        $copy = $null
+        if (Test-Path -LiteralPath $pair[0] -PathType Leaf) {
+            $copy = Join-Path (Split-Path -Parent $pair[0]) ('previous-{0}-{1}.pem' -f $stamp, $pair[1])
+            Invoke-SetupChange -What (T 'log.backup' $pair[0] $copy) -Do { Copy-Item -LiteralPath $pair[0] -Destination $copy } | Out-Null
+        }
+        $saved += @{ Path = $pair[0]; Copy = $copy }
+    }
+    if (-not $script:SetupContext.DryRun) { $State.CertificateBackup = $saved }
 }
 
 function Get-SetupAliasTarget {
@@ -844,19 +972,7 @@ function Set-SetupServerQuiet {
 
 function Step-ApacheConfig {
     param([hashtable] $State)
-    try {
-        if (@('vps', 'direct') -contains [string] $State.Access.Mode) { Set-SetupServerQuiet $State }
-        Invoke-SetupApacheConfig $State
-    } catch {
-        # A failure half way - the helper refusing a file after an alias was already removed
-        # or written - must not leave untested files for the next WampServer start.
-        if (-not $script:SetupContext.DryRun -and $State.ApacheChanges -and $State.ApacheChanges.Count -gt 0) { Restore-SetupServerFiles $State }
-        throw
-    }
-}
-
-function Invoke-SetupApacheConfig {
-    param([hashtable] $State)
+    if (@('vps', 'direct') -contains [string] $State.Access.Mode) { Set-SetupServerQuiet $State }
     $paths = Get-SetupPaths $State
     $wamp = $State.Env.Wamp
     $apache = $wamp.Apache
@@ -937,9 +1053,6 @@ function Step-ApacheTest {
     $lines = @($result.Output | Where-Object { $_ -and $_ -notmatch '^AH00112' })
     if ($result.ExitCode -ne 0) {
         foreach ($line in $lines) { Write-SetupLog $line 'error' }
-        # Apache is still running the configuration it started with. Put the files
-        # back before anything restarts it.
-        Restore-SetupServerFiles $State
         throw (T 'error.apache.syntax' ((@($lines | Select-Object -Last 2) -join ' ').Trim()))
     }
     Write-SetupLog (T 'log.apache.syntaxOk') 'ok'
@@ -955,31 +1068,28 @@ function Wait-SetupPort {
     return $false
 }
 
+function Restart-SetupService {
+    param([string] $Name)
+    $current = Get-Service -Name $Name -ErrorAction Stop
+    if ($current.Status -eq 'Running') { Restart-Service -Name $Name -Force -ErrorAction Stop } else { Start-Service -Name $Name -ErrorAction Stop }
+}
+
 function Step-ApacheRestart {
     param([hashtable] $State)
     $service = [string] $State.Env.Wamp.Apache.Service.Name
     if (-not $State.ApacheChanged -and $State.Env.Wamp.Apache.Service.Running -and -not $script:SetupContext.DryRun) {
         Write-SetupLog (T 'log.apache.noRestart') 'ok'
+        Clear-SetupUndo $State
         return
-    }
-    $restart = {
-        $current = Get-Service -Name $service -ErrorAction Stop
-        if ($current.Status -eq 'Running') { Restart-Service -Name $service -Force -ErrorAction Stop } else { Start-Service -Name $service -ErrorAction Stop }
     }
     if ($script:SetupContext.DryRun) { Write-SetupLog "Restart-Service -Name $service" 'dry'; return }
     Write-SetupLog "Restart-Service -Name $service" 'cmd'
     $failure = $null
-    try { & $restart } catch { $failure = [string] $_.Exception.Message }
+    $State.ApacheRestarting = $true
+    try { Restart-SetupService $service } catch { $failure = [string] $_.Exception.Message }
     if (-not $failure -and -not (Wait-SetupPort 80 40)) { $failure = (T 'error.apache.noListen') }
-    if ($failure) {
-        # WampServer must not be left down because of us: back to the previous files, and start it again.
-        Write-SetupLog $failure 'error'
-        if ($State.ApacheChanges.Count -gt 0) {
-            Restore-SetupServerFiles $State
-            try { & $restart; [void] (Wait-SetupPort 80 40) } catch { Write-SetupLog ([string] $_.Exception.Message) 'error' }
-        }
-        throw (T 'error.apache.restart' $failure)
-    }
+    if ($failure) { throw (T 'error.apache.restart' $failure) }
+    Clear-SetupUndo $State
     Write-SetupLog (T 'log.apache.restarted') 'ok'
 }
 
@@ -1033,8 +1143,7 @@ function Step-Firewall {
         Write-SetupLog (T 'log.firewall.publicNetwork') 'warn'
         [void] $State.Results.Warnings.Add((T 'log.firewall.publicNetwork'))
     }
-    $previously = @()
-    if ($State.SavedState -and $State.SavedState.firewall -and $State.SavedState.firewall.disabled_rules) { $previously = @($State.SavedState.firewall.disabled_rules) }
+    $previously = @(Get-SetupDisabledRules $State)
     $disabled = New-Object System.Collections.ArrayList
     foreach ($name in $previously) { [void] $disabled.Add([string] $name) }
     $narrow = ($State.Access.Mode -eq 'vps' -or $State.Access.Mode -eq 'lan')
@@ -1054,19 +1163,81 @@ function Step-Firewall {
         }
     }
     $State.Results.DisabledRules = @($disabled)
+    if ($disabled.Count -gt 0 -or $previously.Count -gt 0) {
+        Save-SetupRecord $State { param($record) $record.firewall = @{ group = $group; disabled_rules = @($disabled); disable_generic = [bool] $State.Options.DisableGenericRules } }
+    }
+}
+
+function Get-SetupDisabledRules {
+    <# The rules this wizard switched off: in this window, in an earlier run, or in an installation that stopped half way. #>
+    param([hashtable] $State)
+    if ($State.Results.ContainsKey('DisabledRules')) { return @($State.Results.DisabledRules | Where-Object { $_ }) }
+    $names = @()
+    foreach ($record in @($State.SavedState, $State.Pending)) {
+        if ($record -and $record.firewall) { $names += @($record.firewall.disabled_rules) }
+    }
+    return @($names | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Test-SetupServiceUp {
+    param([hashtable] $State)
+    if ([bool] (Get-SetupHealth ([int] $State.ServicePort)).Running) { return $true }
+    return ([string] (Get-SetupTaskInfo ([string] $State.Names.ServiceTask)).State -eq 'Running')
 }
 
 function Step-StopService {
     param([hashtable] $State)
     $paths = Get-SetupPaths $State
-    $stopScript = Join-Path $paths.Scripts 'stop-stage-windows.ps1'
-    if (-not (Test-Path -LiteralPath $paths.Config) -or -not (Test-Path -LiteralPath $stopScript)) {
+    # The package's own script, here and at the start: the installed one may be older and take a service between two restarts for a stopped one.
+    $script = Join-Path $State.SourceRoot 'scripts\stop-stage-windows.ps1'
+    if (-not (Test-Path -LiteralPath $paths.Config)) {
         Write-SetupLog (T 'log.service.nothingToStop') 'ok'
         return
     }
+    if (-not $script:SetupContext.DryRun -and -not $State.Results.ServiceStopped) { $State.Results.ServiceStopped = (Test-SetupServiceUp $State) }
+    if ($State.Flow -eq 'update') { Set-SetupUpdateMarker $State @{ site_open = $false; service = 'stopped' } }
+    Stop-SetupMaintenance $State
     Invoke-SetupCommand -File (Get-SetupPowerShell) -WorkingDirectory $paths.Root -OemOutput -TimeoutSeconds 120 -Arguments @(
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $stopScript, '-TaskName', [string] $State.Names.ServiceTask
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $script, '-TaskName', [string] $State.Names.ServiceTask, '-ProjectRoot', $paths.Root
     ) | Out-Null
+}
+
+function Stop-SetupMaintenance {
+    param([hashtable] $State)
+    $name = [string] $State.Names.MaintenanceTask
+    $root = $State.TargetRoot.TrimEnd('\')
+    $task = Get-SetupTaskInfo $name
+    if (-not $task.Exists -or $task.State -ne 'Running' -or [string] $task.Root -ine $root) { return }
+    Invoke-SetupChange -What "Stop-ScheduledTask -TaskName '$name'" -Do {
+        Stop-ScheduledTask -TaskName $name -ErrorAction Stop
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while ([DateTime]::UtcNow -lt $deadline -and (Get-SetupTaskInfo $name).State -eq 'Running') { Start-Sleep -Milliseconds 300 }
+        $config = (Get-SetupPaths $State).Config
+        foreach ($process in @(Get-CimInstance -ClassName Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue)) {
+            $line = [string] $process.CommandLine
+            if ($line.IndexOf($config, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $line -match '\smaintenance\s') {
+                Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } | Out-Null
+    $State.Results.MaintenanceStopped = $true
+}
+
+function Start-SetupMaintenance {
+    param([hashtable] $State)
+    $name = [string] $State.Names.MaintenanceTask
+    Invoke-SetupChange -What "Start-ScheduledTask -TaskName '$name'" -Do {
+        $before = (Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue).LastRunTime
+        Start-ScheduledTask -TaskName $name -ErrorAction Stop
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        do {
+            if ((Get-SetupTaskInfo $name).State -eq 'Running' -or (Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue).LastRunTime -ne $before) { return }
+            Start-Sleep -Milliseconds 300
+        } while ([DateTime]::UtcNow -lt $deadline)
+        Write-SetupLog (T 'log.scan.notStarted' $name) 'warn'
+        [void] $State.Results.Warnings.Add((T 'log.scan.notStarted' $name))
+    } | Out-Null
+    $State.Results.MaintenanceStopped = $false
 }
 
 function Step-Tasks {
@@ -1104,16 +1275,37 @@ function Step-Services {
         Invoke-SetupChange -What "Set-Service -Name $name -StartupType Automatic" -Do { Set-Service -Name $name -StartupType Automatic -ErrorAction Stop } | Out-Null
         $changed += $name
     }
-    $State.Results.ServicesAutoStart = @($changed)
+    $State.Results.ServicesAutoStart = @(@($State.Results.ServicesAutoStart) + $changed | Where-Object { $_ } | Select-Object -Unique)
+    if ($changed.Count -gt 0) {
+        $all = @(@($State.Results.ServicesAutoStart) + @(Get-SetupAutoStarted $State) | Select-Object -Unique)
+        Save-SetupRecord $State { param($record) $record.services_autostart = $all }
+    }
+}
+
+function Get-SetupAutoStarted {
+    param([hashtable] $State)
+    $names = @($State.Results.ServicesAutoStart)
+    foreach ($record in @($State.SavedState, $State.Pending)) { if ($record) { $names += @($record.services_autostart) } }
+    return @($names | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Start-SetupMediaService {
+    param([hashtable] $State)
+    $paths = Get-SetupPaths $State
+    # The supervisor waits while the marker says that the service is stopped.
+    if ($State.Flow -eq 'update' -and (Test-Path -LiteralPath $paths.UpdateFile)) { Set-SetupUpdateMarker $State @{ service = 'running' } }
+    Invoke-SetupCommand -File (Get-SetupPowerShell) -WorkingDirectory $paths.Root -OemOutput -TimeoutSeconds 180 -Arguments @(
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $State.SourceRoot 'scripts\start-stage-windows.ps1'),
+        '-TaskName', [string] $State.Names.ServiceTask, '-WaitSeconds', '60', '-ProjectRoot', $paths.Root
+    ) | Out-Null
+    $State.Results.ServiceStopped = $false
 }
 
 function Step-StartService {
     param([hashtable] $State)
-    $paths = Get-SetupPaths $State
-    Invoke-SetupCommand -File (Get-SetupPowerShell) -WorkingDirectory $paths.Root -OemOutput -TimeoutSeconds 180 -Arguments @(
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $paths.Scripts 'start-stage-windows.ps1'),
-        '-TaskName', [string] $State.Names.ServiceTask, '-WaitSeconds', '60'
-    ) | Out-Null
+    Start-SetupMediaService $State
+    $scanFollows = ($State.Options.StartScan -and @('install', 'folders') -contains $State.Flow)
+    if ($State.Results.MaintenanceStopped -and -not $scanFollows) { Start-SetupMaintenance $State }
     if ($script:SetupContext.DryRun) { return }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     $health = @{ Ready = $false }
@@ -1172,8 +1364,9 @@ function Step-VpsBundle {
 
 function Step-FirstScan {
     param([hashtable] $State)
-    $task = [string] $State.Names.MaintenanceTask
-    Invoke-SetupChange -What "Start-ScheduledTask -TaskName '$task'" -Do { Start-ScheduledTask -TaskName $task -ErrorAction Stop } | Out-Null
+    # A run that is still going does not know the folders just changed, and the task never starts a second one beside it.
+    Stop-SetupMaintenance $State
+    Start-SetupMaintenance $State
     $State.Results.ScanStarted = $true
 }
 
@@ -1197,12 +1390,12 @@ function Step-SaveState {
         vhosts_managed = $(if ($null -ne $results.VhostsManaged) { [bool] $results.VhostsManaged } else { [bool] $saved.vhosts_managed })
         modules_enabled = @(@($saved.modules_enabled) + @($results.ModulesEnabled) | Where-Object { $_ } | Select-Object -Unique)
         access = @{
-            mode = [string] $access.Mode; host_name = $access.HostName; vps_addresses = @($access.VpsAddresses)
+            mode = [string] $access.Mode; host_name = $access.HostName; vps_addresses = @($access.VpsAddresses | Where-Object { $_ })
             home_address = $access.HomeAddress; allow_lan = [bool] $access.AllowLan
             certificate_file = $access.CertificateFile; key_file = $access.KeyFile; self_signed = [bool] $access.SelfSigned
         }
-        firewall = @{ group = $script:SetupNames.FirewallGroup; disabled_rules = @($results.DisabledRules) }
-        services_autostart = @(@($saved.services_autostart) + @($results.ServicesAutoStart) | Where-Object { $_ } | Select-Object -Unique)
+        firewall = @{ group = $script:SetupNames.FirewallGroup; disabled_rules = @(Get-SetupDisabledRules $State); disable_generic = [bool] $State.Options.DisableGenericRules }
+        services_autostart = @(Get-SetupAutoStarted $State)
         hardened = ([bool] $results.Hardened -or [bool] $saved.hardened)
         database = $(if ($State.Database) { @{
                     engine = [string] $State.Database.Engine; host = [string] $State.Database.Host; port = [int] $State.Database.Port
@@ -1213,15 +1406,15 @@ function Step-SaveState {
     }
     $json = ConvertTo-Json -InputObject $record -Depth 6
     Invoke-SetupChange -What (T 'log.state.write' $paths.StateFile) -Do { Write-SetupTextFile $paths.StateFile $json } | Out-Null
-    $pending = Join-Path $paths.Root 'config\installer.pending.json'
-    if (Test-Path -LiteralPath $pending) {
-        Invoke-SetupChange -What (T 'log.pending.remove' $pending) -Do { Remove-Item -LiteralPath $pending -Force } | Out-Null
+    if (Test-Path -LiteralPath $paths.PendingFile) {
+        Invoke-SetupChange -What (T 'log.pending.remove' $paths.PendingFile) -Do { Remove-Item -LiteralPath $paths.PendingFile -Force } | Out-Null
     }
 }
 
 function Step-Verify {
     <# The last look: does the address answer, does the bridge answer, are the internal routes closed. #>
     param([hashtable] $State)
+    if ($State.Flow -eq 'update') { Clear-SetupUpdateMarker $State }
     if ($script:SetupContext.DryRun) { Write-SetupLog 'GET http://127.0.0.1/ ; GET http://127.0.0.1/media-next-api?action=auth_state ; GET http://127.0.0.1/media-transfer/health/ready (403)' 'dry'; return }
     $get = {
         param($url)
@@ -1243,8 +1436,10 @@ function Step-Verify {
         if ($check.Ok) { Write-SetupLog (T ('log.verify.' + $check.Name)) 'ok' }
         else {
             $message = (T ('log.verify.' + $check.Name + '.failed') $check.Detail)
-            Write-SetupLog $message 'warn'
-            [void] $State.Results.Warnings.Add($message)
+            # Answering anything but 403 means the internal routes are open to whoever reaches the site.
+            $open = ($check.Name -eq 'internal' -and $internal.Status -gt 0)
+            if ($open) { Write-SetupLog $message 'error'; [void] $State.Results.Errors.Add($message) }
+            else { Write-SetupLog $message 'warn'; [void] $State.Results.Warnings.Add($message) }
         }
     }
 }
@@ -1329,9 +1524,9 @@ function Step-RemoveData {
     # What the server made for itself, by name. Anything else somebody put into
     # runtime\ (a bundled FFmpeg, for one) is not ours to delete.
     $targets = @('.venv', 'logs', 'runtime\thumbnails', 'runtime\subtitles', 'runtime\filmweb-cache', 'runtime\stats', 'runtime\vps-bundle',
-        'runtime\transfer-stage.json', 'runtime\transfer-stage.pid')
+        'runtime\transfer-stage.json', 'runtime\transfer-stage.pid', $script:SetupNames.UpdateFile)
     if ($State.Uninstall.RemoveConfig) {
-        $targets += @('config\config.local.toml', 'config\origin', 'config\tls', 'config\installer.pending.json', $script:SetupNames.StateFile)
+        $targets += @('config\config.local.toml', 'config\origin', 'config\tls', $script:SetupNames.PendingFile, $script:SetupNames.StateFile)
         # The copies the helper keeps before each change hold the same database password and
         # transfer key: "remove the configuration" means them too (audit P3-11).
         foreach ($copy in @(Get-ChildItem -LiteralPath (Join-Path $root 'config') -Filter 'config.backup-*.local.toml' -File -ErrorAction SilentlyContinue)) {
@@ -1489,7 +1684,8 @@ function Get-SetupPlan {
             # all of it is laid out again, and the database is copied before anything touches it (audit P3-12).
             $wizardMade = [bool] ($State.SavedState -and $State.SavedState.access)
             if ($buildStep) { $steps += $buildStep }
-            $steps += New-SetupStep 'stop' 'Step-StopService' @((T 'plan.stop'))
+            $steps += New-SetupStep 'packages' 'Step-DownloadPackages' @((T 'plan.packages'))
+            $steps += New-SetupStep 'stop' 'Step-StopService' @((T 'plan.stop'), (T 'plan.stop.site'))
             if ($State.Options.BackupDatabase) {
                 $steps += New-SetupStep 'db-backup' 'Step-DatabaseBackup' @((T 'plan.db.backup' $State.Database.Name (Join-Path $paths.Root 'backups\database')))
             }
@@ -1511,6 +1707,8 @@ function Get-SetupPlan {
             # What the installation set up and a move, a restore or an accident can take away (audit P2-9).
             if ($wizardMade -and $State.SavedState.hardened) { $steps += New-SetupStep 'harden' 'Step-HardenFolder' @((T 'plan.harden' $State.TargetRoot)) }
             $steps += New-SetupStep 'secrets' 'Step-ProtectSecrets' @((T 'plan.secrets' (Join-Path $paths.Root 'config')))
+            $steps += New-SetupStep 'packages' 'Step-DownloadPackages' @((T 'plan.packages'))
+            $steps += New-SetupStep 'stop' 'Step-StopService' @((T 'plan.stop'))
             $steps += New-SetupStep 'python' 'Step-PythonEnvironment' @((T 'plan.python.update'))
             if ($wizardMade) {
                 if ($https) { $steps += New-SetupStep 'certificate' 'Step-Certificate' $certificateDetails }
@@ -1550,14 +1748,15 @@ function Invoke-SetupPlan {
     #>
     param([hashtable] $State, [array] $Plan)
     if (-not $State.Results) { $State.Results = @{} }
-    if (-not $State.Results.Warnings) { $State.Results.Warnings = New-Object System.Collections.ArrayList }
-    if (-not $State.ApacheChanges) { $State.ApacheChanges = New-Object System.Collections.ArrayList }
+    $State.Results.Warnings = New-Object System.Collections.ArrayList
+    $State.Results.Errors = New-Object System.Collections.ArrayList
+    Clear-SetupUndo $State
     $index = 0
     foreach ($step in $Plan) {
         $index++
         if (Test-SetupCancelled) {
             Write-SetupLog (T 'error.cancelled') 'warn'
-            return @{ Ok = $false; FailedStep = $step.Id; Error = (T 'error.cancelled'); Cancelled = $true }
+            return (Complete-SetupFailure $State @{ Ok = $false; FailedStep = $step.Id; Error = (T 'error.cancelled'); Cancelled = $true })
         }
         Send-SetupEvent @{ Type = 'step'; Id = $step.Id; Status = 'running'; Index = $index; Count = $Plan.Count }
         Write-SetupLog ("--- [{0}/{1}] {2}" -f $index, $Plan.Count, $step.Title)
@@ -1568,8 +1767,34 @@ function Invoke-SetupPlan {
             $message = Protect-SetupText ([string] $_.Exception.Message)
             Write-SetupLog $message 'error'
             Send-SetupEvent @{ Type = 'step'; Id = $step.Id; Status = 'failed'; Index = $index; Count = $Plan.Count }
-            return @{ Ok = $false; FailedStep = $step.Id; Error = $message }
+            return (Complete-SetupFailure $State @{ Ok = $false; FailedStep = $step.Id; Error = $message })
         }
     }
     return @{ Ok = $true; FailedStep = $null; Error = $null }
+}
+
+function Complete-SetupFailure {
+    <# After a plan that stopped: unfinished changes go back, and the service returns unless the program is only half replaced. #>
+    param([hashtable] $State, [hashtable] $Result)
+    # What follows is the way back: the request to stop has already been answered.
+    $script:SetupContext.Cancel = $null
+    Undo-SetupChanges $State
+    if ($script:SetupContext.DryRun -or $State.Flow -eq 'uninstall') { return $Result }
+    if ($State.Results.HalfDone -or ($State.Results.ServiceStopped -and $Result.FailedStep -eq 'start')) { $Result.ServiceStopped = $true }
+    elseif ($State.Results.ServiceStopped) {
+        Write-SetupLog (T 'log.service.back')
+        try {
+            Start-SetupMediaService $State
+            if ($State.Results.MaintenanceStopped) { Start-SetupMaintenance $State }
+        } catch {
+            Write-SetupLog ([string] $_.Exception.Message) 'error'
+            $Result.ServiceStopped = [bool] $State.Results.ServiceStopped
+        }
+    }
+    if ($Result.ServiceStopped) { Write-SetupLog (T 'progress.serviceStopped') 'warn'; return $Result }
+    if ($State.Flow -eq 'update') {
+        $marker = Read-SetupJsonFile (Get-SetupPaths $State).UpdateFile
+        if ($marker -and $marker.copied) { Set-SetupUpdateMarker $State @{ site_open = $true } } else { Clear-SetupUpdateMarker $State }
+    }
+    return $Result
 }

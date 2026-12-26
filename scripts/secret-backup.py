@@ -5,6 +5,9 @@
     .venv\\Scripts\\python.exe scripts\\secret-backup.py list   backups\\secrets-….thxbak
     .venv\\Scripts\\python.exe scripts\\secret-backup.py decrypt backups\\secrets-….thxbak --output-dir D:\\odtworzone
 
+On Debian the same commands are run with sudo and the installed release's own Python; what to do
+with the file afterwards, on both systems, is in docs/BACKUP.md.
+
 The code is public and the catalogue can be scanned again; what cannot be
 recreated is small: the private configuration (database password, the key every
 transfer token is sealed with, the mail password), the origin certificate's
@@ -17,12 +20,15 @@ leaked token away from being public. One encrypted file can live anywhere — in
 the private repository, on a pendrive, in a cloud folder — because without the
 passphrase it is noise.
 
-What goes in by default (each only if it exists): ``config/config.local.toml``,
-``integrations/php/stage/config.local.php``, ``config/installer.local.json``,
-``config/origin/`` and ``config/tls/``, anything named with ``--include``, and a
-dump of the database made with ``mysqldump`` using the credentials from the
+What goes in by default (each only if it exists): the private configuration
+(``config/config.local.toml``, on Debian the one in ``/etc/tryhackx-media-server``,
+or the file named with ``--config``), what the installers keep beside it,
+``integrations/php/stage/config.local.php``, anything named with ``--include``,
+and a dump of the database made with ``mysqldump`` using the credentials from the
 private configuration. The dump goes from ``mysqldump`` straight into the
-encrypted archive; it never exists on disk in the clear.
+encrypted archive; it never exists on disk in the clear. ``database`` writes that
+dump alone, compressed but readable: the copy the Debian release script takes
+before it migrates.
 
 The format is deliberately plain: a one-line JSON header (algorithm, scrypt
 parameters, salt, nonce), then AES-256-GCM over a gzip-compressed tar. The header
@@ -43,6 +49,7 @@ import gzip
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -51,8 +58,10 @@ import tarfile
 import tempfile
 import time
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from typing import Any, BinaryIO
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MAGIC = b"THXBAK1\n"
@@ -60,13 +69,14 @@ MINIMUM_PASSPHRASE = 12
 # 64 MiB of memory per guess: comfortable on any machine that runs the server,
 # expensive for somebody trying a dictionary against a stolen file.
 SCRYPT = {"n": 2**16, "r": 8, "p": 1}
-DEFAULT_FILES = (
-    "config/config.local.toml",
-    "integrations/php/stage/config.local.php",
-    "config/installer.local.json",
-)
-DEFAULT_DIRECTORIES = ("config/origin", "config/tls")
+# Where the Debian installer keeps the configuration, and where a copy is safe from the next release.
+SYSTEM_CONFIG = Path("/etc/tryhackx-media-server/config.local.toml")
+SYSTEM_BACKUPS = Path("/var/backups/tryhackx-media-server")
+WAMP_ROOTS = (Path("C:/wamp64"), Path("D:/wamp64"), PROJECT_ROOT.parent)
+BESIDE_CONFIG = ("config.migrate.toml", "installer.json", "installer.local.json", "vps_known_hosts", "origin", "tls")
+BRIDGE_CONFIG = "integrations/php/stage/config.local.php"
 DUMP_NAME = "database/dump.sql"
+OUTSIDE_LIST = "external/spis.txt"
 # What the application's own account (data rights only) is able to dump.
 DUMP_OPTIONS = ("--single-transaction", "--skip-lock-tables", "--no-tablespaces", "--skip-events", "--skip-triggers",
                 "--default-character-set=utf8mb4", "--hex-blob")
@@ -144,50 +154,111 @@ def decrypt_bytes(blob: bytes, passphrase: str) -> bytes:
 # -- what goes in ---------------------------------------------------------------------------
 
 
-def collect_files(root: Path, extra: Sequence[str] = ()) -> list[tuple[str, Path]]:
-    """``(name in the archive, file on disk)`` for everything that exists; names are project-relative."""
+def find_config(explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        if not os.path.isfile(explicit):
+            raise BackupError(f"Nie ma takiego pliku konfiguracji albo brak prawa odczytu: {explicit}")
+        return explicit.resolve()
+    own = PROJECT_ROOT / "config" / "config.local.toml"
+    return SYSTEM_CONFIG if not own.is_file() and os.path.isfile(SYSTEM_CONFIG) else own
+
+
+def collect_files(root: Path, config: Path, extra: Sequence[str] = ()) -> list[tuple[str, Path]]:
+    """``(name in the archive, file on disk)`` for everything that exists.
+
+    The private configuration and what stands beside it are always under ``config/``,
+    wherever they were; the rest keeps its place in the project, or stands under
+    ``external/`` in a folder named after the one it came from.
+    """
     found: dict[str, Path] = {}
+    outside: dict[Path, str] = {}
 
-    def add(path: Path) -> None:
-        resolved = path.resolve()
-        try:
-            name = resolved.relative_to(root.resolve()).as_posix()
-        except ValueError:
-            # Something outside the tree keeps its own name under a folder that says where it came from.
-            name = "external/" + resolved.name
-        found[name] = resolved
+    def files_of(path: Path) -> list[Path]:
+        if path.is_dir():
+            return sorted(file for file in path.rglob("*") if file.is_file())
+        return [path] if path.is_file() else []
 
-    for relative in DEFAULT_FILES:
-        if (root / relative).is_file():
-            add(root / relative)
-    for relative in (*DEFAULT_DIRECTORIES, *extra):
-        candidate = Path(relative) if Path(relative).is_absolute() else root / relative
-        if candidate.is_file():
-            add(candidate)
-        elif candidate.is_dir():
-            for file in sorted(candidate.rglob("*")):
-                if file.is_file():
-                    add(file)
-        elif relative in extra:
-            raise BackupError(f"Nie ma takiego pliku ani katalogu: {relative}")
+    def outside_folder(folder: Path) -> str:
+        if folder not in outside:
+            wanted = folder.name or folder.drive.strip(":") or "dysk"
+            taken = {label.casefold() for label in outside.values()}
+            label, number = wanted, 2
+            while label.casefold() in taken:
+                label, number = f"{wanted}-{number}", number + 1
+            outside[folder] = label
+        return outside[folder]
+
+    for path in (config, *(config.parent / name for name in BESIDE_CONFIG)):
+        for file in files_of(path):
+            found["config/" + file.relative_to(config.parent).as_posix()] = file.resolve()
+    if (root / BRIDGE_CONFIG).is_file():
+        found[BRIDGE_CONFIG] = (root / BRIDGE_CONFIG).resolve()
+    for named in extra:
+        path = (Path(named) if Path(named).is_absolute() else root / named).resolve()
+        if not path.exists():
+            raise BackupError(f"Nie ma takiego pliku ani katalogu: {named}")
+        folder = path if path.is_dir() else path.parent
+        for file in files_of(path):
+            if file in found.values():
+                continue
+            if file.is_relative_to(root.resolve()):
+                found[file.relative_to(root.resolve()).as_posix()] = file
+            else:
+                found[f"external/{outside_folder(folder)}/{file.relative_to(folder).as_posix()}"] = file
     return sorted(found.items())
 
 
-def find_mysqldump(explicit: str | None = None) -> str | None:
+def _database_settings(config: Path) -> dict[str, Any]:
+    try:
+        settings = tomllib.loads(config.read_text(encoding="utf-8")).get("database", {})
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise BackupError(f"Nie można odczytać {config}: {exc}") from exc
+    if not settings.get("name") or not settings.get("user"):
+        raise BackupError("W konfiguracji brakuje [database] name albo user — nie ma czego zrzucać.")
+    return settings
+
+
+def server_version(config: Path) -> str:
+    """What the database server calls itself ("8.4.7", "11.4.9-MariaDB"), or nothing when it does not answer."""
+    settings = _database_settings(config)
+    try:
+        import pymysql
+
+        with pymysql.connect(
+            host=str(settings.get("host", "127.0.0.1")), port=int(settings.get("port", 3306)),
+            user=str(settings["user"]), password=str(settings.get("password", "")).encode("utf-8"),
+            connect_timeout=5, read_timeout=5,
+        ) as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT VERSION()")
+            return str(cursor.fetchone()[0])
+    except Exception:
+        return ""
+
+
+def find_mysqldump(explicit: str | None = None, server: str = "") -> str | None:
+    """The dump tool of the engine the server runs: MySQL's own does not read a MariaDB."""
     if explicit:
         if Path(explicit).is_file():
             return explicit
         raise BackupError(f"Nie znaleziono mysqldump: {explicit}")
-    for name in ("mysqldump", "mariadb-dump"):
-        found = shutil.which(name)
-        if found:
-            return found
-    # WampServer does not put its tools on PATH; the newest version it has is the one it runs.
-    for pattern in ("bin/mysql/mysql*/bin/mysqldump.exe", "bin/mariadb/mariadb*/bin/mysqldump.exe"):
-        for base in (Path("C:/wamp64"), Path("D:/wamp64"), PROJECT_ROOT.parent):
-            matches = sorted(base.glob(pattern), reverse=True)
+    version = server.split("-")[0]
+
+    def preference(path: Path) -> tuple[bool, list[int]]:
+        folder = path.parents[1].name
+        return bool(version) and folder.endswith(version), [int(part) for part in re.findall(r"\d+", folder)]
+
+    engines = [("mysql", ("mysqldump",)), ("mariadb", ("mariadb-dump", "mysqldump"))]
+    if "mariadb" in server.lower():
+        engines.reverse()
+    for engine, names in engines:
+        on_path = shutil.which(names[0])
+        if on_path:
+            return on_path
+        # WampServer does not put its tools on PATH.
+        for base in WAMP_ROOTS:
+            matches = [path for name in names for path in base.glob(f"bin/{engine}/{engine}*/bin/{name}.exe")]
             if matches:
-                return str(matches[0])
+                return str(max(matches, key=preference))
     return None
 
 
@@ -196,22 +267,16 @@ def dump_command(mysqldump: str, options_file: Path, database: str) -> list[str]
     return [mysqldump, f"--defaults-extra-file={options_file}", *DUMP_OPTIONS, database]
 
 
-def dump_database(config_path: Path, mysqldump: str) -> bytes:
-    """The whole database as SQL text, taken with the credentials of the private configuration."""
-    try:
-        database = tomllib.loads(config_path.read_text(encoding="utf-8")).get("database", {})
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise BackupError(f"Nie można odczytać {config_path}: {exc}") from exc
-    name, user = str(database.get("name", "")), str(database.get("user", ""))
-    if not name or not user:
-        raise BackupError("W konfiguracji brakuje [database] name albo user — nie ma czego zrzucać.")
+def dump_database(config_path: Path, mysqldump: str, sink: BinaryIO) -> None:
+    """The whole database as SQL text into ``sink``, taken with the credentials of the private configuration."""
+    database = _database_settings(config_path)
 
     def quoted(value: object) -> str:
         return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
     options = (
         "[client]\n"
-        f"user={quoted(user)}\npassword={quoted(database.get('password', ''))}\n"
+        f"user={quoted(database['user'])}\npassword={quoted(database.get('password', ''))}\n"
         f"host={database.get('host', '127.0.0.1')}\nport={int(database.get('port', 3306))}\nprotocol=tcp\n"
     )
     descriptor, raw_path = tempfile.mkstemp(prefix="thx-dump-", suffix=".cnf")
@@ -220,15 +285,61 @@ def dump_database(config_path: Path, mysqldump: str) -> bytes:
         # mkstemp gives a file only this account can read; filled, used once and removed.
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(options)
-        result = subprocess.run(dump_command(mysqldump, options_file, name), capture_output=True, check=False, timeout=3600)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise BackupError(f"Nie udało się uruchomić mysqldump: {exc}") from exc
+        code, said = _run_into(dump_command(mysqldump, options_file, str(database["name"])), sink)
     finally:
         options_file.unlink(missing_ok=True)
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:] or ["brak komunikatu"]
-        raise BackupError(f"mysqldump zakończył się kodem {result.returncode}: {detail[0]}")
-    return result.stdout
+    if code != 0:
+        detail = (said.strip().splitlines() or ["brak komunikatu"])[-1]
+        message = f"mysqldump zakończył się kodem {code}: {detail}"
+        if "column_statistics" in said:
+            fitting = find_mysqldump(server="MariaDB")
+            message += ". To narzędzie MySQL-a, a baza to MariaDB: podaj jej własne przez --mysqldump"
+            if fitting and Path(fitting) != Path(mysqldump):
+                message += f' "{fitting}"'
+        raise BackupError(message)
+
+
+def _run_into(command: list[str], sink: BinaryIO) -> tuple[int, str]:
+    """Run ``command`` with its output going into ``sink``; the exit code and what it said on stderr."""
+    with tempfile.TemporaryFile() as errors:
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+        except OSError as exc:
+            raise BackupError(f"Nie udało się uruchomić mysqldump: {exc}") from exc
+        with process:
+            assert process.stdout is not None
+            try:
+                shutil.copyfileobj(process.stdout, sink, 1024 * 1024)
+            except BaseException:
+                process.kill()
+                raise
+        errors.seek(0)
+        return process.returncode, errors.read().decode("utf-8", errors="replace")
+
+
+def dump_to_folder(config_path: Path, mysqldump: str, folder: Path, keep: int) -> Path:
+    """A compressed dump of the database alone in ``folder``, where the newest ``keep`` stay."""
+    name = str(_database_settings(config_path)["name"])
+    target = folder / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.sql.gz"
+    with _private_file(target) as handle, gzip.GzipFile(fileobj=handle, mode="wb") as compressed:
+        dump_database(config_path, mysqldump, compressed)
+    dumps = sorted(folder.glob(f"{name}-*.sql.gz"), key=lambda path: path.stat().st_mtime, reverse=True)
+    for old in dumps[keep:]:
+        old.unlink()
+    return target
+
+
+@contextmanager
+def _private_file(target: Path) -> Iterator[BinaryIO]:
+    """A new file only this account can read; half of one is removed."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            yield handle
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
 
 
 def build_archive(files: Sequence[tuple[str, Path]], dump: bytes | None, *, moment: float | None = None) -> bytes:
@@ -244,6 +355,9 @@ def build_archive(files: Sequence[tuple[str, Path]], dump: bytes | None, *, mome
 
             for name, path in files:
                 add(name, path.read_bytes())
+            outside = [f"{name}  <-  {path}\n" for name, path in files if name.startswith("external/")]
+            if outside:
+                add(OUTSIDE_LIST, "".join(outside).encode("utf-8"))
             if dump is not None:
                 add(DUMP_NAME, dump)
     return buffer.getvalue()
@@ -274,13 +388,10 @@ def extract_archive(payload: bytes, output_dir: Path) -> list[Path]:
             raise BackupError("Katalog docelowy ma już takie pliki (nic nie zostało nadpisane): " + ", ".join(clashes[:5]))
         for member in members:
             target = output_dir / member.name
-            target.parent.mkdir(parents=True, exist_ok=True)
             source = archive.extractfile(member)
             assert source is not None
-            # Created private where the system has a mode to create with; on Windows the
-            # folder chosen for the restore decides who can read it.
-            descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-            with os.fdopen(descriptor, "wb") as handle:
+            # On Windows the folder chosen for the restore decides who can read it.
+            with _private_file(target) as handle:
                 shutil.copyfileobj(source, handle)
             written.append(target)
     return written
@@ -314,12 +425,27 @@ def _parser() -> argparse.ArgumentParser:
     def passphrase_options(sub: argparse.ArgumentParser) -> None:
         sub.add_argument("--passphrase-file", help="Plik, którego pierwsza linia jest hasłem (zamiast pytania)")
 
+    def source_options(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument("--config", type=Path, metavar="PLIK",
+                         help="Prywatna konfiguracja (domyślnie config/config.local.toml,"
+                              f" na Debianie {SYSTEM_CONFIG.as_posix()})")
+        sub.add_argument("--mysqldump", help="Ścieżka do mysqldump (domyślnie pasujący do serwera: PATH albo WampServer)")
+
     encrypt = commands.add_parser("encrypt", help="Zrób zaszyfrowaną kopię")
-    encrypt.add_argument("--output", type=Path, help="Plik wynikowy (domyślnie backups/secrets-<data>.thxbak)")
+    encrypt.add_argument("--output", type=Path,
+                         help="Plik wynikowy (domyślnie backups/secrets-<data>.thxbak,"
+                              f" na Debianie w {SYSTEM_BACKUPS.as_posix()})")
     encrypt.add_argument("--include", action="append", default=[], metavar="ŚCIEŻKA", help="Dodatkowy plik lub katalog")
     encrypt.add_argument("--no-database", action="store_true", help="Bez zrzutu bazy danych")
-    encrypt.add_argument("--mysqldump", help="Ścieżka do mysqldump (domyślnie PATH, potem WampServer)")
+    source_options(encrypt)
     passphrase_options(encrypt)
+
+    database = commands.add_parser("database", help="Zrzuć samą bazę do pliku .sql.gz, bez szyfrowania")
+    database.add_argument("--output-dir", type=Path,
+                          help="Folder na zrzuty (domyślnie backups/database,"
+                               f" na Debianie {SYSTEM_BACKUPS.as_posix()}/database)")
+    database.add_argument("--keep", type=int, default=5, metavar="N", help="Ile najnowszych zrzutów zostawić (domyślnie 5)")
+    source_options(database)
 
     for name, text in (("list", "Pokaż, co jest w kopii"), ("decrypt", "Odtwórz pliki z kopii")):
         sub = commands.add_parser(name, help=text)
@@ -336,28 +462,42 @@ def main(argv: list[str] | None = None) -> int:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
     args = _parser().parse_args(argv)
-    root = PROJECT_ROOT
     try:
-        if args.command == "encrypt":
-            files = collect_files(root, args.include)
-            dump: bytes | None = None
-            config = root / "config" / "config.local.toml"
-            if not args.no_database:
+        if args.command in ("encrypt", "database"):
+            config = find_config(args.config)
+            backups = SYSTEM_BACKUPS if config.parent == SYSTEM_CONFIG.parent else PROJECT_ROOT / "backups"
+            mysqldump = None
+            if args.command == "database" or not args.no_database:
                 if not config.is_file():
-                    raise BackupError("Brak config/config.local.toml — nie wiadomo, którą bazę zrzucić (albo użyj --no-database).")
-                mysqldump = find_mysqldump(args.mysqldump)
+                    raise BackupError(
+                        f"Nie widać prywatnej konfiguracji ({config}), więc nie wiadomo, którą bazę zrzucić. Wskaż ją przez"
+                        " --config, a na Debianie uruchom polecenie przez sudo."
+                    )
+                mysqldump = find_mysqldump(args.mysqldump, server_version(config))
                 if mysqldump is None:
                     raise BackupError("Nie znaleziono mysqldump — wskaż go przez --mysqldump albo użyj --no-database.")
-                dump = dump_database(config, mysqldump)
+        if args.command == "database":
+            if args.keep < 1:
+                raise BackupError("--keep musi wynosić co najmniej 1.")
+            written_dump = dump_to_folder(config, mysqldump, args.output_dir or backups / "database", args.keep)
+            print(f"Kopia bazy: {written_dump}  ({written_dump.stat().st_size / 1048576:.2f} MiB, bez szyfrowania)")
+            return 0
+        if args.command == "encrypt":
+            files = collect_files(PROJECT_ROOT, config, args.include)
+            dump: bytes | None = None
+            if mysqldump is not None:
+                buffer = io.BytesIO()
+                dump_database(config, mysqldump, buffer)
+                dump = buffer.getvalue()
             if not files and dump is None:
                 raise BackupError("Nie ma czego kopiować: brak prywatnej konfiguracji i brak zrzutu bazy.")
             passphrase = read_passphrase(args, confirm=True)
             sealed = encrypt_bytes(build_archive(files, dump), passphrase)
-            target = args.output or (root / "backups" / f"secrets-{time.strftime('%Y%m%d-%H%M%S')}.thxbak")
+            target = args.output or backups / f"secrets-{time.strftime('%Y%m%d-%H%M%S')}.thxbak"
             if target.exists():
                 raise BackupError(f"Plik już istnieje i nie zostanie nadpisany: {target}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(sealed)
+            with _private_file(target) as handle:
+                handle.write(sealed)
             for name, _path in files:
                 print(f"  + {name}")
             if dump is not None:

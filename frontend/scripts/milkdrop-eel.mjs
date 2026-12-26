@@ -24,11 +24,11 @@
  * its rules, not its code. A block that MilkDrop could not compile either is reported, and the
  * build then leaves that block empty — as MilkDrop does, which plays the preset without it.
  *
- * Pure: no imports, so the build's workers and Node's test runner load it as it is.
+ * Plain JavaScript, because the build runs it on Node 20 too, which cannot load TypeScript.
  */
 
 /** What MilkDrop's StripLinefeedCharsAndComments makes of a block: comments gone, lines run together. */
-export function joinMilkdropLines(text: string): string {
+export function joinMilkdropLines(text) {
   return String(text ?? "")
     .split(/\r\n|\r|\n/)
     .map((line) => {
@@ -38,24 +38,19 @@ export function joinMilkdropLines(text: string): string {
     .join("");
 }
 
-const isSpace = (char: string | undefined): boolean => char === " " || char === "\t" || char === "\n" || char === "\r" || char === "\v" || char === "\f";
-const isAlnum = (char: string | undefined): boolean => char !== undefined && /^[A-Za-z0-9]$/.test(char);
-const upper = (char: string | undefined): string => (char ?? "").toUpperCase();
+const isSpace = (char) => char === " " || char === "\t" || char === "\n" || char === "\r" || char === "\v" || char === "\f";
+const isAlnum = (char) => char !== undefined && /^[A-Za-z0-9]$/.test(char);
+const upper = (char) => (char ?? "").toUpperCase();
 
 /** What ns-eel2 scans back (left) or forward (right) to, by scan kind. */
 const SCAN_STOPS = ["", ":(,;?%", ",):?;", ",);", ",);", ""];
 
-interface PreprocessorOperator {
-  text: string;
-  /** How the left operand is found: 0 the atom before, 1 back to a separator, -1 none. */
-  left: number;
-  /** How the right operand is found: 0 the next atom, 2 to a separator or && ||, 3/4 to the end of the statement, 5 to the matching ]. */
-  right: number;
-  call: string;
-}
-
-/** ns-eel2's preprocessor operators, in the order it tries them. */
-const OPERATORS: readonly PreprocessorOperator[] = [
+/**
+ * ns-eel2's preprocessor operators, in the order it tries them. How the left operand is found:
+ * 0 the atom before, 1 back to a separator, -1 none; the right one: 0 the next atom, 2 to a
+ * separator or && ||, 3/4 to the end of the statement, 5 to the matching ].
+ */
+const OPERATORS = [
   { text: "+=", left: 0, right: 3, call: "_addop" },
   { text: "-=", left: 0, right: 3, call: "_subop" },
   { text: "%=", left: 0, right: 3, call: "_modop" },
@@ -85,7 +80,7 @@ const OPERATORS: readonly PreprocessorOperator[] = [
  * not know turned into a call, its operands found by scanning the text as ns-eel2 scans it.
  * `;` inside brackets becomes `%`, which that grammar reads as "then".
  */
-export function preprocessEel(source: string): string {
+export function preprocessEel(source) {
   let at = 0;
   let out = "";
   let depth = 0;
@@ -132,7 +127,7 @@ export function preprocessEel(source: string): string {
         continue;
       }
     }
-    let char = source[at]!;
+    let char = source[at];
     at += 1;
     if (isSpace(char)) char = " ";
     if (char === "(") depth += 1;
@@ -143,7 +138,7 @@ export function preprocessEel(source: string): string {
       let comment = 0;
       let next = "";
       while (ahead < source.length) {
-        const peek = source[ahead]!;
+        const peek = source[ahead];
         if (!comment && peek === "/") {
           if (source[ahead + 1] === "/") comment = 1;
           else if (source[ahead + 1] === "*") comment = 2;
@@ -162,13 +157,13 @@ export function preprocessEel(source: string): string {
     } else if (!isSpace(char) && !isAlnum(char)) {
       const operator = OPERATORS.find((candidate) => char === candidate.text[0] && (candidate.text.length === 1 || source[at] === candidate.text[1]));
       if (operator) {
-        let left: string | null = null;
+        let left = null;
         if (operator.left >= 0) {
-          const stops = SCAN_STOPS[operator.left]!;
+          const stops = SCAN_STOPS[operator.left];
           let level = 0;
           let index = out.length - 1;
           for (; index >= 0; index -= 1) {
-            const back = out[index]!;
+            const back = out[index];
             if (back === ")") level += 1;
             else if (back === "(") {
               level -= 1;
@@ -189,9 +184,9 @@ export function preprocessEel(source: string): string {
         let comment = 0;
         let seen = false;
         let brackets = 0;
-        const stops = SCAN_STOPS[operator.right]!;
+        const stops = SCAN_STOPS[operator.right];
         for (; end < source.length; end += 1) {
-          const peek = source[end]!;
+          const peek = source[end];
           if (!comment && peek === "/") {
             if (source[end + 1] === "/") comment = 1;
             else if (source[end + 1] === "*") comment = 2;
@@ -266,7 +261,7 @@ export function preprocessEel(source: string): string {
 }
 
 /** The functions MilkDrop's ns-eel2 knows, by the number of arguments it takes (calls with another count do not compile). */
-const FUNCTIONS: Readonly<Record<string, number>> = {
+const FUNCTIONS = {
   _if: 3, _and: 2, _or: 2, loop: 2, while: 1, _not: 1, _equal: 2, _noteq: 2, _below: 2, _above: 2, _beleq: 2, _aboeq: 2,
   _set: 2, _mod: 2, _mulop: 2, _divop: 2, _orop: 2, _andop: 2, _addop: 2, _subop: 2, _modop: 2, _powop: 2,
   sin: 1, cos: 1, tan: 1, asin: 1, acos: 1, atan: 1, atan2: 2, sqr: 1, sqrt: 1, pow: 2, exp: 1, log: 1, log10: 1,
@@ -274,27 +269,18 @@ const FUNCTIONS: Readonly<Record<string, number>> = {
   exec2: 2, exec3: 3, _mem: 1, _gmem: 1, freembuf: 1, memcpy: 3, memset: 3
 };
 /** Names ns-eel2 reads as another function. */
-const ALIASES: Readonly<Record<string, string>> = {
+const ALIASES = {
   if: "_if", bnot: "_not", assign: "_set", equal: "_equal", below: "_below", above: "_above",
   megabuf: "_mem", gmegabuf: "_gmem", int: "floor"
 };
 
-type Node =
-  | { kind: "number"; value: number }
-  | { kind: "name"; name: string }
-  | { kind: "unary"; op: "-" | "+"; operand: Node }
-  | { kind: "binary"; op: "|" | "&" | "+" | "-" | "*" | "/" | "%"; left: Node; right: Node }
-  | { kind: "call"; name: string; args: Node[] };
-
 export class EelError extends Error {}
-
-type Token = { type: "number"; value: number } | { type: "name"; name: string } | { type: "function"; name: string; arity: number } | { type: "op"; op: string };
 
 const NUMBER = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/;
 const NAME = /^[A-Za-z_][A-Za-z0-9_.]*/;
 
-function tokenize(statement: string): Token[] {
-  const tokens: Token[] = [];
+function tokenize(statement) {
+  const tokens = [];
   let rest = statement;
   for (;;) {
     rest = rest.replace(/^\s+/, "");
@@ -314,29 +300,29 @@ function tokenize(statement: string): Token[] {
       rest = rest.slice(name[0].length);
       continue;
     }
-    const op = rest[0]!;
+    const op = rest[0];
     if (!"|&+-*/%(),=".includes(op)) throw new EelError(`unexpected '${op}'`);
     tokens.push({ type: "op", op });
     rest = rest.slice(1);
   }
 }
 
-const LEVELS: Readonly<Record<string, number>> = { "|": 1, "&": 2, "+": 3, "-": 3, "*": 4, "/": 4, "%": 4 };
+const LEVELS = { "|": 1, "&": 2, "+": 3, "-": 3, "*": 4, "/": 4, "%": 4 };
 
 /** One statement after preprocessing, by ns-eel2's yacc grammar. */
-function parseStatement(statement: string): Node {
+function parseStatement(statement) {
   const tokens = tokenize(statement);
   let at = 0;
-  const peek = (): Token | undefined => tokens[at];
-  const isOp = (op: string): boolean => {
+  const peek = () => tokens[at];
+  const isOp = (op) => {
     const token = peek();
     return token?.type === "op" && token.op === op;
   };
-  const expect = (op: string): void => {
+  const expect = (op) => {
     if (!isOp(op)) throw new EelError(`expected '${op}'`);
     at += 1;
   };
-  const primary = (): Node => {
+  const primary = () => {
     const token = peek();
     if (!token) throw new EelError("expression expected");
     at += 1;
@@ -360,20 +346,20 @@ function parseStatement(statement: string): Node {
     if (token.op === "-" || token.op === "+") return { kind: "unary", op: token.op, operand: primary() };
     throw new EelError(`unexpected '${token.op}'`);
   };
-  const expression = (minimum: number): Node => {
+  const expression = (minimum) => {
     let left = primary();
     for (;;) {
       const token = peek();
       const level = token?.type === "op" ? LEVELS[token.op] : undefined;
       if (level === undefined || level < minimum || token?.type !== "op") return left;
       at += 1;
-      left = { kind: "binary", op: token.op as "|", left, right: expression(level + 1) };
+      left = { kind: "binary", op: token.op, left, right: expression(level + 1) };
     }
   };
   // yacc's statement rule `IDENTIFIER '=' expression` (the preprocessor normally leaves no bare `=`).
-  let tree: Node;
-  if (peek()?.type === "name" && tokens[at + 1]?.type === "op" && (tokens[at + 1] as { op: string }).op === "=") {
-    const name = (peek() as { name: string }).name;
+  let tree;
+  if (peek()?.type === "name" && tokens[at + 1]?.type === "op" && tokens[at + 1].op === "=") {
+    const name = peek().name;
     at += 2;
     tree = { kind: "call", name: "_set", args: [{ kind: "name", name }, expression(0)] };
   } else {
@@ -384,7 +370,7 @@ function parseStatement(statement: string): Node {
 }
 
 /** A number as eel-wasm reads one: digits, an optional point, no exponent. */
-export function eelNumber(value: number): string {
+export function eelNumber(value) {
   if (!Number.isFinite(value)) return "0";
   const text = String(value);
   if (!/e/i.test(text)) return text;
@@ -400,19 +386,17 @@ export function eelNumber(value: number): string {
 
 /** Writes trees back as eel-wasm source; numbered temporaries for what MilkDrop computes in C. */
 class Writer {
-  private temporaries = 0;
-  private readonly prefix: string;
-
-  constructor(prefix: string) {
+  constructor(prefix) {
     this.prefix = prefix;
+    this.temporaries = 0;
   }
 
-  private temporary(role: string): string {
+  temporary(role) {
     this.temporaries += 1;
     return `${this.prefix}${this.temporaries}${role}`;
   }
 
-  write(node: Node): string {
+  write(node) {
     switch (node.kind) {
       case "number":
         return eelNumber(node.value);
@@ -428,9 +412,9 @@ class Writer {
     }
   }
 
-  private call(name: string, args: Node[]): string {
-    const [a, b, c] = args as [Node, Node, Node];
-    const binary = (op: string): string => `(${this.write(a)} ${op} ${this.write(b)})`;
+  call(name, args) {
+    const [a, b, c] = args;
+    const binary = (op) => `(${this.write(a)} ${op} ${this.write(b)})`;
     switch (name) {
       case "_set": return this.assign(a, b);
       case "_addop": return this.update(a, b, "+=");
@@ -468,46 +452,46 @@ class Writer {
   }
 
   /** `target = value`, where MilkDrop's target may be any reference — a variable, megabuf(i), or an if() of references. */
-  private assign(target: Node, value: Node): string {
+  assign(target, value) {
     if (target.kind === "name") return `(${target.name} = ${this.write(value)})`;
     if (target.kind === "call" && (target.name === "_mem" || target.name === "_gmem")) {
-      return `(${target.name === "_mem" ? "megabuf" : "gmegabuf"}(${this.write(target.args[0]!)}) = ${this.write(value)})`;
+      return `(${target.name === "_mem" ? "megabuf" : "gmegabuf"}(${this.write(target.args[0])}) = ${this.write(value)})`;
     }
     if (target.kind === "call" && target.name === "_if") {
       const held = this.temporary("v");
-      const [test, whenTrue, whenFalse] = target.args as [Node, Node, Node];
-      const branch = (reference: Node): string => (isReference(reference) ? this.assign(reference, { kind: "name", name: held }) : held);
+      const [test, whenTrue, whenFalse] = target.args;
+      const branch = (reference) => (isReference(reference) ? this.assign(reference, { kind: "name", name: held }) : held);
       return `(${held} = ${this.write(value)};\nif(${this.write(test)}, ${branch(whenTrue)}, ${branch(whenFalse)}))`;
     }
     if (target.kind === "call" && isUpdate(target.name)) {
       // `(a = b) = c`: the inner assignment returns its target, which then gets c.
-      return `(${this.write(target)};\n${this.assign(target.args[0]!, value)})`;
+      return `(${this.write(target)};\n${this.assign(target.args[0], value)})`;
     }
     // Not a reference: MilkDrop writes into a temporary, and the value is what remains.
     return `(${this.write(target)};\n${this.write(value)})`;
   }
 
   /** `target op= value`; for the operators eel-wasm has no compound form of, written out, the index computed once. */
-  private update(target: Node, value: Node, op: string): string {
+  update(target, value, op) {
     if (op === "+=" || op === "-=" || op === "*=" || op === "/=" || op === "%=") {
       if (target.kind === "name") return `(${target.name} ${op} ${this.write(value)})`;
       if (target.kind === "call" && (target.name === "_mem" || target.name === "_gmem")) {
-        return `(${target.name === "_mem" ? "megabuf" : "gmegabuf"}(${this.write(target.args[0]!)}) ${op} ${this.write(value)})`;
+        return `(${target.name === "_mem" ? "megabuf" : "gmegabuf"}(${this.write(target.args[0])}) ${op} ${this.write(value)})`;
       }
     }
-    const combine = (current: string): string => (op === "pow" ? `pow(${current}, ${this.write(value)})` : `(${current} ${op.replace("=", "")} ${this.write(value)})`);
+    const combine = (current) => (op === "pow" ? `pow(${current}, ${this.write(value)})` : `(${current} ${op.replace("=", "")} ${this.write(value)})`);
     if (target.kind === "name") return `(${target.name} = ${combine(target.name)})`;
     if (target.kind === "call" && (target.name === "_mem" || target.name === "_gmem")) {
       const buffer = target.name === "_mem" ? "megabuf" : "gmegabuf";
       const index = this.temporary("i");
-      return `(${index} = ${this.write(target.args[0]!)};\n${buffer}(${index}) = ${combine(`${buffer}(${index})`)})`;
+      return `(${index} = ${this.write(target.args[0])};\n${buffer}(${index}) = ${combine(`${buffer}(${index})`)})`;
     }
     // A target that is no reference: the operation on a temporary, as MilkDrop computes it.
     return combine(this.write(target));
   }
 
   /** `int()` as MilkDrop's C code takes one: toward zero, after adding 0.0001. */
-  private truncated(variable: string): string {
+  truncated(variable) {
     return `${variable} = ${variable} + 0.0001;\n${variable} = if(${variable} < 0, -floor(-${variable}), floor(${variable}))`;
   }
 
@@ -515,13 +499,13 @@ class Writer {
    * A loop of `count` iterations without eel-wasm's limit of 1 048 576 per loop: MilkDrop's
    * memset and memcpy are C and fill all 8 388 608 slots of a buffer if asked.
    */
-  private chunked(count: string, body: string): string {
+  chunked(count, body) {
     const left = this.temporary("n");
     return `${left} = ${count};\nloop((${left} + 65535) / 65536, loop(min(${left}, 65536), ${body});\n${left} -= 65536)`;
   }
 
   /** MilkDrop's memset (nseel-ram.c): the range trimmed to the buffer, the destination returned. */
-  private memset(dest: Node, value: Node, count: Node): string {
+  memset(dest, value, count) {
     const result = this.temporary("r");
     const offset = this.temporary("o");
     const fill = this.temporary("v");
@@ -534,12 +518,12 @@ class Writer {
   }
 
   /** MilkDrop's memcpy (nseel-ram.c): trimmed at the front and to the buffer, overlapping ranges allowed, the destination returned. */
-  private memcpy(dest: Node, source: Node, count: Node): string {
+  memcpy(dest, source, count) {
     const result = this.temporary("r");
     const to = this.temporary("d");
     const from = this.temporary("s");
     const length = this.temporary("l");
-    const step = (sign: string): string => `megabuf(${to}) = megabuf(${from});\n${to} ${sign}= 1;\n${from} ${sign}= 1`;
+    const step = (sign) => `megabuf(${to}) = megabuf(${from});\n${to} ${sign}= 1;\n${from} ${sign}= 1`;
     return `(${result} = ${this.write(dest)};\n${from} = ${this.write(source)};\n${length} = ${this.write(count)};\n`
       + `${to} = ${result};\n${this.truncated(to)};\n${this.truncated(from)};\n${this.truncated(length)};\n`
       + `if(${from} < 0, ${length} += ${from};\n${to} -= ${from};\n${from} = 0, 0);\n`
@@ -550,31 +534,24 @@ class Writer {
   }
 }
 
-const isUpdate = (name: string): boolean => name === "_set" || /^_(?:add|sub|mul|div|mod|pow|or|and)op$/.test(name);
+const isUpdate = (name) => name === "_set" || /^_(?:add|sub|mul|div|mod|pow|or|and)op$/.test(name);
 
-function isReference(node: Node): boolean {
+function isReference(node) {
   return node.kind === "name" || (node.kind === "call" && (node.name === "_mem" || node.name === "_gmem" || node.name === "_if" || isUpdate(node.name)));
-}
-
-export interface EelTranslation {
-  /** eel-wasm source, empty when there is nothing to run. */
-  code: string;
-  /** Why the block does not compile in MilkDrop either; then `code` is empty. */
-  error?: string;
 }
 
 /**
  * A block of preset equations (the lines of one `per_frame_`, `per_pixel_`, … section, joined
  * by newlines as milkdrop-preset-utils gives them) as eel-wasm source with MilkDrop's meaning.
  * `prefix` names the temporaries memcpy and memset need; it only has to be unlike the preset's
- * own variable names.
+ * own variable names. `error` says why MilkDrop would not compile the block either; `code` is then empty.
  */
-export function translateEel(text: string, prefix = "__md"): EelTranslation {
+export function translateEel(text, prefix = "__md") {
   const joined = joinMilkdropLines(text);
   if (!joined.trim()) return { code: "" };
   const statements = preprocessEel(joined).split(";").map((part) => part.trim()).filter(Boolean);
   const writer = new Writer(prefix);
-  const out: string[] = [];
+  const out = [];
   for (const statement of statements) {
     try {
       out.push(writer.write(parseStatement(statement)));

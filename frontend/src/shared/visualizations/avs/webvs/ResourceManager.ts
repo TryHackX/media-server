@@ -15,15 +15,9 @@ export interface IPack {
      */
     name: string;
     /**
-     * URL prefix for the Resource Pack. Full URL to
-     * a file in this pack is obtained by appending the filename
-     * to this prefix
+     * Fork: where each file of the pack is, by its name.
      */
-    prefix: string;
-    /**
-     * Names of the files.
-     */
-    fileNames: string[];
+    uris: {[fileName: string]: string};
 }
 
 /**
@@ -195,20 +189,15 @@ export default class ResourceManager extends Model {
         if (uri) {
             return uri;
         }
-        for (let i = this.packs.length - 1; i >= 0; i--) {
-            const pack = this.packs[i];
-            if (pack.fileNames.indexOf(fileName) !== -1) {
-                return pack.prefix + encodeURIComponent(fileName);
-            }
-        }
         // Fork: AVS opened its bitmaps on Windows, where file names ignore case
         // ("raz_sonic_01.BMP" finds Raz_sonic_01.bmp).
         const wanted = String(fileName || "").toLowerCase();
         for (let i = this.packs.length - 1; i >= 0; i--) {
-            const pack = this.packs[i];
-            const match = pack.fileNames.find((name) => name.toLowerCase() === wanted);
+            const uris = this.packs[i].uris;
+            const match = Object.hasOwn(uris, fileName) ? fileName
+                : Object.keys(uris).find((name) => name.toLowerCase() === wanted);
             if (match) {
-                return pack.prefix + encodeURIComponent(match);
+                return uris[match];
             }
         }
     }

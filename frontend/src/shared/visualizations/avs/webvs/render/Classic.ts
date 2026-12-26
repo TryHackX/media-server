@@ -16,17 +16,14 @@
  * lines) and is drawn scaled up, as the Starfield is. At up to 480 lines that is
  * AVS's frame exactly.
  */
-import { AVS_BLEND_GLSL, avsChannel, avsColor, avsCycleColor, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, BLEND_AVERAGE, BLEND_REPLACE, int32, matrixApply, matrixMultiply, matrixRotate, matrixTranslate } from "../avsDraw";
+import { AVS_BLEND_GLSL, AVS_MAX_COLORS, avsChannel, avsColor, avsCycleColor, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, BLEND_AVERAGE, BLEND_REPLACE, int32, matrixApply, matrixMultiply, matrixRotate, matrixTranslate } from "../avsDraw";
 import Component from "../Component";
 import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
 
 /** Colours of a colour-list effect; AVS read more than 16 as none (`fallback`, if any). */
 function colorList(value, fallback: number[]): number[] {
-    if (!Array.isArray(value)) {
-        return fallback;
-    }
-    return value.length > 16 ? fallback : value.map(avsColor);
+    return Array.isArray(value) && value.length <= AVS_MAX_COLORS ? value.map(avsColor) : fallback;
 }
 
 /** The frame's size, and the size of the AVS window it stands for. */

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { buildAvsPacks, convertPreset, findAllImages, findAvsPacks, findVideos, imageOverrides, presetId, videoResolver } from "./avs-presets.mjs";
+import { convertPreset } from "./avs-convert.mjs";
+import { avsPresets, buildAvsPacks, findAllImages, findAvsPacks, findVideos, packImages, presetId, videoResolver } from "./avs-presets.mjs";
 
 /** An AVS preset with no effects: the 24-byte magic and the "clear every frame" byte. */
 const EMPTY = Buffer.concat([Buffer.from("Nullsoft AVS Preset 0.2\x1a", "latin1"), Buffer.from([1])]);
@@ -49,7 +50,7 @@ test("a file webvsc cannot read fails that preset alone", () => {
   assert.throws(() => convertPreset(Buffer.from("not a preset at all, no"), "Junk"), /preset/i);
 });
 
-test("one index for every pack, chunks beside it, and conversions kept for the next build", () => {
+test("one index for every pack, chunks beside it, and conversions kept for the next build", async () => {
   const root = fixture({
     "vendor/Anthology/01 - Mirror Us CD1/Intro.avs": EMPTY,
     // Different bytes, each converted on its own: not cleared every frame, and trailing bytes AVS ignores.
@@ -66,10 +67,11 @@ test("one index for every pack, chunks beside it, and conversions kept for the n
     cacheDirectory: join(root, "cache"),
     prefix: "assets/avs/",
     base: "/",
+    workers: 2,
     logger: { info: (message) => messages.push(message), warn: (message) => messages.push(message) }
   };
   try {
-    const built = buildAvsPacks(settings);
+    const built = await buildAvsPacks(settings);
     assert.deepEqual(built.info.packs.map((pack) => [pack.id, pack.count, pack.categories.map((category) => category.name)]), [
       ["anthology", 2, ["01 - Mirror Us CD1"]],
       ["tuggummi", 1, ["One2Pack"]],
@@ -88,13 +90,12 @@ test("one index for every pack, chunks beside it, and conversions kept for the n
     assert.deepEqual(chunk["01 - Mirror Us CD1/Intro"].components, []);
     // The unreadable file is listed, not fatal; images are served by name beside webvs's own.
     assert.match(readFileSync(join(root, "cache", "failed.txt"), "utf8"), /tuggummi\/One2Pack\/broken\.avs/);
-    assert.deepEqual(built.imageNames, ["sprite.bmp"]);
-    assert.ok(built.images.has("assets/avs/resources/sprite.bmp"));
-    assert.ok(built.images.has("assets/avs/resources/avsres_texer_circle_sharp_09x09.bmp"));
+    assert.deepEqual(built.imageList.map(([name]) => name), ["avsres_texer_circle_sharp_09x09.bmp", "sprite.bmp"]);
+    for (const [name, digest] of built.imageList) assert.ok(existsSync(built.files.get(`assets/avs/resources/${digest}/${name}`).path), name);
     assert.match(messages.at(-1), /4 converted now, 0 from cache/);
     assert.ok(existsSync(join(root, "cache", "presets.json")));
     // The next build converts nothing: same index, same chunks.
-    const again = buildAvsPacks(settings);
+    const again = await buildAvsPacks(settings);
     assert.match(messages.at(-1), /0 converted now, 4 from cache/);
     assert.equal(again.info.index, built.info.index);
     assert.deepEqual([...again.files.keys()], [...built.files.keys()]);
@@ -103,10 +104,10 @@ test("one index for every pack, chunks beside it, and conversions kept for the n
   }
 });
 
-test("no folder: mscopes' presets alone, as every build has them", () => {
+test("no folder: mscopes' presets alone, as every build has them", async () => {
   const root = fixture({});
   try {
-    const built = buildAvsPacks({
+    const built = await buildAvsPacks({
       directory: join(root, "missing"),
       resourceDirectory: join(root, "missing-resources"),
       cacheDirectory: join(root, "cache"),
@@ -134,21 +135,91 @@ test("a bitmap name two packs use for different pictures: each preset gets its o
   try {
     const all = findAllImages(root);
     assert.deepEqual(all.map((image) => image.name), ["acid.bmp", "Acid.bmp", "sprite.bmp", "sprite.bmp"]);
-    const overrides = imageOverrides(all, "assets/avs/", "/");
+    const images = packImages([], all, "assets/avs/", "/");
     const uses = (name) => ({ components: [{ type: "Texer", imageSrc: name }, { type: "EffectList", components: [{ type: "Picture", src: "sprite.bmp" }] }] });
     // The first copy found is the one served under the name: its own pack needs nothing more.
-    assert.equal(overrides.uris(join(root, "danjoe/AMIGAN fx/DeepBlueSea.avs"), uses("acid.bmp")), null);
+    assert.equal(images.uris(join(root, "danjoe/AMIGAN fx/DeepBlueSea.avs"), uses("acid.bmp")), null);
+    assert.equal(images.served.size, 2);
     // Dark Matter's preset gets Dark Matter's picture, under the name as the preset writes it.
-    const uris = overrides.uris(join(root, "darkmatter/dark_avs1/Transform.avs"), uses("ACID.BMP"));
+    const uris = images.uris(join(root, "darkmatter/dark_avs1/Transform.avs"), uses("ACID.BMP"));
     assert.deepEqual(Object.keys(uris), ["ACID.BMP"]);
     assert.match(uris["ACID.BMP"], /^\/assets\/avs\/resources\/[0-9a-f]{10}\/Acid\.bmp$/);
-    assert.deepEqual([...overrides.served.values()], [join(root, "darkmatter/dark_avs1/Acid.bmp")]);
+    assert.equal(images.served.get(uris["ACID.BMP"].slice(1)).path, join(root, "darkmatter/dark_avs1/Acid.bmp"));
     // No copy near the preset, or copies that are the same picture: the shared name as before.
-    assert.equal(overrides.uris(join(root, "darkmatter/dark_avs2/Other.avs"), uses("acid.bmp")), null);
-    assert.equal(overrides.uris(join(root, "zeta/x.avs"), uses("none.bmp")), null);
+    assert.equal(images.uris(join(root, "darkmatter/dark_avs2/Other.avs"), uses("acid.bmp")), null);
+    assert.equal(images.uris(join(root, "zeta/x.avs"), uses("none.bmp")), null);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a pack's own picture is used even where webvs has one of that name, and a changed picture has a new address", (t) => {
+  const root = fixture({
+    "own/kolo.bmp": Buffer.from("BM webvs"),
+    "packs/A/kolo.bmp": Buffer.from("BM of A"),
+    "packs/A/a.avs": EMPTY,
+    "packs/B/Kolo.BMP": Buffer.from("BM of B"),
+    "packs/B/b.avs": EMPTY,
+    "packs/C/c.avs": EMPTY
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const preset = { components: [{ type: "Texer", imageSrc: "kolo.bmp" }] };
+  const made = () => packImages(findAllImages(join(root, "own")), findAllImages(join(root, "packs")), "assets/avs/", "/");
+  const pictureOf = (images, pack) => {
+    const uris = images.uris(join(root, "packs", pack, `${pack.toLowerCase()}.avs`), preset);
+    return uris && readFileSync(images.served.get(decodeURIComponent(uris["kolo.bmp"]).slice(1)).path, "latin1");
+  };
+  const images = made();
+  assert.deepEqual([pictureOf(images, "A"), pictureOf(images, "B"), pictureOf(images, "C")], ["BM of A", "BM of B", null]);
+  assert.equal(images.list.length, 1);
+  writeFileSync(join(root, "own/kolo.bmp"), "BM webvs, redrawn");
+  assert.notEqual(made().list[0][1], images.list[0][1]);
+});
+
+test("nothing outside a pack reaches the site: links are passed over, and so are clips that name other files", async (t) => {
+  const meta = (page) => JSON.stringify({ file: "clip.avi", width: 4, height: 2, length: 1, cols: 1, rows: 1, pages: [page], map: [[0, 0]] });
+  const root = fixture({
+    "packs/A/a.avs": EMPTY,
+    "secret/family.png": "private",
+    "secret/more.avs": EMPTY,
+    "config.toml": "password",
+    "videos/A/good.avi.json": meta("good.webp"),
+    "videos/A/good.webp": "page",
+    "videos/A/evil.avi.json": meta("../../config.toml")
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  symlinkSync(join(root, "secret"), join(root, "packs", "A", "sub"), "junction");
+  symlinkSync(join(root, "gone"), join(root, "packs", "A", "nowhere"), "junction");
+  const { info, files } = await buildAvsPacks({
+    directory: join(root, "packs"), resourceDirectory: join(root, "none"), videoDirectory: join(root, "videos"), cacheDirectory: join(root, "cache"),
+    prefix: "assets/avs/", base: "/", workers: 1, logger: { info() {}, warn() {} }
+  });
+  assert.deepEqual(info.packs.map(({ id, count }) => [id, count]), [["a", 1], ["mscopes", info.count - 1]]);
+  assert.ok([...files.values()].every((source) => !source.path?.includes("secret") && !source.path?.includes("config")));
+  assert.deepEqual(readFileSync(join(root, "cache", "failed.txt"), "utf8").trim().split("\n"), [
+    "A/evil.avi.json: its pictures lie outside the pack", "A/nowhere: a link, not followed", "A/sub: a link, not followed"
+  ]);
+  assert.deepEqual(findVideos(join(root, "videos")).map(({ pages }) => pages), [[join(root, "videos", "A", "good.webp")]]);
+});
+
+test("packs that cannot be built leave mscopes' presets, and stop a strict build", async (t) => {
+  const root = fixture({ "packs": "a file where the folder should be" });
+  t.after(() => {
+    delete process.env.MEDIA_BUILD_STRICT;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const plugin = () => {
+    const said = [];
+    const made = avsPresets({ directory: join(root, "packs"), resources: join(root, "none") });
+    made.configResolved({ root, base: "/", build: { assetsDir: "assets" }, logger: { info() {}, warn: (text) => said.push(text) } });
+    return { made, said };
+  };
+  const { made, said } = plugin();
+  const code = await made.load("\0virtual:avs-presets");
+  assert.match(code, /"packs":\[\{"id":"mscopes"/);
+  assert.match(said.join("\n"), /AVS: the packs were left out/);
+  process.env.MEDIA_BUILD_STRICT = "1";
+  await assert.rejects(plugin().made.buildStart());
 });
 
 test("an AVI effect gets the nearest copy of its clip, and the names no pack has are counted", () => {

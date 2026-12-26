@@ -79,10 +79,6 @@ export interface IMainOpts {
      */
     showStat?: boolean;
     /**
-     * Override baked-in resource url prefix for builtin resources
-     */
-    resourcePrefix?: string;
-    /**
      * Custom requestAnimationFrame. Useful for testing/custom frame-rate control.
      * Use together with [[cancelAnimationFrame]]
      */
@@ -206,7 +202,7 @@ export default class Main extends Model implements IMain {
         this.meta = {};
         this.buffers = {};
         this._initComponentRegistry();
-        this._initResourceManager(options.resourcePrefix || "");
+        this._initResourceManager();
         this._registerContextEvents();
         this._initGl();
         this._setupRoot({id: "root"});
@@ -515,13 +511,8 @@ export default class Main extends Model implements IMain {
         ]);
     }
 
-    private _initResourceManager(prefix: string): void {
-        let builtinPack = builtinResourcePack;
-        if (prefix) {
-            builtinPack = clone(builtinPack);
-            builtinPack.prefix = prefix;
-        }
-        this.rsrcMan = new ResourceManager(builtinPack);
+    private _initResourceManager(): void {
+        this.rsrcMan = new ResourceManager(builtinResourcePack);
         this.listenTo(this.rsrcMan, "wait", () => this.handleRsrcWait());
         this.listenTo(this.rsrcMan, "ready", () => this.handleRsrcReady());
     }

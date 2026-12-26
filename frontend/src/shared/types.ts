@@ -936,6 +936,8 @@ export interface AdminData {
   /** Up to 50 files, newest failure first; empty when nothing failed. */
   metadata_failures?: AdminMetadataFailure[];
   settings: AdminSettings;
+  /** The newest migration the database has, and the newest this program brings (null when unknown). */
+  schema?: { database: number; program: number | null };
   /** Who the step-up ladder asked, paused or blocked in the last day. */
   stepup?: StepUpSubject[];
 

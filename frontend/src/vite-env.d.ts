@@ -81,7 +81,7 @@ declare module "virtual:voltviz-logos" {
 /**
  * What frontend/scripts/avs-presets.mjs built: the packs (vendor/avs-presets' folders, and
  * mscopes' presets, which every build has) and the URL of the one index listing their presets
- * (shared/visualizations/avs/packs.ts reads it); null without any preset.
+ * (shared/visualizations/avs/packs.ts reads it).
  */
 declare module "virtual:avs-presets" {
   const presets: {
@@ -90,10 +90,10 @@ declare module "virtual:avs-presets" {
     packs: readonly { id: string; name: string; count: number; categories: readonly { name: string; count: number }[] }[];
   } | null;
   export default presets;
-  /** Where webvs's bitmap resources are served from. */
+  /** Where the bitmaps are served from, each as `<digest>/<name>`. */
   export const resources: string;
-  /** Images that came with the preset packs, served with them (names as in the packs). */
-  export const images: readonly string[];
+  /** webvs's bitmaps and those that came with the preset packs (names as in the packs). */
+  export const images: readonly (readonly [name: string, digest: string])[];
 }
 
 /**

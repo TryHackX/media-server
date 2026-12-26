@@ -4,6 +4,27 @@ Najwyżej kilkanaście linii na wydanie: co zauważy użytkownik i co trzeba zro
 
 ## Niewydane
 
+## 1.1.0 (26.12.2026)
+
+**Muzyka**
+- Utwór, którego przeglądarka nie zna, jest przeskakiwany, a po przerwie w sieci muzyka sama gra dalej od tej samej sekundy. Serce, pobieranie i licznik dotyczą zawsze utworu, który słychać.
+- Strona otwarta następnego dnia nie zaczyna grać sama: czeka na naciśnięcie.
+
+**Aktualizacja i kopie**
+- Aktualizację można przerwać i dokończyć. Strona pisze wtedy „Trwa aktualizacja serwera” i sama wraca. Nieudana zmiana w kreatorze cofa tylko siebie.
+- Starsza paczka nie zastąpi już nowszej instalacji, a gdy baza nie jest zaktualizowana, strona i panel mówią to wprost.
+- Zaszyfrowana kopia ustawień, kluczy i bazy działa z MySQL i MariaDB, na Windows i na Debianie. Nowy poradnik `BACKUP.md` prowadzi od kopii do działającego serwera.
+
+**Windows**
+- Instalacja działa na koncie z polską literą w nazwie. Usługa zatrzymuje się w kilka sekund, także w czasie filmu, a powód, dla którego nie wstaje, jest w `logs\supervisor.log`.
+- Nocny przebieg czeka na bazę, gdy komputer dopiero wstał.
+
+**Panel i strona**
+- „Zapisz” w sekcji Bezpieczeństwo nie kasuje już klucza publicznego ochrony przed robotami. **Po aktualizacji sprawdź tę sekcję:** jeśli klucz zniknął wcześniej, wpisz go jeszcze raz.
+- Link do strony logowania nie przeniesie już po zalogowaniu na obcą stronę.
+- Na Debianie powstają miniatury filmów i okładki utworów.
+- Jeden zepsuty plik w paczce wizualizacji kosztuje tylko siebie, a nie wszystkie presety.
+
 ## 1.0.1 (26.12.2026)
 
 - Cztery wizualizacje VoltViz (Aurora Waves, Glow Sphere, Particles Stream, Inside Quantum) wyszły z publicznej wersji, bo nie wiadomo, skąd pochodzą ich shadery. Kto ma te pliki, kładzie je przed budowaniem w `frontend/vendor/voltviz-extra/`.

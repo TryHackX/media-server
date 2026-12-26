@@ -1881,15 +1881,18 @@ final class LibraryBrowser
         // root (3 s for a page sorted by plays); now the totals of every folder
         // are worked out once per listing (folderTotalsSql) and joined.
         $byTotals = in_array($sort, ['rating_desc', 'rating_count_desc', 'plays_desc'], true);
+        // "Cafe" and "Café" are equal to the collation: without the rest of the key their order, and with
+        // it what lands on which page, would be the server's choice.
+        $byName = 'md.name, md.name COLLATE utf8mb4_bin, md.relative_path, md.id';
         $order = match ($sort) {
             'random' => "CRC32(CONCAT(:random_seed, '-dir-', md.id)), md.id",
-            'title_desc' => 'md.name DESC, md.relative_path DESC',
-            'size_desc' => 'md.total_size_bytes DESC, md.name',
+            'title_desc' => 'md.name DESC, md.name COLLATE utf8mb4_bin DESC, md.relative_path DESC, md.id DESC',
+            'size_desc' => "md.total_size_bytes DESC, {$byName}",
             // A folder nobody rated or played has no row here: NULL, last.
-            'rating_desc' => 'totals.amount / NULLIF(totals.entries, 0) DESC, md.name',
-            'rating_count_desc' => 'COALESCE(totals.entries, 0) DESC, md.name',
-            'plays_desc' => 'totals.amount DESC, md.name',
-            default => 'md.name, md.relative_path',
+            'rating_desc' => "totals.amount / NULLIF(totals.entries, 0) DESC, {$byName}",
+            'rating_count_desc' => "COALESCE(totals.entries, 0) DESC, {$byName}",
+            'plays_desc' => "totals.amount DESC, {$byName}",
+            default => $byName,
         };
         $statement = $this->database->prepare(
             ($byTotals ? self::folderTotalsSql(self::effectiveKind($directory), $sort === 'plays_desc') : '') .

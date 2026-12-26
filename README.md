@@ -59,7 +59,8 @@ source before you send.
 - **Operations** — graphical installer for Windows, an installer for Debian 13, Windows start-up
   scripts, systemd units, a release script for Debian (one directory per version behind a `current`
   symlink, with an automatic rollback when the new release fails its health check), CI, a local
-  quality gate, hash-verified dependency locks and an encrypted backup of the secrets.
+  quality gate, hash-verified dependency locks and an [encrypted backup](docs/BACKUP.md) of the
+  settings, the keys and the database.
 
 All application data (thumbnail cache, subtitles, bundled FFmpeg) lives under `runtime/` inside
 the installation; the only external inputs are the configured media folders, which are only ever
@@ -91,8 +92,8 @@ installation; nothing of the kind ships in the archive.
 A clone carries the sources, not a built interface. Both installers build it — at every
 installation and every update, so after `git pull` it is the interface of the pulled code that gets
 installed — and the installation receives the result, not the sources. That takes `git`, Node.js
-LTS (the installers offer it: `winget` on Windows, Debian's own packages on Debian) and internet
-access for the npm dependencies.
+LTS (the installers offer it: `winget` on Windows, Debian's own packages on Debian), internet
+access for the npm dependencies and about 2 GB of free memory.
 
 ```bash
 git clone https://github.com/TryHackX/media-server.git
@@ -123,7 +124,7 @@ builds the interface again. On Windows: `Install.cmd` → *Update*. On Debian:
 2. Download the `-windows.zip` archive, open its *Properties* and tick **Unblock** (otherwise Windows
    asks for permission at the first start), then unpack the whole archive — or use a clone
    ([above](#from-a-clone-of-this-repository)).
-3. Python 3.11+ and FFmpeg can wait: when they are missing, the wizard offers to install them with
+3. Python 3.11 to 3.14 and FFmpeg can wait: when they are missing, the wizard offers to install them with
    `winget`, links to the official pages, or lets you point at an existing `ffmpeg.exe`.
 
 **Running the wizard**
@@ -273,6 +274,11 @@ bash scripts/release-debian.sh --list                                  # what is
 only reads and writes data, so migrations need the other one (the Debian installer creates both).
 The scripts are run through `bash` because a git checkout does not keep them executable.
 
+With `--migrate` the script first copies the database to
+`/var/backups/tryhackx-media-server/database/` and stops, with nothing changed, when that fails.
+An automatic return to the previous release does not undo a migration; bringing the copy back is
+described in [Backup and restore](docs/BACKUP.md).
+
 Each release is built in its own directory and `current` is switched only after the install, the
 migrations, the service restart and `health/ready` all succeed; a release that does not answer is
 rolled back automatically.
@@ -326,9 +332,15 @@ Before a change and before a release (the same checks CI runs):
 
 ```text
 python scripts/check.py            # ruff, pytest, php -l, tsc, production build, node tests, secret scan
+python scripts/check.py --fast     # the same without the slow installer tests, for everyday changes
 python scripts/check.py --audit    # additionally pip-audit and npm audit
 python scripts/lock-deps.py        # refresh requirements*.lock (needs uv)
 ```
+
+The tests of accounts, rights and playlists need a database server of their own and are skipped
+without one. Name it with `MEDIA_SERVER_TEST_DB_PORT` (and `_HOST`, `_USER`, `_PASSWORD`): the
+tests create `media_server_test`, use nothing else and drop it afterwards. With
+`MEDIA_SERVER_TEST_DB_REQUIRED=1` a missing database is a failure, as it is in CI.
 
 ## Documentation
 
@@ -337,14 +349,15 @@ python scripts/lock-deps.py        # refresh requirements*.lock (needs uv)
 - [Debian 13 install](docs/INSTALL-DEBIAN.md)
 - [Exposing it publicly](docs/PUBLIC-EXPOSURE.md)
 - [Changelog](docs/CHANGELOG.md)
-- [Releasing and private backups](docs/RELEASE.md)
+- [Backup and restore](docs/BACKUP.md)
+- [Releasing](docs/RELEASE.md) (in the repository only)
 - [Catalogue worker](docs/CATALOG-WORKER.md)
 - [Shared frontend](docs/FRONTEND.md)
 - [Security policy](SECURITY.md)
 
 ## Requirements
 
-Python 3.11+, PHP 8.1+ with `pdo_mysql`, `openssl`, `mbstring`, `curl` and SimpleXML, MySQL 8.0.19+
+Python 3.11 to 3.14, PHP 8.1+ with `pdo_mysql`, `openssl`, `mbstring`, `curl` and SimpleXML, MySQL 8.0.19+
 or MariaDB 10.5.2+, Apache 2.4 with `proxy`, `proxy_http` and `headers` — plus `ssl` for anything
 reachable over a network, because signing in over plain HTTP is refused. FFmpeg is required for the
 video compatibility mode, thumbnails and subtitle extraction. Node.js is needed only to build the

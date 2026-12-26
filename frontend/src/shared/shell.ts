@@ -173,13 +173,15 @@ async function requireSession(): Promise<SessionResponse> {
     }
     // No session to read a language from: the one this browser was last used in.
     document.documentElement.lang = await loadLanguage(hintedLanguage());
-    showUnreachable(error instanceof ApiError);
+    showUnreachable(error);
     throw error;
   }
 }
 
 /** The whole page, when there is no session to draw it from: what happened and a way to try again. */
-function showUnreachable(answered: boolean): void {
+function showUnreachable(error: unknown): void {
+  const answered = error instanceof ApiError;
+  const reason = answered && error.fromServer ? error.message : "";
   const retry = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("refresh"), t("Spróbuj ponownie"));
   retry.addEventListener("click", () => window.location.reload());
   requireRoot().replaceChildren(
@@ -187,18 +189,19 @@ function showUnreachable(answered: boolean): void {
       "main",
       { className: "unreachable", attrs: { role: "alert" } },
       el("span", { className: "unreachable__icon" }, icon("server")),
-      el("h1", { text: answered ? t("Serwer nie odpowiada") : t("Brak połączenia z serwerem") }),
+      el("h1", { text: reason ? t("Chwilowa przerwa") : answered ? t("Serwer nie odpowiada") : t("Brak połączenia z serwerem") }),
       el("p", {
         className: "muted",
-        text: answered
+        text: reason || (answered
           ? t("Biblioteka chwilowo nie działa. Spróbuj ponownie za moment.")
-          : t("Biblioteka jest dostępna tylko wtedy, gdy serwer domowy jest w zasięgu.")
+          : t("Biblioteka jest dostępna tylko wtedy, gdy serwer domowy jest w zasięgu."))
       }),
       retry
     )
   );
   // Back in range: no reason to make anybody press the button.
   window.addEventListener("online", () => window.location.reload(), { once: true });
+  if (reason) window.setTimeout(() => window.location.reload(), 30_000);
 }
 
 function updateActiveNavigation(nav: HTMLElement, active: ActivePage): void {

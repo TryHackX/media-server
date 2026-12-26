@@ -144,6 +144,10 @@ if ($AnswerFile) {
         if (-not $environment.Existing.Found) { Write-SetupLog (T 'unattended.noInstallation') 'error'; exit 2 }
         Initialize-SetupMaintainState $state
         if ($flow -eq 'repair' -or $flow -eq 'uninstall') { $state.InPlace = $true }
+        if ($flow -eq 'update' -and (Compare-SetupVersion $state.Version $environment.Existing.Version) -lt 0) {
+            Write-SetupLog (T 'status.version.older' $environment.Existing.Version $state.Version) 'error'
+            exit 2
+        }
     }
     [void] (Import-SetupAnswers -State $state -Path $answersPath)
     $state.Flow = $flow

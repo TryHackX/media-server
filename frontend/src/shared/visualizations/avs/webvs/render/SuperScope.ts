@@ -6,7 +6,7 @@ import CodeInstance from "../expr/CodeInstance";
 import compileExpr, { ICompileResult } from "../expr/compileExpr";
 import { EelPort } from "../../eel-wasm-backend";
 import IMain from "../IMain";
-import { avsChannel, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE } from "../avsDraw";
+import { AVS_MAX_COLORS, avsChannel, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE } from "../avsDraw";
 import { cpuFrameRun } from "../cpuFrameRun";
 import { Channels, Color, parseColorNorm, Source } from "../utils";
 
@@ -320,7 +320,7 @@ export default class SuperScope extends Component {
     }
 
     private updateColors() {
-        this.colors = map(this.opts.colors, parseColorNorm);
+        this.colors = this.opts.colors.length > AVS_MAX_COLORS ? [] : map(this.opts.colors, parseColorNorm);
         this.curColorId = 0;
         this.colorPosition = 0;
     }

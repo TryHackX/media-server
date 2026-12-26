@@ -40,11 +40,11 @@ fonts: **a release is built from a clean clone**, where the build can contain
 only what the repository itself holds (see docs/RELEASE.md).
 
 The archives are reproducible: entries are sorted and carry one timestamp (the
-last commit's, or ``SOURCE_DATE_EPOCH``). Line endings are the target system's
-whatever the builder's git settings are: Windows scripts are stored with CRLF,
-and in the Debian archive every text file is stored with LF — a systemd unit or a
-shell script checked out on Windows with ``core.autocrlf`` would otherwise arrive
-with carriage returns that systemd and bash read as part of the text.
+last commit's, or ``SOURCE_DATE_EPOCH``). Line endings do not depend on the
+builder's git settings: Windows scripts are stored with CRLF and every other text
+file with LF — a systemd unit or a shell script checked out on Windows with
+``core.autocrlf`` would otherwise arrive with carriage returns that systemd and
+bash read as part of the text.
 """
 from __future__ import annotations
 
@@ -79,6 +79,7 @@ EXCLUDED: tuple[tuple[str, str], ...] = (
     ("tests/", "testy"),
     ("installer/tests/", "testy kreatora"),
     ("frontend/", "źródła frontu — w paczce jest gotowy build"),
+    ("docs/RELEASE.md", "opis wydawania wersji"),
     ("scripts/check.py", "bramka jakości dla programistów"),
     ("scripts/lock-deps.py", "narzędzie programisty"),
     ("scripts/package-release.py", "narzędzie programisty"),
@@ -127,9 +128,6 @@ PRIVATE_DIRS: tuple[str, ...] = ("runtime/", "logs/", "backups/", "scratch/", ".
 # with labels does not survive it, and a user who opens one in Notepad should see lines.
 CRLF_SUFFIXES = frozenset({".cmd", ".bat", ".ps1", ".psd1"})
 BOM = b"\xef\xbb\xbf"
-# Read for secrets although the gate's own list of text files does not name them: the
-# templates the VPS bundle is made from (one of them is a whole shell script) and the timers.
-ALSO_SCANNED = frozenset({".tmpl", ".timer"})
 
 
 class PackagingError(RuntimeError):
@@ -279,8 +277,7 @@ def secret_findings(root: Path, files: Sequence[str]) -> list[str]:
             findings.append(f"{path}: {reason}")
             continue
         file = root / path
-        suffix = file.suffix.lower()
-        if suffix not in check.TEXT_SUFFIXES and file.name not in check.TEXT_SUFFIXES and suffix not in CRLF_SUFFIXES | ALSO_SCANNED:
+        if file.suffix.lower() not in check.TEXT_SUFFIXES and file.name not in check.TEXT_SUFFIXES:
             continue
         try:
             text = file.read_text(encoding="utf-8-sig")
@@ -306,23 +303,21 @@ def _is_text(data: bytes) -> bool:
 
 
 def archive_bytes(root: Path, path: str, platform: str = "windows") -> bytes:
-    """A file as it is stored: with the line endings of the system it is going to.
+    """A file as it is stored: Windows scripts with CRLF, every other text file with LF.
 
-    Windows: scripts with CRLF, everything else byte for byte. Debian: every text
-    file with LF — except the built frontend, which travels byte for byte on both
-    (it is the build's output, not a checkout of anything).
+    The built frontend travels byte for byte: it is the build's output, not a
+    checkout of anything.
     """
     data = (root / path).read_bytes()
-    if platform == "debian":
-        if path.startswith(BUILD_DIR + "/") or not _is_text(data):
-            return data
-        return data.replace(b"\r\n", b"\n")
+    if path.startswith(BUILD_DIR + "/") or not _is_text(data):
+        return data
+    data = data.replace(b"\r\n", b"\n")
     suffix = PurePosixPath(path).suffix.lower()
-    if suffix not in CRLF_SUFFIXES:
+    if platform == "debian" or suffix not in CRLF_SUFFIXES:
         return data
     if suffix in {".ps1", ".psd1"} and path.startswith("installer/") and not data.startswith(BOM):
         raise PackagingError(f"{path}: brak BOM — Windows PowerShell 5.1 przeczytałby polskie znaki w stronie kodowej systemu.")
-    return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    return data.replace(b"\n", b"\r\n")
 
 
 def source_timestamp(root: Path = PROJECT_ROOT) -> int:

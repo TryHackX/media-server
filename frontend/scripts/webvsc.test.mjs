@@ -120,6 +120,16 @@ function presetOf(...effects) {
 }
 const ints = (...values) => new Uint8Array(new Int32Array(values).buffer);
 
+test("a damaged file that claims billions of colours costs nothing, and has none, as in AVS", () => {
+  const { convertBlob } = require("./webvsc/browser.js");
+  const colours = (count) => {
+    const [star] = convertBlob(presetOf({ code: 0x0d, config: ints(count, 0xff0000, 0x00ff00) }), "r", undefined, { quiet: true }).components;
+    return [star.type, star.colors.length];
+  };
+  assert.deepEqual(colours(2), ["RotatingStars", 2]);
+  assert.deepEqual(colours(0x7fffffff), ["RotatingStars", 17]);
+});
+
 test("plug-in ids AVS ran as its own effects (rlib.cpp) convert as those effects", () => {
   const { convertBlob } = require("./webvsc/browser.js");
   // Winamp Mosaic v1 is the built-in Mosaic: enabled, quality, quality2, blend, blendavg, onbeat, durFrames.

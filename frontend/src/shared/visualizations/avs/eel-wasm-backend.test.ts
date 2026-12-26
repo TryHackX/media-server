@@ -1,29 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
-// eel.ts and the backend import their neighbours without extensions, and webvs's Ast.ts has an
-// enum and parameter properties, which Node's own type stripping refuses: resolved and
-// transformed here (tests only), then loaded.
-registerHooks({
-  resolve(specifier, context, next) {
-    try {
-      return next(specifier, context);
-    } catch (error) {
-      if (specifier.startsWith(".") && !specifier.endsWith(".ts")) return next(`${specifier}.ts`, context);
-      throw error;
-    }
-  },
-  load(url, context, next) {
-    if (url.startsWith("file:") && url.endsWith(".ts") && !url.endsWith(".test.ts")) {
-      const source = readFileSync(fileURLToPath(url), "utf8");
-      return { format: "module", source: stripTypeScriptTypes(source, { mode: "transform" }), shortCircuit: true };
-    }
-    return next(url, context);
-  }
-});
+import "../../../../scripts/test-hooks.mjs";
 
 // Modules compiled at once here (the page compiles them in the background; see the test for that).
 (globalThis as { __avsEelWasmSync?: boolean }).__avsEelWasmSync = true;

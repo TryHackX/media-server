@@ -1,6 +1,7 @@
 import "../styles/core.css";
 
 import {
+  ApiError,
   activateAccount,
   confirmEmailChange,
   getAuthState,
@@ -90,6 +91,7 @@ function explain(error: unknown, fallback: string): string {
   if (status === 404 || status === 422) return fallback;
   // The bridge says which limit it was — a pause or a block — and for how long to wait.
   if (status === 429) return message || t("Zbyt wiele prób. Odczekaj chwilę.");
+  if (status === 503 && error instanceof ApiError && error.fromServer) return message;
   return t("Usługa jest chwilowo niedostępna.");
 }
 
@@ -401,8 +403,8 @@ void (async () => {
   let state: AuthState | null = null;
   try {
     state = await getAuthState();
-  } catch {
-    state = null;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 503 && error.fromServer) say(error.message, "info");
   }
   if (state?.authenticated && !hasMailToken) {
     window.location.replace(landingUrl());

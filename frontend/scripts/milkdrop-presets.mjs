@@ -14,7 +14,7 @@
  * as projectM's "MilkDrop original" does, reads as if they sat at its top.
  *
  * Each preset is converted at build time by milkdrop-convert.mjs, in worker
- * threads, and only once: results are kept in node_modules/.cache by the
+ * threads, and only once: results are kept in .cache/milkdrop-presets by the
  * file's contents, so a rebuild converts only what is new or changed. A preset
  * that cannot be converted faithfully is left out and listed in that folder's
  * failed.txt; it never stops the build.
@@ -31,17 +31,17 @@
  * the textures; with neither it is null and the build is what it was without
  * this plugin.
  */
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { availableParallelism } from "node:os";
-import { dirname, extname, isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
 
 import {
-  BUTTERCHURN_TEXTURES, CONTENT_TYPES, IMAGE_DATA_TEXTURES, fillTexsizes, findTextures, randomSlot, requestedTextures, textureAssets
+  cacheFolder, convertInWorkers, hash, listFiles, readCache, reason, reportPacks, slashes, slug, strictBuild, writeCache, writeFiles, writeList
+} from "./lib/build-files.mjs";
+import {
+  BUTTERCHURN_TEXTURES, IMAGE_DATA_TEXTURES, fillTexsizes, findTextures, randomSlot, requestedTextures, textureAssets
 } from "./milkdrop-textures.mjs";
 
 const VIRTUAL_ID = "virtual:milkdrop-presets";
@@ -54,21 +54,10 @@ const CONVERSION_SOURCES = [
   fileURLToPath(new URL("./butterchurn-patches.mjs", import.meta.url)),
   fileURLToPath(new URL("./shader-glsl-types.mjs", import.meta.url)),
   fileURLToPath(new URL("./shader-glsl.mjs", import.meta.url)),
-  fileURLToPath(new URL("../src/shared/visualizations/milkdrop-eel.ts", import.meta.url))
+  fileURLToPath(new URL("./milkdrop-eel.mjs", import.meta.url))
 ];
 /** Bumped by hand when the cached form changes in a way the sources below do not show. */
 const CACHE_FORMAT = 2;
-
-function findMilk(folder, found = []) {
-  for (const entry of readdirSync(folder, { withFileTypes: true })) {
-    if (entry.name.startsWith(".")) continue;
-    const path = join(folder, entry.name);
-    if (entry.isDirectory()) findMilk(path, found);
-    // .milk2: a MilkDrop 3 double preset (milkdrop-convert.mjs splitMilk2).
-    else if (/\.milk2?$/i.test(entry.name)) found.push(path);
-  }
-  return found;
-}
 
 /**
  * The engine a pack was made for, by its folder's name: "beatdrop" for BeatDrop's presets and
@@ -80,30 +69,43 @@ export function packEngine(folder) {
   return /milk\s*drop\s*-?\s*3|(?:^|[^a-z0-9])md3(?:[^a-z0-9]|$)/i.test(folder) ? "milkdrop3" : undefined;
 }
 
-function slug(name) {
-  return name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-}
-
 /**
  * The packs in `directory`, each with its presets placed in a category (first
- * folder) and group (the folders below it, joined with " / ").
+ * folder) and group (the folders below it, joined with " / "). Links and files
+ * that cannot be read are named in `left`.
  */
-export function findPacks(directory) {
+export function findPacks(directory, left = []) {
   if (!existsSync(directory)) return [];
   const packs = [];
-  const taken = new Set();
+  const ids = new Set();
   const folders = readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith("."));
   for (const folder of folders.map((entry) => entry.name).sort()) {
     const root = join(directory, folder);
-    const files = findMilk(root).sort();
+    const passed = [];
+    // .milk2: a MilkDrop 3 double preset (milkdrop-convert.mjs splitMilk2).
+    const files = listFiles(root, { left: passed }).filter(({ name }) => /\.milk2?$/i.test(name)).map(({ path }) => path).sort();
+    left.push(...passed.map((line) => `${folder}/${line}`));
     if (files.length === 0) continue;
     let parts = files.map((file) => relative(root, file).split(sep));
     // One folder holding everything is a wrapper, not a category.
     while (parts.every((path) => path.length > 1 && path[0] === parts[0][0])) parts = parts.map((path) => path.slice(1));
     let id = slug(folder) || `pack-${packs.length + 1}`;
-    for (let suffix = 2; taken.has(id); suffix += 1) id = `${slug(folder) || "pack"}-${suffix}`;
-    taken.add(id);
+    for (let suffix = 2; ids.has(id); suffix += 1) id = `${slug(folder) || "pack"}-${suffix}`;
+    ids.add(id);
     const engine = packEngine(folder);
+    // "x.milk" and "x.milk2" side by side are two presets, so they need two names.
+    const single = new Set(parts.map((path) => path.join("/").toLowerCase()));
+    const taken = new Set();
+    const nameOf = (path) => {
+      const file = path.at(-1);
+      const beside = [...path.slice(0, -1), file.slice(0, -1)].join("/").toLowerCase();
+      const plain = file.replace(/\.milk2?$/i, "") + (/2$/.test(file) && single.has(beside) ? " (.milk2)" : "");
+      let name = plain;
+      const key = () => [...path.slice(0, -1), name].join("/").toLowerCase();
+      for (let copy = 2; taken.has(key()); copy += 1) name = `${plain} (${copy})`;
+      taken.add(key());
+      return name;
+    };
     packs.push({
       id,
       name: folder,
@@ -114,7 +116,7 @@ export function findPacks(directory) {
         const folders = path.slice(0, -1);
         return {
           file,
-          name: path.at(-1).replace(/\.milk2?$/i, ""),
+          name: nameOf(path),
           category: folders[0] ?? "",
           group: folders.slice(1).join(" / "),
           folder: folders.join("/"),
@@ -154,8 +156,6 @@ export function planChunks(presets, sizeOf, { maxBytes = 160 * 1024, maxPresets 
   return chunks.map((chunk) => chunk.presets);
 }
 
-const hash = (text) => createHash("sha256").update(text).digest("hex");
-
 /** A pack's assets: `index-<hash>.json` and one `<hash>.json` per chunk, under `prefix`. */
 export function packAssets(presets, converted, prefix, limits) {
   const ready = sortPresets(presets.filter((preset) => converted.has(preset)));
@@ -189,78 +189,6 @@ export function packAssets(presets, converted, prefix, limits) {
     categories.at(-1).count += 1;
   }
   return { files, indexName, count: ready.length, categories };
-}
-
-function readCache(file, salt) {
-  try {
-    const cache = JSON.parse(readFileSync(file, "utf8"));
-    if (cache.salt === salt && cache.entries && typeof cache.entries === "object") return cache.entries;
-  } catch { /* missing or unreadable: everything is converted again */ }
-  return {};
-}
-
-function writeCache(file, salt, entries) {
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify({ salt, entries }));
-  renameSync(temporary, file);
-}
-
-/**
- * Convert `jobs` ({ key, path }) in worker threads, one preset at a time per
- * worker: a preset that crashes the converter costs that preset alone, and a
- * fresh worker takes over the rest. Workers that keep stopping before they
- * convert anything are not replaced; what is left is then reported as failed.
- */
-function convertInWorkers(jobs, size, onResult) {
-  return new Promise((resolve) => {
-    let next = 0;
-    let running = 0;
-    let stalls = 0;
-    let lastError = "";
-    const finish = () => {
-      if (running > 0) return;
-      for (; next < jobs.length; next += 1) onResult({ key: jobs[next].key, error: `converter unavailable${lastError ? `: ${lastError}` : ""}` });
-      resolve();
-    };
-    const start = () => {
-      running += 1;
-      let current = null;
-      let converted = 0;
-      const worker = new Worker(CONVERTER, { workerData: { task: "milkdrop-convert" } });
-      const feed = () => {
-        if (next >= jobs.length) {
-          current = null;
-          worker.postMessage({ done: true });
-          return;
-        }
-        current = jobs[next];
-        next += 1;
-        worker.postMessage(current);
-      };
-      worker.on("message", (message) => {
-        if (message.key !== current?.key) return;
-        converted += 1;
-        stalls = 0;
-        onResult(message);
-        feed();
-      });
-      worker.on("error", (error) => {
-        lastError = error instanceof Error ? error.message : String(error);
-      });
-      worker.on("exit", () => {
-        running -= 1;
-        if (current) onResult({ key: current.key, error: `converter stopped${lastError ? `: ${lastError}` : ""}` });
-        if (converted === 0) stalls += 1;
-        if (next < jobs.length && stalls < 3) start();
-        else finish();
-      });
-      feed();
-    };
-    const count = Math.min(size, jobs.length);
-    if (count === 0) resolve();
-    for (let index = 0; index < count; index += 1) start();
-  });
 }
 
 /** The translator's packages, by version — part of the cache key; null when they are not installed. */
@@ -308,8 +236,9 @@ export function collectTextures(textureDirectory, packs, roots, prefix) {
 }
 
 /** Everything the plugin serves: the virtual module's value and the asset files. */
-export async function buildPacks({ directory, textureDirectory, cacheDirectory, prefix, base, logger, limits, workers }) {
-  let packs = findPacks(directory);
+export async function buildPacks({ directory, textureDirectory, cacheDirectory, prefix, base, logger, limits, workers, converter = CONVERTER, timeout }) {
+  const failures = [];
+  let packs = findPacks(directory, failures);
   const hasTextures = findTextures(textureDirectory).textures.length > 0;
   if (packs.length === 0 && !hasTextures) return { info: null, files: new Map() };
   const version = packs.length ? converterVersion() : null;
@@ -326,12 +255,11 @@ export async function buildPacks({ directory, textureDirectory, cacheDirectory, 
     return undefined;
   };
   const all = packs.flatMap((pack) => pack.presets);
-  // A file's key is its content — and the engine, which changes what it converts to.
-  const keys = new Map((await hashFiles(all)).map(([preset, digest]) => [preset, preset.engine ? `${digest}|${preset.engine}` : digest]));
+  const { keys, unreadable } = await presetKeys(all);
   const jobs = [];
   const queued = new Set();
   let cachedCount = 0;
-  for (const preset of all) {
+  for (const preset of keys.keys()) {
     const key = keys.get(preset);
     if (known(key)) cachedCount += 1;
     else if (!queued.has(key)) {
@@ -342,13 +270,15 @@ export async function buildPacks({ directory, textureDirectory, cacheDirectory, 
   const fresh = new Map();
   if (jobs.length) {
     logger.info(`MilkDrop: converting ${jobs.length} presets (cached results are reused next time)…`);
-    await convertInWorkers(jobs, workers ?? Math.max(1, Math.min(availableParallelism() - 1, 8)), (message) => {
-      fresh.set(message.key, message.error === undefined ? { preset: message.preset, ...(message.notes ? { notes: message.notes } : {}) } : { error: message.error });
+    await convertInWorkers({
+      converter, jobs, workers, timeout,
+      onResult: ({ key, preset, notes, error, transient }) => {
+        fresh.set(key, error === undefined ? { preset, ...(notes ? { notes } : {}) } : { error, ...(transient ? { transient } : {}) });
+      }
     });
   }
   const files = new Map();
   const info = [];
-  const failures = [];
   const notes = [];
   const summary = [];
   const convertedByPack = new Map();
@@ -358,20 +288,21 @@ export async function buildPacks({ directory, textureDirectory, cacheDirectory, 
     const entries = {};
     const converted = new Map();
     for (const preset of pack.presets) {
+      const file = slashes(relative(directory, preset.file));
       const key = keys.get(preset);
-      const result = known(key) ?? fresh.get(key) ?? { error: "not converted" };
-      entries[key] = result;
+      const result = known(key) ?? fresh.get(key) ?? { error: unreadable.get(preset) ?? "not converted", transient: true };
+      if (!result.transient) entries[key] = result;
       if (result.preset) {
         converted.set(preset, result.preset);
-        for (const note of result.notes ?? []) notes.push(`${pack.name}/${preset.folder ? `${preset.folder}/` : ""}${preset.name}.milk: ${note}`);
+        for (const note of result.notes ?? []) notes.push(`${file}: ${note}`);
         for (const root of presetTextures(result.preset)) requests.set(root, (requests.get(root) ?? 0) + 1);
-      } else failures.push(`${pack.name}/${preset.folder ? `${preset.folder}/` : ""}${preset.name}.milk: ${result.error}`);
+      } else failures.push(`${file}: ${result.error}`);
     }
     // Written again only when something was added or has gone.
     const previous = caches.get(pack.id);
     const keysNow = Object.keys(entries);
     if (keysNow.length !== Object.keys(previous).length || keysNow.some((key) => !previous[key])) {
-      writeCache(join(cacheDirectory, `${pack.id}.json`), salt, entries);
+      await writeCache(join(cacheDirectory, `${pack.id}.json`), salt, entries, logger);
     }
     convertedByPack.set(pack, converted);
   }
@@ -405,17 +336,18 @@ export async function buildPacks({ directory, textureDirectory, cacheDirectory, 
     for (const [name, source] of assets.files) files.set(name, source);
     info.push({ id: pack.id, name: pack.name, count: assets.count, index: `${base}${assets.indexName}`, categories: assets.categories });
   }
-  mkdirSync(cacheDirectory, { recursive: true });
-  writeFileSync(join(cacheDirectory, "failed.txt"), failures.length ? `${failures.sort().join("\n")}\n` : "");
+  writeList(join(cacheDirectory, "failed.txt"), failures.sort(), logger);
   // Presets that play as MilkDrop plays them: without a block of equations it could not compile either.
-  writeFileSync(join(cacheDirectory, "notes.txt"), notes.length ? `${notes.sort().join("\n")}\n` : "");
+  writeList(join(cacheDirectory, "notes.txt"), notes.sort(), logger);
   const absentList = [...absent].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
-  writeFileSync(join(cacheDirectory, "textures-missing.txt"), absentList.map(([name, count]) => `${name}\t${count}\n`).join(""));
-  const bytes = [...files.values()].reduce((total, source) => total + source.length, 0);
+  writeList(join(cacheDirectory, "textures-missing.txt"), absentList.map(([name, count]) => `${name}\t${count}`), logger);
+  const bytes = textures.bytes + [...files.values()].reduce((total, source) => total + (source.path ? 0 : source.length), 0);
   if (packs.length) {
     logger.info(`MilkDrop: ${summary.join(", ")} — ${jobs.length} converted now, ${cachedCount} from cache, `
       + `${((performance.now() - started) / 1000).toFixed(1)} s; ${files.size} files, ${(bytes / 1048576).toFixed(1)} MB`
       + (failures.length ? `; why: ${relative(process.cwd(), join(cacheDirectory, "failed.txt"))}` : ""));
+    reportPacks("MilkDrop", packs.map((pack) => ({ name: pack.name, total: pack.presets.length, converted: convertedByPack.get(pack).size })),
+      join(cacheDirectory, "failed.txt"), logger);
   }
   if (textures.list.length || asking) {
     const top = absentList.slice(0, 6).map(([name, count]) => `${name} ${count}`).join(", ");
@@ -440,18 +372,28 @@ function presetTextures(preset) {
   return roots;
 }
 
-/** Each preset's content hash, read many at a time: one by one, ten thousand small files take seconds. */
-async function hashFiles(presets, parallel = 64) {
-  const result = [];
+/**
+ * What a preset's conversion is kept under: its content, and the engine, which changes what it
+ * converts to. Read many at a time: one by one, ten thousand small files take seconds.
+ */
+async function presetKeys(presets, parallel = 64) {
+  const keys = new Map(presets.map((preset) => [preset, null]));
+  const unreadable = new Map();
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(parallel, presets.length) }, async () => {
     while (next < presets.length) {
       const preset = presets[next];
       next += 1;
-      result.push([preset, hash(await readFile(preset.file))]);
+      try {
+        const digest = hash(await readFile(preset.file));
+        keys.set(preset, preset.engine ? `${digest}|${preset.engine}` : digest);
+      } catch (error) {
+        keys.delete(preset);
+        unreadable.set(preset, `cannot be read: ${reason(error)}`);
+      }
     }
   }));
-  return result;
+  return { keys, unreadable };
 }
 
 export function milkdropPresets(options) {
@@ -459,41 +401,29 @@ export function milkdropPresets(options) {
   let ready = null;
   const prepare = () => {
     ready ??= buildPacks(settings).catch((error) => {
-      settings.logger.warn(`MilkDrop: extra presets left out — ${error instanceof Error ? error.message : String(error)}`);
+      if (strictBuild()) throw error;
+      settings.logger.warn(`MilkDrop: extra presets left out — ${reason(error)}`);
       return { info: null, files: new Map() };
     });
     return ready;
   };
   return {
     name: "tryhackx-milkdrop-presets",
-    // Ten thousand presets (and their clones' .git folders) are nothing the dev
-    // server needs to watch: they are read when it starts. The textures neither.
-    config() {
-      const ignored = [options.directory, options.textures].filter(Boolean).map((path) => {
-        const folder = path.replace(/\\/g, "/").replace(/\/+$/, "");
-        return isAbsolute(path) ? `${folder}/**` : `**/${folder}/**`;
-      });
-      return { server: { watch: { ignored } } };
-    },
     configResolved(config) {
       const resolve = (path) => (isAbsolute(path) ? path : join(config.root, path));
       settings = {
         directory: resolve(options.directory),
         textureDirectory: options.textures ? resolve(options.textures) : null,
-        cacheDirectory: join(config.root, "node_modules", ".cache", "milkdrop-presets"),
+        cacheDirectory: cacheFolder(config.root, "milkdrop-presets"),
         prefix: `${config.build.assetsDir}/milkdrop/`,
         base: config.base,
         logger: config.logger,
         limits: options.limits,
-        workers: options.workers,
-        command: config.command
+        workers: options.workers
       };
     },
-    // A build waits for the packs; the dev server starts at once, and the
-    // virtual module and the middleware below wait for them instead.
     async buildStart() {
-      const pending = prepare();
-      if (settings.command === "build") await pending;
+      await prepare();
     },
     resolveId(id) {
       return id === VIRTUAL_ID ? RESOLVED_ID : null;
@@ -502,28 +432,8 @@ export function milkdropPresets(options) {
       if (id !== RESOLVED_ID) return null;
       return `export default ${JSON.stringify((await prepare()).info)};`;
     },
-    // Written beside the bundle rather than emitted into it: hundreds of
-    // chunks would fill Vite's report line by line (and be gzipped for it).
-    // The summary above says what was written.
     async writeBundle(output) {
-      const directory = output.dir ?? dirname(output.file ?? "");
-      for (const [fileName, source] of (await prepare()).files) {
-        const target = join(directory, fileName);
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, source);
-      }
-    },
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const path = (request.url ?? "").split("?")[0];
-        if (!path.startsWith(`${settings.base}${settings.prefix}`)) return next();
-        void prepare().then(({ files }) => {
-          const source = files.get(path.slice(settings.base.length));
-          if (source === undefined) return next();
-          response.setHeader("Content-Type", CONTENT_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream");
-          return response.end(source);
-        }, next);
-      });
+      writeFiles(output, (await prepare()).files);
     }
   };
 }

@@ -1326,7 +1326,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
       ? collectionQueueKey(collectionId, collectionSort, collectionSeed)
       : directory ? String(directory.id) + "|" + searchText : "";
     if (key !== "" && preparedQueueKey === key && player.currentItem()) {
-      void player.playPrepared();
+      player.playPrepared();
     } else if (collectionId !== null) {
       void playCollection(undefined, true);
     } else if (directory) {

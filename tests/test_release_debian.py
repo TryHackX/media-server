@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from debian_harness import find_bash
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RELEASE_SCRIPT = PROJECT_ROOT / "scripts" / "release-debian.sh"
@@ -29,13 +30,6 @@ SHELL_SCRIPTS = sorted((PROJECT_ROOT / "scripts").glob("*.sh"))
 POWERSHELL_SCRIPTS = sorted((PROJECT_ROOT / "scripts").glob("*.ps1"))
 UNITS = sorted(SYSTEMD.glob("*.service"))
 TIMERS = sorted(SYSTEMD.glob("*.timer"))
-
-
-def _bash() -> str:
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("bash nie jest dostępne")
-    return bash
 
 
 def _powershell() -> str:
@@ -72,7 +66,7 @@ def _unit_directives(path: Path = UNIT_FILE) -> dict[str, list[str]]:
 
 @pytest.mark.parametrize("script", SHELL_SCRIPTS, ids=lambda path: path.name)
 def test_shell_scripts_parse_and_fail_loudly(script: Path) -> None:
-    subprocess.run([_bash(), "-n", str(script)], check=True, capture_output=True)
+    subprocess.run([find_bash(), "-n", str(script)], check=True, capture_output=True)
     header = script.read_text(encoding="utf-8").splitlines()
     assert header[0] == "#!/usr/bin/env bash"
     assert "set -euo pipefail" in header
@@ -192,7 +186,7 @@ def test_keep_is_read_as_a_decimal_number(value: str, expected: int) -> None:
     # base 8: --keep 08 used to abort with "value too great for base" and the
     # wrong diagnosis, and --timeout 060 silently meant 48 seconds.
     result = subprocess.run(
-        [_bash(), str(RELEASE_SCRIPT), "--keep", value, "--list"],
+        [find_bash(), str(RELEASE_SCRIPT), "--keep", value, "--list"],
         capture_output=True,
         text=True,
     )
@@ -258,16 +252,16 @@ def deploy(tmp_path: Path, fake_source: Path):
     config.parent.mkdir(parents=True)
     config.write_text('[server]\nport = 8765\n', encoding="utf-8")
 
-    def run(*extra: str) -> subprocess.CompletedProcess[str]:
+    def run(*extra: str, venv: bool = False) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
-                _bash(), str(RELEASE_SCRIPT),
+                find_bash(), str(RELEASE_SCRIPT),
                 "--source", str(fake_source),
                 "--prefix", str(prefix),
                 "--config", str(config),
                 "--state-dir", str(tmp_path / "var" / "lib"),
                 "--log-dir", str(tmp_path / "var" / "log"),
-                "--no-service", "--no-venv",
+                "--no-service", *([] if venv else ["--no-venv"]),
                 *extra,
             ],
             capture_output=True,
@@ -312,7 +306,6 @@ def test_state_and_logs_live_outside_the_release(deploy) -> None:
     assert (release / "logs").is_symlink()
     # A cache written through the release must survive it, so the write has to
     # land in the shared directory, not in the version that gets pruned.
-    (release / "runtime" / "thumbnails").mkdir(parents=True, exist_ok=True)
     (release / "runtime" / "thumbnails" / "written.bin").write_bytes(b"1")
     assert (deploy.state_dir / "thumbnails" / "written.bin").is_file()
     assert (release / "runtime").resolve() == deploy.state_dir.resolve()
@@ -329,6 +322,42 @@ def test_a_release_without_an_interpreter_says_so_instead_of_going_quiet(deploy)
     assert result.returncode == 0, result.stderr
     assert ".venv/bin/python" in result.stdout
     assert "systemd" in result.stdout
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("options", "failing", "expected"),
+    [
+        ([], "", ["database", "migrate"]),
+        ([], "database", ["database"]),
+        (["--no-backup"], "", ["migrate"]),
+    ],
+)
+def test_the_database_is_copied_before_it_is_migrated(
+    deploy, fake_source: Path, tmp_path: Path, options: list[str], failing: str, expected: list[str]
+) -> None:
+    calls = tmp_path / "calls.txt"
+    interpreter = (
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{calls}"\n'
+        f'case " $* " in *" {failing or "nothing-fails"} "*) exit 1 ;; esac\n'
+    )
+    (fake_source / "scripts" / "install.py").write_text(
+        "import pathlib\n"
+        "python = pathlib.Path(__file__).resolve().parents[1] / '.venv' / 'bin' / 'python'\n"
+        "python.parent.mkdir(parents=True)\n"
+        f"python.write_text({interpreter!r}, encoding='utf-8')\n"
+        "python.chmod(0o755)\n",
+        encoding="utf-8",
+    )
+    result = deploy("--no-health", "--migrate", "--backup-dir", str(tmp_path / "copies"), *options, venv=True)
+
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert [word for line in lines for word in ("database", "migrate") if f" {word}" in f" {line}"] == expected
+    if "database" in expected:
+        assert f"--output-dir {tmp_path / 'copies'}" in lines[0]
+    assert (result.returncode == 0) is (failing == "")
+    assert (deploy.prefix / "current").is_symlink() is (failing == "")
 
 
 @posix_only

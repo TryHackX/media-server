@@ -25,6 +25,7 @@ CONFIG="/etc/tryhackx-media-server/config.local.toml"
 MIGRATE_CONFIG=""
 STATE_DIR="/var/lib/tryhackx-media-server"
 LOG_DIR="/var/log/tryhackx-media-server"
+BACKUP_DIR="/var/backups/tryhackx-media-server/database"
 SERVICE="tryhackx-media-transfer"
 SERVICE_USER="www-data"
 SERVICE_GROUP="www-data"
@@ -34,6 +35,7 @@ HEALTH_URL=""
 HEALTH_TIMEOUT=60
 BUILD_FRONTEND=0
 DO_MIGRATE=0
+USE_BACKUP=1
 USE_SERVICE=1
 USE_HEALTH=1
 USE_VENV=1
@@ -69,8 +71,11 @@ Użycie: release-debian.sh [OPCJE]
   --service NAZWA      jednostka systemd do restartu
   --user / --group     konto usługi (domyślnie www-data)
   --build-frontend     wykonaj npm ci i produkcyjny build w nowym wydaniu
-  --migrate            zastosuj migracje przed przełączeniem
+  --migrate            zrób kopię bazy i zastosuj migracje przed przełączeniem
   --migrate-config F   konfiguracja z kontem uprawnionym do DDL (domyślnie --config)
+  --backup-dir KATALOG gdzie kłaść kopię bazy (domyślnie
+                       /var/backups/tryhackx-media-server/database, pięć najnowszych)
+  --no-backup          migracje bez kopii bazy, bo zrobił ją ktoś inny
   --keep N             ile wydań ma zostać na dysku (domyślnie 3, minimum 2 —
                        current i previous liczą się do tej liczby)
   --health-url URL     adres smoke testu (domyślnie z portu w konfiguracji)
@@ -99,6 +104,7 @@ while [[ $# -gt 0 ]]; do
         --migrate-config) require_value "$@"; MIGRATE_CONFIG="$2"; shift 2 ;;
         --state-dir) require_value "$@"; STATE_DIR="$2"; shift 2 ;;
         --log-dir) require_value "$@"; LOG_DIR="$2"; shift 2 ;;
+        --backup-dir) require_value "$@"; BACKUP_DIR="$2"; shift 2 ;;
         --service) require_value "$@"; SERVICE="$2"; shift 2 ;;
         --user) require_value "$@"; SERVICE_USER="$2"; shift 2 ;;
         --group) require_value "$@"; SERVICE_GROUP="$2"; shift 2 ;;
@@ -108,6 +114,7 @@ while [[ $# -gt 0 ]]; do
         --switch) require_value "$@"; MODE="switch"; SWITCH_TO="$2"; shift 2 ;;
         --build-frontend) BUILD_FRONTEND=1; shift ;;
         --migrate) DO_MIGRATE=1; shift ;;
+        --no-backup) USE_BACKUP=0; shift ;;
         --no-service) USE_SERVICE=0; shift ;;
         --no-health) USE_HEALTH=0; shift ;;
         --no-venv) USE_VENV=0; shift ;;
@@ -151,6 +158,7 @@ absolute() {
 PREFIX="$(absolute "$PREFIX")"
 STATE_DIR="$(absolute "$STATE_DIR")"
 LOG_DIR="$(absolute "$LOG_DIR")"
+BACKUP_DIR="$(absolute "$BACKUP_DIR")"
 
 RELEASES="$PREFIX/releases"
 CURRENT_LINK="$PREFIX/current"
@@ -437,6 +445,7 @@ step "Nowe wydanie: $release"
 note "  źródło: $SOURCE"
 run install -d -m 0755 "$RELEASES"
 make_dir 0750 "$STATE_DIR"
+make_dir 0750 "$STATE_DIR/thumbnails"
 make_dir 0750 "$LOG_DIR"
 run install -d -m 0750 "$release"
 
@@ -523,6 +532,13 @@ note "  $release/runtime -> $STATE_DIR"
 note "  $release/logs    -> $LOG_DIR"
 run ln -sfn -- "$STATE_DIR" "$release/runtime"
 run ln -sfn -- "$LOG_DIR" "$release/logs"
+
+if [[ "$DO_MIGRATE" -eq 1 && "$USE_BACKUP" -eq 1 ]]; then
+    step "Kopia bazy"
+    run "$release/.venv/bin/python" "$release/scripts/secret-backup.py" database \
+        --config "$MIGRATE_CONFIG" --output-dir "$BACKUP_DIR" \
+        || die "Kopia bazy się nie udała. Baza i działające wydanie są bez zmian; popraw przyczynę albo zrób kopię sam i dodaj --no-backup"
+fi
 
 if [[ "$DO_MIGRATE" -eq 1 ]]; then
     step "Migracje"

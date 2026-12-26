@@ -15,11 +15,50 @@ if (-not $ConfigPath) {
 }
 $ConfigPath = [IO.Path]::GetFullPath($ConfigPath)
 
+$LogPath = Join-Path $ProjectRoot 'logs\supervisor.log'
+$UpdateMarker = Join-Path $ProjectRoot 'config\installer.update.json'
+$Utf8 = New-Object Text.UTF8Encoding $false
+
+function Write-Log {
+    param([string] $Message)
+    New-Item -ItemType Directory -Path (Split-Path -Parent $LogPath) -Force | Out-Null
+    [IO.File]::AppendAllText($LogPath, (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $Message + [Environment]::NewLine, $Utf8)
+    if ((Get-Item -LiteralPath $LogPath).Length -gt 128KB) {
+        [IO.File]::WriteAllLines($LogPath, [string[]] @(Get-Content -LiteralPath $LogPath -Tail 400 -Encoding UTF8), $Utf8)
+    }
+}
+
+trap {
+    Write-Log "Nadzorca zakonczony bledem: $($_.Exception.Message)"
+    exit 1
+}
+
 if (-not (Test-Path -LiteralPath $MediaPython -PathType Leaf)) {
-    throw 'Missing .venv. Run python scripts\install.py first.'
+    throw "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw."
 }
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
-    throw 'Missing private config\config.local.toml.'
+    throw "Brak prywatnej konfiguracji: $ConfigPath"
+}
+
+function Test-UpdateInProgress {
+    if (-not (Test-Path -LiteralPath $UpdateMarker)) { return $false }
+    try { return ((Get-Content -LiteralPath $UpdateMarker -Raw -Encoding UTF8 | ConvertFrom-Json).service -ne 'running') } catch { return $true }
+}
+
+function Write-Check {
+    # The service prints a refused configuration before its own log is open, and nobody sees its window.
+    $output = [IO.Path]::GetTempFileName()
+    $errors = [IO.Path]::GetTempFileName()
+    try {
+        $check = Start-Process -FilePath $MediaPython -ArgumentList ('-m media_server --config "' + $ConfigPath + '" check') -WorkingDirectory $ProjectRoot `
+            -NoNewWindow -Wait -PassThru -RedirectStandardOutput $output -RedirectStandardError $errors
+        Write-Log "Sprawdzenie konfiguracji: kod $($check.ExitCode)"
+        foreach ($Line in @(Get-Content -LiteralPath $errors -Encoding UTF8) + @(Get-Content -LiteralPath $output -Encoding UTF8)) {
+            if ($Line) { Write-Log "    $Line" }
+        }
+    } finally {
+        Remove-Item -LiteralPath $output, $errors -Force -ErrorAction SilentlyContinue
+    }
 }
 $JobType = @'
 using System;
@@ -249,17 +288,25 @@ Add-Type -TypeDefinition $JobType
 $ProcessJob = New-Object TryHackX.KillOnCloseJob
 $ServiceArguments = '-m media_server --config "' + $ConfigPath + '" serve'
 
-
 $FailureWindowMinutes = 10
 $RapidFailureSeconds = 30
 $Failures = @()
+$Checked = $false
 
 while ($true) {
+    if (Test-UpdateInProgress) {
+        Write-Log 'Trwa aktualizacja: usluga ruszy, gdy sie skonczy.'
+        while (Test-UpdateInProgress) { Start-Sleep -Seconds 2 }
+    }
     $StartedAt = Get-Date
     $ServiceProcessId = $ProcessJob.StartProcess($MediaPython, $ServiceArguments, $ProjectRoot)
     $ServiceProcess = Get-Process -Id $ServiceProcessId -ErrorAction Stop
+    # Without a handle taken now Windows does not give the exit code later.
+    $null = $ServiceProcess.Handle
+    Write-Log "Usluga uruchomiona (PID $ServiceProcessId)"
     $ServiceProcess.WaitForExit()
     $ServiceExitCode = $ServiceProcess.ExitCode
+    Write-Log "Usluga zakonczona, kod $ServiceExitCode"
     $StoppedAt = Get-Date
     $RuntimeSeconds = ($StoppedAt - $StartedAt).TotalSeconds
 
@@ -269,10 +316,14 @@ while ($true) {
         $WindowStart = $StoppedAt.AddMinutes(-$FailureWindowMinutes)
         $Failures = @($Failures | Where-Object { $_ -ge $WindowStart })
         $Failures += $StoppedAt
+        if (-not $Checked) {
+            $Checked = $true
+            Write-Check
+        }
     }
 
     if ($Failures.Count -ge $MaximumRapidFailures) {
-        Write-Error "Transfer service stopped $($Failures.Count) times in $FailureWindowMinutes minutes; supervisor exits with code $ServiceExitCode."
+        Write-Log "Usluga zakonczyla sie $($Failures.Count) razy w ciagu $FailureWindowMinutes minut. Nadzorca konczy prace."
         exit 1
     }
 

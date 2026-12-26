@@ -100,8 +100,8 @@ export function isAborted(error: unknown): boolean {
 let csrfToken: string | null = null;
 
 /**
- * The bridge answers client errors (403/404/422/429) with a short, operator-written
- * Polish `message` naming the limit or right that was hit; anything else is opaque.
+ * The bridge answers client errors (403/404/422/429) and 503 with a short, operator-written
+ * Polish `message` naming the limit, the right or the outage; anything else is opaque.
  */
 async function errorMessage(response: Response): Promise<string | undefined> {
   try {
@@ -196,7 +196,7 @@ async function request<T>(url: string, init: RequestInit = {}, afterStepUp = fal
       }
       throw new ApiError(428, body?.message);
     }
-    throw new ApiError(response.status, response.status < 500 ? await errorMessage(response) : undefined);
+    throw new ApiError(response.status, response.status < 500 || response.status === 503 ? await errorMessage(response) : undefined);
   }
   // Every time in the answer as the instant the bridge named (shared/datetime.ts).
   return adoptIsoTimes((await response.json()) as T);

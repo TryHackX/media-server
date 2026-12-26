@@ -112,6 +112,33 @@ def test_a_short_film_gets_its_frame_nearer_the_start(tmp_path: Path, monkeypatc
     assert [path.name for path in config.cache_path.iterdir()] == [made.path.name]
 
 
+def test_the_folder_for_pictures_is_made_when_it_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    film = tmp_path / "film.mkv"
+    film.write_bytes(b"film")
+    config = ThumbnailConfig(cache_path=tmp_path / "state" / "thumbnails", seek_seconds=120)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _FakeFfmpeg(3600))
+
+    made = asyncio.run(thumbnails.generate_thumbnail(_item(film), config, "ffmpeg", asyncio.Semaphore(1)))
+
+    assert made is not None and made.path.parent == (tmp_path / "state" / "thumbnails").resolve()
+
+
+def test_a_folder_that_cannot_be_made_is_named_in_the_log_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    film = tmp_path / "film.mkv"
+    film.write_bytes(b"film")
+    taken = tmp_path / "taken"
+    taken.write_text("a file where the folder should be", encoding="utf-8")
+    config = ThumbnailConfig(cache_path=taken / "thumbnails", seek_seconds=120)
+
+    for _ in range(3):
+        assert thumbnails.cached_thumbnail(_item(film), config) is None
+
+    assert [record.levelname for record in caplog.records] == ["ERROR"]
+    assert caplog.records[0].path == str(taken / "thumbnails")
+
+
 def test_a_file_without_any_picture_is_remembered_as_such(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     film = tmp_path / "broken.vob"
     film.write_bytes(b"not a film")

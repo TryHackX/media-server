@@ -1,4 +1,4 @@
-import { ApiError, createFileTransfer, previewUrl, recordPlayback, updateRating } from "./api";
+import { ApiError, createFileTransfer, failureText, previewUrl, recordPlayback, updateRating } from "./api";
 import { t } from "./i18n";
 import { bindSystemControls, describeTrack, reportPlaybackPosition, reportPlaying } from "./media-session";
 import { can } from "./permissions";
@@ -105,6 +105,13 @@ interface StoredProgress {
 
 const QUEUE_MEMORY_LIMIT = QUEUE_RENDER_LIMIT * 5;
 
+/** The waits between attempts to reach a track again while the network or the server is away, in ms. */
+const RETRY_AFTER = [2000, 5000, 15000, 30000];
+/** For how long the player waits before it takes the silence for an answer. */
+const RETRY_FOR = 600_000;
+/** A pause shorter than this between a press and the sound needs no explaining. */
+const BUSY_AFTER = 300;
+
 /**
  * Whether an audio element's volume is the page's to set. On an iPhone it is
  * not: `volume` is read-only there and stays 1 — the keys on the side of the
@@ -181,12 +188,24 @@ export class AudioPlayer {
   private loadRevision = 0;
   /**
    * Whether the listener wants sound, as opposed to whether the element makes
-   * any. The two part company exactly when a stream ticket runs out: the
-   * element stops, but nobody asked it to.
+   * any. The two part company while a track is on its way to the element, and
+   * when its stream dies: the element is silent, but nobody asked it to be.
    */
   private desiredPlaying = false;
-  /** The track a new ticket was already fetched for, so a dead file tries once. */
-  private streamRefreshItemId = -1;
+  /** The track the element plays from, or whose ticket is on its way (`ticketPending`); -1 when it has neither. */
+  private streamItemId = -1;
+  private ticketPending = false;
+  /** The element was just stopped to make room for the next track; its `pause` event is not the listener's. */
+  private changingTrack = false;
+  /** Where the track starts once the element knows it. */
+  private startAt = 0;
+  /** Attempts to reach the current track again while the network or the server is away. */
+  private retryAttempt = 0;
+  private retryingSince = 0;
+  private retryTimer = 0;
+  /** Sound is coming out; between a press and that moment the dock says it is working on it. */
+  private sounding = false;
+  private busyTimer = 0;
   // Tracks skipped in a row because they would not play; reset by any playback.
   private unplayableInARow = 0;
   /** When the current track last got a fresh ticket after failing. */
@@ -206,13 +225,6 @@ export class AudioPlayer {
   private stateWriteAt = 0;
   /** The visualizer's audio graph. Once it exists, every sound the element makes passes through it. */
   private audioContext: AudioContext | null = null;
-  /**
-   * A stream ticket for the current track is on its way. The element has no
-   * source until it lands, so a press of play in that moment is remembered and
-   * carried out when it does, instead of being lost to a play() that fails.
-   */
-  private awaitingTicket = false;
-  private playWhenTicketArrives = false;
 
   public constructor(
     private readonly session: SessionResponse,
@@ -227,15 +239,12 @@ export class AudioPlayer {
 
     const surfaces = (): HTMLElement[] => this.playerSurfaces();
     this.dock = new PlayerDock(session, {
-      playPause: () => {
-        if (!this.current()) return;
-        if (this.audio.paused) this.requestPlay();
-        else this.audio.pause();
-      },
+      playPause: () => this.togglePlayback(),
       previous: () => void this.previous(),
-      next: () => void this.next(false),
+      next: () => void this.next("pressed"),
       seek: (fraction) => {
-        if (Number.isFinite(this.audio.duration)) this.audio.currentTime = fraction * this.audio.duration;
+        if (!this.streamReady()) this.startAt = fraction * Math.max(0, (this.current()?.duration_ms ?? 0) / 1000);
+        else if (Number.isFinite(this.audio.duration)) this.audio.currentTime = fraction * this.audio.duration;
       },
       cycleShuffle: () => {
         this.shuffleMode = cycleShuffle(this.shuffleMode);
@@ -288,6 +297,7 @@ export class AudioPlayer {
       collector: () => (this.collectionHandler && this.can("can_create_collections") ? this.collectionHandler : null),
       playAt: (index) => {
         this.index = index;
+        this.playbackFuture = [];
         void this.loadCurrent(true);
       },
       loadPage: (direction) => this.loadPage(direction),
@@ -351,6 +361,7 @@ export class AudioPlayer {
 
   public pause(): void {
     this.audio.pause();
+    this.dropIntent();
   }
 
   public setEditHandler(handler: EditHandler | null): void {
@@ -377,11 +388,11 @@ export class AudioPlayer {
   }
 
   public isPlaying(): boolean {
-    return !this.audio.paused;
+    return this.desiredPlaying;
   }
 
-  public async playPrepared(): Promise<void> {
-    if (this.current()) await this.audio.play().catch(() => undefined);
+  public playPrepared(): void {
+    if (this.current()) this.requestPlay();
   }
 
   /**
@@ -403,8 +414,10 @@ export class AudioPlayer {
     autoplay = true,
     position?: Pick<QueuePage, "offset" | "total"> & { context?: string; resumeSeconds?: number }
   ): Promise<void> {
-    // Captured before the queue is replaced: the track the element already holds.
-    const loadedId = this.audio.currentSrc && !this.audio.ended ? this.current()?.id ?? null : null;
+    // Captured before the queue is replaced: the track the element already holds, or is being given.
+    const heldId = this.streamItemId === this.current()?.id && this.audio.error === null && !this.audio.ended
+      ? this.streamItemId
+      : -1;
     this.paging = null;
     this.globalQueueLoader = null;
     this.queue = items.filter((item) => item.media_kind === "audio");
@@ -439,11 +452,11 @@ export class AudioPlayer {
     // when no position was asked for: taking a queue over from another device
     // names its own second, and that must win.
     const lead = this.queue[this.index];
-    if (lead && loadedId === lead.id && position?.resumeSeconds === undefined) {
+    if (lead && heldId === lead.id && position?.resumeSeconds === undefined) {
       this.activeItem = lead;
       this.activeAbsoluteIndex = this.queueOffset + this.index;
       this.shufflePlayed.add(lead.id);
-      if (autoplay && this.audio.paused) await this.audio.play().catch(() => undefined);
+      if (autoplay && !this.desiredPlaying) this.requestPlay();
       return;
     }
     await this.loadCurrent(autoplay, Math.max(0, position?.resumeSeconds ?? 0));
@@ -490,7 +503,12 @@ export class AudioPlayer {
 
   /** Where the current track is, in seconds — for rebuilding a queue in place. */
   public playbackPosition(): number {
-    return Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+    return this.streamReady() && Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : this.startAt;
+  }
+
+  /** The element knows the current track; until then its clock and its length are another track's. */
+  private streamReady(): boolean {
+    return !this.ticketPending && this.startAt === 0 && this.streamItemId === this.current()?.id;
   }
 
   /** What the queue says it is ("Folder: …", "Playlista: …"), for a rebuild. */
@@ -569,7 +587,7 @@ export class AudioPlayer {
   }
 
   private reportPosition(): void {
-    reportPlaybackPosition(this.audio);
+    if (this.streamReady()) reportPlaybackPosition(this.audio);
   }
 
   private toggleQueueShuffle(): void {
@@ -587,17 +605,45 @@ export class AudioPlayer {
   /**
    * Play — from the button, the keyboard or the system's media keys.
    *
-   * Through a stream ticket still on its way (the element has no source yet, and
-   * play() would only fail), and with the visualizer's audio graph awake: this
-   * runs inside the user's gesture, which is when Safari agrees to resume it.
+   * With the visualizer's audio graph awake: this runs inside the user's
+   * gesture, which is when Safari agrees to resume it. While the track is on its
+   * way to the element the wish is enough, and a track the element does not hold
+   * — its ticket failed, its stream died — is asked for again.
    */
   private requestPlay(): void {
+    const item = this.current();
+    if (!item) return;
     this.resumeAudioContext();
-    if (this.awaitingTicket) {
-      this.playWhenTicketArrives = true;
+    this.desiredPlaying = true;
+    this.updatePlayState();
+    if (this.ticketPending) return;
+    if (this.streamItemId !== item.id || this.audio.error !== null) {
+      this.stopRetrying();
+      void this.attachStream(item, this.playbackPosition());
       return;
     }
-    void this.audio.play().catch(() => undefined);
+    this.startElement();
+  }
+
+  private togglePlayback(): void {
+    if (this.desiredPlaying) this.pause();
+    else this.requestPlay();
+  }
+
+  private startElement(): void {
+    void this.audio.play().catch((error: unknown) => {
+      // A page just opened may not make a sound before the first press; a source that failed says so itself.
+      if (error instanceof DOMException && error.name === "NotAllowedError") this.dropIntent();
+    });
+  }
+
+  /** Nobody waits for sound any more: whatever was still being tried for it stops. */
+  private dropIntent(): void {
+    const waited = this.retryTimer !== 0;
+    this.stopRetrying();
+    this.desiredPlaying = false;
+    if (waited) this.dock.setStatus(null);
+    this.updatePlayState();
   }
 
   /**
@@ -621,7 +667,6 @@ export class AudioPlayer {
   private bindEvents(): void {
     this.audio.addEventListener("play", () => {
       this.desiredPlaying = true;
-      this.streamRefreshItemId = -1;
       this.resumeAudioContext();
       this.updatePlayState();
       this.persistProgress();
@@ -633,37 +678,45 @@ export class AudioPlayer {
       this.playbackTick = performance.now();
     });
     this.audio.addEventListener("pause", () => {
-      // A pause the element performed because the source died is not a decision
-      // to stop listening, so it must not clear the intent that refreshStream
-      // restores playback from.
-      if (this.audio.error === null) this.desiredPlaying = false;
+      this.sounding = false;
       this.playbackTick = 0;
-      this.updatePlayState();
+      // The element also stops at a track's end and over a stream that died.
+      // Neither is a decision to stop listening, and nor is a change of track.
+      if (this.audio.error === null && !this.changingTrack && !this.audio.ended) this.dropIntent();
+      else this.updatePlayState();
+      this.changingTrack = false;
       this.persistProgress();
     });
-    // A stream ticket is good for five minutes, which is shorter than a coffee.
-    // Pause for longer than that, press play, and the element re-requests a
-    // range it is no longer allowed to have: the request is refused, the
-    // element gives up, and because nothing was listening the dock went on
-    // showing a track that was playing silence. Mint a new ticket and carry on
-    // from the same second.
     this.audio.addEventListener("error", () => this.handleStreamError());
     this.audio.addEventListener("playing", () => {
+      this.sounding = true;
       this.playbackTick = performance.now();
       this.unplayableInARow = 0;
       this.resumeAudioContext();
+      this.showBusy();
+    });
+    // Back on the network: the wait for the current track ends now, not at its next turn.
+    window.addEventListener("online", () => {
+      const item = this.current();
+      if (this.retryTimer !== 0 && item) void this.attachStream(item, this.startAt);
     });
     // Back from the lock screen or another app with the music still "playing":
     // the moment to find out whether the graph went quiet in the meantime.
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && !this.audio.paused) this.resumeAudioContext();
     });
-    this.audio.addEventListener("waiting", () => { this.playbackTick = 0; });
+    this.audio.addEventListener("waiting", () => {
+      this.sounding = false;
+      this.playbackTick = 0;
+      this.showBusy();
+    });
     this.audio.addEventListener("seeking", () => { this.playbackTick = 0; });
+    this.audio.addEventListener("loadedmetadata", () => this.streamOpened());
     for (const name of ["loadedmetadata", "durationchange", "seeked", "ratechange"]) {
       this.audio.addEventListener(name, () => this.reportPosition());
     }
     this.audio.addEventListener("timeupdate", () => {
+      if (!this.streamReady()) return;
       this.captureListenedTime();
       this.dock.setProgress(this.audio.currentTime, this.audio.duration || 0);
       if (this.audio.currentTime - this.lastProgressSent >= 20) {
@@ -684,9 +737,8 @@ export class AudioPlayer {
         // behind every earlier write. Over a slow link that was a gap between songs,
         // and one hung request stopped the music altogether.
         void this.record(item.id, "complete").catch(() => undefined);
-        this.advanceAutomatically();
       }
-      else this.advanceAutomatically();
+      this.advanceAutomatically("end");
     });
     document.addEventListener("keydown", (event) => {
       // Escape closes the open panels first: it must work even while focus sits on
@@ -722,8 +774,7 @@ export class AudioPlayer {
       if (modal && !this.playerSurfaces().includes(modal)) return;
       if (this.current()) {
         event.preventDefault();
-        if (this.audio.paused) this.requestPlay();
-        else this.audio.pause();
+        this.togglePlayback();
       }
     });
     window.addEventListener("pagehide", () => {
@@ -734,9 +785,9 @@ export class AudioPlayer {
     });
     bindSystemControls(this.audio, {
       play: () => this.requestPlay(),
-      pause: () => this.audio.pause(),
+      pause: () => this.pause(),
       previous: () => void this.previous(),
-      next: () => void this.next(false)
+      next: () => void this.next("pressed")
     });
   }
 
@@ -773,12 +824,14 @@ export class AudioPlayer {
   private async loadCurrent(autoplay: boolean, resumeSeconds = 0): Promise<void> {
     const item = this.current();
     if (!item) return;
-    const revision = ++this.loadRevision;
     if (this.index >= 0) {
       this.activeItem = item;
       this.activeAbsoluteIndex = this.queueOffset + this.index;
     }
     this.shufflePlayed.add(item.id);
+    this.stopRetrying();
+    this.desiredPlaying = autoplay;
+    this.changingTrack = !this.audio.paused;
     this.audio.pause();
     if (this.listeningItemId !== item.id) {
       this.listeningItemId = item.id;
@@ -796,75 +849,134 @@ export class AudioPlayer {
     if (this.queuePanel.isOpen()) {
       window.requestAnimationFrame(() => this.queuePanel.scrollToCurrent("smooth"));
     }
-    this.awaitingTicket = true;
-    this.playWhenTicketArrives = autoplay;
+    this.dock.setProgress(resumeSeconds, Math.max(0, (item.duration_ms ?? 0) / 1000));
+    this.updatePlayState();
+    if (!await this.attachStream(item, resumeSeconds)) return;
+    this.describeToSystem(item);
+    this.persistState();
+    if (this.index >= this.queue.length - 3) void this.loadPage("after");
+  }
+
+  /**
+   * Give the element the track's stream, to start from `position`; false when a
+   * newer request took over or the ticket did not come.
+   *
+   * Whether it plays is read when the element is ready, not when this began: a
+   * press of play or pause in between counts.
+   */
+  private async attachStream(item: MediaItem, position: number): Promise<boolean> {
+    const revision = ++this.loadRevision;
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    this.startAt = Math.max(0, position);
+    this.streamItemId = item.id;
+    this.ticketPending = true;
+    this.sounding = false;
+    this.showBusy();
+    let url: string;
     try {
-      const transfer = await createFileTransfer(item.id, true);
-      if (revision !== this.loadRevision) return;
-      this.awaitingTicket = false;
-      // Read now, not when the load began: play may have been pressed meanwhile.
-      const play = this.playWhenTicketArrives;
-      this.audio.src = transfer.url;
-      this.audio.load();
-      const beginPlayback = (): void => {
-        if (revision !== this.loadRevision) return;
-        if (resumeSeconds > 0 && Number.isFinite(this.audio.duration)) {
-          this.audio.currentTime = Math.min(resumeSeconds, Math.max(0, this.audio.duration - 0.1));
-        }
-        if (play) void this.audio.play().catch(() => undefined);
-      };
-      this.describeToSystem(item);
-      if (this.audio.readyState >= HTMLMediaElement.HAVE_METADATA) beginPlayback();
-      else this.audio.addEventListener("loadedmetadata", beginPlayback, { once: true });
-      this.persistState();
-      if (this.index >= this.queue.length - 3) void this.loadPage("after");
-    } catch {
-      if (revision === this.loadRevision) {
-        this.awaitingTicket = false;
-        this.dock.setSubtitle(t("Nie udało się przygotować utworu"));
+      url = (await createFileTransfer(item.id, true)).url;
+    } catch (error) {
+      if (revision !== this.loadRevision) return false;
+      this.ticketPending = false;
+      this.streamItemId = -1;
+      if (!(error instanceof ApiError) || error.status >= 500) this.retryLater(item, !(error instanceof ApiError));
+      else if ([403, 404, 422].includes(error.status)) this.passUnplayable(item);
+      else {
+        // Signed out, asked too often, a check that was not answered: said, and left to the listener.
+        this.dropIntent();
+        this.dock.setStatus(failureText(error, t("Nie udało się przygotować utworu")));
       }
+      return false;
     }
+    if (revision !== this.loadRevision) return false;
+    this.ticketPending = false;
+    // load() also drops a `pause` that has not been told yet.
+    this.changingTrack = false;
+    this.audio.src = url;
+    this.audio.load();
+    return true;
+  }
+
+  /** The element knows the track it was given: to the second it is to start from, and on. */
+  private streamOpened(): void {
+    if (this.ticketPending) return;
+    this.stopRetrying();
+    this.dock.setStatus(null);
+    if (this.startAt > 0 && Number.isFinite(this.audio.duration)) {
+      this.audio.currentTime = Math.min(this.startAt, Math.max(0, this.audio.duration - 0.1));
+    }
+    this.startAt = 0;
+    if (this.desiredPlaying) this.startElement();
   }
 
   /**
    * The element gave up on the current track.
    *
-   * The first failure is usually a stream ticket that expired during a long pause
-   * (it lives five minutes), and a fresh one fixes it. A second failure on the same
-   * track, with a fresh ticket, means the file will not play in this browser —
-   * WMA, ALAC or APE that a shuffle across twenty thousand tracks is bound to
-   * reach, or a server that refuses it. The error code cannot tell those two cases
-   * apart (a refused ticket is reported as "source not supported" too), so the
-   * order of attempts does. That second failure used to be the end of it: the dock
-   * went on claiming the track was playing, and nothing else happened.
+   * Usually its ticket ran out in a long pause (it lives a quarter of an hour),
+   * and a fresh one carries on from the same second. The same failure right
+   * after that is a file this browser cannot play — or, when the element blames
+   * the network, a connection that has to come back first. The error code alone
+   * cannot tell an expired ticket from a bad file: both read "source not supported".
    */
   private handleStreamError(): void {
     const item = this.current();
-    if (!item) return;
-    // Decided by time, not by `streamRefreshItemId`: that marker is cleared by
-    // every `play`, so a file that decodes for a while and then breaks went round
-    // for ever — fresh ticket, seek back to the same second, play, break again.
-    // A ticket lives five minutes, so a genuine second expiry can never come
-    // within a minute of the previous refresh; a broken file always does.
-    const retriedRecently = this.lastStreamRetry.itemId === item.id
-      && performance.now() - this.lastStreamRetry.at < 60_000;
-    if (!retriedRecently) {
-      this.lastStreamRetry = { itemId: item.id, at: performance.now() };
-      this.streamRefreshItemId = -1;
-      void this.refreshStream();
+    if (!item || this.ticketPending || this.streamItemId !== item.id) return;
+    this.sounding = false;
+    const position = this.startAt > 0 ? this.startAt : this.audio.currentTime;
+    const now = performance.now();
+    if (this.lastStreamRetry.itemId !== item.id || now - this.lastStreamRetry.at >= 60_000) {
+      this.lastStreamRetry = { itemId: item.id, at: now };
+      void this.attachStream(item, position);
       return;
     }
+    if (navigator.onLine === false || this.audio.error?.code === MediaError.MEDIA_ERR_NETWORK) {
+      this.startAt = position;
+      this.streamItemId = -1;
+      this.retryLater(item, true);
+      return;
+    }
+    this.passUnplayable(item);
+  }
+
+  /** The network or the server is away: the track is asked for again until it answers, or the listener stops waiting. */
+  private retryLater(item: MediaItem, offline: boolean): void {
+    const now = performance.now();
+    if (this.retryingSince === 0) this.retryingSince = now;
+    if (!this.desiredPlaying || now - this.retryingSince > RETRY_FOR) {
+      this.dropIntent();
+      this.dock.setStatus(t("Nie udało się przygotować utworu"));
+      return;
+    }
+    this.dock.setStatus(offline ? t("Brak sieci, czekam na połączenie") : t("Serwer nie odpowiada, próbuję dalej"));
+    const wait = RETRY_AFTER[Math.min(this.retryAttempt, RETRY_AFTER.length - 1)];
+    this.retryAttempt += 1;
+    this.retryTimer = window.setTimeout(() => void this.attachStream(item, this.startAt), wait);
+  }
+
+  private stopRetrying(): void {
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    this.retryAttempt = 0;
+    this.retryingSince = 0;
+  }
+
+  /** A file that will not play: said, and passed over. */
+  private passUnplayable(item: MediaItem): void {
     this.unplayableInARow += 1;
     // A handful in a row is no longer a bad file, it is a server that is down or
     // a library this browser cannot read; skipping on would race through it all.
     if (this.unplayableInARow >= 5) {
-      this.desiredPlaying = false;
-      this.audio.pause();
-      this.dock.setSubtitle(t("Kilka utworów z rzędu nie dało się odtworzyć — odtwarzanie zatrzymane."));
+      this.pause();
+      this.dock.setStatus(t("Kilka utworów z rzędu nie dało się odtworzyć — odtwarzanie zatrzymane."));
       return;
     }
-    this.dock.setSubtitle(t("Nie udało się odtworzyć „{title}” — przechodzę dalej.", { title: item.title }));
-    if (this.desiredPlaying) this.advanceAutomatically();
+    if (!this.desiredPlaying) {
+      this.dock.setStatus(t("Nie udało się przygotować utworu"));
+      return;
+    }
+    this.dock.setStatus(t("Nie udało się odtworzyć „{title}” — przechodzę dalej.", { title: item.title }));
+    this.advanceAutomatically("unplayable");
   }
 
   /**
@@ -872,42 +984,20 @@ export class AudioPlayer {
    * The next window can fail to load (a random page over a slow link); that must
    * leave a message, not an unhandled rejection and a silent player.
    */
-  private advanceAutomatically(): void {
-    void this.next(true).catch(() => {
-      this.dock.setSubtitle(t("Nie udało się wczytać następnego utworu."));
+  private advanceAutomatically(after: "end" | "unplayable"): void {
+    void this.next(after).catch(() => {
+      this.dropIntent();
+      this.dock.setStatus(t("Nie udało się wczytać następnego utworu."));
     });
   }
 
-  /**
-   * Ask for a new stream ticket for the track already loaded, and resume.
-   *
-   * Only for a ticket that ran out: an unreadable or missing file would fail
-   * again immediately, so one attempt per track is all this gets. The position
-   * is kept because the listener did not ask to start over — they asked to
-   * carry on, and from their side nothing happened at all.
-   */
-  private async refreshStream(): Promise<void> {
-    const item = this.current();
-    if (!item || this.streamRefreshItemId === item.id) return;
-    this.streamRefreshItemId = item.id;
-    const position = this.audio.currentTime;
-    const wasPlaying = this.desiredPlaying;
-    const revision = this.loadRevision;
-    try {
-      const transfer = await createFileTransfer(item.id, true);
-      if (revision !== this.loadRevision) return;
-      this.audio.src = transfer.url;
-      this.audio.load();
-      this.audio.addEventListener("loadedmetadata", () => {
-        if (revision !== this.loadRevision) return;
-        if (position > 0 && Number.isFinite(this.audio.duration)) {
-          this.audio.currentTime = Math.min(position, Math.max(0, this.audio.duration - 0.1));
-        }
-        if (wasPlaying) void this.audio.play().catch(() => undefined);
-      }, { once: true });
-    } catch {
-      if (revision === this.loadRevision) this.dock.setSubtitle(t("Nie udało się przygotować utworu"));
-    }
+  /** The dock's sign that a track is on its way, once the wait is long enough to notice. */
+  private showBusy(): void {
+    const busy = this.desiredPlaying && !this.sounding;
+    if (busy === (this.busyTimer !== 0)) return;
+    window.clearTimeout(this.busyTimer);
+    this.busyTimer = busy ? window.setTimeout(() => this.dock.setBusy(true), BUSY_AFTER) : 0;
+    if (!busy) this.dock.setBusy(false);
   }
 
   private storageKey(): string {
@@ -933,8 +1023,8 @@ export class AudioPlayer {
       index: this.index - start,
       offset: this.queueOffset + start,
       total: this.queueTotal,
-      position: Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0,
-      playing: !this.audio.paused,
+      position: this.playbackPosition(),
+      playing: this.desiredPlaying,
       shuffleMode: this.shuffleMode,
       repeat: this.repeat,
       // Track objects are dropped here: 200 of them would dwarf the stored queue,
@@ -966,8 +1056,8 @@ export class AudioPlayer {
     const progress: StoredProgress = {
       version: 1,
       mediaItemId: item.id,
-      position: Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0,
-      playing: !this.audio.paused,
+      position: this.playbackPosition(),
+      playing: this.desiredPlaying,
       listenedSeconds: this.listenedSeconds,
       playbackCounted: this.playbackStartedItemId === item.id,
       savedAt: Date.now()
@@ -987,8 +1077,8 @@ export class AudioPlayer {
       offset: this.queueOffset + this.index,
       total: this.queueTotal,
       mediaItemId: this.current()?.id ?? null,
-      positionMs: Math.round((Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0) * 1000),
-      isPlaying: !this.audio.paused,
+      positionMs: Math.round(this.playbackPosition() * 1000),
+      isPlaying: this.desiredPlaying,
       repeat: this.repeat,
       context: this.queuePanel.context
     });
@@ -1002,8 +1092,8 @@ export class AudioPlayer {
    * pauses itself with no explanation looks broken.
    */
   private yieldPlayback(toDevice: string): void {
-    if (this.audio.paused) return;
-    this.audio.pause();
+    if (!this.desiredPlaying) return;
+    this.pause();
     this.queuePanel.context = t("Odtwarzanie przejęte przez: {device}", { device: toDevice });
   }
 
@@ -1092,7 +1182,8 @@ export class AudioPlayer {
     this.listeningItemId = this.queue[this.index]?.id ?? -1;
     const point = resumePoint(
       { ...state, currentId: this.listeningItemId >= 0 ? this.listeningItemId : null },
-      progress && typeof progress === "object" ? progress : null
+      progress && typeof progress === "object" ? progress : null,
+      Date.now()
     );
     this.playbackStartedItemId = point.counted ? this.listeningItemId : -1;
     this.listenedSeconds = point.listenedSeconds;
@@ -1162,7 +1253,7 @@ export class AudioPlayer {
    * the trail and land on an unrelated neighbour.
    */
   private async previous(): Promise<void> {
-    if (this.audio.currentTime > 5) {
+    if (this.streamReady() && this.audio.currentTime > 5) {
       this.audio.currentTime = 0;
       return;
     }
@@ -1191,9 +1282,10 @@ export class AudioPlayer {
    * pass plays every track once. Jumping was drawing with replacement: repeats
    * early, and songs that never came up in a whole evening.
    */
-  private async next(automatic: boolean): Promise<void> {
+  private async next(reason: "pressed" | "end" | "unplayable"): Promise<void> {
     if (!this.queue.length) return;
-    const repeatsTrack = automatic && ["once", "one"].includes(this.repeat);
+    const automatic = reason !== "pressed";
+    const repeatsTrack = reason === "end" && ["once", "one"].includes(this.repeat);
     // Retrace a rewind before choosing anything new.
     const rewound = this.playbackFuture.at(-1);
     if (rewound !== undefined && !repeatsTrack) {
@@ -1207,11 +1299,12 @@ export class AudioPlayer {
     // Mixing the loaded window only means something when no ordering stands
     // behind the queue — a hand-made list of tracks rather than a folder or a
     // playlist the server shuffles.
+    // A track that cannot play is passed even while it is the one to repeat.
+    const repeatBefore: RepeatMode = reason === "unplayable" && this.repeat !== "all" ? "off" : this.repeat;
     if (!repeatsTrack && this.shuffleWithinQueue && this.shuffleMode !== "off" && !this.globalQueueLoader) {
-      await this.nextWithinWindow(automatic);
+      await this.nextWithinWindow(automatic, repeatBefore);
       return;
     }
-    const repeatBefore = this.repeat;
     const shuffled = this.shuffleMode !== "off";
     let position = this.index;
     let nextIndex = -1;
@@ -1240,30 +1333,38 @@ export class AudioPlayer {
       this.dock.setRepeat(this.repeat);
     }
     if (nextIndex < 0) {
-      this.audio.pause();
+      this.pause();
       return;
     }
     if (nextIndex === this.index) {
-      this.audio.currentTime = 0;
-      await this.audio.play().catch(() => undefined);
+      this.restartCurrent();
       return;
     }
     this.index = nextIndex;
     await this.loadCurrent(true);
   }
 
+  /** The same track from its beginning, counted as a listening of its own. */
+  private restartCurrent(): void {
+    this.listeningItemId = this.current()?.id ?? -1;
+    this.listenedSeconds = 0;
+    this.playbackStartedItemId = -1;
+    this.lastProgressSent = 0;
+    if (this.streamReady()) this.audio.currentTime = 0;
+    this.requestPlay();
+  }
+
   /** Random order inside the loaded window, without dealing a track twice. */
-  private async nextWithinWindow(automatic: boolean): Promise<void> {
+  private async nextWithinWindow(automatic: boolean, repeat: RepeatMode): Promise<void> {
     const ids = this.queue.map((item) => item.id);
-    const choice = nextUnplayedIndex(ids, this.index, this.shufflePlayed, { automatic, repeat: this.repeat });
+    const choice = nextUnplayedIndex(ids, this.index, this.shufflePlayed, { automatic, repeat });
     if (choice.restart) this.shufflePlayed = new Set(this.index >= 0 && ids[this.index] !== undefined ? [ids[this.index]!] : []);
     if (choice.index < 0) {
-      this.audio.pause();
+      this.pause();
       return;
     }
     if (choice.index === this.index) {
-      this.audio.currentTime = 0;
-      await this.audio.play().catch(() => undefined);
+      this.restartCurrent();
       return;
     }
     this.index = choice.index;
@@ -1346,12 +1447,13 @@ export class AudioPlayer {
     if (pending) return pending;
     const cursorItem = direction === "before" ? this.queue[0] : this.queue[this.queue.length - 1];
     if (!cursorItem) return 0;
-    const currentId = this.current()?.id;
     const operation = (async (): Promise<number> => {
       try {
         const page = await paging.loader(direction, cursorItem.id);
         if (this.paging !== paging) return 0;
         const incoming = page.items.filter((item) => item.media_kind === "audio");
+        // Asked for now: another track may have been picked while the page was on its way.
+        const currentId = this.current()?.id;
         const previousLength = this.queue.length;
         this.queue = mergeQueueItems(this.queue, incoming, direction);
         const added = this.queue.length - previousLength;
@@ -1379,11 +1481,12 @@ export class AudioPlayer {
 
   private updatePlayState(): void {
     const playing = !this.audio.paused;
-    this.dock.setPlaying(playing);
+    this.dock.setPlaying(this.desiredPlaying);
     // What moves with the music elsewhere (the bars on the playing row and card) follows this.
     document.documentElement.classList.toggle("is-audio-playing", playing);
-    reportPlaying(playing);
+    reportPlaying(this.desiredPlaying);
     this.reportPosition();
+    this.showBusy();
     if (playing) this.visualizer.playbackStarted();
   }
 

@@ -392,7 +392,10 @@ z 11.11.2026); `053` — `search_text` (złożony tekst wyszukiwania jako kolumn
 składania go w każdym zapytaniu), `bridge_cache` i klucz ocen pod zestawienia folderów. Opis
 każdej jest w samym pliku.
 Wszystkie tabele używają InnoDB i `utf8mb4`. Runner migracji prowadzi rejestr
-`schema_migrations` z sumami kontrolnymi. Poprawki katalogu (tagi, okładki utworów, okładki
+`schema_migrations` z sumami kontrolnymi, a w `schema_migration_steps` zapisuje każde polecenie
+niedokończonej migracji: przerwany przebieg uruchamia się jeszcze raz i rusza od następnego.
+Nowe migracje tylko dodają (kolumnę, indeks, tabelę); kolumna znika dopiero w wydaniu po programie,
+który przestał jej używać, więc cofnięcie programu nie wymaga cofania bazy. Poprawki katalogu (tagi, okładki utworów, okładki
 playlist) należą do katalogu, nie do autora: `updated_by` to tylko podpis i przy usunięciu konta
 zostaje wyczyszczony (`ON DELETE SET NULL`, migracje 025 i 044), a poprawka zostaje.
 
@@ -445,10 +448,12 @@ z hashami (`requirements.lock`, `requirements-dev.lock`; odświeżanie `scripts/
 frontend w `package-lock.json`.
 
 Klasy mostu mają testy na prawdziwym MySQL (`tests/test_bridge_*.py`, `tests/bridge_harness.py`):
-osobna baza `media_server_test`, budowana z migracji raz na przebieg i opróżniana przed każdym
-testem, biblioteka z prawdziwych plików katalogowanych prawdziwym skanerem, klasy PHP uruchamiane
-jako podprocesy, a `stage/bridge.php` — za wbudowanym serwerem PHP. Bez MySQL albo tej bazy testy
-się pomijają (szczegóły i konto bazy: `TESTING.md`). Reguła odcinka zapisana w dwóch językach
+osobna baza `media_server_test` na serwerze z `MEDIA_SERVER_TEST_DB_PORT`, budowana z migracji raz
+na przebieg i opróżniana przed każdym testem, biblioteka z prawdziwych plików katalogowanych
+prawdziwym skanerem, klasy PHP uruchamiane jako podprocesy, a `stage/bridge.php` — za wbudowanym
+serwerem PHP. Bez podanego portu te testy się pomijają, a z `MEDIA_SERVER_TEST_DB_REQUIRED=1` brak
+bazy to błąd. CI puszcza je na MariaDB i MySQL, na najstarszych obiecanych wersjach i na tych,
+które mają Debian 13 i WampServer. Reguła odcinka zapisana w dwóch językach
 (`EpisodeOrder.php`, `naming.py`) dostaje w `tests/test_episode_rules_agree.py` te same nazwy.
 
 ## Frontend

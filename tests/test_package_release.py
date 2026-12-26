@@ -170,7 +170,8 @@ def test_windows_scripts_are_stored_with_windows_line_endings_whatever_git_did(t
     # Already CRLF: not doubled.
     (root / "Zainstaluj.cmd").write_bytes(b"@echo off\r\necho start\r\n")
     assert package.archive_bytes(root, "Zainstaluj.cmd") == b"@echo off\r\necho start\r\n"
-    # Everything else travels byte for byte — a Python file or a shell script must keep LF.
+    # Every other text file has LF, on a checkout with core.autocrlf as well.
+    (root / "scripts/install.py").write_bytes(b"print('install')\r\n")
     assert package.archive_bytes(root, "scripts/install.py") == b"print('install')\n"
 
 
@@ -201,6 +202,18 @@ def test_the_archive_is_one_folder_sorted_and_reproducible(tmp_path: Path) -> No
     assert checksum == f"{first}  a.zip\n"
     assert hashlib.sha256((tmp_path / "out" / "a.zip").read_bytes()).hexdigest() == first
     assert not (tmp_path / "out" / "a.zip.part").exists()
+
+
+def test_two_checkouts_of_one_commit_give_the_same_archive(tmp_path: Path) -> None:
+    sums = []
+    for name, ending in (("unix", b"\n"), ("windows", b"\r\n")):
+        root = _tree(tmp_path / name)
+        for path in GIT_FILES:
+            file = root / path
+            file.write_bytes(file.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", ending))
+        included, _excluded = package.select_files(GIT_FILES, package.build_files(root))
+        sums.append(package.write_archive(root, included, tmp_path / name / "a.zip", folder="X-1.2.3", timestamp=1_780_000_000))
+    assert sums[0] == sums[1]
 
 
 def test_a_build_for_another_address_is_refused(tmp_path: Path) -> None:
@@ -340,7 +353,7 @@ def test_what_a_debian_server_needs_goes_into_its_archive(path: str) -> None:
     [
         "Zainstaluj.cmd", "Install.cmd", "installer/Setup.ps1", "installer/lib/Steps.ps1", "installer/lang/pl.psd1",
         "installer/lang/en.psd1", "installer/examples/answers-vps.json", "installer/tests/SelfTest.ps1",
-        "scripts/start-windows.ps1", "scripts/start-windows.bat", "scripts/run-maintenance-windows.ps1",
+        "scripts/stop-stage-windows.ps1", "scripts/start-windows.bat", "scripts/run-maintenance-windows.ps1",
         "scripts/register-stage-task-windows.bat", "deploy/apache/media-next-stage-wamp.conf.example",
         # … and what no archive carries, whatever the system.
         "tests/test_app.py", "tests/debian_stubs/system-command.sh", ".github/workflows/ci.yml", "frontend/src/main.ts",
@@ -449,8 +462,6 @@ def test_debian_files_are_stored_with_unix_line_endings_whatever_git_did(tmp_pat
     assert package.archive_bytes(root, "docs/logo.png", "debian") == PNG
     (root / "public/assets/build/assets/app-abc.js").write_bytes(b"console.log(1);\r\n")
     assert package.archive_bytes(root, "public/assets/build/assets/app-abc.js", "debian") == b"console.log(1);\r\n"
-    # The archive for Windows is not affected by any of this.
-    assert package.archive_bytes(root, "config/config.example.toml") == b"[server]\r\nport = 8765\r\n"
 
 
 def test_the_debian_archive_is_one_folder_sorted_executable_and_reproducible(tmp_path: Path) -> None:

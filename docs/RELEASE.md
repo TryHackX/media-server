@@ -1,12 +1,9 @@
-# Wydanie wersji i pełna prywatna kopia
+# Wydanie wersji
 
-Dwie rzeczy, które robi się rzadko i przez to łatwo zrobić źle: **opublikować wersję** tak, żeby
-obcy człowiek mógł ją pobrać i zainstalować, oraz **mieć kopię wszystkiego**, czego publikować
-nie wolno — tak, żeby po awarii dysku odtworzyć serwer w godzinę, a nie w weekend.
+Dla osoby, która wydaje program. Kopia zapasowa serwera i jej odtworzenie: `BACKUP.md`.
 
-Zasada wspólna dla obu: **kod jest publiczny, wartości są prywatne, sekrety są zaszyfrowane.**
-Nic, co jest hasłem albo kluczem, nie trafia do żadnego repozytorium gita w czystej postaci —
-także prywatnego.
+**Kod jest publiczny, wartości są prywatne, sekrety są zaszyfrowane.** Nic, co jest hasłem albo
+kluczem, nie trafia do żadnego repozytorium gita w czystej postaci, także prywatnego.
 
 ## Co jest wydaniem
 
@@ -80,9 +77,9 @@ są sprawdzane w całości (wymagane pliki, sekrety), zanim powstanie pierwsza.
 
 Skrypt potrzebuje tylko biblioteki standardowej, więc w czystym klonie wystarczy systemowy
 Python. Paczka jest powtarzalna: z tego samego commita i tego samego buildu frontu powstaje ten
-sam plik i ta sama suma (wpisy są posortowane i noszą datę commita; skrypty Windows są
-zapisywane z końcami linii CRLF niezależnie od ustawień gita, a w paczce dla Debiana każdy plik
-tekstowy ma LF, skrypty `.sh` są wykonywalne i wszystko należy do roota).
+sam plik i ta sama suma, niezależnie od ustawień gita (wpisy są posortowane i noszą datę commita;
+skrypty Windows mają końce linii CRLF, każdy inny plik tekstowy LF, a w paczce dla Debiana skrypty
+`.sh` są wykonywalne i wszystko należy do roota).
 
 **7. Sprawdzenie paczki — z rozpakowanego ZIP-a, nie z klona:**
 
@@ -148,6 +145,7 @@ front (`public/assets/build`), **minus**:
 |---|---|
 | `frontend/` | źródła frontu — w paczce jest gotowy build |
 | `tests/`, `installer/tests/`, `.github/` | testy i CI |
+| `docs/RELEASE.md` | ten opis: dla osoby, która wydaje program |
 | `scripts/check.py`, `scripts/lock-deps.py`, `scripts/package-release.py`, `requirements-dev.*`, `requirements-build.txt`, `.editorconfig`, `.gitattributes`, `.gitignore` | narzędzia programisty |
 | `scripts/*-debian.sh`, `deploy/systemd/`, `deploy/fail2ban/`, `zainstaluj-debian.sh`, `installer/debian/` | należą do Debiana — są tylko w paczce `-debian.tar.gz` |
 | `Zainstaluj.cmd`, `Install.cmd`, `installer/Setup.ps1`, `installer/lib/`, `installer/lang/`, `installer/examples/`, `scripts/*-windows.ps1`, `scripts/*-windows.bat`, przykład dla WAMP-a | należą do Windows — są tylko w paczce `-windows.zip` |
@@ -163,126 +161,3 @@ gdy wybrany plik wygląda na sekret po nazwie (`*.local.toml`, `*.pem`, `*.key`�
 `config/config.local.toml` tej maszyny. **W czystym klonie z kroku 5 tego pliku nie ma**, więc
 porównanie wartości nie ma z czym porównać i działają tylko wzorce. Dlatego krok 3 (bramka
 z `secrets`) idzie w katalogu roboczym, gdzie prywatna konfiguracja jest — przed commitem.
-
-## Pełna prywatna kopia
-
-Do odtworzenia serwera potrzeba pięciu rzeczy, a każda ma swoje miejsce:
-
-| Co | Gdzie | Dlaczego tam |
-|---|---|---|
-| kod | publiczne repozytorium (tag wydania) | jest publiczny i tak |
-| paczki z `frontend/vendor`: presety, tekstury, shadery, Font Awesome Pro — wolno ich używać, nie wolno publikować | **osobna prywatna kopia** tego folderu | instalatory budują z niego interfejs (`README.md`, *From a clone*) |
-| to, co prywatne, ale nie tajne: notatki, prawdziwe wartości wdrożeniowe, paczka dla VPS, materiały robocze | **osobne prywatne repozytorium** | historia zmian i kopia poza domem |
-| sekrety: `config.local.toml`, `config.local.php`, klucz certyfikatu domowego, zrzut bazy | **jeden zaszyfrowany plik** (`*.thxbak`) | repozytorium, nawet prywatne, to kopia na każdej maszynie, która je sklonowała, i historia na zawsze |
-| pliki mediów | własna kopia dysków | za duże i nie do gita |
-
-### Zaszyfrowana kopia sekretów
-
-```powershell
-.venv\Scripts\python.exe scripts\secret-backup.py encrypt
-#   + config/config.local.toml
-#   + config/installer.local.json
-#   + config/origin/origin-cert.pem, origin-key.pem
-#   + database/dump.sql
-# Zaszyfrowana kopia: backups\secrets-20261112-221500.thxbak
-```
-
-Skrypt pyta o hasło dwa razy, bez echa (co najmniej 12 znaków). Do kopii wchodzą — jeśli
-istnieją — `config/config.local.toml`, `integrations/php/stage/config.local.php`,
-`config/installer.local.json`, `config/origin/`, `config/tls/`, wszystko wskazane przez
-`--include` oraz **zrzut bazy**: `mysqldump` z poświadczeniami z prywatnej konfiguracji
-(`--single-transaction --skip-lock-tables --no-tablespaces --skip-events --skip-triggers --hex-blob`;
-konto aplikacji z samym DML to potrafi — wyzwalaczy, zdarzeń ani procedur baza nie ma, więc zrzut
-jest pełny).
-Zrzut idzie z `mysqldump` prosto do zaszyfrowanego archiwum — nigdy nie leży na dysku
-w czystej postaci — a hasło bazy trafia do `mysqldump` przez tymczasowy plik opcji, nie przez
-wiersz poleceń.
-
-Format: jedna linia nagłówka (scrypt, sól, nonce), dalej AES-256-GCM na skompresowanym tarze;
-nagłówek jest uwierzytelniany razem z danymi. Bez hasła nie widać nawet nazw plików.
-
-```powershell
-.venv\Scripts\python.exe scripts\secret-backup.py list    backups\secrets-….thxbak
-.venv\Scripts\python.exe scripts\secret-backup.py decrypt backups\secrets-….thxbak --output-dir D:\odtworzone
-```
-
-- **Hasło kopii** trzymaj w menedżerze haseł i w jednym miejscu poza komputerem (kartka
-  w szufladzie też jest miejscem). Nie w repozytorium i nie obok pliku. Bez hasła kopia jest
-  nie do odczytania — także dla Ciebie.
-- **Kiedy robić:** po każdej zmianie konfiguracji (tryb dostępu, poczta, nowy certyfikat
-  domowy) i regularnie dla bazy — tyle tracisz ocen, kolekcji i kont, ile dni ma ostatnia kopia.
-- **Gdzie trzymać:** w prywatnym repozytorium (`sekrety\`) i na nośniku, który nie jest
-  podłączony na stałe. Stare kopie można kasować; jedna aktualna i jedna poprzednia wystarczą.
-- `--no-database` robi kopię samej konfiguracji i kluczy; `--mysqldump ŚCIEŻKA` wskazuje
-  narzędzie, gdy nie ma go w `PATH` ani w WampServerze.
-
-### Odtworzenie wszystkiego
-
-Nowy komputer albo dysk po awarii. Potrzebne: paczka wydania tej samej (albo nowszej) wersji,
-plik `*.thxbak` i hasło do niego.
-
-1. **WampServer, Python, FFmpeg** — jak przy pierwszej instalacji (`INSTALL-WINDOWS.md`).
-2. **Kod.** Rozpakuj paczkę wydania do docelowego folderu, np. `C:\TryHackX\MediaServer`
-   (bez kreatora — jeszcze nie teraz). Paczka wydania ma interfejs publiczny; z własnymi
-   paczkami zamiast niej: klon `media-server` do tego folderu, paczki do jego `frontend\vendor`
-   i jednorazowo, z Node.js LTS, `npm --prefix frontend ci` oraz
-   `npm --prefix frontend run build` — „Napraw” w kroku 6 nie buduje interfejsu.
-3. **Środowisko Pythona** — te same dwa polecenia, które wykonuje `scripts\install.py`:
-
-   ```powershell
-   cd C:\TryHackX\MediaServer
-   python -m venv .venv
-   .venv\Scripts\python.exe -m pip install --disable-pip-version-check --require-hashes -r requirements.lock
-   .venv\Scripts\python.exe -m pip install --disable-pip-version-check --no-deps --no-build-isolation -e .
-   ```
-
-4. **Sekrety:**
-
-   Najpierw folder na odszyfrowane pliki, zamknięty dla innych kont — będą w nim sekrety w czystej
-   postaci (podniesiony PowerShell):
-
-   ```powershell
-   New-Item -ItemType Directory C:\odtworzone | Out-Null
-   icacls C:\odtworzone /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
-   .venv\Scripts\python.exe scripts\secret-backup.py decrypt D:\kopie\secrets-….thxbak --output-dir C:\odtworzone
-   Copy-Item C:\odtworzone\config\* config\ -Recurse
-   icacls config\config.local.toml /inheritance:r /grant:r "${env:USERNAME}:F" "*S-1-5-18:F" "*S-1-5-32-544:F"
-   if (Test-Path config\origin) { icacls config\origin /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T }
-   ```
-
-   `Copy-Item` przenosi pliki z prawami dziedziczonymi — stąd `icacls` dla konfiguracji i klucza
-   domu (krok „Napraw” w kreatorze robi to samo jeszcze raz, dla wszystkich prywatnych plików).
-   (`config.local.php`, jeśli był w kopii, wraca do `integrations\php\stage\`.) **Instalacja zrobiona
-   ręcznie:** certyfikat domu może leżeć poza `config\origin\` (np. w `conf\` Apache'a), a plik aliasu
-   nazywać się po swojemu — przy robieniu kopii podaj oba pliki certyfikatu przez `--include`, a przy
-   odtwarzaniu wróć je na to samo miejsce z tymi samymi `icacls`; inaczej VPS, który przypina ten
-   certyfikat, pokaże stronę przerwy.
-5. **Baza** — jako administrator bazy; nazwę, konto i hasło bierzesz z odtworzonego
-   `config.local.toml`, sekcja `[database]`:
-
-   ```sql
-   CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-   CREATE USER 'media_server'@'localhost' IDENTIFIED BY '<hasło z config.local.toml>';
-   CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY '<to samo hasło>';
-   GRANT SELECT, INSERT, UPDATE, DELETE ON media_server.* TO 'media_server'@'localhost', 'media_server'@'127.0.0.1';
-   ```
-
-   ```powershell
-   cmd /c "C:\wamp64\bin\mysql\mysql8.x.y\bin\mysql.exe -u root media_server < C:\odtworzone\database\dump.sql"
-   .venv\Scripts\python.exe -m media_server --config config\config.local.toml migrate --as-user root
-   ```
-
-   Drugie polecenie uzupełnia strukturę, gdy paczka jest nowsza niż kopia.
-6. **Reszta — kreatorem.** `Zainstaluj.cmd` z tego folderu rozpozna instalację (jest
-   `config.local.toml`) i pokaże jej stan. **„Napraw”** odtwarza plik Apache i reguły zapory
-   w trybie zapisanym w `installer.local.json`, zakłada oba zadania w Harmonogramie
-   i uruchamia usługę. Certyfikat domowy wrócił z kopii, więc **VPS nie wymaga żadnej
-   zmiany** — nadal ufa temu samemu certyfikatowi (chyba że zmienił się adres łącza domowego:
-   patrz `PUBLIC-EXPOSURE.md`). Bez `installer.local.json` (instalacja robiona ręcznie)
-   plik Apache odtwarza „Sposób dostępu”.
-7. **Foldery z mediami.** Jeśli leżą teraz gdzie indziej: „Foldery z mediami” → „Zmień
-   ścieżkę…” — identyfikatory zostają, więc oceny i kolekcje pasują do plików.
-8. **Sprzątanie:** usuń `C:\odtworzone` — to były sekrety w czystej postaci.
-
-Sprawdzian, zanim będzie potrzebny: raz na jakiś czas odszyfruj najnowszą kopię (`list`
-wystarczy) — kopia, której nikt nigdy nie otworzył, jest tylko nadzieją.

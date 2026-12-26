@@ -2,21 +2,21 @@
 param(
     [ValidateRange(1, 120)]
     [int] $WaitSeconds = 30,
-    [string] $TaskName = 'TryHackX Media Transfer Stage'
+    [string] $TaskName = 'TryHackX Media Transfer Stage',
+    [string] $ProjectRoot = (Split-Path -Parent $PSScriptRoot)
 )
 
 $ErrorActionPreference = 'Stop'
-$ProjectRoot = Split-Path -Parent $PSScriptRoot
-$MediaPython = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
+$ProjectRoot = [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')
 $ConfigPath = Join-Path $ProjectRoot 'config\config.local.toml'
-$RuntimePath = Join-Path $ProjectRoot 'runtime'
-$LogsPath = Join-Path $ProjectRoot 'logs'
+$SupervisorPath = Join-Path $ProjectRoot 'scripts\run-stage-supervisor-windows.ps1'
+$LogPath = Join-Path $ProjectRoot 'logs\supervisor.log'
 
-if (-not (Test-Path -LiteralPath $MediaPython)) {
-    throw 'Brak .venv. Najpierw uruchom: python scripts\install.py'
+if (-not (Test-Path -LiteralPath (Join-Path $ProjectRoot '.venv\Scripts\python.exe'))) {
+    throw "Brak srodowiska Pythona w $ProjectRoot. Uruchom Zainstaluj.cmd i wybierz Napraw, a przy instalacji recznej: python scripts\install.py"
 }
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    throw 'Brak prywatnego config\config.local.toml.'
+    throw "Brak prywatnej konfiguracji: $ConfigPath"
 }
 
 $InServer = $false
@@ -38,98 +38,54 @@ foreach ($Line in Get-Content -LiteralPath $ConfigPath -Encoding UTF8) {
     }
 }
 if ($ServerHost -ne '127.0.0.1' -or -not $ServerPort -or $ServerPort -gt 65535) {
-    throw 'Staging Windows wymaga poprawnego bindu 127.0.0.1 i portu 1..65535.'
+    throw "W sekcji [server] pliku $ConfigPath musi byc host = `"127.0.0.1`" i port od 1 do 65535."
 }
 
-$Existing = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $ServerPort -State Listen -ErrorAction SilentlyContinue
-if ($Existing) {
-    try {
-        $Health = Invoke-RestMethod -Uri "http://127.0.0.1:$ServerPort/health/live" -TimeoutSec 3
-    } catch {
-        throw "Port $ServerPort is occupied by another or unhealthy process (PID $($Existing.OwningProcess))."
-    }
-    if ($Health.status -eq 'ok') {
-        Write-Output "Service is already running on 127.0.0.1:$ServerPort (PID $($Existing.OwningProcess))."
+function Get-ServiceListener {
+    return (Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $ServerPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+
+function Test-ServiceAlive {
+    try { return ((Invoke-RestMethod -Uri "http://127.0.0.1:$ServerPort/health/live" -TimeoutSec 3).status -eq 'ok') } catch { return $false }
+}
+
+$Listener = Get-ServiceListener
+if ($Listener) {
+    if (Test-ServiceAlive) {
+        Write-Output "Usluga juz dziala na 127.0.0.1:$ServerPort (PID $($Listener.OwningProcess))."
         exit 0
     }
+    throw "Port $ServerPort zajmuje inny program albo usluga, ktora nie odpowiada (PID $($Listener.OwningProcess)). Uruchom scripts\stop-stage-windows.bat i sprobuj ponownie."
 }
 
+$Started = $false
 $ScheduledTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($ScheduledTask) {
-    $TaskArguments = [string] $ScheduledTask.Actions[0].Arguments
-    if (-not $TaskArguments.Contains('run-stage-supervisor-windows.ps1')) {
-        throw "Scheduled task $TaskName does not use the expected staging supervisor."
-    }
-    if ($ScheduledTask.State -ne 'Running') {
-        Start-ScheduledTask -TaskName $TaskName
-    }
-    $Deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
-    $Listener = $null
-    while ([DateTime]::UtcNow -lt $Deadline) {
+    $TaskArguments = ([string] @($ScheduledTask.Actions)[0].Arguments).Replace('/', '\')
+    if ($TaskArguments.IndexOf($ProjectRoot + '\', [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        Write-Output "Zadanie $TaskName nalezy do innego folderu. Uruchamiam usluge bez niego."
+    } elseif ($ScheduledTask.State -eq 'Running') {
+        $Started = $true
+    } else {
         try {
-            $Health = Invoke-RestMethod -Uri "http://127.0.0.1:$ServerPort/health/live" -TimeoutSec 2
-            if ($Health.status -eq 'ok') {
-                $Listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $ServerPort -State Listen -ErrorAction Stop
-                break
-            }
+            Start-ScheduledTask -TaskName $TaskName
+            $Started = $true
         } catch {
-            Start-Sleep -Milliseconds 500
+            Write-Output "Zadania $TaskName nie da sie uruchomic bez praw administratora. Usluga bedzie dzialac do wylogowania, a po restarcie komputera zadanie ruszy samo."
         }
     }
-    if (-not $Listener) {
-        throw "Scheduled staging task did not pass its healthcheck within $WaitSeconds seconds."
-    }
-    Write-Output "Started supervised task $TaskName on 127.0.0.1:$ServerPort (PID $($Listener.OwningProcess))."
-    exit 0
 }
-
-New-Item -ItemType Directory -Path $RuntimePath, $LogsPath -Force | Out-Null
-$StdoutPath = Join-Path $LogsPath 'transfer-stage.out.log'
-$StderrPath = Join-Path $LogsPath 'transfer-stage.err.log'
-$Process = Start-Process -FilePath $MediaPython `
-    -ArgumentList @('-m', 'media_server', '--config', $ConfigPath, 'serve') `
-    -WorkingDirectory $ProjectRoot `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $StdoutPath `
-    -RedirectStandardError $StderrPath `
-    -PassThru
+if (-not $Started) {
+    Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WorkingDirectory $ProjectRoot -WindowStyle Hidden `
+        -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $SupervisorPath + '" -ConfigPath "' + $ConfigPath + '"')
+}
 
 $Deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
-$Listener = $null
-while ([DateTime]::UtcNow -lt $Deadline) {
-    if ($Process.HasExited) {
-        break
+while (-not (Test-ServiceAlive)) {
+    if ([DateTime]::UtcNow -gt $Deadline) {
+        Get-Content -LiteralPath $LogPath -Tail 20 -Encoding UTF8 -ErrorAction SilentlyContinue
+        throw "Usluga nie odpowiedziala w ciagu $WaitSeconds sekund. Powod: $LogPath i logs\media-server.jsonl."
     }
-    try {
-        $Health = Invoke-RestMethod -Uri "http://127.0.0.1:$ServerPort/health/live" -TimeoutSec 2
-        if ($Health.status -eq 'ok') {
-            $Listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $ServerPort -State Listen -ErrorAction Stop
-            break
-        }
-    } catch {
-        Start-Sleep -Milliseconds 500
-    }
+    Start-Sleep -Milliseconds 500
 }
-
-if (-not $Listener) {
-    if (-not $Process.HasExited) {
-        Stop-Process -Id $Process.Id -Force
-    }
-    Get-Content -LiteralPath $StderrPath -Tail 40 -ErrorAction SilentlyContinue
-    throw 'Transfer service did not pass its healthcheck.'
-}
-
-$State = [ordered]@{
-    launcher_pid = $Process.Id
-    listener_pid = $Listener.OwningProcess
-    address = "127.0.0.1:$ServerPort"
-    started_at_utc = [DateTime]::UtcNow.ToString('o')
-}
-$StateJson = $State | ConvertTo-Json
-[IO.File]::WriteAllText(
-    (Join-Path $RuntimePath 'transfer-stage.json'),
-    $StateJson,
-    [Text.UTF8Encoding]::new($false)
-)
-Set-Content -LiteralPath (Join-Path $RuntimePath 'transfer-stage.pid') -Value $Process.Id -Encoding ASCII
-Write-Output ($State | ConvertTo-Json -Compress)
+Write-Output "Usluga dziala na 127.0.0.1:$ServerPort (PID $((Get-ServiceListener).OwningProcess))."

@@ -22,8 +22,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 
-import { translateEel } from "../src/shared/visualizations/milkdrop-eel.ts";
 import { eelCompilerModule, patchedButterchurnSource } from "./butterchurn-patches.mjs";
+import { translateEel } from "./milkdrop-eel.mjs";
 import { FMOD, logicalOperators, rewriteShader, RewriteError, withFmod } from "./milkdrop-hlsl.mjs";
 import { applyConversions } from "./shader-glsl-types.mjs";
 
@@ -820,7 +820,7 @@ export function engineVariables({ init = "", frame = "", pixel = "", objects = "
 
 /**
  * One block of equations as eel-wasm source, read the way MilkDrop reads it
- * (src/shared/visualizations/milkdrop-eel.ts). A block MilkDrop could not compile either is
+ * (milkdrop-eel.mjs). A block MilkDrop could not compile either is
  * left empty, as MilkDrop leaves it, with a note why.
  */
 function equations(raw, label, notes) {
@@ -1092,7 +1092,7 @@ export function loadTools() {
 
 // As a worker: one { key, path, engine } at a time, each answered with { key, preset, notes }
 // or { key, error }; { done: true } ends it.
-if (!isMainThread && workerData?.task === "milkdrop-convert") {
+if (!isMainThread && workerData?.task === "convert") {
   // Before hlslparser loads: emscripten binds the console when it starts.
   console.log = console.warn = console.error = console.info = (...args) => {
     messages.push(args.map(String).join(" "));

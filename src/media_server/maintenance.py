@@ -90,6 +90,8 @@ def run_maintenance(
             kinds = _root_kinds(config)
         except _STEP_FAILURES as failure:
             record("roots", "failed", error=str(failure))
+            record("scan", "skipped", reason="baza nie odpowiada")
+            steps = tuple(step for step in steps if step not in {"scan", "titles"})
 
     if "scan" in steps:
         for root_slug, root_path in sorted(config.roots.items()):

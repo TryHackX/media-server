@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,6 +25,38 @@ test("no package, no Pro: a fresh clone builds with Free alone", () => {
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
+});
+
+/** A folder shaped like Font Awesome Pro's web package, with nothing of it inside. */
+function fakePack(t, { fonts = ICON_STYLES.map((style) => style.file), metadata = "icons.json", version = "7.3.1" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "icon-packs-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "metadata"));
+  mkdirSync(join(root, "webfonts"));
+  const families = Object.fromEntries(["classic", "duotone", "sharp", "sharp-duotone"].map((family) => [family, ["solid", "regular", "light", "thin"]]));
+  writeFileSync(join(root, "manifest.json"), JSON.stringify({ version }));
+  writeFileSync(join(root, "metadata", metadata), JSON.stringify({ house: { unicode: "f015", families } }));
+  for (const font of fonts) writeFileSync(join(root, "webfonts", font), "");
+  return root;
+}
+const house = new Map([["house", "f015"]]);
+
+test("a package of another layout is refused with the reason, not in silence", (t) => {
+  const why = [];
+  assert.equal(detectProPack(fakePack(t), house, (reason) => why.push(reason)).styles.length, 16);
+  assert.deepEqual(why, []);
+  assert.equal(detectProPack(fakePack(t, { metadata: "glyphs.json" }), house, (reason) => why.push(reason)), null);
+  assert.equal(detectProPack(fakePack(t, { version: "next" }), house, (reason) => why.push(reason)), null);
+  assert.equal(detectProPack(fakePack(t, { fonts: [] }), house, (reason) => why.push(reason)), null);
+  assert.deepEqual(why.map((reason) => reason.split(" (")[0]), ["no metadata/icons.json", "no version in manifest.json", "no style is complete"]);
+});
+
+test("a style is offered only with its family's solid font, which filled marks are drawn with", (t) => {
+  const pack = detectProPack(fakePack(t, { fonts: ["fa-light-300.woff2", "fa-sharp-solid-900.woff2", "fa-sharp-thin-100.woff2"] }), house);
+  assert.deepEqual(pack.styles.map((style) => style.id), ["sharp-solid", "sharp-thin"]);
+  assert.ok(pack.missing.includes("classic-light: no webfonts/fa-solid-900.woff2"));
+  const fonts = [...proStylesheet(pack).matchAll(/url\(webfonts\/([^)]+)\)/g)].map((match) => match[1]).sort();
+  assert.deepEqual(fonts, ["fa-sharp-solid-900.woff2", "fa-sharp-thin-100.woff2"]);
 });
 
 test("sixteen styles, four families in four weights, ids the server knows", () => {

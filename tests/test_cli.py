@@ -1,14 +1,16 @@
 """What every command does before it is allowed to print anything."""
 from __future__ import annotations
 
+import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from media_server import cli
-from media_server.config import AppConfig
+from media_server.config import AppConfig, ThumbnailConfig
 
 
 class _LegacyConsole:
@@ -99,6 +101,23 @@ def test_without_a_build_there_is_nothing_to_compare(
     app_config.source_path.write_text("", encoding="utf-8")
 
     assert cli._app_base_report(app_config)["agree"] is None
+
+
+def test_the_check_says_when_there_is_nowhere_to_keep_the_pictures(
+    tmp_path: Path, app_config: AppConfig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = tmp_path / "thumbnails"
+    config = replace(app_config, thumbnails=ThumbnailConfig(cache_path=folder))
+
+    assert cli._check(config, False) == 0
+    told = capsys.readouterr()
+    assert json.loads(told.out)["thumbnails"] == {"path": str(folder), "ready": False}
+    assert str(folder) in told.err and not folder.exists()
+
+    folder.mkdir()
+    cli._check(config, False)
+    told = capsys.readouterr()
+    assert json.loads(told.out)["thumbnails"]["ready"] is True and str(folder) not in told.err
 
 
 def test_the_command_line_module_runs_as_a_script() -> None:

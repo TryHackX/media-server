@@ -19,9 +19,10 @@
  * Nothing is decoded at build time; the size each texture is drawn at comes
  * from its file's header, because presets may read it (`texsize_lichen`).
  */
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { extname, join, relative, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { extname, relative, sep } from "node:path";
+
+import { hash, listFiles, reason, slug } from "./lib/build-files.mjs";
 
 /** What a browser decodes into a texture; MilkDrop's .tga and .dds it does not. */
 // `.jfif` is JPEG under another name (MilkDrop 3's textures have one: Pattern_047.jfif).
@@ -86,23 +87,21 @@ export function imageSize(data) {
  */
 const RANDOM_POOL = /^random-pool:\s*(no|prefixed)\b/im;
 
-function findImages(folder, found = [], modes = new Map(), inherited = null) {
-  const entries = readdirSync(folder, { withFileTypes: true });
-  const source = entries.find((entry) => entry.isFile() && entry.name.toLowerCase() === "source.txt");
-  const mode = (source && RANDOM_POOL.exec(readFileSync(join(folder, source.name), "utf8"))?.[1].toLowerCase()) || inherited;
-  for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
-    const path = join(folder, entry.name);
-    if (entry.isDirectory()) findImages(path, found, modes, mode);
-    else {
-      const extension = extname(entry.name).toLowerCase();
-      if (FORMATS.has(extension) || UNSHOWN.has(extension)) {
-        found.push(path);
-        if (mode) modes.set(path, mode);
-      }
+/** The images below `directory` with their folder's random-pool mode, a folder's own before the one it lies in. */
+function findImages(directory, left) {
+  const files = listFiles(directory, { left });
+  const own = new Map();
+  for (const { name, folder, path } of files) {
+    if (name.toLowerCase() !== "source.txt") continue;
+    try {
+      own.set(folder, RANDOM_POOL.exec(readFileSync(path, "utf8"))?.[1].toLowerCase());
+    } catch (error) {
+      left.push(`${relative(directory, path)}: ${reason(error)}`);
     }
   }
-  return found;
+  const modeOf = (folder) => own.get(folder) ?? (folder.length > directory.length ? modeOf(folder.slice(0, folder.lastIndexOf(sep))) : undefined);
+  return files.filter(({ name }) => FORMATS.has(extname(name).toLowerCase()) || UNSHOWN.has(extname(name).toLowerCase()))
+    .map(({ folder, path }) => ({ path, mode: modeOf(folder) }));
 }
 
 /**
@@ -115,8 +114,10 @@ export function findTextures(directory, { pool = true } = {}) {
   const skipped = [];
   if (!directory || !existsSync(directory)) return { textures, skipped };
   const seen = new Set();
-  const modes = new Map();
-  for (const file of findImages(directory, [], modes).sort()) {
+  const passed = [];
+  const images = findImages(directory, passed).sort((left, right) => (left.path < right.path ? -1 : 1));
+  for (const line of passed) skipped.push({ file: line, reason: "not read" });
+  for (const { path: file, mode } of images) {
     const extension = extname(file).toLowerCase();
     const name = file.slice(file.lastIndexOf(sep) + 1, file.length - extension.length);
     const key = name.toLowerCase();
@@ -129,7 +130,6 @@ export function findTextures(directory, { pool = true } = {}) {
       continue;
     }
     seen.add(key);
-    const mode = modes.get(file);
     textures.push({ key, name, file, extension: extension === ".jpeg" || extension === ".jfif" ? ".jpg" : extension, pool: !pool || mode === "no" ? false : mode === "prefixed" ? "prefixed" : true });
   }
   return { textures, skipped };
@@ -237,12 +237,10 @@ export function fillTexsizes(glsl, sizeOf) {
   }).join("\n");
 }
 
-const slug = (name) => name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "texture";
-
 /**
- * The texture files a build serves, under `prefix`, and the list the
- * visualizer reads: `[name, file, width, height, pool]` each. Files are named
- * by their contents' hash, as everything under assets/ is.
+ * The texture files a build serves (`files`: address → where the file is), under `prefix`, and the
+ * list the visualizer reads: `[name, file, width, height, pool]` each. Files are named by their
+ * contents' hash, as everything under assets/ is; the contents are not kept, there may be a gigabyte.
  */
 export function textureAssets(textures, prefix, read = (file) => readFileSync(file)) {
   const files = new Map();
@@ -250,21 +248,20 @@ export function textureAssets(textures, prefix, read = (file) => readFileSync(fi
   const unreadable = [];
   let bytes = 0;
   for (const texture of textures) {
-    const data = read(texture.file);
-    const size = imageSize(data);
+    let data = null;
+    try {
+      data = read(texture.file);
+    } catch { /* named below with those no image could be found in */ }
+    const size = data && imageSize(data);
     if (!size || size.width < 1 || size.height < 1) {
       unreadable.push(texture.file);
       continue;
     }
-    const fileName = `${slug(texture.name)}-${createHash("sha256").update(data).digest("hex").slice(0, 10)}${texture.extension}`;
-    files.set(`${prefix}${fileName}`, data);
+    const fileName = `${slug(texture.name) || "texture"}-${hash(data).slice(0, 10)}${texture.extension}`;
+    files.set(`${prefix}${fileName}`, { path: texture.file });
     bytes += data.length;
     // 1: drawn by any random slot; 2: only by a slot that names its prefix; 0: by name only.
     list.push([texture.key, fileName, size.width, size.height, texture.pool === "prefixed" ? 2 : texture.pool ? 1 : 0]);
   }
   return { files, list, bytes, unreadable };
 }
-
-export const CONTENT_TYPES = {
-  ".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".json": "application/json; charset=utf-8"
-};

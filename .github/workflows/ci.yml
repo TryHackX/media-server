@@ -19,27 +19,45 @@ concurrency:
 
 jobs:
   backend:
-    name: Backend (${{ matrix.os }}, Python ${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
+    name: Backend (Python ${{ matrix.python }}, PHP ${{ matrix.php }}, ${{ matrix.database }})
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # 3.11 is the declared floor, 3.13 is what Debian 13 ships.
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.11", "3.13"]
+        include:
+          # The declared floors, what Debian 13 ships, and what a current WampServer brings.
+          - { python: "3.11", php: "8.1", database: "mariadb:10.6" }
+          - { python: "3.13", php: "8.4", database: "mariadb:11.8" }
+          - { python: "3.14", php: "8.5", database: "mysql:8.0" }
+          - { python: "3.14", php: "8.6", database: "mysql:8.4" }
+    services:
+      database:
+        image: ${{ matrix.database }}
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "1"
+          MYSQL_ALLOW_EMPTY_PASSWORD: "1"
+        ports:
+          - 3310:3306
+        options: >-
+          --health-cmd "mariadb-admin ping -h 127.0.0.1 || mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 40
+    env:
+      MEDIA_SERVER_TEST_DB_PORT: "3310"
+      # Without it a database that did not start would skip every test of accounts and rights, in green.
+      MEDIA_SERVER_TEST_DB_REQUIRED: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
 
-      # The PHP bridge tests run the real interpreter (skipped when php is missing,
-      # so we install it explicitly and run the gate in --strict mode).
       - uses: shivammathur/setup-php@v2
         with:
-          php-version: "8.3"
-          extensions: mbstring, openssl, pdo_mysql, curl
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, openssl, pdo_mysql, pdo_sqlite, curl
           coverage: none
 
       - name: Install hash-verified dependencies from the universal lock
@@ -50,20 +68,52 @@ jobs:
       - name: Lint, tests, PHP syntax, dependency consistency, secret scan
         run: python scripts/check.py --strict --only ruff,pytest,pip-check,php-lint,secrets
 
+  windows:
+    name: Backend on Windows (Python ${{ matrix.python }}, PHP ${{ matrix.php }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { python: "3.11", php: "8.1" }
+          - { python: "3.14", php: "8.5" }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, openssl, pdo_mysql, pdo_sqlite, curl
+          coverage: none
+
+      - name: Install hash-verified dependencies from the universal lock
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-dev.lock
+          python -m pip install --disable-pip-version-check --no-deps --no-build-isolation -e .
+
+      # A service container needs Linux, so the database tests skip here and count above.
+      - name: Lint, tests, PHP syntax, dependency consistency, secret scan
+        run: python scripts/check.py --strict --only ruff,pytest,pip-check,php-lint,secrets
+
   frontend:
     name: Frontend (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        node: ["22", "24"]
+        # 20.19 is what Debian 13 builds the pages with; the tests need 22.18 or newer.
+        node: ["20.19", "22", "24"]
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -74,9 +124,12 @@ jobs:
 
       - name: Type-check and production build
         run: npm run build
+        env:
+          MEDIA_BUILD_STRICT: "1"
 
       - name: Unit tests
-        run: npm run test:ui
+        if: matrix.node != '20.19'
+        run: npm test
 
   installer:
     name: Installer dry run (${{ matrix.os }})
@@ -86,9 +139,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -105,15 +158,15 @@ jobs:
     name: Dependency audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -132,12 +185,12 @@ jobs:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       # Free for personal repositories; an organisation needs GITLEAKS_LICENSE.
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
