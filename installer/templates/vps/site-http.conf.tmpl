@@ -18,5 +18,7 @@
     RedirectMatch permanent "^/(?!\.well-known/acme-challenge/)(.*)$" "https://{{DOMAIN}}/$1"
 
     ErrorLog ${APACHE_LOG_DIR}/{{SITE}}-error.log
-    CustomLog ${APACHE_LOG_DIR}/{{SITE}}-access.log combined
+    # An address that is a key (a ticket, a guest link) is not written down.
+    {{UNLOGGED}}
+    CustomLog ${APACHE_LOG_DIR}/{{SITE}}-access.log combined {{LOG_CONDITION}}
 </VirtualHost>

@@ -2,10 +2,10 @@
 import defaults from "lodash-es/defaults";
 import each from "lodash-es/each";
 import indexOf from "lodash-es/indexOf";
-import { BlendMode, flatString, logShaderError, WebGLVarType } from "../utils";
+import { BlendMode, flatString, WebGLVarType } from "../utils";
 import Buffer from "./Buffer";
 import { squareGeometry } from "./geometries";
-import RenderingContext from "./RenderingContext";
+import RenderingContext, { ILinkedProgram } from "./RenderingContext";
 import TextureSetManager from "./TextureSetManager";
 
 /**
@@ -184,17 +184,15 @@ export default class ShaderProgram<ValueType = any> {
     private dynamicBlend: boolean;
     private fragmentSrc: string;
     private vertexSrc: string;
-    private fragment: WebGLShader;
-    private vertex: WebGLShader;
-    private program: WebGLProgram;
+    private linked: ILinkedProgram | null = null;
     private drawHook: (values: ValueType, gl: WebGLRenderingContext, shader: ShaderProgram) => any;
     private bindings: IBindings;
-    private locations: {[key: string]: number | WebGLUniformLocation};
     private textureVars: string[];
     private enabledAttribs: number[];
 
     /**
-     * Creates a new shader and compiles the source
+     * Creates a new shader. Fork: its source is compiled when it is first drawn with, and only if no
+     * other has the same one (RenderingContext.takeProgram): almost half of them never draw anything.
      * @param rctx the rendering context under which the shader program will be created
      * @param opts shader options
      */
@@ -300,12 +298,17 @@ export default class ShaderProgram<ValueType = any> {
         }
 
         this.fragmentSrc = fsrc.join("\n") + "\n" + flatString(opts.fragmentShader);
-        this.locations = {};
         this.textureVars = [];
         this.enabledAttribs = [];
         this.bindings = opts.bindings || {};
+    }
 
-        this._compile();
+    /** Fork: the program itself, linked now if it has not been yet. */
+    public link(): ILinkedProgram {
+        if (!this.linked) {
+            this.linked = this.rctx.takeProgram(this.vertexSrc, this.fragmentSrc);
+        }
+        return this.linked;
     }
 
     /**
@@ -318,7 +321,7 @@ export default class ShaderProgram<ValueType = any> {
     public run(tsm: TextureSetManager, values: ValueType, blendMode: BlendMode = null, blendValue: number = null) {
         const gl = this.rctx.getGl();
         const oldProgram = gl.getParameter(gl.CURRENT_PROGRAM);
-        gl.useProgram(this.program);
+        gl.useProgram(this.link().program);
 
         if (blendMode && !this.dynamicBlend) {
             throw new Error("Cannot set blendmode at runtime. Use dynamicBlend");
@@ -377,15 +380,16 @@ export default class ShaderProgram<ValueType = any> {
      * @param attrib if true then name is assumed to be an attribute
      */
     public getLocation(name: string, attrib: boolean = false): number | WebGLUniformLocation {
-        let location = this.locations[name];
+        const { locations, program } = this.link();
+        let location = locations[name];
         if (typeof location === "undefined") {
             const gl = this.rctx.getGl();
             if (attrib) {
-                location = gl.getAttribLocation(this.program, name);
+                location = gl.getAttribLocation(program, name);
             } else {
-                location = gl.getUniformLocation(this.program, name);
+                location = gl.getUniformLocation(program, name);
             }
-            this.locations[name] = location;
+            locations[name] = location;
         }
         return location;
     }
@@ -476,47 +480,17 @@ export default class ShaderProgram<ValueType = any> {
     }
 
     /**
-     * Destroys all webgl resources
+     * Gives the program back
      */
     public destroy() {
-        const gl = this.rctx.getGl();
-        gl.deleteProgram(this.program);
-        gl.deleteShader(this.vertex);
-        gl.deleteShader(this.fragment);
+        if (this.linked) {
+            this.rctx.releaseProgram(this.linked);
+            this.linked = null;
+        }
     }
 
     private _isShaderBlend(mode) {
         return (mode in ShaderProgram.shaderBlendEq);
-    }
-
-    private _compile() {
-        const gl = this.rctx.getGl();
-        const vertex = this._compileShader(this.vertexSrc, gl.VERTEX_SHADER);
-        const fragment = this._compileShader(this.fragmentSrc, gl.FRAGMENT_SHADER);
-        const program = gl.createProgram();
-        gl.attachShader(program, vertex);
-        gl.attachShader(program, fragment);
-        gl.linkProgram(program);
-
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-            throw new Error("Program link Error: " + gl.getProgramInfoLog(program));
-        }
-
-        this.vertex = vertex;
-        this.fragment = fragment;
-        this.program = program;
-    }
-
-    private _compileShader(shaderSrc: string, type: number): WebGLShader {
-        const gl = this.rctx.getGl();
-        const shader = gl.createShader(type);
-        gl.shaderSource(shader, shaderSrc);
-        gl.compileShader(shader);
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-            logShaderError(shaderSrc, gl.getShaderInfoLog(shader));
-            throw new Error("Shader compilation Error: " + gl.getShaderInfoLog(shader));
-        }
-        return shader;
     }
 
     private draw(values: ValueType) {

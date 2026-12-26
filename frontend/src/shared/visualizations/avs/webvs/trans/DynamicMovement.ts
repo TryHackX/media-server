@@ -330,7 +330,7 @@ export default class DynamicMovement extends Component {
     }
 
     private handleResize() {
-        this.code.updateDimVars(this.main.getRctx().getGl());
+        this.code.updateDimVars(this.main);
     }
 }
 

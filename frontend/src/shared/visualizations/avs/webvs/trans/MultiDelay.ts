@@ -12,7 +12,7 @@
  * against a literal port). Frames live on the graphics card; fresh memory is black.
  */
 import Component from "../Component";
-import { IKeptFrame, keepFrame } from "../avsSupport";
+import { IKeptFrame, keepFrame, keptFrames } from "../avsSupport";
 import { fromBase64Config } from "../ape/config";
 import {
     loadMultiDelayConfig, MultiDelayState, multiDelayFrameEnd, multiDelayFrameStart, multiDelayShown, multiDelayStore,
@@ -60,7 +60,8 @@ export default class MultiDelay extends Component {
         state.renderId++;
         const gl = this.main.getRctx().getGl();
         if (state.renderId === 1) {
-            multiDelayFrameStart(state, `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`, this.main.getAnalyser().isBeat());
+            const { drawingBufferWidth: w, drawingBufferHeight: h } = gl;
+            multiDelayFrameStart(state, `${w}x${h}`, this.main.getAnalyser().isBeat(), keptFrames(w, h));
         }
         const tsm = this.parent.getTSM();
         const shown = multiDelayShown(state, this.mode, this.activeBuffer);

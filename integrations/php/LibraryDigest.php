@@ -283,7 +283,7 @@ final class LibraryDigest
     public function subscribe(int $userId, string $frequency): void
     {
         if (!in_array($frequency, ['off', 'weekly'], true)) {
-            throw new BridgeRequestException('Nieprawidłowa częstotliwość powiadomień.');
+            throw new BridgeRequestException();
         }
         $statement = $this->database->prepare(
             'INSERT INTO user_digests (user_id, frequency, covered_until)

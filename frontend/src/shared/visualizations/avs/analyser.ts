@@ -1,4 +1,4 @@
-import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
+import { decimate, rateFactor, scaledFftSize, stereoTap, type StereoTap } from "../audio-rate";
 import AnalyserAdapter from "./webvs/analyser/AnalyserAdapter";
 import { AVS_SAMPLES, avsCenter, avsVisdataFrom, createVisdata, type AvsVisdata } from "./winamp-visdata";
 
@@ -27,55 +27,10 @@ import { AVS_SAMPLES, avsCenter, avsVisdataFrom, createVisdata, type AvsVisdata 
  * 576.
  */
 export { AVS_SAMPLES };
-/** Frames a beat blocks the next one: a kick's attack spans two or three frames at 60 fps. */
+/** Sixtieths of a second a beat blocks the next one: a kick's attack spans two or three. */
 const BEAT_GAP = 6;
 /** Samples each channel's analyser holds at the visualizers' rate: 576 fit in 1024. */
 const TAP_SAMPLES = 1024;
-
-interface StereoTap {
-  left: AnalyserNode;
-  right: AnalyserNode;
-  disconnect(): void;
-}
-
-/** Left and right of `node`'s signal, or null where the node cannot be split. */
-function stereoTap(node: AnalyserNode, factor: number): StereoTap | null {
-  const context = node.context as BaseAudioContext | undefined;
-  if (!context || typeof context.createChannelSplitter !== "function" || typeof node.connect !== "function") return null;
-  try {
-    // Mono up to both channels, as Winamp gave a mono track to both; more channels down to two.
-    const mix = context.createGain();
-    mix.channelCount = 2;
-    mix.channelCountMode = "explicit";
-    mix.channelInterpretation = "speakers";
-    const splitter = context.createChannelSplitter(2);
-    const channel = (): AnalyserNode => {
-      const analyser = context.createAnalyser();
-      analyser.fftSize = scaledFftSize(TAP_SAMPLES, factor);
-      analyser.smoothingTimeConstant = 0;
-      return analyser;
-    };
-    const left = channel();
-    const right = channel();
-    node.connect(mix);
-    mix.connect(splitter);
-    splitter.connect(left, 0);
-    splitter.connect(right, 1);
-    return {
-      left,
-      right,
-      disconnect(): void {
-        try {
-          node.disconnect(mix);
-        } catch { /* already gone */ }
-        mix.disconnect();
-        splitter.disconnect();
-      }
-    };
-  } catch {
-    return null;
-  }
-}
 
 export class NodeAnalyser extends AnalyserAdapter {
   // In WebAssembly memory: preset code compiled to wasm reads getosc/getspec there (eel-wasm-backend.ts).
@@ -94,13 +49,15 @@ export class NodeAnalyser extends AnalyserAdapter {
   private recent = 0;
   private loudness = 0;
   private sinceBeat = BEAT_GAP;
+  private updatedAt = 0;
   private readonly factor: number;
   private readonly tap: StereoTap | null;
 
   public constructor(private readonly node: AnalyserNode) {
     super();
     this.factor = rateFactor(node.context.sampleRate);
-    this.tap = stereoTap(node, this.factor);
+    const splits = typeof (node.context as Partial<BaseAudioContext> | undefined)?.createChannelSplitter === "function";
+    this.tap = splits ? stereoTap(node, scaledFftSize(TAP_SAMPLES, this.factor)) : null;
   }
 
   private read(source: AnalyserNode, out: Float32Array): void {
@@ -109,7 +66,8 @@ export class NodeAnalyser extends AnalyserAdapter {
     decimate(this.raw, this.factor, out);
   }
 
-  public update(): void {
+  /** A frame of the music, at `time` (ms). */
+  public update(time = performance.now()): void {
     if (this.tap) {
       this.read(this.tap.left, this.left);
       this.read(this.tap.right, this.right);
@@ -128,11 +86,17 @@ export class NodeAnalyser extends AnalyserAdapter {
       if (sum > louder) louder = sum;
     }
     const level = louder / (AVS_SAMPLES * 128);
-    this.loudness = this.loudness > 0 ? this.loudness * 0.995 + level * 0.005 : level;
+    // Winamp's 60 frames a second: a slower screen has as many of its steps to catch up with.
+    const steps = this.updatedAt ? Math.max(1, Math.min(8, Math.round((time - this.updatedAt) * 60 / 1000))) : 1;
+    this.updatedAt = time;
+    this.loudness = this.loudness > 0 ? level + (this.loudness - level) * 0.995 ** steps : level;
     const floor = Math.max(0.003, Math.min(0.125, this.loudness * 0.6));
-    this.peak = (this.peak * 125 + this.recent * 3) / 128;
+    for (let step = 0; step < steps; step += 1) {
+      this.peak = (this.peak * 125 + this.recent * 3) / 128;
+      if (step) this.recent = (this.recent * 14) / 16;
+    }
     this.beat = false;
-    this.sinceBeat += 1;
+    this.sinceBeat += steps;
     if (level >= (this.peak * 34) / 32 && level > floor) {
       this.beat = this.sinceBeat >= BEAT_GAP;
       if (this.beat) this.sinceBeat = 0;

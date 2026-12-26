@@ -174,10 +174,10 @@ let nextConstant = 0x10000;
 const constant = (name) => (KNOWN[name] ??= /^TEXTURE\d+$/.test(name) ? KNOWN.TEXTURE0 + Number(name.slice(7)) : nextConstant++);
 const isConstant = (name) => typeof name === "string" && /^[A-Z][A-Z0-9_]*$/.test(name);
 
-/** A WebGL context that draws nothing: it counts what is alive (`live`) and drawn (`draws`), and can be taken away (`lose`). */
+/** A WebGL context that draws nothing: it counts what is alive (`live`) and drawn (`draws`), keeps the numbers shaders were given last (`numbers`), and can be taken away (`lose`). */
 export function fakeGl(canvas) {
   const live = new Map();
-  const state = { live, draws: 0, uploads: 0, lost: false, bound: new Map() };
+  const state = { live, draws: 0, uploads: 0, lost: false, bound: new Map(), numbers: new Map() };
   const make = (kind) => () => {
     if (state.lost) return null;
     const object = { kind };
@@ -198,7 +198,8 @@ export function fakeGl(canvas) {
         : what === constant("LINK_STATUS") ? !card.refuse(program.source ?? "") : 0),
     getShaderInfoLog: () => (state.lost ? null : "refused"),
     getProgramInfoLog: () => (state.lost ? null : "refused"),
-    getUniformLocation: () => (state.lost ? null : {}),
+    getUniformLocation: (program, name) => (state.lost ? null : { name }),
+    uniform1f: (location, value) => { if (location) state.numbers.set(location.name, value); },
     getAttribLocation: () => (state.lost ? -1 : 0),
     getActiveUniform: () => null,
     getActiveAttrib: () => null,
@@ -363,13 +364,23 @@ export function voltvizFrame(more = {}) {
   };
 }
 
+// ---- the system
+
+const reducedMotion = Object.assign(new EventTarget(), { matches: false });
+
+/** The system asks for less motion, or no longer does, and the page is told. */
+export function askForCalm(on) {
+  reducedMotion.matches = on;
+  reducedMotion.dispatchEvent(new Event("change"));
+}
+
 // ---- the window
 
 /** What the browser remembers. */
 export const storage = new Map();
 
 const page = new EventTarget();
-setMaxListeners(0, page);
+setMaxListeners(0, page, reducedMotion);
 Object.assign(globalThis, {
   window: globalThis,
   addEventListener: page.addEventListener.bind(page),
@@ -396,6 +407,7 @@ Object.assign(globalThis, {
     get src() { return this.address; }
   },
   createImageBitmap: async () => ({ width: 8, height: 8, close() {} }),
+  Path2D: class { addPath() {} arc() {} bezierCurveTo() {} closePath() {} lineTo() {} moveTo() {} quadraticCurveTo() {} rect() {} },
   localStorage: {
     getItem: (key) => storage.get(key) ?? null,
     setItem: (key, value) => { storage.set(key, String(value)); },
@@ -411,14 +423,16 @@ Object.assign(globalThis, {
     activeElement: null,
     fonts: { ready: Promise.resolve(), load: async () => [] },
     createElement: (tag) => (tag === "canvas" ? new FakeCanvas() : new FakeNode(tag)),
-    createElementNS: (_, tag) => new FakeNode(tag),
-    createTextNode: (text) => Object.assign(new FakeNode("#text"), { textContent: text }),
+    createElementNS: (_, tag) => document.createElement(tag),
+    createTextNode: (text) => Object.assign(Object.defineProperty(new FakeNode("#text"), "data", {
+      get() { return this.textContent; }, set(next) { this.textContent = next; }
+    }), { textContent: text }),
     querySelector: () => null
   }),
   location: new URL("http://media.test/"),
   devicePixelRatio: 1,
   isSecureContext: true,
-  matchMedia: (query) => Object.assign(new EventTarget(), { matches: false, media: query }),
+  matchMedia: (query) => (query.includes("reduced-motion") ? reducedMotion : Object.assign(new EventTarget(), { matches: false, media: query })),
   fetch: fakeFetch,
   setTimeout: (run, ms) => clock.later(run, ms),
   clearTimeout: (id) => clock.cancel(id),
@@ -456,6 +470,7 @@ export function forget() {
   network.asked.length = 0;
   network.online = true;
   network.delay = () => 0;
+  if (reducedMotion.matches) askForCalm(false);
   Object.assign(card, { refuse: () => false, slow: () => false, contexts: ["2d", "webgl", "webgl2"], brightness: 200 });
 }
 

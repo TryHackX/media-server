@@ -220,19 +220,19 @@ const SPEC: SongSpec = {
   positions: 128
 };
 
-/** Plays `left`/`right` into a Song at 60 frames a second; `each` sees every frame. */
-function play(song: Song, left: Float32Array, right: Float32Array, title = "Test", each?: (time: number) => void): void {
+/** Plays `left`/`right` into a Song at 60 frames a second; `each` sees every frame; `at`: how far into the track, or a track that does not say. */
+function play(song: Song, left: Float32Array, right: Float32Array, title = "Test", each?: (time: number) => void, at = -1): void {
   const analysis = new RetroAnalysis();
   const frame = RATE / 60;
   for (let index = 0; (index + 1) * frame <= left.length; index += 1) {
     const end = Math.round((index + 1) * frame);
     for (let sample = 0; sample < WINDOW; sample += 1) {
-      const at = end - WINDOW + sample;
-      analysis.left[sample] = at >= 0 ? left[at]! : 0;
-      analysis.right[sample] = at >= 0 ? right[at]! : 0;
+      const from = end - WINDOW + sample;
+      analysis.left[sample] = from >= 0 ? left[from]! : 0;
+      analysis.right[sample] = from >= 0 ? right[from]! : 0;
     }
     analysis.update(Math.round(frame), RATE, 1 / 60);
-    song.update(analysis, { title, position: 0, duration: 0 }, 1 / 60);
+    song.update(analysis, { title, name: title, artist: "", position: at < 0 ? 0 : at + (index + 1) / 60, duration: 0 }, 1 / 60);
     each?.((index + 1) / 60);
   }
 }
@@ -319,4 +319,30 @@ test("the scopes are flat before a channel's first note and within −1…1 afte
   song.scope(0, wave, 0.02, RATE);
   assert.ok(wave.some((value) => value !== 0));
   assert.ok(wave.every((value) => value >= -1 && value <= 1));
+});
+
+test("past its last position the song begins again, and goes on however long the track is", () => {
+  const { left, right } = music(20, 125);
+  // 128 positions of 64 rows at 125 BPM are a little over 16 minutes.
+  for (const minutes of [17, 60]) {
+    const song = new Song(SPEC);
+    const seen: number[] = [];
+    play(song, left, right, "Mix", () => { if (song.position !== seen.at(-1)) seen.push(song.position); }, minutes * 60);
+    assert.ok(seen.length >= 2, `${minutes} minutes in, it stands at ${seen}`);
+    assert.ok(seen.every((position) => position < SPEC.positions));
+  }
+  const song = new Song(SPEC);
+  play(song, left, right, "Mix", undefined, 1000);
+  assert.ok(song.position < 10, `it began again: ${song.position}`);
+});
+
+test("a jump within the track keeps its tempo, another track starts at 125", () => {
+  const song = new Song(SPEC);
+  const drums = music(14, 140);
+  const moment = music(0.1, 140);
+  play(song, drums.left, drums.right, "One", undefined, 1);
+  play(song, moment.left, moment.right, "One", undefined, 45);
+  assert.ok(Math.abs(song.bpm - 140) <= 3, `after a jump ${song.bpm}`);
+  play(song, moment.left, moment.right, "Two", undefined, 0);
+  assert.equal(Math.round(song.bpm), 125);
 });

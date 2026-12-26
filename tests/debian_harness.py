@@ -172,8 +172,15 @@ class Machine:
     def commands(self) -> list[str]:
         return [line for line in self.log.read_text(encoding="utf-8").splitlines() if line]
 
+    @property
+    def sql(self) -> list[str]:
+        """The statements the database client was given on standard input."""
+        written = Path(f"{self.log}.sql")
+        return written.read_text(encoding="utf-8").splitlines() if written.exists() else []
+
     def forget_commands(self) -> None:
         self.log.write_text("", encoding="utf-8")
+        Path(f"{self.log}.sql").unlink(missing_ok=True)
 
     def mutations(self) -> list[str]:
         """The recorded calls that would have changed a real machine."""

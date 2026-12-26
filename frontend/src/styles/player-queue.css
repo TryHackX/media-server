@@ -1,0 +1,510 @@
+@layer pages {
+  /* --- The queue panel --- */
+  /* Both of the player's panels open and close the way dialogs do (styles/motion.css): `display` waits for the
+     exit, `@starting-style` is the first frame of the entrance, and a browser that knows neither shows and
+     hides them at once. */
+  .queue-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgb(var(--color-overlay-rgb) / 54%);
+    cursor: default;
+    transition: opacity var(--duration-normal) var(--ease-standard), display var(--duration-exit) allow-discrete;
+    z-index: 54;
+  }
+
+  .queue-backdrop[aria-hidden="true"] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  @starting-style {
+    .queue-backdrop {
+      opacity: 0;
+    }
+  }
+
+  /* On a wide screen the panel grows out of the corner its button is in. */
+  .queue-panel {
+    position: fixed;
+    right: var(--space-5);
+    bottom: calc(var(--dock-height, 6rem) + var(--space-3));
+    z-index: 57;
+    display: grid;
+    width: min(31rem, calc(100vw - 2 * var(--space-5)));
+    max-height: min(64dvh, 40rem);
+    grid-template-rows: auto minmax(0, 1fr);
+    overflow: hidden;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    background: var(--color-canvas-raised);
+    box-shadow: var(--shadow-float);
+    transform-origin: 100% 100%;
+    transition: opacity var(--duration-normal) var(--ease-out),
+      scale var(--duration-normal) var(--ease-out),
+      translate var(--duration-normal) var(--ease-out),
+      display var(--duration-exit) allow-discrete;
+  }
+
+  .queue-panel[aria-hidden="true"] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+    scale: 0.96;
+    translate: 0 0.5rem;
+    transition: opacity var(--duration-exit) var(--ease-exit),
+      scale var(--duration-exit) var(--ease-exit),
+      translate var(--duration-exit) var(--ease-exit),
+      display var(--duration-exit) allow-discrete;
+  }
+
+  @starting-style {
+    .queue-panel {
+      opacity: 0;
+      scale: 0.96;
+      translate: 0 0.5rem;
+    }
+  }
+
+  .queue-panel__header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .queue-panel__heading {
+    min-width: 0;
+  }
+
+  .queue-panel__context {
+    max-width: min(32rem, 72vw);
+    margin: 0.15rem 0 0.25rem;
+    overflow: hidden;
+    color: var(--color-accent);
+    font-size: 0.82rem;
+    font-weight: 700;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .queue-panel__notice {
+    margin: 0 0 0.25rem;
+    color: var(--color-warning);
+    font-size: 0.78rem;
+  }
+
+  .queue-panel__meta {
+    display: block;
+    margin-top: var(--space-1);
+    color: var(--color-text-muted);
+    font-size: 0.75rem;
+  }
+
+  /* What the account is playing elsewhere. */
+  .queue-devices {
+    max-height: min(15rem, 38vh);
+    padding: var(--space-3) var(--space-4);
+    overflow-y: auto;
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-surface);
+    scrollbar-width: thin;
+  }
+
+  .queue-devices__title {
+    margin-bottom: var(--space-2);
+    color: var(--color-text-subtle);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .queue-devices__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2) 0;
+  }
+
+  .queue-devices__row + .queue-devices__row {
+    border-top: 1px solid var(--color-border);
+  }
+
+  .queue-devices__copy {
+    display: grid;
+    min-width: 0;
+    gap: 0.1rem;
+  }
+
+  .queue-devices__copy > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .queue-devices__copy > strong {
+    font-size: 0.82rem;
+  }
+
+  .queue-devices__copy > span {
+    color: var(--color-text-muted);
+    font-size: 0.78rem;
+  }
+
+  .queue-devices__copy > small {
+    color: var(--color-text-subtle);
+    font-size: 0.68rem;
+  }
+
+  .queue-devices__row.is-playing .queue-devices__copy > small {
+    color: var(--color-accent);
+  }
+
+  .queue-devices__row + .queue-devices__title {
+    margin-top: var(--space-3);
+  }
+
+  .queue-devices__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .queue-devices__take {
+    flex: 0 0 auto;
+    padding: 0.35rem 0.7rem;
+    font-size: 0.78rem;
+  }
+
+  /* "Zapomnij": a quiet × beside "Wznów tutaj", only on devices whose session has ended; still a 44 px target
+     on a touch screen. */
+  .queue-devices__forget {
+    width: 2.25rem;
+    min-height: 2.25rem;
+    border-color: transparent;
+    background: transparent;
+    color: var(--color-text-subtle);
+  }
+
+  .queue-devices__forget:hover:not(:disabled) {
+    color: var(--color-text);
+  }
+
+  .queue-panel__shuffle-toggle {
+    display: block;
+    margin-top: var(--space-2);
+    padding: 0.3rem 0.55rem;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    cursor: pointer;
+    font-size: 0.72rem;
+    text-align: left;
+  }
+
+  @media (pointer: coarse) {
+    .queue-devices__forget {
+      width: 2.75rem;
+      min-height: 2.75rem;
+    }
+
+    .queue-panel__shuffle-toggle {
+      min-height: 2.75rem;
+      padding-inline: var(--space-3);
+    }
+  }
+
+  .queue-panel__shuffle-toggle[aria-pressed="true"] {
+    border-color: var(--color-accent-strong);
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+
+  .queue-window-sentinel {
+    width: 100%;
+    min-height: 2.75rem;
+    padding: var(--space-2) var(--space-4);
+    background: var(--color-canvas-raised);
+    color: var(--color-info);
+    cursor: pointer;
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+
+  .queue-window-sentinel:hover,
+  .queue-window-sentinel:focus-visible {
+    background: var(--color-surface-hover);
+    color: var(--color-text);
+  }
+
+  .queue-panel__list {
+    overflow-y: auto;
+    overflow-anchor: none;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+
+  .queue-item {
+    display: grid;
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    border-bottom: 1px solid var(--color-border);
+    background: transparent;
+    color: var(--color-text-muted);
+    scroll-margin-block: 4rem;
+    text-align: left;
+    transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard);
+  }
+
+  .queue-item__main {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  /* On the row that is playing, three bars stand in its place. */
+  .queue-item__lead {
+    display: grid;
+    min-width: 1.75rem;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-items: end;
+  }
+
+  .queue-item:not([aria-current="true"]) .queue-item__lead:not(:has(.queue-item__index)) {
+    display: none;
+  }
+
+  .queue-item__index {
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .queue-item[aria-current="true"] .queue-item__index {
+    display: none;
+  }
+
+  .queue-item[aria-current="true"] .playing-bars {
+    display: inline-flex;
+  }
+
+  @keyframes queue-row-arrive {
+      from {
+        opacity: 0;
+        transform: translateY(0.4rem);
+      }
+    }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* The rows in view arrive one after another when the panel opens (queue-panel.ts marks a dozen of them,
+       each with its turn). */
+    .queue-item[data-arriving] {
+      animation: queue-row-arrive 260ms var(--ease-out) backwards;
+      animation-delay: calc(60ms + var(--row-step, 0) * 22ms);
+    }
+  }
+
+  .queue-item__copy {
+    flex: 1 1 auto;
+  }
+
+  /* The heart, the star and the number say one thing about the track, so they sit together as a cluster; the
+     duration is a separate fact and keeps the wider gap. */
+  .queue-item__meta {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.22rem;
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  .queue-item__favorite,
+  .queue-item__rating {
+    display: inline-flex;
+    height: 1.2em;
+    align-items: center;
+  }
+
+  /* Font Awesome sits a glyph higher above its baseline than digits sit above theirs, so icon boxes sharing a
+     centre with the text still read as too high. */
+  .queue-item__favorite .icon__glyph {
+    transform: translateY(0.157em);
+  }
+
+  .queue-item__rating .icon__glyph {
+    transform: translateY(0.194em);
+  }
+
+  .queue-item__favorite {
+    color: var(--color-favorite);
+  }
+
+  .queue-item__rating {
+    gap: 0.3em;
+    color: var(--color-warning);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Let the box size to the glyph and keep the spacing to the flex gap. */
+  .queue-item__meta .icon {
+    display: inline-flex;
+    width: auto;
+    height: 1.2em;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85rem;
+  }
+
+  .queue-item__meta .icon__glyph {
+    display: inline-block;
+    width: auto;
+    line-height: 1;
+  }
+
+  .queue-item__duration {
+    display: inline-flex;
+    height: 1.2em;
+    align-items: center;
+    margin-left: 0.2rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .queue-item__collection {
+    margin-right: var(--space-3);
+  }
+
+  .queue-item:hover,
+  .queue-item[aria-current="true"] {
+    background: var(--color-accent-soft);
+    color: var(--color-text);
+  }
+
+  @keyframes queue-item-jumped {
+    0% { box-shadow: inset 0 0 0 2px var(--color-accent); background: var(--color-accent); color: var(--color-on-accent); }
+    60% { box-shadow: inset 0 0 0 2px var(--color-accent); }
+    100% { box-shadow: inset 0 0 0 0 transparent; }
+  }
+
+  /* Landing flash after a random jump through the whole library. */
+  .queue-item--jumped {
+    animation: queue-item-jumped 1.4s ease-out;
+  }
+
+  .queue-item__copy,
+  .queue-item__copy strong,
+  .queue-item__copy small {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  /* The line that carries the text sits inside the row's clipping box. */
+  .queue-item__line {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+    white-space: nowrap;
+  }
+
+  @keyframes queue-marquee {
+    0%, 8% { transform: translateX(0); }
+    45%, 55% { transform: translateX(calc(-1 * var(--queue-marquee-shift, 0px))); }
+    92%, 100% { transform: translateX(0); }
+  }
+
+  /* A title too long for the row scrolls its full text while the row is hovered or focused, then returns. */
+  .queue-item:hover .queue-item__copy [data-overflow="true"] .queue-item__line,
+  .queue-item__main:focus-visible .queue-item__copy [data-overflow="true"] .queue-item__line {
+    max-width: none;
+    animation: queue-marquee var(--queue-marquee-time, 6s) ease-in-out infinite;
+    text-overflow: clip;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .queue-item--jumped {
+      animation: none;
+    }
+
+    .queue-item:hover .queue-item__copy [data-overflow="true"] .queue-item__line,
+    .queue-item__main:focus-visible .queue-item__copy [data-overflow="true"] .queue-item__line {
+      max-width: 100%;
+      animation: none;
+      text-overflow: ellipsis;
+    }
+  }
+
+  @media (max-width: 46rem) {
+    .queue-backdrop {
+      z-index: 53;
+    }
+
+    .queue-panel {
+      right: 0;
+      bottom: var(--dock-height, 4rem);
+      left: 0;
+      z-index: 54;
+      width: auto;
+      max-height: min(76dvh, calc(100dvh - var(--dock-height, 4rem) - var(--safe-top) - var(--space-8)));
+      border-width: 1px 0 0;
+      border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+      transform-origin: 50% 100%;
+      transition: translate var(--duration-sheet) var(--ease-out), display 260ms allow-discrete;
+    }
+
+    .queue-panel[aria-hidden="true"] {
+      opacity: 1;
+      scale: 1;
+      translate: 0 100%;
+      transition: translate 260ms var(--ease-exit), display 260ms allow-discrete;
+    }
+
+    @starting-style {
+      .queue-panel {
+        opacity: 1;
+        scale: 1;
+        translate: 0 100%;
+      }
+    }
+
+    .queue-panel.is-dragging {
+      transition: none;
+    }
+
+    .queue-panel::before {
+      position: absolute;
+      top: 0.4rem;
+      left: 50%;
+      width: 2.5rem;
+      height: 0.25rem;
+      border-radius: 999px;
+      background: var(--color-border-strong);
+      content: "";
+      translate: -50% 0;
+    }
+
+    .queue-panel__header {
+      padding-top: calc(var(--space-4) + 0.4rem);
+    }
+  }
+}

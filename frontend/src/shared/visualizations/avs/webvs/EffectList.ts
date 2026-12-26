@@ -138,12 +138,20 @@ export default class EffectList extends Container {
 
     public init() {
         super.init();
+        // Fork: before the textures: code that does not compile leaves none behind.
+        try {
+            this.updateCode();
+        } catch (error) {
+            for (const component of this.components) {
+                component.destroy();
+            }
+            throw error;
+        }
         // Fork: a half-float frame when the preset asks for one (the mscopes presets).
         const tsm = new TextureSetManager(
             this.main.getRctx(), this.main.getCopier(), this.parent ? false : true,
-            2, frameTextureType(this.main, this.opts, this.parent));
+            2, frameTextureType(this.main, this.opts, this.parent), true);
         this.setTSM(tsm);
-        this.updateCode();
         this.updateBlendMode(this.opts.input, "input");
         this.updateBlendMode(this.opts.output, "output");
         this.frameCounter = 0;
@@ -177,9 +185,7 @@ export default class EffectList extends Container {
             this.code.beat = beatNow ? 1 : 0;
             this.code.enabled = enabled ? 1 : 0;
             // r_list.cpp sets w and h every frame too (code that assigns them gets them back).
-            const gl = this.main.getRctx().getGl();
-            this.code.w = gl.drawingBufferWidth;
-            this.code.h = gl.drawingBufferHeight;
+            this.code.updateDimVars(this.main);
             this.code.clear = clear ? 1 : 0;
             this.code.alphain = inAdjust / 255;
             this.code.alphaout = outAdjust / 255;
@@ -459,6 +465,6 @@ export default class EffectList extends Container {
             this.hasFrame = false;
             (this.main as any).dropCarried();
         }
-        this.code.updateDimVars(this.main.getRctx().getGl());
+        this.code.updateDimVars(this.main);
     }
 }

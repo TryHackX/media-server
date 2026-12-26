@@ -38,6 +38,7 @@ answers_defaults() {
     A[firewall.extra_ports.count]=0
     A[options.fail2ban]=1
     A[options.start_scan]=1
+    A[options.title_lookup]=1
     A[options.build_frontend]=0
     A[options.allow_unsupported_os]=0
     A[options.service_port]=0
@@ -50,6 +51,7 @@ answers_defaults() {
     A[uninstall.drop_database]=0
     A[uninstall.confirm_database]=""
     A[uninstall.remove_data]=0
+    A[uninstall.remove_copies]=0
     A[uninstall.remove_config]=0
     A[uninstall.disable_firewall]=0
     return 0
@@ -75,6 +77,8 @@ default_answer() {
     # default_answer NAME - what Enter means for a yes/no question: what is set already.
     if [[ "${A[$1]:-0}" == "1" ]]; then printf 'yes'; else printf 'no'; fi
 }
+
+MAIL_PATTERN='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
 
 # ---------------------------------------------------------------- how the server is reached
 
@@ -110,7 +114,11 @@ ask_host_name() {
 
 ask_acme() {
     # ask_acme TEXT-KEY - the e-mail for Let's Encrypt and the acceptance of its terms.
-    ui_input "$(t acme.email.title)" "$(t acme.email.text)" "${A[access.acme_email]}" || return 1
+    while true; do
+        ui_input "$(t acme.email.title)" "$(t acme.email.text)" "${A[access.acme_email]}" || return 1
+        if [[ -z "$UI_VALUE" || "$UI_VALUE" =~ $MAIL_PATTERN ]]; then break; fi
+        ui_msg "$(t label.error)" "$(t problem.answers.acme_email "$UI_VALUE")"
+    done
     A[access.acme_email]="$UI_VALUE"
     if ui_yesno "$(t acme.tos.title)" "$(t "$1")" yes; then
         A[access.acme_agree_tos]=1
@@ -123,6 +131,8 @@ ask_acme() {
 ask_direct() {
     local choice
     ask_host_name || return 1
+    # What another shape has here ("origin", "none") is no choice of this one.
+    case "${A[access.certificate]}" in letsencrypt|selfsigned|files) ;; *) A[access.certificate]="letsencrypt" ;; esac
     while true; do
         ui_menu "$(t cert.title)" "$(t cert.text "${A[access.host_name]}")" "${A[access.certificate]}" \
             letsencrypt "$(t cert.choice.letsencrypt)" \
@@ -179,6 +189,7 @@ ask_vps() {
                 ui_msg "$(t label.error)" "$(t problem.answers.home_is_vps)"
                 continue
             fi
+            if ! home_address_meant "$typed"; then continue; fi
             A[access.home_address]="$typed"
             break
         fi
@@ -211,18 +222,66 @@ ask_vps_login() {
         fi
         ui_msg "$(t label.warning)" "$(t problem.vps.port "$UI_VALUE")"
     done
+    while true; do
+        ui_input "$(t vps.key.title)" "$(t vps.key.text)" "${A[vps.ssh_identity_file]:-$(owner_ssh_key)}" || return 1
+        if [[ -z "$UI_VALUE" || "$UI_VALUE" == "-" ]]; then A[vps.ssh_identity_file]=""; break; fi
+        if [[ "$UI_VALUE" == /* && -r "$SYS$UI_VALUE" ]]; then A[vps.ssh_identity_file]="$UI_VALUE"; break; fi
+        ui_msg "$(t label.warning)" "$(t vps.key.missing "$UI_VALUE")"
+    done
+    return 0
+}
+
+home_address_meant() {
+    # An address nobody outside reaches is right only behind a tunnel between the two machines.
+    case "${R[home_reach]:-}" in
+        private) ui_yesno "$(t label.warning)" "$(t vps.home.private "$1")" no ;;
+        cgnat) ui_yesno "$(t label.warning)" "$(t vps.home.cgnat "$1")" no ;;
+    esac
+}
+
+owner_ssh_key() {
+    # The key of whoever ran sudo: ssh run by root would look for one in /root/.ssh only.
+    local home name
+    if [[ -z "${SUDO_USER:-}" ]]; then return 0; fi
+    home="$(probe getent passwd "$SUDO_USER" | cut -d: -f6)"
+    for name in id_ed25519 id_ecdsa id_rsa; do
+        if [[ -n "$home" && -r "$SYS$home/.ssh/$name" ]]; then printf '%s' "$home/.ssh/$name"; return 0; fi
+    done
+    return 0
+}
+
+access_possible() {
+    # access_possible MODE - what stands in the way of a shape, said before anything else is asked about it.
+    local blocked
+    blocked="$(port_problems "$1")"
+    if [[ -n "$blocked" ]]; then ui_msg "$(t label.error)" "$blocked"; return 1; fi
+    if [[ "$1" == "vps" && "${E[https_sites.count]:-0}" -gt 0 ]]; then
+        ui_yesno "$(t access.https.title)" "$(t access.https.text "$(list_items E https_sites | tr '\n' ' ')")" no || return 1
+        A[access.disable_existing_https]=1
+    fi
+    if [[ "$1" == "lan" && "${E[lan_cidrs.count]:-0}" -eq 0 && "${A[firewall.lan_subnets.count]:-0}" -eq 0 ]]; then
+        while true; do
+            ui_input "$(t access.subnet.title)" "$(t access.subnet.text)" "" || return 1
+            if [[ "$UI_VALUE" =~ ^[0-9a-fA-F:.]+/[0-9]{1,3}$ && "${UI_VALUE##*/}" != "0" ]]; then break; fi
+            ui_msg "$(t label.error)" "$(t problem.answers.subnet "$UI_VALUE")"
+        done
+        set_list A firewall.lan_subnets "$UI_VALUE"
+    fi
     return 0
 }
 
 wizard_access() {
+    local chosen
     while true; do
         ui_menu "$(t access.title)" "$(t access.text)" "${A[access.mode]}" \
             direct "$(t access.choice.direct)" \
             vps "$(t access.choice.vps)" \
             lan "$(t access.choice.lan)" \
             local "$(t access.choice.local)" || return 1
-        A[access.mode]="$UI_VALUE"
-        case "$UI_VALUE" in
+        chosen="$UI_VALUE"
+        access_possible "$chosen" || continue
+        A[access.mode]="$chosen"
+        case "$chosen" in
             direct) ask_direct || continue ;;
             vps) ask_vps || continue ;;
             lan)
@@ -322,6 +381,20 @@ folder_add() {
     done
 }
 
+ask_title_lookup() {
+    # What leaves the house, and where to: asked once, when there are films to look up.
+    local position
+    for ((position = 0; position < ${A[folders.count]:-0}; position++)); do
+        if [[ "${A[folders.$position.kind]}" == "music" ]]; then continue; fi
+        if ui_yesno "$(t titles.title)" "$(t titles.text)" "$(default_answer options.title_lookup)"; then
+            A[options.title_lookup]=1
+        else
+            A[options.title_lookup]=0
+        fi
+        return 0
+    done
+}
+
 wizard_folders() {
     local count choice items position
     while true; do
@@ -346,15 +419,18 @@ wizard_folders() {
                     A[folders.$position.kind]="$UI_VALUE"
                 fi ;;
             done)
-                if [[ "$count" -gt 0 ]]; then return 0; fi ;;
+                if [[ "$count" -eq 0 ]]; then continue; fi
+                if [[ "$FLOW" == "install" ]]; then ask_title_lookup; fi
+                return 0 ;;
         esac
     done
 }
 
 # ---------------------------------------------------------------- the first account
 
-password_bytes() {
-    printf '%s' "$1" | wc -c | tr -d ' '
+password_length() {
+    # In characters, as the panel counts; the locale this runs in may know bytes only.
+    printf '%s' "$1" | LC_ALL=C.UTF-8 wc -m | tr -d ' '
 }
 
 ask_admin_password() {
@@ -362,7 +438,7 @@ ask_admin_password() {
     while true; do
         ui_password "$(t admin.password.title)" "$(t admin.password.text)" || return 1
         first="$UI_VALUE"
-        if [[ "$(password_bytes "$first")" -lt 12 ]]; then
+        if [[ "$(password_length "$first")" -lt 12 ]]; then
             ui_msg "$(t label.error)" "$(t admin.error.short)"
             continue
         fi
@@ -378,7 +454,7 @@ ask_admin_password() {
 }
 
 wizard_admin() {
-    local pattern='^[A-Za-z0-9._-]{3,32}$' mail='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+    local pattern='^[A-Za-z0-9._-]{3,32}$'
     while true; do
         ui_input "$(t admin.name.title)" "$(t admin.name.text)" "${A[admin.username]}" || return 1
         if [[ "$UI_VALUE" =~ $pattern ]]; then
@@ -389,7 +465,7 @@ wizard_admin() {
     done
     while true; do
         ui_input "$(t admin.email.title)" "$(t admin.email.text)" "${A[admin.email]}" || return 1
-        if [[ -z "$UI_VALUE" || "$UI_VALUE" =~ $mail ]]; then
+        if [[ -z "$UI_VALUE" || "$UI_VALUE" =~ $MAIL_PATTERN ]]; then
             A[admin.email]="$UI_VALUE"
             break
         fi
@@ -422,17 +498,41 @@ wizard_firewall() {
     return 0
 }
 
+wizard_build() {
+    ui_yesno "$(t build.title)" "$(t build.text "$(frontend_packs_text)")" yes || return 1
+    A[options.build_frontend]=1
+}
+
 wizard_install() {
+    # wizard_install [PAGE] - the pages in order, from PAGE on. "Back" on one shows the one before it with
+    # what was typed there; on the first it ends the run.
+    local pages=(access folders admin firewall) page=0 index
     ui_need_person
-    ui_msg "$(t welcome.title)" "$(t welcome.text "${E[version]:-}")"
-    wizard_access || return 1
-    wizard_folders || return 1
-    wizard_admin || return 1
-    wizard_firewall || return 1
-    if [[ "${E[has_sources]:-0}" == "1" || "${E[has_build]:-0}" != "1" ]]; then
-        if ui_yesno "$(t build.title)" "$(t build.text "$(frontend_packs_text)")" no; then A[options.build_frontend]=1; else return 1; fi
-    fi
+    if [[ "${E[has_sources]:-0}" == "1" || "${E[has_build]:-0}" != "1" ]]; then pages=(build "${pages[@]}"); fi
+    if [[ $# -eq 0 ]]; then ui_msg "$(t welcome.title)" "$(t welcome.text "${E[version]:-}")"; fi
+    for index in "${!pages[@]}"; do
+        if [[ "${pages[$index]}" == "${1:-}" ]]; then page="$index"; fi
+    done
+    while ((page < ${#pages[@]})); do
+        if "wizard_${pages[$page]}"; then
+            page=$((page + 1))
+        elif ((page == 0)); then
+            return 1
+        else
+            page=$((page - 1))
+        fi
+    done
     return 0
+}
+
+problem_page() {
+    # The page where the first thing that stands in the way can be answered differently.
+    case "${PROBLEMS[0.code]:-}" in
+        folder.*|answers.folder*) printf 'folders' ;;
+        answers.admin*) printf 'admin' ;;
+        plan.no_build) printf 'build' ;;
+        *) printf 'access' ;;
+    esac
 }
 
 frontend_packs_text() {
@@ -464,10 +564,13 @@ wizard_uninstall() {
     if ui_yesno "$(t uninstall.data.title)" "$(t uninstall.data.text "$STATE_DIR" "$LOG_DIR" "$BACKUP_ROOT")" no; then
         A[uninstall.remove_data]=1
     fi
+    if [[ "$(database_copies)" -gt 0 ]] && ui_yesno "$(t uninstall.copies.title)" "$(t uninstall.copies.text "$(database_copies)" "$DATABASE_COPIES")" no; then
+        A[uninstall.remove_copies]=1
+    fi
     if ui_yesno "$(t uninstall.config.title)" "$(t uninstall.config.text "$CONFIG_DIR")" no; then
         A[uninstall.remove_config]=1
     fi
-    if [[ -n "$name" ]] && ui_yesno "$(t uninstall.database.title)" "$(t uninstall.database.text "$name")" no; then
+    if [[ -n "$name" ]] && database_is_ours && ui_yesno "$(t uninstall.database.title)" "$(t uninstall.database.text "$name")" no; then
         ui_input "$(t uninstall.database.title)" "$(t uninstall.database.confirm "$name")" "" || return 1
         if [[ "$UI_VALUE" == "$name" ]]; then
             A[uninstall.drop_database]=1

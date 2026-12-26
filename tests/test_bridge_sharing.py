@@ -10,7 +10,7 @@ import json
 import os
 import subprocess
 
-from bridge_harness import PHP_INTEGRATION, php_binary
+from bridge_harness import PHP_INTEGRATION, TEST_PASSWORD, php_binary
 
 MUSIC = [
     "Abba/Arrival/01 - Dancing Queen.mp3",
@@ -46,7 +46,7 @@ def test_a_guest_link_opens_its_folder_and_nothing_else(bridge_db, bridge_librar
     $token = $link['token'];
     $opened = $links->open($token);
     out([
-        'url_names_the_token' => str_ends_with($link['url'], '/guest/?token=' . $token),
+        'url_names_the_token' => $link['url'] === 'http://media.test/guest/#' . $token,
         'stored_plain' => (int) $db->query("SELECT COUNT(*) FROM guest_links WHERE HEX(token_hash) LIKE '%" . bin2hex($token) . "%'")->fetchColumn(),
         'titles' => array_column($opened['items'], 'title'),
         'keys' => array_keys($opened['items'][0]),
@@ -72,6 +72,49 @@ def test_a_guest_link_opens_its_folder_and_nothing_else(bridge_db, bridge_librar
     assert result["wrong_token"]["error"] == "CatalogItemNotFoundException"
     assert result["mine"] == [["Abba", 1, 1]]
     assert result["others_see"] == 0
+
+
+def test_two_guests_at_the_same_moment_do_not_share_the_last_download(bridge_db, bridge_library, bridge_php) -> None:
+    _catalogue(bridge_db, bridge_library)
+    token = bridge_php.run(
+        "out((new GuestLinks($db))->issue(identity($db, 'author'), ['target_kind' => 'directory', 'target_id' => %d,"
+        " 'days' => 3, 'max_downloads' => 1], 'http://media.test')['token']);" % bridge_db.directory_id("Abba", "music")
+    )
+    answers = bridge_php.at_once(
+        "SELECT id FROM guest_links FOR UPDATE", (),
+        "out(attempt(fn () => (new GuestLinks($db))->transfer('%s', %d, false, new CatalogTransferGateway($db, $transferKey))['name']));"
+        % (token, bridge_db.item_id("Abba/Arrival/02 - Money.mp3")),
+    )
+    assert sorted(answer["ok"] for answer in answers) == [False, True]
+    assert bridge_db.value("SELECT downloads_used FROM guest_links") == 1
+
+
+def test_a_link_is_withdrawn_by_its_author_and_by_nobody_else(bridge_http, bridge_db, bridge_library) -> None:
+    _catalogue(bridge_db, bridge_library)
+    author, other, guest = (bridge_http.client() for _ in range(3))
+    assert author.sign_in("author").status == 200 and other.sign_in("other").status == 200
+    made = author.post("guest_link_create", {"target_kind": "directory", "target_id": bridge_db.directory_id("Abba", "music")})
+    token = made.json["link"]["token"]
+    link = bridge_db.value("SELECT id FROM guest_links")
+    assert guest.post("guest", {"token": token}).status == 200
+    other.post("guest_link_revoke", {"link_id": link})
+    other.post("guest_link_revoke", {"all": True})
+    assert guest.post("guest", {"token": token}).status == 200
+    assert author.post("guest_link_revoke", {"link_id": link}).status == 200
+    assert guest.post("guest", {"token": token}).status == 404
+
+
+def test_a_new_password_says_how_many_links_are_still_open_and_all_go_at_once(bridge_http, bridge_db, bridge_library) -> None:
+    _catalogue(bridge_db, bridge_library)
+    author = bridge_http.client()
+    assert author.sign_in("author").status == 200
+    folder = {"target_kind": "directory", "target_id": bridge_db.directory_id("Abba", "music")}
+    for _ in range(3):
+        assert author.post("guest_link_create", folder).status == 201
+    bridge_db.execute("UPDATE guest_links SET expires_at = DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 1 DAY) LIMIT 1")
+    fresh = {"current_password": TEST_PASSWORD, "new_password": "another long password", "new_password_confirm": "another long password"}
+    assert author.post("account_password", fresh).json["guest_links"] == 2
+    assert author.post("guest_link_revoke", {"all": True}).json["revoked"] == 3
 
 
 def test_a_link_dies_with_whatever_made_it_legal(bridge_db, bridge_library, bridge_php) -> None:
@@ -180,7 +223,7 @@ def test_the_guest_page_needs_no_session_and_is_given_none(bridge_http, bridge_d
     out((new GuestLinks($db))->issue(identity($db, 'author'), ['target_kind' => 'directory', 'target_id' => FOLDER, 'max_downloads' => 5], 'http://media.test')['token']);
     """.replace("FOLDER", str(bridge_db.directory_id("Abba", "music"))))
     visitor = bridge_http.client()
-    opened = visitor.get("guest", token=token)
+    opened = visitor.post("guest", {"token": token})
     assert opened.status == 200 and opened.json["guest"]["label"] == "Abba"
     assert visitor.cookie("TRYHACKXTESTSESSID") is None
     item = opened.json["guest"]["items"][0]["id"]
@@ -188,7 +231,9 @@ def test_the_guest_page_needs_no_session_and_is_given_none(bridge_http, bridge_d
                             {"X-CSRF-Token": ""})
     assert grant.status == 200 and grant.json["transfer"]["url"].startswith("/media-transfer/v1/files/")
     assert visitor.cookie("TRYHACKXTESTSESSID") is None
-    assert visitor.get("guest", token="x" * 32).status == 404
+    assert visitor.post("guest", {"token": "x" * 32}).status == 404
+    # In an address the key would stand in the log of every web server on the way.
+    assert visitor.get("guest", token=token).status == 405
     assert visitor.request("POST", "guest_file", {"token": token, "media_item_id": bridge_db.item_id("Loose.mp3")}).status == 404
 
 

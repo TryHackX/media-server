@@ -3,6 +3,7 @@
 import type { ServerStateMetadata } from '../runtime/types';
 import dummyCover from '../../images/dummycover.jpg';
 import type { VisualizerFactory } from '../runtime/types';
+import { cutText, textLines } from '../../../canvas-text';
 
 const FFT_SIZE = 1024;
 
@@ -10,6 +11,24 @@ const FFT_SIZE = 1024;
 function drawSquare(ctx: CanvasRenderingContext2D, image: HTMLImageElement, x: number, y: number, size: number): void {
   const side = Math.min(image.width, image.height);
   ctx.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, x, y, size, size);
+}
+
+/**
+ * Fork: the blurred backdrop, made once for a cover: shrunk to a few pixels and enlarged in steps.
+ * The original's ctx.filter does nothing in Safari, and blurred the whole window in every frame.
+ */
+function backdropOf(image: HTMLImageElement): HTMLCanvasElement {
+  let from: CanvasImageSource = image;
+  for (const width of [24, 48, 96, 192, 384]) {
+    const next = document.createElement('canvas');
+    next.width = width;
+    next.height = Math.max(1, Math.round((width * image.height) / image.width));
+    const paint = next.getContext('2d')!;
+    paint.imageSmoothingQuality = 'high';
+    paint.drawImage(from, 0, 0, next.width, next.height);
+    from = next;
+  }
+  return from as HTMLCanvasElement;
 }
 
 const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata }) => {
@@ -26,6 +45,7 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
   const offCtx = offCanvas.getContext('2d');
 
   let currentImage: HTMLImageElement | null = null;
+  let backdrop: HTMLCanvasElement | null = null;
   let disposed = false;
   let requestedUrl: string | null = null;
   let uploaded: string | null = null;
@@ -40,7 +60,12 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      if (!disposed && requestedUrl === url) currentImage = img;
+      if (disposed || requestedUrl !== url) return;
+      currentImage = img;
+      backdrop = backdropOf(img);
+    };
+    img.onerror = () => {
+      if (requestedUrl === url) currentImage = null;
     };
     img.src = url;
   };
@@ -73,21 +98,23 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
       const image = currentImage;
 
       // 1. Blurred Background
-      if (image) {
-        ctx.filter = 'blur(40px) brightness(0.4)';
+      if (image && backdrop) {
         const scale = Math.max(w / image.width, h / image.height);
         const iw = image.width * scale;
         const ih = image.height * scale;
-        ctx.drawImage(image, w / 2 - iw / 2, h / 2 - ih / 2, iw, ih);
-        ctx.filter = 'none';
+        ctx.drawImage(backdrop, w / 2 - iw / 2, h / 2 - ih / 2, iw, ih);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.fillRect(0, 0, w, h);
       } else {
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(0, 0, w, h);
       }
 
-      const coverSize = Math.min(h * 0.5, w * 0.3);
-      const coverCenterX = w * 0.25;
-      const coverCenterY = h / 2;
+      // Fork: a tall window has the cover above, and the sound and the title under it.
+      const tall = h > w;
+      const coverSize = tall ? Math.min(h * 0.32, w * 0.6) : Math.min(h * 0.5, w * 0.3);
+      const coverCenterX = tall ? w / 2 - coverSize * 0.19 : w * 0.25;
+      const coverCenterY = tall ? h * 0.32 : h / 2;
       const vinylCenterX = coverCenterX + coverSize * 0.4;
       const vinylRadius = coverSize * 0.48;
 
@@ -95,8 +122,8 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
 
       // 2. Middle Band
       ctx.fillStyle = 'rgba(15, 23, 42, 0.6)';
-      const bandTop = h / 2 - coverSize * 0.7;
-      const bandBottom = h / 2 + coverSize * 0.7;
+      const bandTop = coverCenterY - coverSize * 0.7;
+      const bandBottom = coverCenterY + coverSize * 0.7;
       ctx.fillRect(0, bandTop, w, bandBottom - bandTop);
 
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
@@ -226,8 +253,9 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
       drawVinylAndCover(ctx, false);
 
       // 5. Waveform
-      const waveStartX = vinylCenterX + vinylRadius + w * 0.05;
-      const waveEndX = w * 0.9;
+      const waveStartX = tall ? w * 0.08 : vinylCenterX + vinylRadius + w * 0.05;
+      const waveEndX = tall ? w * 0.92 : w * 0.9;
+      const waveCenterY = tall ? bandBottom + coverSize * 0.45 : coverCenterY;
       const waveWidth = waveEndX - waveStartX;
       const numBars = 150;
       const barSpacing = waveWidth / numBars;
@@ -242,13 +270,13 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
         const val = (dataArray[dataIdx] - 128) / 128;
 
         const windowMultiplier = Math.sin((i / (numBars - 1)) * Math.PI);
-        let barHeight = Math.abs(val) * (coverSize * 0.6) * currentSettings.sensitivity * currentSettings.scale;
+        let barHeight = Math.abs(val) * (coverSize * (tall ? 0.35 : 0.6)) * currentSettings.sensitivity * currentSettings.scale;
         barHeight *= windowMultiplier;
         if (barHeight < 2) barHeight = 2;
 
         const bx = waveStartX + i * barSpacing;
-        ctx.moveTo(bx, coverCenterY - barHeight);
-        ctx.lineTo(bx, coverCenterY + barHeight);
+        ctx.moveTo(bx, waveCenterY - barHeight);
+        ctx.lineTo(bx, waveCenterY + barHeight);
       }
       ctx.stroke();
 
@@ -257,27 +285,32 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
       const artist = metadata?.artist;
       if (title || artist) {
         const textX = waveStartX;
-        const textY = coverCenterY + coverSize * 0.45;
+        const textWidth = w * 0.96 - textX;
+        let textY = tall ? waveCenterY + coverSize * 0.45 : coverCenterY + coverSize * 0.45;
 
         ctx.textBaseline = 'top';
         ctx.textAlign = 'left';
 
         if (title) {
-          ctx.font = `bold ${Math.max(14, coverSize * 0.09)}px Inter, system-ui, sans-serif`;
+          const titleSize = Math.max(14, coverSize * 0.09);
+          ctx.font = `bold ${titleSize}px Inter, system-ui, sans-serif`;
           ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-          ctx.fillText(title, textX, textY);
+          for (const line of textLines(ctx, title, textWidth, 2)) {
+            ctx.fillText(line, textX, textY);
+            textY += titleSize * 1.22;
+          }
         }
         if (artist) {
-          const artistY = textY + (title ? Math.max(18, coverSize * 0.11) : 0);
           ctx.font = `${Math.max(12, coverSize * 0.065)}px Inter, system-ui, sans-serif`;
           ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-          ctx.fillText(artist, textX, artistY);
+          ctx.fillText(cutText(ctx, artist, textWidth), textX, textY);
         }
       }
     },
     dispose() {
       disposed = true;
       currentImage = null;
+      backdrop = null;
       offCanvas.width = 0;
       offCanvas.height = 0;
       wrapper.remove();

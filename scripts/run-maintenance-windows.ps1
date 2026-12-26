@@ -19,7 +19,7 @@
 [CmdletBinding()]
 param(
     [string] $ConfigPath,
-    [int] $MetadataLimit = 500,
+    [int] $MetadataLimit = 100000,
     [int] $TitlesLimit = 50,
     # php.exe for the digest when PHP is not on PATH (WampServer does not put it there).
     [string] $PhpPath = '',

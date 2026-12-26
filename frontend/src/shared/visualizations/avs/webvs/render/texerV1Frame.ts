@@ -33,9 +33,14 @@ export function parseTexerConfig(data: Uint8Array): { image: string; addToInput:
     return { image, addToInput, colorize, particles };
 }
 
-/** One frame of the port: `out` from `fb`, the bitmap at each lit pixel. */
+/**
+ * One frame of the port: `out` from `fb`, the bitmap at each lit pixel of AVS's window, `columns` ×
+ * `rows` of them. On a larger frame each is a field of its pixels, and lit when more than half of
+ * what a dot of that size could cover there is: that comes to one bitmap for each of AVS's dots and
+ * for each pixel of its lines at any slope. Counting every field a dot touches, there were four.
+ */
 export function texerFrame(fb: Int32Array, out: Int32Array, w: number, h: number, bitmap: Bitmap,
-                           addToInput: boolean, colorize: boolean, particles: number) {
+                           addToInput: boolean, colorize: boolean, particles: number, columns = w, rows = h) {
     if (addToInput) {
         out.set(fb);
     } else {
@@ -47,12 +52,30 @@ export function texerFrame(fb: Int32Array, out: Int32Array, w: number, h: number
     const halfW = iw >> 1;
     const halfH = ih >> 1;
     let p = 0;
-    for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-            const lit = fb[x + y * w]!;
-            if ((lit & 0xffffff) === 0) {
+    const left = Int32Array.from({ length: columns + 1 }, (_, column) => Math.floor((column * w) / columns));
+    const dot = Math.max(1, Math.round(h / rows));
+    for (let row = 0; row < rows; row++) {
+        const top = Math.floor((row * h) / rows);
+        const bottom = Math.floor(((row + 1) * h) / rows);
+        for (let column = 0; column < columns; column++) {
+            const from = left[column]!;
+            const to = left[column + 1]!;
+            let lit = 0;
+            let count = 0;
+            for (let line = top; line < bottom; line++) {
+                for (let at = from + line * w; at < to + line * w; at++) {
+                    const pixel = fb[at]! & 0xffffff;
+                    if (pixel) {
+                        lit ||= pixel;
+                        count++;
+                    }
+                }
+            }
+            if (count * 2 <= Math.min(bottom - top, dot) * Math.min(to - from, dot)) {
                 continue;
             }
+            const x = (from + to - 1) >> 1;
+            const y = (top + bottom - 1) >> 1;
             let startX = x - halfW;
             let startY = y - halfH;
             const endX = x + (iw - halfW);

@@ -39,7 +39,7 @@ function spectrum(options: SpectrumOptions): VisualizerPlugin {
     if (particle.snowflake) particle.z -= elapsed * particle.zSpeed * (0.92 + bass * 0.12);
     const perspective = 1 / Math.max(0.08, particle.z);
     particle.y += particle.speed * elapsed * (particle.snowflake ? Math.min(3.1, perspective) : 1) * (0.94 + bass * 0.12);
-    particle.x += Math.sin(particle.rotation) * particle.drift * (particle.snowflake ? perspective : 1);
+    particle.x += Math.sin(particle.rotation) * particle.drift * elapsed * 60 * (particle.snowflake ? perspective : 1);
     particle.rotation += particle.rotationSpeed * elapsed;
     if (particle.z <= 0.04 || particle.y > frame.height + 260 || particle.x < -260 || particle.x > frame.width + 260) {
       particle.z = particle.snowflake ? 1.5 + Math.random() * 2.5 : 0.55 + Math.random() * 2.4;

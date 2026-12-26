@@ -24,6 +24,7 @@
  */
 import Component from "../Component";
 import { avsBlend4Glsl, HIGH_PRECISION, keepFrame } from "../avsSupport";
+import { movedFrame } from "../avsWindow";
 import { WebGLVarType } from "../utils";
 import Buffer from "../webgl/Buffer";
 import ShaderProgram from "../webgl/ShaderProgram";
@@ -36,16 +37,22 @@ interface ITableResult {
     data: Float32Array;
     points: Float32Array | null;
     subpixel: boolean;
+    /** The code's loops would take too long to run for every pixel: there is no table. */
+    endless?: boolean;
 }
 
 /** One worker for every Movement; jobs answer by id. */
 let worker: Worker | null = null;
-let workerBroken = false;
+/** When it last failed (a page left open over an update of the site): it is tried again after a while. */
+let brokenAt = -Infinity;
+const WORKER_REST_MS = 60_000;
+/** While a window's edge is dragged every frame has another size, and every table would be for nothing. */
+const SIZE_REST_MS = 300;
 let nextJob = 1;
 const waiting = new Map<number, (result: ITableResult | null) => void>();
 
 function tableWorker(): Worker | null {
-    if (worker || workerBroken) {
+    if (worker || performance.now() - brokenAt < WORKER_REST_MS) {
         return worker;
     }
     try {
@@ -59,8 +66,8 @@ function tableWorker(): Worker | null {
             }
         };
         worker.onerror = () => {
-            // The page builds tables itself from now on.
-            workerBroken = true;
+            // The page builds these tables itself.
+            brokenAt = performance.now();
             worker = null;
             for (const done of waiting.values()) {
                 done(null);
@@ -68,7 +75,7 @@ function tableWorker(): Worker | null {
             waiting.clear();
         };
     } catch (error) {
-        workerBroken = true;
+        brokenAt = performance.now();
         worker = null;
     }
     return worker;
@@ -113,6 +120,9 @@ export default class Movement extends Component {
     private tableSubpixel: boolean;
     private pendingKey: string;
     private pendingJob: number;
+    private workerFailed: boolean;
+    private size: string;
+    private sizedAt: number;
     private version: number;
     private points: Buffer;
     private pointCount: number;
@@ -125,6 +135,9 @@ export default class Movement extends Component {
         this.exact = Boolean(gl.getExtension("OES_texture_float"));
         this.fallback = new GridMovement(this.main, this.parent, { ...this.opts, enabled: true });
         this.version = 0;
+        this.workerFailed = false;
+        this.size = "";
+        this.sizedAt = -Infinity;
         this.sourceMapped = Boolean(this.opts.sourceMapped);
         this.effect = movementEffectId(this.opts);
         if (this.exact) {
@@ -151,8 +164,17 @@ export default class Movement extends Component {
             this.sourceMapped = !this.sourceMapped;
         }
         const key = `${w}x${h}:${this.version}`;
+        const size = `${w}x${h}`;
+        const now = performance.now();
+        if (this.size !== size) {
+            // The first size a preset meets is taken at once.
+            this.sizedAt = this.size ? now : -Infinity;
+            this.size = size;
+        }
         if (this.tableKey !== key) {
-            this.requestTable(w, h, key);
+            if (synchronous() || now - this.sizedAt >= SIZE_REST_MS) {
+                this.requestTable(w, h, key);
+            }
             if (this.tableKey !== key) {
                 // Not there yet (or the screen just changed size): the grid version.
                 this.fallback.draw();
@@ -227,18 +249,25 @@ export default class Movement extends Component {
         }
         this.cancelPending();
         const coordinates = String(this.opts.coordinates || "").toUpperCase();
+        const told = movedFrame(this.main);
         const options = {
             code: String(this.opts.code || ""),
             // Fork: the preset's EEL dialect (Main.loadPreset), for the worker's compiler too.
             dialect: this.opts._eelDialect === "eel2" ? "eel2" : "ns-eel",
             rect: coordinates === "CARTESIAN" || coordinates === "RECT" || coordinates === "RECTANGULAR",
+            sh: told.h,
             subpixel: this.opts.bilinear !== false,
+            sw: told.w,
             wrap: Boolean(this.opts.wrap),
         };
         const points = Boolean(this.opts.sourceMapped || this.opts.onBeatSourceMapped);
-        const pool = synchronous() || needsPage(this.effect, options.code) ? null : tableWorker();
+        const pool = this.workerFailed || synchronous() || needsPage(this.effect, options.code) ? null : tableWorker();
         if (!pool) {
             const table = buildMovementTable(this.effect, w, h, options, this.main);
+            if (!table) {
+                this.pendingKey = key;
+                return;
+            }
             const data = tableTextureData(table.entries, table.subpixel, w, h);
             this.useTable({ data, points: points ? scatterPoints(data, w, h) : null, subpixel: table.subpixel }, w, h, key);
             return;
@@ -251,14 +280,16 @@ export default class Movement extends Component {
                 return;
             }
             this.pendingJob = 0;
+            if (result?.endless) {
+                // With the key still pending it is not asked for again: the grid stays.
+                return;
+            }
             this.pendingKey = null;
             if (result) {
                 this.useTable(result, w, h, key);
             } else {
-                // The worker failed: build it here instead, on the next frame.
-                const table = buildMovementTable(this.effect, w, h, options, this.main);
-                const data = tableTextureData(table.entries, table.subpixel, w, h);
-                this.useTable({ data, points: points ? scatterPoints(data, w, h) : null, subpixel: table.subpixel }, w, h, key);
+                // The next frame builds it here.
+                this.workerFailed = true;
             }
         });
         pool.postMessage({ effect: this.effect, h, id: job, options, points, w });

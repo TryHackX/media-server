@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from concurrent.futures import Executor
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Mapping
 
@@ -27,6 +28,8 @@ class ResolvedItem:
     archive_name: str
     size: int
     mtime_ns: int
+    # The threads of the source it came from (disks.py); none for a file of the server's own.
+    disk: Executor | None = field(default=None, compare=False, repr=False)
 
 
 # Windows rules on Windows only. On Linux a backslash and a colon are ordinary

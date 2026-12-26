@@ -137,7 +137,13 @@ export default abstract class Component extends Model {
             this.opts = defaults(this.opts, defaultOptions);
         }
 
-        this.init();
+        try {
+            this.init();
+        } catch (error) {
+            // Fork: nobody will ever destroy what was never finished; it must not listen on.
+            this.stopListening();
+            throw error;
+        }
     }
 
     /**

@@ -1,3 +1,4 @@
+import { plainLetters, readable } from "../spelling";
 import type { PixelImage } from "../types";
 
 /**
@@ -42,15 +43,15 @@ export function mix(from: number, to: number, t: number): number {
   return part(16) | part(8) | part(0);
 }
 
-/** Text as a font can show it: accents dropped (ł is l), unknown characters as spaces. */
+/** Text as a font can show it (spelling.ts), unknown characters as spaces; one it can show nothing of is UNTITLED. */
 export function printable(text: string, font: Font, upper = false): string {
-  const plain = text.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[łŁ]/g, (c) => (c === "ł" ? "l" : "L"));
+  const plain = plainLetters(text);
   let out = "";
   for (const raw of upper ? plain.toUpperCase() : plain) {
     const char = font.glyphs.has(raw) ? raw : font.glyphs.has(raw.toUpperCase()) ? raw.toUpperCase() : " ";
     out += char;
   }
-  return out;
+  return readable(out) || !readable(text) ? out : "UNTITLED";
 }
 
 export class Surface {

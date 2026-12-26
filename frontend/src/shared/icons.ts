@@ -17,7 +17,6 @@ export type IconName =
   | "filter"
   | "folder"
   | "fullscreen"
-  | "fullscreen-exit"
   | "grip"
   | "heart"
   | "history"
@@ -25,10 +24,10 @@ export type IconName =
   | "icons"
   | "image"
   | "info"
+  | "leaf"
   | "link"
   | "list"
   | "lock"
-  | "logout"
   | "magnet"
   | "menu"
   | "more"
@@ -39,7 +38,6 @@ export type IconName =
   | "previous"
   | "refresh"
   | "repeat"
-  | "save"
   | "seek-back"
   | "seek-forward"
   | "search"
@@ -56,7 +54,8 @@ export type IconName =
   | "users"
   | "visualizer"
   | "volume"
-  | "volume-muted";
+  | "volume-muted"
+  | "warning";
 
 const definitions: Record<IconName, string> = {
   admin: "fa-user-shield",
@@ -77,7 +76,6 @@ const definitions: Record<IconName, string> = {
   filter: "fa-sliders",
   folder: "fa-folder",
   fullscreen: "fa-expand",
-  "fullscreen-exit": "fa-compress",
   grip: "fa-grip-vertical",
   heart: "fa-heart",
   history: "fa-clock-rotate-left",
@@ -85,10 +83,10 @@ const definitions: Record<IconName, string> = {
   icons: "fa-icons",
   image: "fa-image",
   info: "fa-circle-info",
+  leaf: "fa-leaf",
   link: "fa-link",
   list: "fa-list-ol",
   lock: "fa-lock",
-  logout: "fa-right-from-bracket",
   magnet: "fa-magnet",
   menu: "fa-bars",
   more: "fa-ellipsis",
@@ -99,7 +97,6 @@ const definitions: Record<IconName, string> = {
   previous: "fa-backward-step",
   refresh: "fa-rotate",
   repeat: "fa-repeat",
-  save: "fa-floppy-disk",
   "seek-back": "fa-rotate-left",
   "seek-forward": "fa-rotate-right",
   search: "fa-magnifying-glass",
@@ -116,25 +113,19 @@ const definitions: Record<IconName, string> = {
   users: "fa-users",
   visualizer: "fa-wave-square",
   volume: "fa-volume-high",
-  "volume-muted": "fa-volume-xmark"
+  "volume-muted": "fa-volume-xmark",
+  warning: "fa-triangle-exclamation",
 };
+
+/** For the test: each has to be drawn somewhere. */
+export const ICON_NAMES = Object.keys(definitions);
 
 /** Every Font Awesome class the interface draws; styles/icons.css must define each. */
 export const ICON_CLASSES: readonly string[] = Object.values(definitions);
 
 /**
- * Ask for the icon font now rather than when the first icon is laid out.
- *
- * A browser fetches a web font once something drawn in it reaches layout — on
- * an application page that is after the session has answered and the shell has
- * been built — and until the font lands every icon is an empty box
- * (`font-display: block`, the only sensible setting for glyphs that have no
- * fallback: `swap` would paint the private-use code points as squares). Asked
- * for as the page's script starts, the font downloads beside the session
- * instead of after it.
- *
- * Font Awesome Free only: an installed Pro style has its own priming
- * (shared/icon-pack.ts), and asking for both would download a font nobody sees.
+ * Ask for the icon font now rather than when the first icon is laid out: until it lands every icon is an empty
+ * box. Font Awesome Free only: an installed Pro style has its own priming (shared/icon-pack.ts).
  */
 export function primeIconFont(): void {
   if (typeof document === "undefined" || !("fonts" in document)) return;

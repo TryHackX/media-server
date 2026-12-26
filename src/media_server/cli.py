@@ -23,13 +23,14 @@ from .catalog import CatalogError, scan_catalog
 from .config import PROJECT_ROOT, AppConfig, ConfigError, load_config
 from .database import MigrationError, apply_migrations, check_database
 from .maintenance import OPTIONAL_STEPS, STEPS, run_maintenance
-from .metadata_worker import MetadataWorkerError, run_metadata_worker
+from .metadata_worker import TIMEOUT_RANGE, MetadataWorkerError, run_metadata_worker
+from .moved import MovedError, join_earlier_moves
 from .observability import configure_logging, default_log_dir
 from .priority import io_priority
 from .probe import ProbeError, ffprobe_for
 from .roots import list_roots, sync_roots
 from .security import MAX_TOKEN_BYTES, GrantItem, seal_grant
-from .title_worker import TitleWorkerError, enqueue_only, run_title_lookups
+from .title_worker import TitleWorkerError, enqueue_only, lookups_stopped, run_title_lookups
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -57,19 +58,30 @@ def _parser() -> argparse.ArgumentParser:
         help="Czytaj hasło konta --as-user z pierwszej linii standardowego wejścia (może być puste)",
     )
 
-    scan = commands.add_parser("scan", help="Analyze or update the media catalog")
-    scan.add_argument("--root", required=True, help="Configured root identifier")
+    scan = commands.add_parser("scan", help="Sprawdź, co się zmieniło w źródle, albo zapisz to w katalogu")
+    scan.add_argument("--root", required=True, help="Źródło z pliku ustawień, np. music")
     scan.add_argument("--kind", required=True, choices=("music", "movies", "mixed"))
-    scan.add_argument("--metadata", action="store_true", help="Queue audio tags for new and changed files")
+    scan.add_argument("--metadata", action="store_true", help="Dodaj nowe i zmienione pliki do kolejki odczytu tagów")
     scan.add_argument("--batch-size", type=int, default=500)
-    scan.add_argument("--apply", action="store_true", help="Write the analyzed changes")
-    scan.add_argument("--allow-mass-missing", action="store_true", help="Confirm an unusually large removal")
+    scan.add_argument("--apply", action="store_true", help="Zapisz zmiany (bez tego tylko raport)")
+    scan.add_argument("--allow-mass-missing", action="store_true", help="Potwierdź, że zniknęła większość plików")
     scan.add_argument(
         "--fingerprint-limit",
         type=int,
         default=2000,
-        help="How many files without a content fingerprint to fill in this run (0..100000, default 2000)",
+        help="Dla ilu plików bez odcisku treści policzyć go w tym przebiegu (0..100000, domyślnie 2000)",
     )
+
+    join = commands.add_parser(
+        "join-moved",
+        help="Połącz oceny i postęp z plikami, którym dawniej zmieniono nazwę",
+        description=(
+            "Skan sam rozpoznaje plik pod nową nazwą. To polecenie szuka tego, co zostało po zmianach nazw i po bibliotekach"
+            " dodanych od nowa, zanim skany to umiały. Bez --apply niczego nie zapisuje, tylko wypisuje, co z czym połączy"
+            " i czego nie ruszy. Przed --apply zrób kopię bazy: cofa je tylko kopia."
+        ),
+    )
+    join.add_argument("--apply", action="store_true", help="Połącz (bez tego tylko lista)")
 
     roots = commands.add_parser(
         "roots",
@@ -91,20 +103,21 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     metadata_worker = commands.add_parser(
-        "metadata-worker", help="Process queued audio tags and video probes safely"
+        "metadata-worker", help="Odczytaj tagi muzyki i dane filmów z kolejki"
     )
     metadata_worker.add_argument("--limit", type=int, default=100)
     metadata_worker.add_argument("--timeout-seconds", type=float, default=15.0)
+    metadata_worker.add_argument("--minutes", type=float, help="Stop after this many minutes; the rest waits for the next run")
 
     title_worker = commands.add_parser(
-        "title-worker", help="Look up genre and release year for films and series"
+        "title-worker", help="Znajdź gatunek i rok filmów i seriali w Filmwebie"
     )
-    title_worker.add_argument("--root", required=True, help="Configured root identifier")
-    title_worker.add_argument("--limit", type=int, default=50, help="How many works to look up in this run")
+    title_worker.add_argument("--root", required=True, help="Źródło z pliku ustawień, np. movies")
+    title_worker.add_argument("--limit", type=int, default=50, help="Ile tytułów sprawdzić w tym przebiegu")
     title_worker.add_argument(
-        "--min-interval", type=float, default=1.2, help="Seconds to wait between requests"
+        "--min-interval", type=float, default=1.2, help="Ile sekund czekać między zapytaniami"
     )
-    title_worker.add_argument("--enqueue-only", action="store_true", help="Open lookup rows and stop")
+    title_worker.add_argument("--enqueue-only", action="store_true", help="Dodaj tytuły do kolejki i zakończ")
 
     maintenance = commands.add_parser(
         "maintenance", help="Jeden przebieg okresowy: skan, kolejka metadanych, gatunki filmów"
@@ -117,7 +130,8 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     maintenance.add_argument("--scan-batch", type=int, default=500)
-    maintenance.add_argument("--metadata-limit", type=int, default=500)
+    maintenance.add_argument("--metadata-limit", type=int, default=100000, help="Ile plików odczytać najwyżej (domyślnie cała kolejka)")
+    maintenance.add_argument("--metadata-minutes", type=float, default=120, help="Po ilu minutach zostawić resztę następnej nocy")
     maintenance.add_argument("--metadata-timeout-seconds", type=float, default=15.0)
     maintenance.add_argument("--titles-limit", type=int, default=50)
     maintenance.add_argument(
@@ -155,10 +169,17 @@ def _parser() -> argparse.ArgumentParser:
     account.add_argument("--username", required=True, help="3-32 znaki: litery, cyfry, . _ -")
     account.add_argument("--email", help="Adres e-mail (opcjonalny)")
     account.add_argument("--role", choices=accounts.ROLES, default="super_admin")
-    account.add_argument(
-        "--password-stdin", action="store_true", help="Czytaj hasło z pierwszej linii standardowego wejścia"
+    password = commands.add_parser(
+        "account-password",
+        help="Ustaw nowe hasło istniejącego konta, na przykład po zapomnianym",
+        description="Ustawia nowe hasło, wylogowuje konto ze wszystkich urządzeń i unieważnia wysłane do niego linki.",
     )
-    account.add_argument("--php", help="Plik wykonywalny PHP, który liczy skrót hasła (domyślnie php z PATH)")
+    password.add_argument("--username", required=True)
+    for command in (account, password):
+        command.add_argument(
+            "--password-stdin", action="store_true", help="Czytaj hasło z pierwszej linii standardowego wejścia"
+        )
+        command.add_argument("--php", help="Plik wykonywalny PHP, który liczy skrót hasła (domyślnie php z PATH)")
 
     token = commands.add_parser("token", help="Wygeneruj token diagnostyczny")
     token_commands = token.add_subparsers(dest="token_kind", required=True)
@@ -272,6 +293,7 @@ def _check(config: AppConfig, with_database: bool) -> int:
     ffmpeg = _ffmpeg_report(config)
     thumbnails = _thumbnail_folder_report(config)
     app_base = _app_base_report(config)
+    long_paths = _long_paths_allowed()
     print(json.dumps(
         {
             "config": str(config.source_path),
@@ -280,9 +302,25 @@ def _check(config: AppConfig, with_database: bool) -> int:
             "ffmpeg": ffmpeg,
             "thumbnails": thumbnails,
             "app_base": app_base,
+            "bridge_errors": config.bridge_errors,
+            "bridge_warnings": config.bridge_warnings,
+            "long_paths": long_paths,
         },
+        ensure_ascii=False,
         indent=2,
     ))
+    for problem in config.bridge_errors:
+        print(f"Błąd: {problem}. Strona nie ruszy, dopóki to stoi w {config.source_path}.", file=sys.stderr)
+    for problem in config.bridge_warnings:
+        print(f"Uwaga: {problem}.", file=sys.stderr)
+    if long_paths is False:
+        print(
+            "Uwaga: Windows na tym komputerze nie otwiera ścieżek dłuższych niż 260 znaków, więc części albumów\n"
+            "o długich nazwach nie będzie widać albo nie zagrają. Włącza to jedno polecenie w PowerShellu\n"
+            "uruchomionym jako administrator, a potem ponowne uruchomienie serwera:\n"
+            f"  Set-ItemProperty 'HKLM:\\{_LONG_PATHS_KEY}' LongPathsEnabled 1",
+            file=sys.stderr,
+        )
     # A warning, not a failure: a catalogue-only installation is a legitimate
     # state, and refusing to start over a missing optional binary would be worse
     # than saying plainly what stops working.
@@ -312,7 +350,23 @@ def _check(config: AppConfig, with_database: bool) -> int:
             "Zbuduj front z tą samą ścieżką (MEDIA_APP_BASE) albo popraw base_url.",
             file=sys.stderr,
         )
-    return 0 if ready else 2
+    return 0 if ready and not config.bridge_errors else 2
+
+
+_LONG_PATHS_KEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+
+
+def _long_paths_allowed() -> bool | None:
+    """None outside Windows, where there is no such limit."""
+    if os.name != "nt":
+        return None
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _LONG_PATHS_KEY) as key:
+            return winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1
+    except OSError:
+        return False
 
 
 def _title_worker(args: argparse.Namespace, config: AppConfig) -> int:
@@ -326,6 +380,8 @@ def _title_worker(args: argparse.Namespace, config: AppConfig) -> int:
     cache_path = PROJECT_ROOT / "runtime" / "filmweb-cache"
     if args.enqueue_only:
         report = {"status": "queued", "opened": enqueue_only(config.database, args.root)}
+    elif stopped := lookups_stopped(config):
+        report = {"status": "switched_off", "reason": stopped}
     else:
         report = run_title_lookups(
             database=config.database,
@@ -359,18 +415,21 @@ def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
             raise ValueError("Nieznane kroki: " + ", ".join(unknown))
     # Sprawdzane tutaj, a nie w środku przebiegu: workery mają własne zakresy
     # i odrzucają złą wartość dopiero, gdy do nich dojdzie — czyli po skanie
-    # i kolejce metadanych, które zdążyły już zrobić swoje. Pominięcie kroku
-    # to `--only`, a nie limit zero.
+    # i kolejce metadanych, które zdążyły już zrobić swoje.
     _bounded(args.scan_batch, "--scan-batch", 10, 5000)
     _bounded(args.metadata_limit, "--metadata-limit", 1, 100000)
-    _bounded(args.metadata_timeout_seconds, "--metadata-timeout-seconds", 1, 600)
-    _bounded(args.titles_limit, "--titles-limit", 1, 5000)
+    _bounded(args.metadata_minutes, "--metadata-minutes", 1, 1440)
+    _bounded(args.metadata_timeout_seconds, "--metadata-timeout-seconds", *TIMEOUT_RANGE)
+    _bounded(args.titles_limit, "--titles-limit", 0, 5000)
     _bounded(args.titles_min_interval, "--titles-min-interval", 0, 60)
     report = run_maintenance(
         config=config,
         steps=steps,
+        # The scheduled run names no steps; one that does asked for exactly those.
+        weekly=not args.only,
         scan_batch_size=args.scan_batch,
         metadata_limit=args.metadata_limit,
+        metadata_minutes=args.metadata_minutes,
         metadata_timeout_seconds=args.metadata_timeout_seconds,
         titles_limit=args.titles_limit,
         titles_min_interval=args.titles_min_interval,
@@ -397,7 +456,7 @@ def _read_password(from_stdin: bool) -> str:
         if getpass.getpass("Powtórz hasło: ") != first:
             raise accounts.AccountError("Hasła nie są identyczne.")
     except EOFError as exc:
-        raise accounts.AccountError("Przerwano — konto nie zostało założone.") from exc
+        raise accounts.AccountError("Przerwano, niczego nie zapisano.") from exc
     return first
 
 
@@ -451,6 +510,15 @@ def _account_create(args: argparse.Namespace, config: AppConfig) -> int:
         config.database, username=username, email=email, password_hash=password_hash, role=args.role
     )
     print(json.dumps({"status": "created", "id": user_id, "username": username, "role": args.role}, ensure_ascii=False))
+    return 0
+
+
+def _account_password(args: argparse.Namespace, config: AppConfig) -> int:
+    username = accounts.validate_username(args.username)
+    php = accounts.resolve_php(args.php)
+    password_hash = accounts.php_password_hash(_read_password(args.password_stdin), php)
+    user_id = accounts.change_password(config.database, username=username, password_hash=password_hash)
+    print(json.dumps({"status": "changed", "id": user_id, "username": username}, ensure_ascii=False))
     return 0
 
 
@@ -536,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "scan":
             root_path = config.roots.get(args.root)
             if root_path is None:
-                raise ValueError("The configured media root does not exist")
+                raise ValueError("Folder tego źródła nie istnieje")
             # Two reads per file (the first and last 64 KiB), about 30 ms each on
             # a spinning disk: a backlog of thousands is minutes, not a night.
             _bounded(args.fingerprint_limit, "--fingerprint-limit", 0, 100000)
@@ -553,6 +621,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0
+        if command == "join-moved":
+            print(json.dumps(join_earlier_moves(database=config.database, apply=args.apply), ensure_ascii=False, indent=2))
+            return 0
         if command == "roots":
             return _roots(args, config)
         if command == "metadata-worker":
@@ -560,6 +631,7 @@ def main(argv: list[str] | None = None) -> int:
                 database=config.database,
                 roots=config.roots,
                 limit=args.limit,
+                minutes=args.minutes,
                 timeout_seconds=args.timeout_seconds,
                 ffprobe_path=ffprobe_for(config.stereo.ffmpeg_path),
             )
@@ -588,12 +660,15 @@ def main(argv: list[str] | None = None) -> int:
             return _diagnostic_token(args, config)
         if command == "account-create":
             return _account_create(args, config)
+        if command == "account-password":
+            return _account_password(args, config)
         parser.error("Nieznane polecenie")
     except (
         CatalogError,
         ConfigError,
         MetadataWorkerError,
         MigrationError,
+        MovedError,
         PruneError,
         TitleWorkerError,
         OSError,

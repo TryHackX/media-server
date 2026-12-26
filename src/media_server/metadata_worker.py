@@ -10,14 +10,24 @@ import pymysql
 
 from .config import DatabaseConfig
 from .database import connect_rows as _connect
-from .database import lock_name
-from .metadata import read_audio_metadata, release_year
+from .database import in_transaction, lock_name
+from .metadata import (
+    TAGS_UNREADABLE,
+    AudioMetadata,
+    MetadataError,
+    UnreadableError,
+    audio_metadata_from_probe,
+    read_audio_metadata,
+    release_year,
+    words_may_be_elsewhere,
+)
 from .paths import PathAccessError, resolve_item
-from .probe import ProbeError, read_media_probe
+from .probe import ProbeError, ProbeTimeout, probe_document, read_media_probe
 from .security import GrantItem
+from .told import SCHEMA_BEHIND, ToldError
 
 
-class MetadataWorkerError(RuntimeError):
+class MetadataWorkerError(ToldError):
     pass
 
 
@@ -33,22 +43,57 @@ _FILES_PER_PARSER = 2000
 _PARSER_START_SECONDS = 60.0
 # How often a wait for an answer also checks that the parser is still alive.
 _PARSER_POLL_SECONDS = 0.25
+# When a file that could not be read is tried again, counted from each failure;
+# after the last of them only the panel asks again. It takes a file that somebody
+# held, or a disk that slept, out of the list by itself.
+RETRY_AFTER_SECONDS: tuple[int, ...] = (3600, 6 * 3600, 24 * 3600, 3 * 24 * 3600)
+# A run that ended in the middle of the same file this many times is ended by that file.
+_INTERRUPTED_LIMIT = 3
+# The time one file may be given, in seconds.
+TIMEOUT_RANGE = (0.1, 300.0)
 _TIMED_OUT = object()
 _GONE = object()
 
 
-def _read_one(path: str) -> tuple[str, dict[str, Any] | str]:
-    try:
-        metadata = read_audio_metadata(Path(path))
-    except Exception as exc:  # noqa: BLE001 - whatever a damaged file makes the parser raise is that file's error
-        return "error", f"{type(exc).__name__}: {exc}"[:4000]
-    return "ok", {
+def _facts(metadata: AudioMetadata) -> dict[str, Any]:
+    return {
         "title": metadata.title,
         "artist": metadata.artist,
         "album": metadata.album,
         "duration_ms": metadata.duration_ms,
         "technical": metadata.technical,
+        "columns": {"audio_codec": metadata.technical.get("codec")},
     }
+
+
+def _read_one(path: str) -> tuple[str, dict[str, Any] | str]:
+    try:
+        metadata = read_audio_metadata(Path(path))
+    except UnreadableError as exc:
+        return "unreadable", exc.note
+    except MetadataError as exc:
+        return "error", exc.note
+    except Exception as exc:  # noqa: BLE001 - whatever a damaged file makes the parser raise is that file's error
+        return "error", f"{TAGS_UNREADABLE}\t{type(exc).__name__}: {exc}"
+    return "wordless" if words_may_be_elsewhere(Path(path), metadata) else "ok", _facts(metadata)
+
+
+def _read_audio(reader: _MetadataReader, path: Path, ffprobe: Path | None, timeout_seconds: float) -> tuple[str, dict[str, Any] | str]:
+    """What Mutagen reads of a track, and what ffprobe adds where Mutagen cannot read the file or finds no words in it."""
+    outcome, value = reader.read(path)
+    if outcome not in {"unreadable", "wordless"}:
+        return outcome, value
+    if ffprobe is None:
+        return ("ok" if outcome == "wordless" else "error"), value
+    try:
+        probed = _facts(audio_metadata_from_probe(probe_document(path, ffprobe, timeout_seconds=timeout_seconds)))
+    except (ProbeError, MetadataError):
+        return ("ok" if outcome == "wordless" else "error"), value
+    if outcome == "wordless":
+        # Only the words were missing; the length Mutagen counted is exact where ffprobe guesses it.
+        probed["duration_ms"] = value["duration_ms"] or probed["duration_ms"]
+        probed["technical"] = {**probed["technical"], **value["technical"], "tagged": probed["technical"]["tagged"]}
+    return "ok", probed
 
 
 def _metadata_child(connection: Any) -> None:
@@ -115,14 +160,14 @@ class _MetadataReader:
             except OSError:
                 self._stop(grace=1.0)
         else:
-            return "error", "Metadata parser could not be reached"
+            return "error", "Program czytający tagi nie odpowiada"
         answer = self._wait(self._timeout)
         if answer is _TIMED_OUT:
             self._stop(grace=0.0)
-            return "timeout", f"Metadata parsing exceeded {self._timeout:g} seconds"
+            return "timeout", f"Odczyt tagów trwał za długo\t{self._timeout:g} s"
         if answer is _GONE or not isinstance(answer, tuple) or len(answer) != 2:
             code = self._stop(grace=2.0)
-            return "error", f"Metadata parser exited without a result (exit code {code})"
+            return "error", f"Program czytający tagi przerwał pracę na tym pliku\texit {code}"
         self._served += 1
         return answer
 
@@ -135,7 +180,7 @@ class _MetadataReader:
         except OSError as exc:
             connection.close()
             child_end.close()
-            return f"Metadata parser could not start: {exc}"
+            return f"Nie udało się uruchomić programu czytającego tagi\t{exc}"
         # Only the child holds its end now, so a child that dies is a closed pipe
         # here instead of a silence that lasts until the timeout.
         child_end.close()
@@ -144,7 +189,7 @@ class _MetadataReader:
         ready = self._wait(self._start_seconds)
         if not (isinstance(ready, tuple) and ready[:1] == ("ready",)):
             code = self._stop(grace=0.0 if ready is _TIMED_OUT else 2.0)
-            return f"Metadata parser did not start (exit code {code})"
+            return f"Nie udało się uruchomić programu czytającego tagi\texit {code}"
         return None
 
     def _wait(self, seconds: float) -> Any:
@@ -202,7 +247,7 @@ def _validate_schema(connection: Any, database_name: str) -> None:
         )
         row = cursor.fetchone()
     if not row or int(row["column_count"]) != 1:
-        raise MetadataWorkerError("Metadata queue schema is not migrated")
+        raise MetadataWorkerError(SCHEMA_BEHIND, "background_jobs")
 
 
 # How long a finished reading is kept. The row has no reader once the file's
@@ -213,35 +258,66 @@ _PRUNE_BATCH = 5000
 _PRUNE_BATCHES = 20
 
 
-def _prune_finished_jobs(connection: Any) -> int:
-    """Remove readings finished long ago, and failures a later reading made good; say how many rows went.
+# How many failures are looked up at once.
+_FAILURE_BATCH = 500
 
-    Nothing ever deleted a row of the queue, growing with every changed file and every bump of
-    what is read. A failure followed by a successful reading of the same file
-    goes first — while its "done" row is still there to show that it was made
-    good, and before that row goes the same way. A file that keeps failing keeps
-    its row: that one is still being asked about.
+
+def _file_of(job: dict[str, Any]) -> str:
+    """The part of a reading's key that names the file: ``metadata:<id>``."""
+    return ":".join(str(job["job_key"]).split(":")[:2])
+
+
+def _delete_jobs(cursor: Any, ids: list[int]) -> int:
+    if not ids:
+        return 0
+    cursor.execute(f"DELETE FROM background_jobs WHERE id IN ({', '.join(['%s'] * len(ids))})", ids)
+    return int(cursor.rowcount)
+
+
+def _drop_settled_failures(cursor: Any) -> int:
+    """Failures of files that are gone, and old ones that a later reading of the same file made good."""
+    removed = after = 0
+    while True:
+        cursor.execute(
+            """
+            SELECT bj.id, bj.job_key, mi.id IS NULL OR mi.deleted_at IS NOT NULL AS is_gone,
+                   bj.updated_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL %s DAY) AS is_old
+            FROM background_jobs bj
+            LEFT JOIN media_items mi ON mi.id = CAST(JSON_UNQUOTE(JSON_EXTRACT(bj.payload_json, '$.media_item_id')) AS UNSIGNED)
+            WHERE bj.job_type = 'metadata' AND bj.status = 'failed' AND bj.id > %s
+            ORDER BY bj.id LIMIT %s
+            """,
+            (_DONE_KEEP_DAYS, after, _FAILURE_BATCH),
+        )
+        rows = cursor.fetchall()
+        settled = [int(row["id"]) for row in rows if row["is_gone"]]
+        old = [(int(row["id"]), _file_of(row)) for row in rows if row["is_old"] and not row["is_gone"]]
+        if old:
+            # Each pattern is the constant beginning of a unique key, so this is a few hundred
+            # index ranges; the same question asked by a join read the whole history once per failure.
+            files = sorted({file for _, file in old})
+            cursor.execute(
+                f"SELECT id, job_key FROM background_jobs WHERE status = 'done' AND ({' OR '.join(['job_key LIKE %s'] * len(files))})",
+                [f"{file}:%" for file in files],
+            )
+            read: dict[str, int] = {}
+            for row in cursor.fetchall():
+                read[_file_of(row)] = max(read.get(_file_of(row), 0), int(row["id"]))
+            settled += [failed for failed, file in old if read.get(file, 0) > failed]
+        removed += _delete_jobs(cursor, settled)
+        if len(rows) < _FAILURE_BATCH:
+            return removed
+        after = int(rows[-1]["id"])
+
+
+def _prune_finished_jobs(connection: Any) -> int:
+    """Remove readings finished long ago; say how many rows went. Failures go first, while a "done" row still shows what was made good.
 
     Bounded, like everything a scheduled run does: a first run on an old queue
     takes a few batches and leaves the rest to the next.
     """
-    removed = 0
     with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            DELETE failed FROM background_jobs failed
-            INNER JOIN background_jobs made_good
-                    ON made_good.job_type = 'metadata'
-                   AND made_good.status = 'done'
-                   AND made_good.id > failed.id
-                   AND made_good.job_key LIKE CONCAT(SUBSTRING_INDEX(failed.job_key, ':', 2), ':%%')
-            WHERE failed.job_type = 'metadata'
-              AND failed.status = 'failed'
-              AND failed.updated_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL %s DAY)
-            """,
-            (_DONE_KEEP_DAYS,),
-        )
-        removed += int(cursor.rowcount)
+        removed = _drop_settled_failures(cursor)
         for _ in range(_PRUNE_BATCHES):
             cursor.execute(
                 """
@@ -259,21 +335,60 @@ def _prune_finished_jobs(connection: Any) -> int:
     return removed
 
 
-def _claim_job(connection: Any, lease_seconds: int) -> dict[str, Any] | None:
+_STOPPED_IT = "Odczyt tego pliku przerwał całą kolejkę"
+# How the key of a film's reading ends (metadata_queue.metadata_job_key).
+_FILM_KEYS = "%:v%"
+
+
+def _take_back_unfinished(connection: Any) -> int:
+    """Readings that a run left unfinished, and failures whose time to be tried again has come; how many of the latter."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE background_jobs
+            SET status = IF(attempts >= %s, 'failed', 'queued'),
+                last_error = IF(attempts >= %s, %s, last_error),
+                available_at = IF(attempts >= %s, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL %s SECOND), available_at),
+                leased_until = NULL
+            WHERE job_type = 'metadata' AND status = 'running' AND leased_until < CURRENT_TIMESTAMP(6)
+            """,
+            (_INTERRUPTED_LIMIT, _INTERRUPTED_LIMIT, _STOPPED_IT, _INTERRUPTED_LIMIT, RETRY_AFTER_SECONDS[-1]),
+        )
+        cursor.execute(
+            """
+            UPDATE background_jobs SET status = 'queued'
+            WHERE job_type = 'metadata' AND status = 'failed' AND attempts <= %s AND available_at <= CURRENT_TIMESTAMP(6)
+            """,
+            (len(RETRY_AFTER_SECONDS),),
+        )
+        return int(cursor.rowcount)
+
+
+def _waiting_films(connection: Any) -> int:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT COUNT(*) AS films FROM background_jobs WHERE job_type = 'metadata' AND status = 'queued' AND job_key LIKE %s", (_FILM_KEYS,)
+        )
+        return int(cursor.fetchone()["films"])
+
+
+def _claim_job(connection: Any, lease_seconds: int, *, films: bool) -> dict[str, Any] | None:
     connection.begin()
     try:
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT id, payload_json
+                f"""
+                SELECT id, payload_json, attempts
                 FROM background_jobs
                 WHERE job_type = 'metadata'
                   AND status = 'queued'
                   AND available_at <= CURRENT_TIMESTAMP(6)
+                  {"" if films else "AND job_key NOT LIKE %s"}
                 ORDER BY id
                 LIMIT 1
                 FOR UPDATE
-                """
+                """,
+                () if films else (_FILM_KEYS,),
             )
             job = cursor.fetchone()
             if not job:
@@ -290,7 +405,7 @@ def _claim_job(connection: Any, lease_seconds: int) -> dict[str, Any] | None:
                 (lease_seconds, job["id"]),
             )
             if cursor.rowcount != 1:
-                raise MetadataWorkerError("Metadata job claim changed unexpectedly")
+                raise MetadataWorkerError("Kolejka odczytu plików zmieniła się w trakcie pracy")
         connection.commit()
         return job
     except BaseException:
@@ -299,10 +414,13 @@ def _claim_job(connection: Any, lease_seconds: int) -> dict[str, Any] | None:
 
 
 def _payload_item_id(raw: Any) -> int:
-    payload = raw if isinstance(raw, dict) else json.loads(str(raw))
-    item_id = int(payload["media_item_id"])
+    try:
+        payload = raw if isinstance(raw, dict) else json.loads(str(raw))
+        item_id = int(payload["media_item_id"])
+    except (KeyError, TypeError, ValueError):
+        item_id = 0
     if item_id <= 0:
-        raise ValueError("Invalid media item id")
+        raise MetadataWorkerError("Nieprawidłowy numer pliku w kolejce")
     return item_id
 
 
@@ -319,9 +437,9 @@ def _load_item(connection: Any, item_id: int) -> dict[str, Any]:
         )
         row = cursor.fetchone()
     if not row:
-        raise MetadataWorkerError("Metadata job references a missing media item")
+        raise MetadataWorkerError("Tego pliku nie ma już w katalogu")
     if row["deleted_at"] is not None:
-        raise MetadataWorkerError("Metadata job references a deleted media item")
+        raise MetadataWorkerError("Tego pliku nie ma już w katalogu")
     return row
 
 
@@ -337,7 +455,17 @@ def _merged_metadata(raw: Any, section: str, technical: dict[str, Any]) -> str:
     else:
         result = {}
     result[section] = technical
-    return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    # A number JSON has no word for would be refused by the database, and with it the whole run.
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _tagged_before(raw: Any) -> set[str]:
+    """What the last reading took from the file's tags. What came from elsewhere is not the file's to take away."""
+    try:
+        before = (raw if isinstance(raw, dict) else json.loads(str(raw or "{}")))["audio"]["tagged"]
+    except (KeyError, TypeError, ValueError):
+        return set()
+    return set(before) if isinstance(before, list) else set()
 
 
 def _probe_video(
@@ -349,7 +477,7 @@ def _probe_video(
 ) -> dict[str, Any]:
     """One video's technical facts, in the shape _complete_job stores."""
     if ffprobe is None:
-        raise MetadataWorkerError("ffprobe is not configured; set stereo.ffmpeg_path")
+        raise MetadataWorkerError("Nie ustawiono programu ffprobe", "stereo.ffmpeg_path")
     probe = reader(path, ffprobe, timeout_seconds=timeout_seconds)
     return {
         "section": "video",
@@ -383,16 +511,19 @@ def _complete_job(connection: Any, job_id: int, item: dict[str, Any], metadata: 
     # both land in the same column so that one rule in a smart collection covers
     # both libraries. 'tag' marks the ones a re-read may overwrite; a year a
     # person set says 'manual' and is left alone.
-    tag_year = _tag_year(metadata.get("technical") or {}) if metadata.get("section", "audio") == "audio" else None
+    is_audio = metadata.get("section", "audio") == "audio"
+    tag_year = _tag_year(metadata.get("technical") or {}) if is_audio else None
+    # A tag taken out of the file goes from the catalogue too, and the title falls back to the name of the file.
+    gone = {fact for fact in _tagged_before(item["metadata_json"]) if metadata.get(fact) is None} if is_audio else set()
     connection.begin()
     try:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
                 UPDATE media_items
-                SET title = COALESCE(%s, title),
-                    artist = COALESCE(%s, artist),
-                    album = COALESCE(%s, album),
+                SET title = COALESCE(%s, IF(%s, %s, title)),
+                    artist = COALESCE(%s, IF(%s, NULL, artist)),
+                    album = COALESCE(%s, IF(%s, NULL, album)),
                     duration_ms = COALESCE(%s, duration_ms),
                     video_width = COALESCE(%s, video_width),
                     video_height = COALESCE(%s, video_height),
@@ -401,12 +532,12 @@ def _complete_job(connection: Any, job_id: int, item: dict[str, Any], metadata: 
                     frame_rate = COALESCE(%s, frame_rate),
                     is_hdr = COALESCE(%s, is_hdr),
                     release_year = CASE
-                      WHEN %s IS NULL THEN release_year
+                      WHEN %s IS NULL THEN IF(%s AND release_year_source = 'tag', NULL, release_year)
                       WHEN release_year_source IS NULL OR release_year_source = 'tag' THEN %s
                       ELSE release_year
                     END,
                     release_year_source = CASE
-                      WHEN %s IS NULL THEN release_year_source
+                      WHEN %s IS NULL THEN IF(%s AND release_year_source = 'tag', NULL, release_year_source)
                       WHEN release_year_source IS NULL OR release_year_source = 'tag' THEN 'tag'
                       ELSE release_year_source
                     END,
@@ -417,8 +548,12 @@ def _complete_job(connection: Any, job_id: int, item: dict[str, Any], metadata: 
                 """,
                 (
                     metadata["title"],
+                    "title" in gone,
+                    Path(str(item["relative_path"])).stem[:512],
                     metadata["artist"],
+                    "artist" in gone,
                     metadata["album"],
+                    "album" in gone,
                     metadata["duration_ms"],
                     columns.get("video_width"),
                     columns.get("video_height"),
@@ -427,8 +562,10 @@ def _complete_job(connection: Any, job_id: int, item: dict[str, Any], metadata: 
                     columns.get("frame_rate"),
                     columns.get("is_hdr"),
                     tag_year,
+                    is_audio,
                     tag_year,
                     tag_year,
+                    is_audio,
                     merged,
                     item["id"],
                 ),
@@ -442,35 +579,43 @@ def _complete_job(connection: Any, job_id: int, item: dict[str, Any], metadata: 
                 (job_id,),
             )
             if cursor.rowcount != 1:
-                raise MetadataWorkerError("Metadata job completion changed unexpectedly")
+                raise MetadataWorkerError("Kolejka odczytu plików zmieniła się w trakcie pracy")
         connection.commit()
     except BaseException:
         connection.rollback()
         raise
 
 
-def _fail_job(connection: Any, job_id: int, item_id: int | None, error: str) -> None:
+_REFUSED = "Baza odrzuciła zapis danych pliku"
+
+
+def _told(problem: Exception) -> str:
+    if isinstance(problem, ToldError):
+        return problem.note
+    return f"{_REFUSED}\t{problem}" if isinstance(problem, pymysql.MySQLError) else str(problem)
+
+
+def _fail_job(connection: Any, job: dict[str, Any], item_id: int | None, error: str) -> None:
     message = error[:4000]
-    connection.begin()
-    try:
-        with connection.cursor() as cursor:
-            if item_id is not None:
-                cursor.execute(
-                    "UPDATE media_items SET last_error = %s WHERE id = %s",
-                    (f"metadata: {message}", item_id),
-                )
+    wait = RETRY_AFTER_SECONDS[min(int(job["attempts"]), len(RETRY_AFTER_SECONDS) - 1)]
+
+    def write(cursor: Any) -> None:
+        if item_id is not None:
             cursor.execute(
-                """
-                UPDATE background_jobs
-                SET status = 'failed', leased_until = NULL, last_error = %s
-                WHERE id = %s AND status = 'running'
-                """,
-                (message, job_id),
+                "UPDATE media_items SET last_error = %s WHERE id = %s",
+                (f"metadata: {message}", item_id),
             )
-        connection.commit()
-    except BaseException:
-        connection.rollback()
-        raise
+        cursor.execute(
+            """
+            UPDATE background_jobs
+            SET status = 'failed', leased_until = NULL, last_error = %s,
+                available_at = DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL %s SECOND)
+            WHERE id = %s AND status = 'running'
+            """,
+            (message, wait, int(job["id"])),
+        )
+
+    in_transaction(connection, write)
 
 
 def run_metadata_worker(
@@ -480,6 +625,7 @@ def run_metadata_worker(
     limit: int = 100,
     timeout_seconds: float = 15.0,
     ffprobe_path: Path | None = None,
+    minutes: float | None = None,
 ) -> dict[str, int | float | str]:
     """
     Drain the metadata queue.
@@ -489,11 +635,15 @@ def run_metadata_worker(
     and one lock, so a scan can enqueue both and a single scheduled run handles
     whatever is waiting. Tags are read in one child process for the whole run
     (``_MetadataReader``), replaced only when a file hangs it or brings it down.
+
+    A run ends with the queue, after ``limit`` files or after ``minutes``. What is
+    wrong with one file is that file's failure, tried again later and later still;
+    only a database that does not answer ends the run. Films wait for an ffprobe.
     """
     if not 1 <= limit <= 100000:
-        raise MetadataWorkerError("Metadata worker limit must be in the range 1..100000")
-    if not 0.1 <= timeout_seconds <= 300:
-        raise MetadataWorkerError("Metadata timeout must be in the range 0.1..300 seconds")
+        raise MetadataWorkerError("Liczba plików musi mieścić się w zakresie 1..100000")
+    if not TIMEOUT_RANGE[0] <= timeout_seconds <= TIMEOUT_RANGE[1]:
+        raise MetadataWorkerError("Czas na plik musi mieścić się w zakresie 0.1..300 sekund")
 
     started = time.monotonic()
     report: dict[str, int | float | str] = {
@@ -503,9 +653,12 @@ def run_metadata_worker(
         "failed": 0,
         "timed_out": 0,
         "probed": 0,
+        "retried": 0,
+        "films_without_ffprobe": 0,
         "parser_processes": 0,
         "pruned": 0,
     }
+    deadline = None if minutes is None else started + minutes * 60
     lock = lock_name(database, "metadata-worker")
     reader = _MetadataReader(timeout_seconds)
     try:
@@ -515,22 +668,18 @@ def run_metadata_worker(
                 cursor.execute("SELECT GET_LOCK(%s, 0) AS acquired", (lock,))
                 row = cursor.fetchone()
             if not row or int(row["acquired"] or 0) != 1:
-                raise MetadataWorkerError("Another metadata worker is already running")
+                raise MetadataWorkerError("Inny odczyt plików jeszcze trwa")
             try:
-                with connection.cursor() as cursor:
-                    cursor.execute(
-                        """
-                        UPDATE background_jobs
-                        SET status = 'queued', leased_until = NULL
-                        WHERE job_type = 'metadata'
-                          AND status = 'running'
-                          AND leased_until < CURRENT_TIMESTAMP(6)
-                        """
-                    )
+                report["pruned"] = _prune_finished_jobs(connection)
+                report["retried"] = _take_back_unfinished(connection)
+                if ffprobe_path is None:
+                    report["films_without_ffprobe"] = _waiting_films(connection)
 
                 lease_seconds = max(60, int(timeout_seconds * 2) + 10)
                 for _ in range(limit):
-                    job = _claim_job(connection, lease_seconds)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
+                    job = _claim_job(connection, lease_seconds, films=ffprobe_path is not None)
                     if job is None:
                         break
                     report["claimed"] = int(report["claimed"]) + 1
@@ -541,7 +690,7 @@ def run_metadata_worker(
                         root_slug = str(item["slug"])
                         root_path = roots.get(root_slug)
                         if root_path is None:
-                            raise MetadataWorkerError(f"Root {root_slug} is not configured")
+                            raise MetadataWorkerError("Tego źródła nie ma w ustawieniach", root_slug)
                         resolved = resolve_item(
                             GrantItem(root=root_slug, path=str(item["relative_path"])),
                             roots,
@@ -558,21 +707,21 @@ def run_metadata_worker(
                             report["completed"] = int(report["completed"]) + 1
                             report["probed"] = int(report["probed"]) + 1
                             continue
-                        outcome, value = reader.read(resolved.path)
+                        outcome, value = _read_audio(reader, resolved.path, ffprobe_path, timeout_seconds)
                         if outcome == "ok":
                             _complete_job(connection, int(job["id"]), item, value)
                             report["completed"] = int(report["completed"]) + 1
                         else:
                             if outcome == "timeout":
                                 report["timed_out"] = int(report["timed_out"]) + 1
-                            _fail_job(connection, int(job["id"]), item_id, str(value))
+                            _fail_job(connection, job, item_id, str(value))
                             report["failed"] = int(report["failed"]) + 1
-                    except (MetadataWorkerError, PathAccessError, ProbeError, OSError, ValueError) as exc:
-                        if isinstance(exc, ProbeError) and "exceeded" in str(exc):
+                    except (MetadataWorkerError, PathAccessError, ProbeError, OSError, ValueError, ArithmeticError,
+                            pymysql.err.DataError, pymysql.err.IntegrityError) as exc:
+                        if isinstance(exc, ProbeTimeout):
                             report["timed_out"] = int(report["timed_out"]) + 1
-                        _fail_job(connection, int(job["id"]), item_id, str(exc))
+                        _fail_job(connection, job, item_id, _told(exc))
                         report["failed"] = int(report["failed"]) + 1
-                report["pruned"] = _prune_finished_jobs(connection)
                 report["status"] = "completed"
             finally:
                 with connection.cursor() as cursor:
@@ -580,7 +729,7 @@ def run_metadata_worker(
     except MetadataWorkerError:
         raise
     except pymysql.MySQLError as exc:
-        raise MetadataWorkerError(f"Metadata database operation failed: {exc}") from exc
+        raise MetadataWorkerError(_REFUSED, str(exc)) from exc
     finally:
         reader.close()
         report["parser_processes"] = reader.processes_started

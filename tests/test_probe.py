@@ -74,12 +74,34 @@ def test_hdr_detection(transfer: str, primaries: str, pixel_format: str, expecte
 def test_embedded_cover_is_not_mistaken_for_the_film() -> None:
     """An attached picture is a video stream; the real picture is the one after it."""
     document = _document()
-    document["streams"].insert(0, {"codec_type": "video", "codec_name": "mjpeg", "width": 600, "height": 600})
+    cover = {"codec_type": "video", "codec_name": "mjpeg", "width": 600, "height": 600, "disposition": {"attached_pic": 1}}
+    document["streams"].insert(0, cover)
 
     probe = parse_probe_output(document)
 
     assert (probe.width, probe.height) == (1920, 1080)
     assert probe.video_codec == "h264"
+    document["streams"] = [cover, {"codec_type": "audio", "codec_name": "flac"}]
+    assert parse_probe_output(document).width is None
+
+
+def test_a_film_of_an_old_camera_has_its_size() -> None:
+    """They filmed in Motion JPEG, the codec of a cover, and were left without a size and out of the filters."""
+    document = _document()
+    document["streams"][0] = {"codec_type": "video", "codec_name": "mjpeg", "width": 640, "height": 480, "disposition": {"attached_pic": 0}}
+    probe = parse_probe_output(document)
+    assert (probe.video_codec, probe.width, probe.height) == ("mjpeg", 640, 480)
+
+
+def test_the_numbers_of_a_damaged_recording_are_unknown() -> None:
+    """One such file ended the reading of all that stood behind it: the database, or Python, refused the number."""
+    document = _document()
+    document["format"]["duration"] = "1e999"
+    document["streams"][0].update(avg_frame_rate="0/0", r_frame_rate="90000/1", width=70000, bit_rate=None, tags={"BPS": "1e999"}, duration="inf")
+    document["streams"][1].update(duration="nan")
+    probe = parse_probe_output(document)
+    assert (probe.frame_rate, probe.width, probe.duration_ms, probe.technical.get("video_bitrate")) == (None, None, None, None)
+    assert probe.height == 1080
 
 
 def test_audio_only_file_reports_no_picture() -> None:
@@ -127,7 +149,7 @@ def test_empty_document_yields_nothing_rather_than_failing() -> None:
 
 
 def test_missing_ffprobe_is_reported_clearly(tmp_path: Path) -> None:
-    with pytest.raises(ProbeError, match="not available"):
+    with pytest.raises(ProbeError, match="Nie ma programu ffprobe"):
         read_media_probe(tmp_path / "film.mkv", tmp_path / "no-such-ffprobe.exe")
 
 

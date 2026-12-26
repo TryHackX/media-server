@@ -146,6 +146,10 @@ def make_film(
     return target
 
 
+def _headers_set(block: str) -> dict[str, str]:
+    return dict(re.findall(r'^\s*Header always set (\S+) "([^"]*)"', block, re.M))
+
+
 class _Handler(BaseHTTPRequestHandler):
     """The part Apache plays: files of the build, the bridge and the transfer service under one address."""
 
@@ -225,7 +229,7 @@ class _Handler(BaseHTTPRequestHandler):
         if not file.is_relative_to(BUILD) or not file.is_file():
             self._send(404, {"Content-Type": "text/plain"}, b"404")
             return
-        headers = dict(self.server.site.page_headers)
+        headers = dict(self.server.site.login_headers if path.startswith("/login/") else self.server.site.page_headers)
         headers["Content-Type"] = TYPES.get(file.suffix, "application/octet-stream")
         headers["Cache-Control"] = "no-cache" if file.suffix == ".html" or file.name == "sw.js" else "public, max-age=31536000, immutable"
         self._send(200, headers, file.read_bytes())
@@ -266,7 +270,10 @@ class Site:
         self.expired: set[str] = set()
         self.unreachable = False
         self.requests: list[tuple[str, str, str, int]] = []
-        self.page_headers = dict(re.findall(r'^\s*Header always set (\S+) "([^"]*)"', APACHE_EXAMPLE.read_text(encoding="utf-8").split("<FilesMatch", 1)[0], re.M))
+        example = APACHE_EXAMPLE.read_text(encoding="utf-8")
+        self.page_headers = _headers_set(example.split("<FilesMatch", 1)[0])
+        # The sign-in page alone may load a provider's script.
+        self.login_headers = self.page_headers | _headers_set(example.split('/public/assets/build/login">', 1)[1].split("</Directory>", 1)[0])
         self.media = work / "media"
         for kind in ("music", "movies"):
             (self.media / kind).mkdir(parents=True, exist_ok=True)
@@ -286,7 +293,8 @@ class Site:
             "server": {"host": "127.0.0.1", "port": self.service_port},
             "security": {"transfer_key": self.runner.encoded_key},
             "thumbnails": {"cache_path": (self.work / "thumbnails").as_posix(), "seek_seconds": 5},
-            "stereo": {"ffmpeg_path": Path(self.ffmpeg).as_posix(), "subtitle_cache_path": (self.work / "subtitles").as_posix()},
+            "stereo": {"ffmpeg_path": Path(self.ffmpeg).as_posix(), "subtitle_cache_path": (self.work / "subtitles").as_posix(),
+                       "audio_cache_path": (self.work / "audio").as_posix()},
             "database": {"host": config.host, "port": config.port, "name": config.name,
                          "user": self.database.app_user, "password": self.database.app_password},
             "roots.music": {"path": (self.media / "music").as_posix()},
@@ -505,11 +513,14 @@ class Viewer:
 
     def assert_in_step(self, *, captions: bool = False) -> None:
         """The clock, the picture and (when asked) the subtitle are at the same second."""
+        def apart(seconds: float) -> float:
+            return (seconds + 30) % 60 - 30
+
         for _ in range(3):
-            clock, picture = self.clock(), self.picture()
-            assert -0.6 <= (clock - picture + 30) % 60 - 30 <= 1.6, f"zegar {clock:.1f}, na obrazie sekunda {picture:.0f}"
-            if captions and (caption := self.caption()) >= 0:
-                assert abs((caption - picture + 30) % 60 - 30) <= 1.2, f"napis z sekundy {caption}, na obrazie {picture:.0f}"
+            # The film runs on between one reading and the next, four times as fast in some tests.
+            before, picture, caption, after = self.clock(), self.picture(), self.caption() if captions else -1, self.clock()
+            assert apart(before - picture) <= 1.6 and apart(after - picture) >= -0.6, f"zegar {before:.1f}, na obrazie sekunda {picture:.0f}"
+            assert caption < 0 or -1.2 <= apart(caption - picture) <= 1.2 + after - before, f"napis z sekundy {caption}, na obrazie {picture:.0f}"
             self.page.wait_for_timeout(400)
 
     def seek_blindly(self, seconds: float) -> None:

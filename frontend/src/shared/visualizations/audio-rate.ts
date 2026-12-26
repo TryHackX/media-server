@@ -25,6 +25,9 @@ export function scaledFftSize(nominal: number, factor: number): number {
   return Math.min(MAX_FFT, nominal * factor);
 }
 
+/** A sample as it is, or silence for one that is no number: a damaged float file holds them, and they never leave a mean. */
+export const sound = (sample: number): number => (Number.isFinite(sample) ? sample : 0);
+
 /**
  * `out.length` samples from the newest `out.length * factor` of `source`, each the mean of
  * `factor` neighbours (a box filter, enough to keep what lies above 22 kHz out of a picture).
@@ -32,7 +35,7 @@ export function scaledFftSize(nominal: number, factor: number): number {
 export function decimate<T extends Uint8Array | Float32Array>(source: T, factor: number, out: T): T {
   const count = out.length;
   const start = Math.max(0, source.length - count * factor);
-  if (factor <= 1) {
+  if (out instanceof Uint8Array && factor <= 1) {
     out.set(source.subarray(start, start + count));
     return out;
   }
@@ -40,10 +43,59 @@ export function decimate<T extends Uint8Array | Float32Array>(source: T, factor:
   for (let index = 0; index < count; index += 1) {
     const from = start + index * factor;
     let sum = 0;
-    for (let step = 0; step < factor; step += 1) sum += source[from + step] ?? 0;
+    for (let step = 0; step < factor; step += 1) sum += sound(source[from + step] ?? 0);
     out[index] = bytes ? Math.round(sum / factor) : sum / factor;
   }
   return out;
+}
+
+/**
+ * `source` in two channels: mono on both, as Winamp gave a mono track to its plug-ins (a channel
+ * splitter alone leaves the right side of one silent), and more than two mixed down.
+ */
+export function asStereo(source: AudioNode): { node: GainNode; disconnect(): void } {
+  const node = source.context.createGain();
+  node.channelCount = 2;
+  node.channelCountMode = "explicit";
+  node.channelInterpretation = "speakers";
+  source.connect(node);
+  return {
+    node,
+    disconnect(): void {
+      try {
+        source.disconnect(node);
+      } catch { /* już odłączony */ }
+      node.disconnect();
+    }
+  };
+}
+
+/** Left and right of a signal, each on an analyser of its own. */
+export interface StereoTap {
+  readonly left: AnalyserNode;
+  readonly right: AnalyserNode;
+  disconnect(): void;
+}
+
+export function stereoTap(source: AudioNode, fftSize: number): StereoTap {
+  const stereo = asStereo(source);
+  const splitter = source.context.createChannelSplitter(2);
+  stereo.node.connect(splitter);
+  const channel = (index: number): AnalyserNode => {
+    const node = source.context.createAnalyser();
+    node.fftSize = fftSize;
+    node.smoothingTimeConstant = 0;
+    splitter.connect(node, index);
+    return node;
+  };
+  return {
+    left: channel(0),
+    right: channel(1),
+    disconnect(): void {
+      stereo.disconnect();
+      splitter.disconnect();
+    }
+  };
 }
 
 /** Left, right and their mean, `samples` each, 0–255 like getByteTimeDomainData. */
@@ -54,28 +106,15 @@ export interface StereoSamples {
 }
 
 /**
- * Left and right of `source`'s signal at the visualizers' rate: two analysers `factor` times
- * longer behind a channel splitter (as butterchurn splits its own), read down to `samples`;
- * the middle is their mean, as an analyser mixes stereo down.
+ * Left and right of `source`'s signal at the visualizers' rate, read down to `samples`; the middle
+ * is their mean, as an analyser mixes stereo down.
  */
-export function stereoTap(source: AudioNode, samples: number, factor: number): {
+export function stereoBytes(source: AudioNode, samples: number, factor: number): {
   read(): StereoSamples;
   disconnect(): void;
 } {
-  const context = source.context;
   const span = scaledFftSize(samples, factor);
-  const splitter = context.createChannelSplitter(2);
-  const channel = (): AnalyserNode => {
-    const node = context.createAnalyser();
-    node.fftSize = span;
-    node.smoothingTimeConstant = 0;
-    return node;
-  };
-  const leftNode = channel();
-  const rightNode = channel();
-  source.connect(splitter);
-  splitter.connect(leftNode, 0);
-  splitter.connect(rightNode, 1);
+  const tap = stereoTap(source, span);
   const rawLeft = new Uint8Array(new ArrayBuffer(span));
   const rawRight = new Uint8Array(new ArrayBuffer(span));
   const out: StereoSamples = {
@@ -85,8 +124,8 @@ export function stereoTap(source: AudioNode, samples: number, factor: number): {
   };
   return {
     read(): StereoSamples {
-      leftNode.getByteTimeDomainData(rawLeft);
-      rightNode.getByteTimeDomainData(rawRight);
+      tap.left.getByteTimeDomainData(rawLeft);
+      tap.right.getByteTimeDomainData(rawRight);
       decimate(rawLeft, factor, out.left);
       decimate(rawRight, factor, out.right);
       for (let index = 0; index < samples; index += 1) {
@@ -94,10 +133,7 @@ export function stereoTap(source: AudioNode, samples: number, factor: number): {
       }
       return out;
     },
-    disconnect(): void {
-      source.disconnect(splitter);
-      splitter.disconnect();
-    }
+    disconnect: () => tap.disconnect()
   };
 }
 

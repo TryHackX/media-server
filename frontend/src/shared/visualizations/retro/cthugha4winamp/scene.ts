@@ -33,9 +33,12 @@ export interface C4wSettings {
 const WIDTH = 640;
 const HEIGHT = 480;
 const STEP = 1 / 30;
-/** Seconds each letter of the intro turns, and the most letters an intro spells. */
+/** Seconds each letter turns, the most letters a title is spelt with, and the longest an intro takes. */
 const LETTER_SECONDS = 1.05;
 const MOST_LETTERS = 14;
+const INTRO_SECONDS = 8;
+/** Seconds into a track after which it is not beginning any more, and has no intro. */
+const BEGINNING_SECONDS = 5;
 /** Seconds the title stays written into the picture. */
 const TITLE_SECONDS = 5;
 
@@ -174,6 +177,8 @@ interface Writing {
 interface Spelling {
   letters: string[];
   from: number;
+  /** Seconds each letter turns. */
+  each: number;
   style: LetterStyle;
   /** The song intro on black, or letters thrown into the running effect. */
   intro: boolean;
@@ -190,6 +195,8 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
   let pending = 0;
   let clock = 0;
   let title = "";
+  let name = "";
+  let artist = "";
   let spelling: Spelling | null = null;
   let writing: Writing | null = null;
   let beats = 0;
@@ -209,12 +216,11 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
 
   /** The title (and the artist) written somewhere in the part of the picture that shows. */
   const write = (seconds: number): void => {
-    const [name, artist] = title.split(" — ");
     const area = engine.area();
     const areaWidth = area.x1 - area.x0;
     const areaHeight = area.y1 - area.y0;
     const lines: Writing["lines"] = [];
-    const parts = [name, artist].filter((part): part is string => Boolean(part && part.trim()));
+    const parts = [name, artist].filter((part) => part.trim());
     const copies = random() < 0.25 ? 2 : 1;
     for (let copy = 0; copy < copies; copy += 1) {
       // The song's name, and the artist's under it, smaller, in a face of its own.
@@ -241,12 +247,13 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
   };
 
   const startIntro = (): void => {
-    const letters = spellTitle(title, MOST_LETTERS);
+    spelling = null;
+    const letters = spellTitle(name, MOST_LETTERS);
     if (!letters.length) {
       write(TITLE_SECONDS);
       return;
     }
-    spelling = { letters, from: clock, style: random() < 0.75 ? "wire" : "solid", intro: true };
+    spelling = { letters, from: clock, each: Math.min(LETTER_SECONDS, INTRO_SECONDS / letters.length), style: random() < 0.75 ? "wire" : "solid", intro: true };
     engine.clear();
     engine.apply({
       flame: { kernel: "still", rule: "decay", amount: 150 },
@@ -265,7 +272,7 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
   const drawSpelling = (): void => {
     if (!spelling) return;
     const elapsed = clock - spelling.from;
-    const index = Math.floor(elapsed / LETTER_SECONDS);
+    const index = Math.floor(elapsed / spelling.each);
     if (index >= spelling.letters.length) {
       const wasIntro = spelling.intro;
       spelling = null;
@@ -276,7 +283,7 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
       }
       return;
     }
-    const within = (elapsed - index * LETTER_SECONDS) / LETTER_SECONDS;
+    const within = elapsed / spelling.each - index;
     const area = engine.area();
     const intro = spelling.intro;
     const size = (intro ? HEIGHT * 0.62 : (area.y1 - area.y0) * 0.55);
@@ -309,8 +316,12 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
     sinceChange += STEP;
     const next = frame.track.title.trim();
     if (next && next !== title) {
+      const opened = !title;
       title = next;
-      startIntro();
+      ({ name, artist } = frame.track);
+      // Opened in the middle of a track: its title, without the long black intro.
+      if (opened && frame.track.position > BEGINNING_SECONDS) write(TITLE_SECONDS);
+      else startIntro();
     }
     if (!spelling?.intro && sound.sounding) {
       // Beat-driven, as the plug-in was: a change after so many beats; with no beat to count,
@@ -321,8 +332,8 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
       if (beatsToTitle <= 0 && title) {
         beatsToTitle = whole(random, 48, 96);
         if (random() < 0.3 && !spelling) {
-          const letters = spellTitle(title, MOST_LETTERS);
-          if (letters.length) spelling = { letters, from: clock, style: random() < 0.6 ? "wire" : "solid", intro: false };
+          const letters = spellTitle(name, MOST_LETTERS);
+          if (letters.length) spelling = { letters, from: clock, each: LETTER_SECONDS, style: random() < 0.6 ? "wire" : "solid", intro: false };
         } else {
           write(TITLE_SECONDS);
         }

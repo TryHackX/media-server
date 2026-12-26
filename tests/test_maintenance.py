@@ -10,7 +10,7 @@ import pytest
 from media_server import maintenance
 from media_server.catalog import CatalogError
 from media_server.config import AppConfig
-from media_server.title_worker import TitleWorkerError
+from media_server.title_worker import TitleWorkerError, lookups_stopped
 
 
 @pytest.fixture
@@ -41,6 +41,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     monkeypatch.setattr(maintenance, "run_metadata_worker", metadata)
     monkeypatch.setattr(maintenance, "run_title_lookups", titles)
     monkeypatch.setattr(maintenance, "ffprobe_for", lambda path: "ffprobe")
+    monkeypatch.setattr(maintenance, "lookups_stopped", lambda config: None)
+    monkeypatch.setattr(maintenance, "forget_old_traces", lambda database: {"auth_attempts": 0})
     monkeypatch.setattr(maintenance, "_root_kinds", lambda config: {"music": "music", "movies": "movies"})
     return recorded
 
@@ -89,6 +91,16 @@ def test_film_lookups_only_visit_roots_that_hold_films(
     assert calls["titles"][0]["limit"] == 7
     assert calls["titles"][0]["cache_path"].name == "filmweb-cache"
     assert len(_steps(report, "titles")) == 1
+
+
+def test_nothing_goes_to_filmweb_when_somebody_switched_that_off(
+    two_roots: AppConfig, calls: dict[str, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(maintenance, "lookups_stopped", lookups_stopped)
+    report = maintenance.run_maintenance(config=dataclasses.replace(two_roots, titles_enabled=False), steps=("titles",))
+    assert calls["titles"] == [] and report["status"] == "ok"
+    assert _steps(report, "titles") == [{"step": "titles", "status": "skipped", "reason": "wyłączone w pliku ustawień ([titles] enabled = false)"}]
+    assert maintenance.run_maintenance(config=two_roots, steps=("titles",), titles_limit=0)["status"] == "ok" and calls["titles"] == []
 
 
 def test_mixed_roots_count_as_film_roots(
@@ -163,7 +175,7 @@ def test_only_the_requested_steps_run(two_roots: AppConfig, calls: dict[str, lis
 
     assert calls["scan"] == [] and calls["titles"] == []
     assert len(calls["metadata"]) == 1
-    assert calls["metadata"][0]["limit"] == 500
+    assert (calls["metadata"][0]["limit"], calls["metadata"][0]["minutes"]) == (100000, 120)
 
 
 def test_the_command_line_reports_a_partial_run_as_a_failure(
@@ -193,15 +205,15 @@ def test_the_command_line_rejects_an_unknown_step(
 
 @pytest.mark.parametrize(
     "option",
-    ["--titles-limit=0", "--scan-batch=1", "--metadata-limit=0", "--titles-min-interval=120",
-     "--metadata-timeout-seconds=0"],
+    ["--titles-limit=-1", "--scan-batch=1", "--metadata-limit=0", "--titles-min-interval=120",
+     "--metadata-timeout-seconds=0", "--metadata-timeout-seconds=301", "--metadata-minutes=0"],
 )
 def test_out_of_range_limits_are_refused_before_any_work_starts(
     option: str, two_roots: AppConfig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The workers carry their own ranges and reject a bad value only once they
     are reached — that is, after the scan and the metadata queue already ran.
-    Found on a clean install: `--titles-limit 0` failed the run at the last step."""
+    Found on a clean install, where a wrong limit failed the run at its last step."""
     from media_server import cli
 
     started: list[str] = []

@@ -16,6 +16,8 @@ export interface FrameInfo {
   px: number;
   /** The largest point the GPU draws, in pixels. */
   maxPoint: number;
+  /** The calm mode: no rush through space. */
+  calm: boolean;
 }
 
 /** One preset on screen. */

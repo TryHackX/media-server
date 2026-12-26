@@ -1,18 +1,9 @@
 import { DURATION, EASE_EXIT, EASE_OUT, flipInvert, flipTransform } from "./motion-math";
 
 /**
- * Motion driven from script: the cases a stylesheet cannot describe, because
- * the start or the end of the movement is only known once the page has changed.
- *
- * Three rules hold for everything here, the same three as in styles/motion.css:
- *
- * - only `opacity` and `transform` (and their individual forms) are animated —
- *   both run on the compositor, neither lays the page out again;
- * - nothing moves for somebody who asked the system for less motion: each
- *   helper then does its job at once, with no animation at all;
- * - an animation never holds the work back. The change it decorates has already
- *   happened by the time it runs, so one that is interrupted, skipped or never
- *   supported leaves the page exactly right.
+ * Motion driven from script, where the start or the end of the movement is only known once the page has changed.
+ * Only `opacity` and `transform` are animated; for somebody who asked for less motion each helper does its job at
+ * once; and an animation never holds the work back.
  */
 
 export function prefersReducedMotion(): boolean {
@@ -20,9 +11,9 @@ export function prefersReducedMotion(): boolean {
 }
 
 /** The kinds of whole-page change the stylesheet times differently (`html[data-vt]`). */
-export type TransitionKind = "page" | "swap" | "theme";
+type TransitionKind = "page" | "swap" | "theme";
 
-export interface StartedTransition {
+interface StartedTransition {
   /** Resolves when the page has been changed (not when the animation ends). */
   updated: Promise<void>;
   /** Resolves when the old and new pictures are about to start moving; never rejects. */
@@ -32,20 +23,14 @@ export interface StartedTransition {
 let transitionToken = 0;
 
 /**
- * Change the page inside a view transition: the browser keeps a picture of the
- * page as it was, runs `update`, and cross-fades to the page as it is
- * (styles/motion.css). The picture of the new page is live, so anything that
- * arrives or animates during the fade simply shows.
- *
- * Where the browser has no view transitions, or the reader asked for reduced
- * motion, `update` runs directly — the same change, without the fade.
+ * Change the page inside a view transition: the browser keeps a picture of the page as it was, runs `update`, and
+ * cross-fades to the page as it is (styles/motion.css). Where the browser has no view transitions, or the reader
+ * asked for reduced motion, `update` runs directly — the same change, without the fade.
  */
 export function startTransition(kind: TransitionKind, update: () => void | Promise<void>): StartedTransition {
   const root = document.documentElement;
-  // A transition already in flight is not interrupted by another: starting one
-  // would skip the first — a page change cut short because the new page's data
-  // happened to arrive during it. The change is simply made; the picture of the
-  // new state is live, so it shows inside the transition that is running.
+  // A transition already in flight is not interrupted by another: starting one would skip the first. The picture
+  // of the new state is live, so it shows inside the running one.
   if (typeof document.startViewTransition !== "function" || prefersReducedMotion() || document.visibilityState !== "visible"
       || root.dataset.vt !== undefined) {
     const updated = Promise.resolve().then(update);
@@ -99,24 +84,7 @@ export function pageRise(content: HTMLElement, fade: boolean): void {
   animation.id = "page-rise";
 }
 
-/**
- * FLIP: let `element` travel from where it is now to where `mutate` leaves it.
- *
- * `mutate` changes the page (a class, a move in the DOM); the element is then
- * drawn where it used to be and released to its new place. Returns the
- * animation, or null when nothing moved or motion is reduced.
- */
-export function flip(element: HTMLElement, mutate: () => void, options: { duration?: number; easing?: string } = {}): Animation | null {
-  if (prefersReducedMotion() || typeof element.animate !== "function") {
-    mutate();
-    return null;
-  }
-  const first = element.getBoundingClientRect();
-  mutate();
-  return flipFrom(element, first, options);
-}
-
-/** The second half of `flip`, for a caller that had to measure before a change it does not make itself. */
+/** Slides an element from where it stood (measured before the change) to where it stands now. */
 export function flipFrom(element: HTMLElement, first: DOMRect, options: { duration?: number; easing?: string } = {}): Animation | null {
   if (prefersReducedMotion() || typeof element.animate !== "function" || !element.isConnected) return null;
   const delta = flipInvert(first, element.getBoundingClientRect());
@@ -163,13 +131,9 @@ function cssTime(value: string): number {
 }
 
 /**
- * Close a dialog that is taken out of the page when it closes.
- *
- * The stylesheet animates the closing of anything hidden with `aria-hidden`
- * (styles/motion.css) and says how long that takes in `--dialog-exit` — a fade
- * on a wide screen, a sheet sliding away on a phone. The element is removed
- * when that time is up; at once under reduced motion. An element that has been
- * opened again by then is left where it is.
+ * Close a dialog that is taken out of the page when it closes. The stylesheet animates the closing of anything
+ * hidden with `aria-hidden` (styles/motion.css) and says how long that takes in `--dialog-exit` — a fade on a wide
+ * screen, a sheet sliding away on a phone. An element that has been opened again by then is left where it is.
  */
 export function dismiss(element: HTMLElement): void {
   element.setAttribute("aria-hidden", "true");

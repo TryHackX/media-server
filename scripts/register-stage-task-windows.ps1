@@ -10,24 +10,25 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'say-windows.ps1')
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $MediaPython = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
 $ConfigPath = Join-Path $ProjectRoot 'config\config.local.toml'
 $SupervisorPath = Join-Path $PSScriptRoot 'run-stage-supervisor-windows.ps1'
 
 if (-not (Test-Path -LiteralPath $MediaPython)) {
-    throw "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw."
+    throw (Say "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw." "There is no Python environment ($MediaPython). Run Install.cmd and choose Repair.")
 }
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    throw "Brak prywatnej konfiguracji: $ConfigPath"
+    throw (Say "Brak prywatnej konfiguracji: $ConfigPath" "The private configuration is missing: $ConfigPath")
 }
 if (-not (Test-Path -LiteralPath $SupervisorPath)) {
-    throw "Brak pliku $SupervisorPath. Wgraj program jeszcze raz (Zainstaluj.cmd, Aktualizacja)."
+    throw (Say "Brak pliku $SupervisorPath. Wgraj program jeszcze raz (Zainstaluj.cmd, Aktualizacja)." "$SupervisorPath is missing. Install the program again (Install.cmd, Update).")
 }
 
 $Existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($Existing -and -not $Replace) {
-    throw "Zadanie $TaskName juz istnieje. Dodaj -Replace, zeby utworzyc je od nowa."
+    throw (Say "Zadanie $TaskName juz istnieje. Dodaj -Replace, zeby utworzyc je od nowa." "The task $TaskName already exists. Add -Replace to make it anew.")
 }
 if ($Existing -and $Replace -and $PSCmdlet.ShouldProcess($TaskName, 'replace scheduled task')) {
     # Removing a task does not end the program it started.
@@ -60,5 +61,5 @@ if ($PSCmdlet.ShouldProcess($TaskName, 'register supervised startup task')) {
         -Principal $Principal `
         -Settings $Settings `
         -Description 'Supervised local TryHackX Media Server transfer service; loopback only.' | Out-Null
-    Write-Output "Zadanie $TaskName jest zarejestrowane (konto $Identity)."
+    Write-Output (Say "Zadanie $TaskName jest zarejestrowane (konto $Identity)." "The task $TaskName is registered (account $Identity).")
 }

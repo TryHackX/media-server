@@ -50,6 +50,9 @@ HTTPS_SITE="$SITES_AVAILABLE/$SITE-ssl.conf"
 MAINTENANCE_PAGE="$WEBROOT/maintenance.html"
 LIVE_CERT="$ROOT/etc/letsencrypt/live/$DOMAIN/fullchain.pem"
 RENEW_HOOK="$ROOT/etc/letsencrypt/renewal-hooks/deploy/tryhackx-media-reload.sh"
+RELOAD_UNIT="tryhackx-media-reload"
+RELOAD_SERVICE="$ROOT/etc/systemd/system/$RELOAD_UNIT.service"
+RELOAD_TIMER="$ROOT/etc/systemd/system/$RELOAD_UNIT.timer"
 BACKUP_ROOT="$ROOT/var/backups/tryhackx-media"
 ERROR_LOG="$ROOT/var/log/apache2/$SITE-error.log"
 
@@ -63,7 +66,7 @@ BACKUP=""
 WORK=""
 HTTP_WAS_ENABLED=0
 HTTPS_WAS_ENABLED=0
-TRACKED=("$HTTP_SITE" "$HTTPS_SITE" "$PIN_FILE" "$MAINTENANCE_PAGE" "$RENEW_HOOK")
+TRACKED=("$HTTP_SITE" "$HTTPS_SITE" "$PIN_FILE" "$MAINTENANCE_PAGE" "$RENEW_HOOK" "$RELOAD_SERVICE" "$RELOAD_TIMER")
 
 say() {
     if [[ "$LANGUAGE" == "en" ]]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
@@ -142,6 +145,33 @@ write_renew_hook() {
 # Po kazdym odnowieniu certyfikatu Let's Encrypt Apache musi go wczytac od nowa.
 systemctl reload apache2
 __TRYHACKX_HOOK__
+}
+
+write_reload_service() {
+    cat > "$1" <<__TRYHACKX_UNIT__
+# $MARKER
+[Unit]
+Description=Apache looks up the address of the home server again
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl reload apache2
+__TRYHACKX_UNIT__
+}
+
+write_reload_timer() {
+    cat > "$1" <<__TRYHACKX_UNIT__
+# $MARKER
+[Unit]
+Description=$HOME_TARGET is a dynamic name, and this Apache asks for it only at a reload
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+
+[Install]
+WantedBy=timers.target
+__TRYHACKX_UNIT__
 }
 
 # ---------------------------------------------------------------- checks
@@ -263,6 +293,7 @@ rollback() {
         fi
         index=$((index + 1))
     done
+    if [[ ! -f "$RELOAD_TIMER" ]]; then systemctl disable --now "$RELOAD_UNIT.timer" >/dev/null 2>&1 || true; fi
     if [[ "$HTTPS_WAS_ENABLED" -eq 0 ]]; then a2dissite -q "$SITE-ssl" >/dev/null 2>&1 || true; fi
     if [[ "$HTTP_WAS_ENABLED" -eq 0 ]]; then a2dissite -q "$SITE" >/dev/null 2>&1 || true; fi
     if apache2ctl configtest >/dev/null 2>&1; then
@@ -349,7 +380,7 @@ install_packages() {
 enable_modules() {
     local module
     step "Moduly Apache" "Apache modules"
-    for module in proxy proxy_http ssl headers; do
+    for module in proxy proxy_http ssl headers setenvif; do
         if a2query -q -m "$module" >/dev/null 2>&1; then
             continue
         fi
@@ -415,6 +446,39 @@ obtain_certificate() {
             "certbot has to ask you to accept the Let's Encrypt terms - run the script in a terminal."
     fi
     run certbot "${arguments[@]}"
+}
+
+remove_reload_timer() {
+    [[ -f "$RELOAD_TIMER" ]] || return 0
+    run systemctl disable --now "$RELOAD_UNIT.timer" || true
+    remove_if_ours "$RELOAD_TIMER"
+    remove_if_ours "$RELOAD_SERVICE"
+    run systemctl daemon-reload || true
+}
+
+follow_home_name() {
+    # Apache keeps the address it found for a name until it is reloaded, and a home line may get
+    # another one at any time. A newer Apache can be told to ask again; an older one refuses the word.
+    if [[ "$HOME_TARGET" == \[* || "$HOME_TARGET" =~ ^[0-9.]+$ ]]; then remove_reload_timer; return 0; fi
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '  (dry-run) ProxyPass ... addressttl=300\n'
+        return 0
+    fi
+    cp -p "$HTTPS_SITE" "$WORK/site-without-ttl"
+    sed -i -E 's#^([[:space:]]*ProxyPass /[^ ]* https://.*)$#\1 addressttl=300#' "$HTTPS_SITE"
+    if apache2ctl configtest >/dev/null 2>&1; then
+        remove_reload_timer
+        say "  Adres domu ($HOME_TARGET) jest sprawdzany co 5 minut." "  The home address ($HOME_TARGET) is looked up every 5 minutes."
+        return 0
+    fi
+    cp -p "$WORK/site-without-ttl" "$HTTPS_SITE"
+    install -d -m 0755 "$(dirname -- "$RELOAD_TIMER")"
+    install_plain write_reload_service "$RELOAD_SERVICE" 0644
+    install_plain write_reload_timer "$RELOAD_TIMER" 0644
+    systemctl daemon-reload
+    systemctl enable --now "$RELOAD_UNIT.timer"
+    say "  Adres domu ($HOME_TARGET) jest sprawdzany co 15 minut (zegar $RELOAD_UNIT.timer)." \
+        "  The home address ($HOME_TARGET) is looked up every 15 minutes (the timer $RELOAD_UNIT.timer)."
 }
 
 split_certificates() {
@@ -511,6 +575,7 @@ do_install() {
 
     step "Port 443: proxy do domu" "Port 443: the proxy home"
     run a2ensite -q "$SITE-ssl"
+    follow_home_name
     configtest
     reload_apache
 
@@ -632,6 +697,7 @@ do_remove() {
     remove_if_ours "$HTTPS_SITE"
     remove_if_ours "$HTTP_SITE"
     remove_if_ours "$RENEW_HOOK"
+    remove_reload_timer
     run rm -f "$PIN_FILE" "$MAINTENANCE_PAGE"
     run rmdir "$PIN_DIR" 2>/dev/null || true
     run rm -rf "$WEBROOT/.well-known"

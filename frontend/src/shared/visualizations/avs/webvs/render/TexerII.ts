@@ -25,6 +25,7 @@
  * read-back, and the per-pixel work off the processor.
  */
 import { avsLineMode, avsVisdata } from "../avsDraw";
+import { avsFrame } from "../avsWindow";
 import Component from "../Component";
 import { cpuFrameRun } from "../cpuFrameRun";
 import compileExpr from "../expr/compileExpr";
@@ -32,7 +33,7 @@ import { EelPort } from "../../eel-wasm-backend";
 import { gpuSprite, texerGpu } from "./texerGpu";
 import type { GpuSprite } from "./texerGpu";
 import type { ITexture, ResizeGeometry } from "./texerParticle";
-import { drawParticle, fistp, paddedTexture, resizeGeometry } from "./texerParticle";
+import { drawParticle, fistp, paddedTexture, resizeGeometry, turnedBitmaps } from "./texerParticle";
 
 const geometry: ResizeGeometry = { left2: 0, top2: 0, right2: 0, bottom2: 0, cx0: 0, cy0: 0, sdx: 0, sdy: 0 };
 
@@ -41,7 +42,7 @@ const POINT = ["i", "skip", "v", "sizex", "sizey", "red", "green", "blue", "x", 
 const [P_I, P_SKIP, P_V, P_SIZEX, P_SIZEY, P_RED, P_GREEN, P_BLUE, P_X, P_Y] = POINT.map((_, k) => k);
 
 /** e_texer2.cpp's overlaps_edge: does the particle reach over the edge at ±1? */
-function overlapsEdge(coord: number, size: number, sizePx: number, screenPx: number): boolean {
+export function overlapsEdge(coord: number, size: number, sizePx: number, screenPx: number): boolean {
     const half = (size * (sizePx - 1)) / screenPx;
     const abs = Math.abs(coord);
     return abs + half > 1.0 && abs - half < 1.0;
@@ -94,22 +95,10 @@ export default class TexerII extends Component {
                 }
                 const context = canvas.getContext("2d");
                 context.drawImage(image, 0, 0);
-                const normal = new Uint8Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
-                const width = canvas.width;
-                const height = canvas.height;
-                const flipped = new Uint8Array(normal.length);
-                const mirrored = new Uint8Array(normal.length);
-                const rot180 = new Uint8Array(normal.length);
-                for (let y = 0; y < height; y++) {
-                    for (let x = 0; x < width; x++) {
-                        const from = (y * width + x) * 4;
-                        const copy = (to: Uint8Array, at: number) => to.set(normal.subarray(from, from + 4), at * 4);
-                        copy(flipped, (height - y - 1) * width + x);
-                        copy(mirrored, (y + 1) * width - x - 1);
-                        copy(rot180, (height - y) * width - x - 1);
-                    }
-                }
-                const make = (data: Uint8Array) => paddedTexture(data, width, height);
+                const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
+                const normal = new Uint8Array(data.buffer);
+                const make = (pixels: Uint8Array) => paddedTexture(pixels, width, height);
+                const { flipped, mirrored, rot180 } = turnedBitmaps(normal, width, height);
                 this.textures = { flipped: make(flipped), mirrored: make(mirrored), normal: make(normal), rot180: make(rot180) };
                 if (this.sprite) {
                     this.main.getRctx().getGl().deleteTexture(this.sprite.texture);
@@ -138,11 +127,12 @@ export default class TexerII extends Component {
             return;
         }
         const gl = this.main.getRctx().getGl();
-        const W = gl.drawingBufferWidth;
-        const H = gl.drawingBufferHeight;
+        // Above AVS's window the particles grow with the frame (the resizing path).
+        const { w: W, h: H, scale } = avsFrame(this.main);
         const imageWidth = textures.normal.width;
         const imageHeight = textures.normal.height;
         // init_variables: every frame, before any code.
+        code.updateDimVars(this.main);
         code.i = 0;
         code.x = 0;
         code.y = 0;
@@ -174,8 +164,6 @@ export default class TexerII extends Component {
         const resize = Boolean(this.opts.resizing);
         const colorize = Boolean(this.opts.colorFiltering);
         const wrap = Boolean(this.opts.wrapAround);
-        // Above AVS's window the particles grow with the frame (the resizing path).
-        const scale = this.main.avsScale || 1;
         const tsm = this.parent.getTSM();
         // The resizing path in a mode GL blends exactly: on the GPU (texerGpu.ts).
         if ((resize || scale !== 1) && this.sprite === null && texerGpu(this.main).handles(line.mode)) {
@@ -236,8 +224,8 @@ export default class TexerII extends Component {
             if (wrap) {
                 // AVS 2.81's Texer II: wrapped once, the overlap measured on the unwrapped place.
                 const once = (value: number) => (value > 1.0 ? 2.0 : value < -1.0 ? -2.0 : 0.0);
-                const overlapsX = overlapsEdge(x, szx, imageWidth, W);
-                const overlapsY = overlapsEdge(y, szy, imageHeight, H);
+                const overlapsX = overlapsEdge(x, szx * scale, imageWidth, W);
+                const overlapsY = overlapsEdge(y, szy * scale, imageHeight, H);
                 x -= once(x);
                 y -= once(y);
                 const signX = x > 0 ? 2.0 : -2.0;

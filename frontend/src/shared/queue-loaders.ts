@@ -9,7 +9,7 @@ export type QueueWindow = (place: ListingPlace) => Promise<QueuePage>;
  * How to page through a source: every folder, search and playlist, shuffled or
  * not, is one listing with a fixed order, read by place.
  */
-export function queueWindows(source: QueueSource): QueueWindow {
+function queueWindows(source: QueueSource): QueueWindow {
   if (source.kind === "directory") return (place) => getQueuePage(source.id, place, source);
   const sort = source.shuffleMode !== "off" ? "random" : source.collectionSort ?? "position";
   // A playlist answers with at most a hundred rows, whatever the player's window is.
@@ -17,10 +17,8 @@ export function queueWindows(source: QueueSource): QueueWindow {
 }
 
 /**
- * Give a queue put back from storage its way to the rest of the listing: that is
- * a function, and a function does not survive `localStorage`.
- *
- * It runs from the shell on every page, because the player outlives them all.
+ * Give a queue put back from storage its way to the rest of the listing: that is a function, and a function does
+ * not survive `localStorage`. It runs from the shell on every page, because the player outlives them all.
  */
 export function restoreQueueWindows(player: AudioPlayer): void {
   const source = player.queueSourceInfo();
@@ -49,14 +47,12 @@ export function restoreQueueWindows(player: AudioPlayer): void {
 /** The queue asked for last, by whoever asked: an answer to an earlier one is thrown away. */
 let latest = 0;
 
-export type PlayOutcome = "playing" | "empty" | "superseded";
+type PlayOutcome = "playing" | "empty" | "superseded";
 
 /**
- * Play a folder, a search or a playlist, from its beginning or from one track.
- *
- * The track that was picked sounds at once, as a queue of one; the window of the
- * listing it stands in follows. In a fresh shuffle, or when the listing no longer
- * holds it, it stays at the head. The one thing nobody waits for is the sound.
+ * Play a folder, a search or a playlist, from its beginning or from one track. The track that was picked sounds at
+ * once, as a queue of one; the window of the listing it stands in follows. In a fresh shuffle, or when the listing
+ * no longer holds it, it stays at the head.
  */
 export async function playSource(
   player: AudioPlayer,

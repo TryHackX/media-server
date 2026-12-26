@@ -144,9 +144,9 @@ function drawChrome(): Surface {
 }
 
 /** A DOS name for the track: its first word or two, lower-case, eight letters at most. */
-function fileName(title: string): string {
-  const name = printable(title.split(/\s[—–-]\s/)[0] ?? "", font).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 8);
-  return `${name || "untitled"}.s3m`;
+function fileName(name: string): string {
+  const file = printable(name, font).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 8);
+  return `${file || "untitled"}.s3m`;
 }
 
 export function createScreamTracker(): RetroScene {
@@ -174,7 +174,7 @@ export function createScreamTracker(): RetroScene {
     put(s, 13, 6, decimal(song.pattern, 2), GREEN);
     put(s, 27, 6, decimal(song.row, 2), GREEN);
     put(s, 41, 6, "01", GREEN);
-    put(s, 52, 3, `${fileName(frame.track.title)} (S3M)`, GREEN);
+    put(s, 52, 3, `${fileName(frame.track.name)} (S3M)`, GREEN);
     put(s, 52, 4, "none", GREEN);
     put(s, 52, 5, hex(song.bpm, 2), GREEN);
     put(s, 52, 6, "06", GREEN);

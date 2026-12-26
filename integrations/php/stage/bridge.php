@@ -3,10 +3,13 @@
 declare(strict_types=1);
 
 use TryHackX\Media\Integration\AccountGateway;
+use TryHackX\Media\Integration\BridgeAccountStateException;
 use TryHackX\Media\Integration\BridgeAuthenticationException;
 use TryHackX\Media\Integration\BridgeAuthorizationException;
 use TryHackX\Media\Integration\BridgeCaptchaRequiredException;
 use TryHackX\Media\Integration\BridgeConfigLoader;
+use TryHackX\Media\Integration\BridgeConfirmationException;
+use TryHackX\Media\Integration\BridgeCsrfException;
 use TryHackX\Media\Integration\ProofOfWork;
 use TryHackX\Media\Integration\StepUpGuard;
 use TryHackX\Media\Integration\TwoFactor;
@@ -17,6 +20,7 @@ use TryHackX\Media\Integration\BridgeTime;
 use TryHackX\Media\Integration\BridgeUnavailableException;
 use TryHackX\Media\Integration\CatalogItemNotFoundException;
 use TryHackX\Media\Integration\CatalogTransferGateway;
+use TryHackX\Media\Integration\Database;
 use TryHackX\Media\Integration\GuestLinks;
 use TryHackX\Media\Integration\HomeShelves;
 use TryHackX\Media\Integration\LegacySessionBridge;
@@ -27,6 +31,7 @@ use TryHackX\Media\Integration\PermissionGroups;
 use TryHackX\Media\Integration\CaptchaGuard;
 use TryHackX\Media\Integration\CatalogActions;
 use TryHackX\Media\Integration\PlaylistImporter;
+use TryHackX\Media\Integration\SessionStore;
 use TryHackX\Media\Integration\TrustedProxy;
 
 // Before anything of the program is loaded: the files may be only half replaced.
@@ -42,6 +47,7 @@ if (is_file($updateMarker) && (json_decode((string) @file_get_contents($updateMa
 
 require_once __DIR__ . '/../BridgeException.php';
 require_once __DIR__ . '/../BridgeTime.php';
+require_once __DIR__ . '/../Database.php';
 require_once __DIR__ . '/../LegacyIdentity.php';
 require_once __DIR__ . '/../LegacySessionBridge.php';
 require_once __DIR__ . '/../TransferToken.php';
@@ -125,7 +131,7 @@ function bridgeJsonBody(int $maximumBytes = 65536): array
     }
     $contentType = strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0]));
     if ($contentType !== 'application/json') {
-        throw new BridgeRequestException('Wymagany jest application/json.');
+        throw new BridgeRequestException();
     }
     $body = file_get_contents('php://input', false, null, 0, $maximumBytes + 1);
     if (!is_string($body) || strlen($body) > $maximumBytes) {
@@ -138,7 +144,7 @@ function bridgeJsonBody(int $maximumBytes = 65536): array
     // digest now) was refused as malformed. Empty is allowed through and the
     // action's own validation decides whether that is enough.
     if (!is_array($decoded) || ($decoded !== [] && array_is_list($decoded))) {
-        throw new BridgeRequestException('Nieprawidłowe dane JSON.');
+        throw new BridgeRequestException();
     }
     return $decoded;
 }
@@ -227,7 +233,7 @@ function bridgeLibraryFilters(array $source): array
     foreach (LibraryBrowser::FILTERS as $name) {
         $value = $source[$name] ?? '';
         if (!is_string($value)) {
-            throw new BridgeRequestException('Invalid library filter.');
+            throw new BridgeRequestException();
         }
         $filters[$name] = $value;
     }
@@ -321,59 +327,21 @@ try {
         throw new BridgeRequestException('Ten endpoint wymaga HTTPS.');
     }
 
-    ini_set('session.use_only_cookies', '1');
-    ini_set('session.use_strict_mode', '1');
-    ini_set('session.cookie_httponly', '1');
     $sessionName = (string) ($config['session']['name'] ?? 'TRYHACKXSESSID');
-    session_name($sessionName);
     // The browser's standing with the accounts it has signed in to (see
     // AccountGateway::login); named after the session cookie, so two
     // installations on one host keep theirs apart the same way.
     $deviceCookieName = ((string) preg_replace('/SESSID$/D', '', $sessionName) ?: $sessionName) . 'DEVICE';
-    session_set_cookie_params([
-        'lifetime' => 0,
-        'path' => '/',
-        'secure' => $isHttps,
-        'httponly' => true,
-        'samesite' => 'Strict',
-    ]);
-    // Caching is named by this script alone: "no-store" for every JSON answer
-    // (above), an hour for a cover, a few minutes for the redirect to a
-    // thumbnail. PHP's own limiter would add "no-store, no-cache,
-    // must-revalidate", "Pragma: no-cache" and an Expires in the past to all of
-    // them, so a cover was fetched and read from the database on every view.
-    session_cache_limiter('');
-
     $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
     $action = $_GET['action'] ?? 'session';
     if (!is_string($action)) {
-        throw new BridgeRequestException('Nieprawidłowa akcja.');
+        throw new BridgeRequestException();
     }
 
-    // A session is opened for a browser that brings one, and for the sign-in
-    // page's first call, which is where one begins. Anything else arriving
-    // without the cookie has no session to read — it is refused as signed out
-    // further down — and used to be given a new session file all the same, one
-    // per request, for every probe and every crawler. A guest link carries its
-    // own key and never touches a session at all.
-    $carriesSession = is_string($_COOKIE[$sessionName] ?? null) && $_COOKIE[$sessionName] !== '';
-    if (!in_array($action, ['guest', 'guest_file'], true) && ($carriesSession || $action === 'auth_state')) {
-        if (!session_start()) {
-            throw new RuntimeException('Nie można uruchomić sesji.');
-        }
-    } else {
-        $_SESSION = [];
-    }
-
-    $database = new PDO(
+    $database = Database::open(
         bridgeConfigValue($config, 'database', 'dsn'),
         bridgeConfigValue($config, 'database', 'user'),
-        bridgeConfigValue($config, 'database', 'password'),
-        [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]
+        bridgeConfigValue($config, 'database', 'password')
     );
     bridgeClock($database);
     $sessionBridge = new LegacySessionBridge($database);
@@ -384,7 +352,8 @@ try {
         $database,
         Mailer::fromConfig($config),
         (string) ($config['app']['base_url'] ?? '/'),
-        bridgeDerivedKey(bridgeConfigValue($config, 'transfer', 'key'), 'tryhackx-device-cookie:v1')
+        bridgeDerivedKey(bridgeConfigValue($config, 'transfer', 'key'), 'tryhackx-device-cookie:v1'),
+        digestKey: bridgeDerivedKey(bridgeConfigValue($config, 'transfer', 'key'), 'tryhackx-client-digest:v1')
     );
     // Throttling i CAPTCHA liczą po adresie, a za proxy REMOTE_ADDR jest adresem
     // proxy — wszyscy staliby się jednym gościem. Nagłówek jest czytany wyłącznie
@@ -396,7 +365,25 @@ try {
         $trustedProxies
     );
 
-    $securitySettings = $accounts->securitySettings([...CaptchaGuard::settingKeys(), ...StepUpGuard::settingKeys(), 'twofa_require_admins']);
+    $securitySettings = $accounts->securitySettings(
+        [...CaptchaGuard::settingKeys(), ...StepUpGuard::settingKeys(), 'twofa_require_admins', SessionStore::SETTING]
+    );
+
+    // A session is opened for a browser that brings one, and for the sign-in
+    // page's first call, which is where one begins. Anything else arriving
+    // without the cookie has no session to read — it is refused as signed out
+    // further down — and used to be given a new session file all the same, one
+    // per request, for every probe and every crawler. A guest link carries its
+    // own key and never touches a session at all.
+    $sessions = new SessionStore($sessionName, $isHttps, $securitySettings[SessionStore::SETTING] ?? null);
+    $carriesSession = is_string($_COOKIE[$sessionName] ?? null) && $_COOKIE[$sessionName] !== '';
+    if (!in_array($action, ['guest', 'guest_file'], true) && ($carriesSession || $action === 'auth_state')) {
+        $sessions->open((string) $config['session']['path']);
+    } else {
+        $_SESSION = [];
+    }
+    $userAgent = is_string($_SERVER['HTTP_USER_AGENT'] ?? null) ? $_SERVER['HTTP_USER_AGENT'] : '';
+
     $proofOfWork = new ProofOfWork(
         $database,
         bridgeDerivedKey(bridgeConfigValue($config, 'transfer', 'key'), 'tryhackx-captcha-pow:v1'),
@@ -409,7 +396,7 @@ try {
     // paused or blocked. The proof is a "human pass" kept in this session and
     // bound to this client: granted by `captcha_pass`, good for a while.
     $stepUp = new StepUpGuard($database, $securitySettings);
-    $clientDigest = AccountGateway::clientHash($clientAddress);
+    $clientDigest = $accounts->clientDigest($clientAddress);
     $deviceCookieValue = is_string($_COOKIE[$deviceCookieName] ?? null) ? $_COOKIE[$deviceCookieName] : null;
     // A device counts only by a cookie this installation signed (deviceDigest):
     // the cookie as it arrives is whatever the visitor typed.
@@ -421,22 +408,31 @@ try {
         return is_array($pass) && ($pass['client'] ?? null) === $clientDigest && (int) ($pass['until'] ?? 0) > time()
             && ($earnedWith === null || ($pass['provider'] ?? null) === $earnedWith);
     };
+    // A provider that did not answer is replaced by proof of work, or nobody could sign in to switch it off.
+    $signInProvider = static fn (): string => (int) ($_SESSION['captcha_silent_until'] ?? 0) > time() ? 'pow' : $captcha->signInProvider();
     // Inside the application only proof of work can be shown (the CSP admits
     // no third-party script there); on the sign-in page, the chosen provider.
-    $stepUpChallenge = static function (bool $inApp) use ($captcha): BridgeCaptchaRequiredException {
+    $stepUpChallenge = static function (bool $inApp) use ($captcha, $signInProvider): BridgeCaptchaRequiredException {
         return new BridgeCaptchaRequiredException(
             'Potwierdź, że nie jesteś robotem.',
-            $captcha->publicConfig($inApp ? 'pow' : $captcha->signInProvider()) + ['action' => 'step_up']
+            $captcha->publicConfig($inApp ? 'pow' : $signInProvider()) + ['action' => 'step_up']
         );
     };
     /**
      * A sign-in page form that must come from a person: its own widget's token
      * (verified now), or a pass from an earlier challenge (spent by this form).
      */
-    $requireHuman = static function (string $flow, string $inlineToken) use ($captcha, $clientAddress, $hasHumanPass, $stepUpChallenge): void {
-        if ($inlineToken !== '') {
-            if (!$captcha->verify($captcha->signInProvider(), $inlineToken, $clientAddress, $flow)) {
-                bridgeAuthLog('captcha_failed', AccountGateway::clientHash($clientAddress), $flow);
+    $requireHuman = static function (string $flow, string $inlineToken) use ($captcha, $clientAddress, $clientDigest, $hasHumanPass, $stepUpChallenge, $signInProvider): void {
+        if ($inlineToken !== '' && $signInProvider() === $captcha->signInProvider()) {
+            try {
+                $isHuman = $captcha->verify($captcha->signInProvider(), $inlineToken, $clientAddress, $flow);
+            } catch (BridgeUnavailableException $silent) {
+                error_log('TryHackX bridge: the anti-bot provider ' . $captcha->signInProvider() . ' does not answer; asking for proof of work instead');
+                $_SESSION['captcha_silent_until'] = time() + 900;
+                throw $stepUpChallenge(false);
+            }
+            if (!$isHuman) {
+                bridgeAuthLog('captcha_failed', $clientDigest, $flow);
                 throw new BridgeRequestException('Weryfikacja antybotowa nie powiodła się. Spróbuj ponownie.');
             }
             return;
@@ -446,7 +442,7 @@ try {
         // nothing else), and these forms answer a signed-in session too — so
         // "any pass" let a cheap puzzle stand in for the provider the operator
         // chose for exactly these forms.
-        if ($hasHumanPass($captcha->signInProvider())) {
+        if ($hasHumanPass($signInProvider())) {
             unset($_SESSION['stepup_pass']);
             return;
         }
@@ -462,8 +458,10 @@ try {
     $twoFactorIssuer = 'TryHackX Media';
     // The last part of every sign-in, after the password and (when it is on)
     // the second factor: bind the session, remember the device, list the session.
-    $finishSignIn = static function (LegacyIdentity $identity, array $extra = []) use ($sessionBridge, $accounts, $deviceCookieName, $isHttps, $clientAddress): never {
+    $finishSignIn = static function (LegacyIdentity $identity, bool $untilClosed, bool $touch, array $extra = []) use ($sessionBridge, $sessions, $accounts, $deviceCookieName, $isHttps, $userAgent): never {
         $sessionBridge->bindSession($_SESSION, $identity->userId);
+        $sessions->keep($_SESSION, $untilClosed);
+        $_SESSION['touch'] = $touch;
         $deviceCookie = $accounts->deviceCookieFor($identity->userId);
         if ($deviceCookie !== null) {
             setcookie($deviceCookieName, $deviceCookie, [
@@ -480,8 +478,8 @@ try {
             $_SESSION,
             $identity,
             session_id() ?: '',
-            is_string($_SERVER['HTTP_USER_AGENT'] ?? null) ? $_SERVER['HTTP_USER_AGENT'] : '',
-            $clientAddress
+            $userAgent,
+            $sessions->idleSeconds
         );
         bridgeResponse(200, [
             'success' => true,
@@ -504,11 +502,16 @@ try {
     }
 
     if ($method === 'GET' && $action === 'auth_state') {
-        // Hands the sign-in page a CSRF token before any account exists in the
-        // session, tells it whether to offer a sign-up link, and passes the
-        // public captcha key so the widget can render. The secret stays here.
+        $signedInAs = null;
+        if (($_SESSION['logged_in'] ?? null) === true) {
+            try {
+                $signedInAs = $sessionBridge->resume($_SESSION, session_id() ?: '', $userAgent, $sessions->idleSeconds)->userId;
+            } catch (BridgeAuthenticationException) {
+            }
+        }
         bridgeResponse(200, [
-            'authenticated' => ($_SESSION['logged_in'] ?? null) === true,
+            'authenticated' => $signedInAs !== null,
+            'user_id' => $signedInAs,
             'registration_enabled' => $accounts->registrationEnabled(),
             'requires_activation' => $accounts->activationRequired(),
             'captcha' => [
@@ -550,7 +553,7 @@ try {
             // provider otherwise — so a cheap puzzle cannot stand in for the
             // provider the operator chose for the sign-in page.
             $inApp = ($_SESSION['logged_in'] ?? null) === true;
-            $provider = $inApp ? 'pow' : $captcha->signInProvider();
+            $provider = $inApp ? 'pow' : $signInProvider();
             if (!$captcha->verify($provider, $text('token'), $clientAddress, 'step_up')) {
                 bridgeAuthLog('captcha_failed', $clientDigest, $action);
                 throw new BridgeRequestException('Weryfikacja antybotowa nie powiodła się. Spróbuj ponownie.');
@@ -563,6 +566,9 @@ try {
             bridgeResponse(200, ['success' => true, 'expires_in' => $stepUp->passSeconds()]);
         }
         if ($action === 'login') {
+            foreach ($config['proxy']['unreadable'] ?? [] as $entry) {
+                error_log("TryHackX bridge: [proxy] trusted has an address nobody can read ({$entry}), so all visitors behind that proxy count as one");
+            }
             // "always": the form's own widget; "after N failures": asked only once
             // this client (or, from an unknown device, this account) has failed N times.
             if ($captcha->protects('login')
@@ -582,6 +588,8 @@ try {
                 throw $refused;
             }
             $userId = (int) $row['id'];
+            $sessionBridge->leave($_SESSION, session_id() ?: '');
+            $untilClosed = ($payload['until_closed'] ?? false) === true;
             $isOperator = in_array((string) $row['role'], ['admin', 'super_admin'], true) && (int) $row['is_guest'] !== 1;
             $hasSecondFactor = $twoFactor->isEnabled($userId);
             $mustSetUp = !$hasSecondFactor && $isOperator && ($securitySettings['twofa_require_admins'] ?? '0') === '1';
@@ -593,14 +601,14 @@ try {
                     session_regenerate_id(true);
                 }
                 unset($_SESSION['stepup_pass']);
-                $_SESSION['twofa_ticket'] = ['user_id' => $userId, 'expires' => time() + 300, 'setup' => $mustSetUp];
+                $_SESSION['twofa_ticket'] = ['user_id' => $userId, 'expires' => time() + 300, 'setup' => $mustSetUp, 'until_closed' => $untilClosed];
                 bridgeResponse(200, [
                     'success' => false,
                     'two_factor' => $mustSetUp ? 'setup' : 'code',
                     'csrf_token' => $sessionBridge->csrfToken($_SESSION),
                 ] + ($mustSetUp ? $twoFactor->beginSetup($userId, (string) $row['username'], $twoFactorIssuer) : []));
             }
-            $finishSignIn($accounts->openSession($_SESSION, $row));
+            $finishSignIn($accounts->openSession($_SESSION, $row), $untilClosed, ($payload['touch'] ?? false) === true);
         }
         if ($action === 'login_2fa') {
             $ticket = $_SESSION['twofa_ticket'] ?? null;
@@ -609,8 +617,16 @@ try {
                 throw new BridgeRequestException('Logowanie wygasło. Zaloguj się ponownie.');
             }
             $userId = (int) $ticket['user_id'];
+            $setup = ($ticket['setup'] ?? false) === true;
+            $recoveryCodes = [];
             try {
-                $accounts->assertSecondFactorAllowed($clientAddress, $userId);
+                $accepted = $accounts->checkCode($userId, $clientAddress, $deviceCookieValue, static function () use ($twoFactor, $userId, $text, $setup, &$recoveryCodes): ?string {
+                    if (!$setup) {
+                        return $twoFactor->verify($userId, $text('code'));
+                    }
+                    $recoveryCodes = $twoFactor->confirmSetup($userId, $text('code'));
+                    return $recoveryCodes === [] ? null : 'totp';
+                });
             } catch (BridgeRateLimitException $limited) {
                 // Too many wrong codes: back to the password, and a strike.
                 unset($_SESSION['twofa_ticket']);
@@ -618,15 +634,10 @@ try {
                 bridgeAuthLog('login_limited', $clientDigest, $action);
                 throw $limited;
             }
-            $setup = ($ticket['setup'] ?? false) === true;
-            $recoveryCodes = $setup ? $twoFactor->confirmSetup($userId, $text('code')) : [];
-            $accepted = $setup ? ($recoveryCodes !== [] ? 'totp' : null) : $twoFactor->verify($userId, $text('code'));
             if ($accepted === null) {
-                $accounts->recordSecondFactor($clientAddress, $userId, false);
                 bridgeAuthLog('second_factor_failed', $clientDigest, $action);
                 throw new BridgeRequestException('Nieprawidłowy kod.');
             }
-            $accounts->recordSecondFactor($clientAddress, $userId, true);
             unset($_SESSION['twofa_ticket']);
             $identity = $accounts->openSession($_SESSION, $accounts->signInRow($userId));
             $audit = new CatalogActions($database);
@@ -637,8 +648,21 @@ try {
                     'left' => $twoFactor->status($userId)['recovery_left'],
                 ]);
             }
-            $finishSignIn($identity, $recoveryCodes !== [] ? ['recovery_codes' => $recoveryCodes] : []);
+            $finishSignIn($identity, ($ticket['until_closed'] ?? false) === true, ($payload['touch'] ?? false) === true, $recoveryCodes !== [] ? ['recovery_codes' => $recoveryCodes] : []);
         }
+        $accountNumber = static function (string $username) use ($database): ?int {
+            $statement = $database->prepare('SELECT id FROM users WHERE username = :username LIMIT 1');
+            $statement->execute(['username' => $username]);
+            $id = $statement->fetchColumn();
+            return $id === false ? null : (int) $id;
+        };
+        // A step taken without a session — a sign-up, a link from the mailbox — is the account's own.
+        $logOwnStep = static function (string $username, string $event) use ($accountNumber, $database): void {
+            $id = $accountNumber($username);
+            if ($id !== null) {
+                (new CatalogActions($database))->auditEvent($id, $event, 'user', (string) $id);
+            }
+        };
         if ($action === 'register') {
             // Over the ladder's soft threshold, or always when the operator protects
             // registration: a person must be there. Counted once it may go on.
@@ -648,16 +672,25 @@ try {
             } elseif ($captcha->protects('register')) {
                 $requireHuman('register', $text('captcha_token'));
             }
+            // A name already taken is answered like a new one, and is no new account.
+            $taken = $accountNumber($text('username')) !== null;
             $result = $accounts->register($text('username'), $text('email'), $text('password'), $clientAddress);
+            if (!$taken) {
+                $logOwnStep($text('username'), 'user.register');
+            }
             bridgeResponse(201, ['success' => true] + $result);
         }
         if ($action === 'activate') {
-            bridgeResponse(200, ['success' => true, 'username' => $accounts->activate($text('token'))]);
+            $username = $accounts->activate($text('token'));
+            $logOwnStep($username, 'user.activate_link');
+            bridgeResponse(200, ['success' => true, 'username' => $username]);
         }
         if ($action === 'email_change_confirm') {
             // Pre-auth like activation: the link from the mailbox must work in a
             // browser that has no signed-in session.
-            bridgeResponse(200, ['success' => true, 'username' => $accounts->confirmEmailChange($text('token'))]);
+            $username = $accounts->confirmEmailChange($text('token'));
+            $logOwnStep($username, 'user.email_change');
+            bridgeResponse(200, ['success' => true, 'username' => $username]);
         }
         // Always reports success: whether an address is registered must not leak.
         if (!$stepUp->admit('resend', $preAuthSubjects, null, false)) {
@@ -675,20 +708,20 @@ try {
     // the link (see GuestLinks), never by who is asking.
     if ($action === 'guest' || $action === 'guest_file') {
         $guests = new GuestLinks($database);
-        if ($method === 'GET' && $action === 'guest') {
-            $token = $_GET['token'] ?? '';
-            bridgeResponse(200, ['guest' => $guests->open(is_string($token) ? $token : '')]);
-        }
         if ($method !== 'POST') {
-            header('Allow: GET, POST');
+            header('Allow: POST');
             bridgeResponse(405, ['error' => 'method_not_allowed']);
         }
+        // In the body, because web servers write addresses down.
         $guestPayload = bridgeJsonBody(4096);
         $token = $guestPayload['token'] ?? '';
+        if ($action === 'guest') {
+            bridgeResponse(200, ['guest' => $guests->open(is_string($token) ? $token : '')]);
+        }
         $itemId = $guestPayload['media_item_id'] ?? null;
         $inline = $guestPayload['inline'] ?? true;
         if (!is_string($token) || !is_int($itemId) || !is_bool($inline)) {
-            throw new BridgeRequestException('Nieprawidłowe żądanie gościa.');
+            throw new BridgeRequestException();
         }
         $guestGateway = new CatalogTransferGateway(
             $database,
@@ -700,16 +733,8 @@ try {
         ]);
     }
 
-    $identity = $sessionBridge->authenticate($_SESSION);
-    $sessionBridge->assertBound($_SESSION, $identity);
-    // Refuses the request if the session was closed elsewhere.
-    $sessionBridge->trackSession(
-        $_SESSION,
-        $identity,
-        session_id() ?: '',
-        is_string($_SERVER['HTTP_USER_AGENT'] ?? null) ? $_SERVER['HTTP_USER_AGENT'] : '',
-        $clientAddress
-    );
+    $identity = $sessionBridge->resume($_SESSION, session_id() ?: '', $userAgent, $sessions->idleSeconds);
+    $sessions->renew($_SESSION);
 
     // The ladder for a signed-in account: every request, the heavy ones also
     // under their own context ($appStepUp in the actions below). Counted by the
@@ -740,6 +765,25 @@ try {
     // written and released here. `$_SESSION` stays readable, and the identifier
     // is kept for the actions that name this session (its fingerprint).
     $sessionId = session_id() ?: '';
+    $sessionPrint = LegacySessionBridge::sessionFingerprint($sessionId);
+    if ($action === 'confirm_password') {
+        if ($method !== 'POST') {
+            header('Allow: POST');
+            bridgeResponse(405, ['error' => 'method_not_allowed']);
+        }
+        $sessionBridge->assertCsrf($_SESSION, $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+        $payload = bridgeJsonBody(8192);
+        $password = is_string($payload['password'] ?? null) ? $payload['password'] : '';
+        $accounts->requirePassword($identity->userId, $password, $clientAddress, $sessionPrint);
+        if ($twoFactor->isEnabled($identity->userId)) {
+            $code = is_string($payload['code'] ?? null) ? $payload['code'] : '';
+            if ($accounts->checkCode($identity->userId, $clientAddress, $deviceCookieValue, static fn (): ?string => $twoFactor->verify($identity->userId, $code)) === null) {
+                throw new BridgeRequestException('Nieprawidłowy kod.');
+            }
+        }
+        $_SESSION['confirmed_until'] = time() + 600;
+        bridgeResponse(200, ['success' => true, 'expires_in' => 600]);
+    }
     if ($action !== 'logout') {
         // Stored before the lock goes, so `session` and a later challenge only read it.
         $sessionBridge->csrfToken($_SESSION);
@@ -755,23 +799,18 @@ try {
         // Close the row before the session goes, otherwise the panel would keep
         // listing a browser that signed itself out until the row aged away.
         $sessionBridge->revokeCurrentSession($sessionId, $identity->userId);
-        $_SESSION = [];
-        $cookie = session_get_cookie_params();
-        $cookieOptions = [
-            'expires' => time() - 42000,
-            'path' => (string) ($cookie['path'] ?: '/'),
-            'secure' => (bool) $cookie['secure'],
-            'httponly' => true,
-            'samesite' => (string) ($cookie['samesite'] ?? 'Strict'),
-        ];
-        if (is_string($cookie['domain']) && $cookie['domain'] !== '') {
-            $cookieOptions['domain'] = $cookie['domain'];
-        }
-        setcookie(session_name(), '', $cookieOptions);
-        if (!session_destroy()) {
-            throw new RuntimeException('Nie można zakończyć sesji.');
-        }
+        $sessions->end();
         bridgeResponse(200, ['success' => true]);
+    }
+
+    // A panel left open for a minute must not be enough to take the server over for good.
+    $requireConfirmed = static function () use ($twoFactor, $identity): void {
+        if ((int) ($_SESSION['confirmed_until'] ?? 0) < time()) {
+            throw new BridgeConfirmationException('Podaj swoje hasło, aby to zrobić.', $twoFactor->isEnabled($identity->userId));
+        }
+    };
+    if ($identity->isGuest && in_array($action, ['account_password', 'account_email_request', 'twofa_begin', 'twofa_confirm', 'twofa_disable', 'twofa_recovery'], true)) {
+        throw new BridgeAuthorizationException('To konto jest wspólne. Hasło i zabezpieczenia zmienia administrator.');
     }
 
     $gateway = new CatalogTransferGateway(
@@ -801,7 +840,7 @@ try {
         $randomSeed = $_GET['random_seed'] ?? '';
         if (!is_string($kind) || ($directoryRaw !== null && $directoryRaw !== '' && !is_int($directoryId))
             || !is_int($page) || !is_int($limit) || !is_string($query) || !is_string($sort) || !is_string($randomSeed)) {
-            throw new BridgeRequestException('Invalid library parameters.');
+            throw new BridgeRequestException();
         }
         $filters = bridgeLibraryFilters($_GET);
         $actions->assertLibraryAccess($identity, $kind);
@@ -809,10 +848,20 @@ try {
             'library' => $library->browse($identity, $kind, $directoryId, $query, $page, $limit, $sort, $randomSeed, $filters),
         ]);
     }
+    if ($method === 'GET' && $action === 'item') {
+        $kind = $_GET['kind'] ?? null;
+        $itemId = filter_var($_GET['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if (!is_string($kind) || !is_int($itemId)) {
+            throw new BridgeRequestException();
+        }
+        $actions->assertLibraryAccess($identity, $kind);
+        bridgeResponse(200, $library->card($identity, $kind, $itemId));
+    }
+
     if ($method === 'GET' && $action === 'library_filters') {
         $kind = $_GET['kind'] ?? '';
         if (!is_string($kind)) {
-            throw new BridgeRequestException('Invalid library parameters.');
+            throw new BridgeRequestException();
         }
         $actions->assertLibraryAccess($identity, $kind);
         bridgeResponse(200, ['filters' => $library->filterOptions($kind)]);
@@ -838,7 +887,7 @@ try {
             || !is_string($shuffleMode)
             || !is_string($shuffleSeed)
         ) {
-            throw new BridgeRequestException('Invalid queue parameters.');
+            throw new BridgeRequestException();
         }
         $filters = bridgeLibraryFilters($_GET);
         $actions->assertLibraryAccess($identity, $kind);
@@ -861,7 +910,7 @@ try {
     if ($method === 'GET' && $action === 'continue') {
         $limit = filter_var($_GET['limit'] ?? '12', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 50]]);
         if (!is_int($limit)) {
-            throw new BridgeRequestException('Invalid continue parameters.');
+            throw new BridgeRequestException();
         }
         // Both libraries in one answer, each filtered by what the group may reach —
         // the start page shows them side by side and must not ask twice.
@@ -876,7 +925,7 @@ try {
         $shelf = $_GET['shelf'] ?? null;
         $seed = $_GET['seed'] ?? null;
         if (!is_int($limit) || ($shelf !== null && !is_string($shelf)) || ($seed !== null && !is_string($seed))) {
-            throw new BridgeRequestException('Invalid home parameters.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, [
             'home' => (new HomeShelves($database, $library, $identity, $actions->accessibleLibraries($identity)))
@@ -887,7 +936,7 @@ try {
         $mediaItemId = filter_var($_GET['media_item_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $limit = filter_var($_GET['limit'] ?? '8', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 24]]);
         if (!is_int($mediaItemId) || !is_int($limit)) {
-            throw new BridgeRequestException('Invalid up-next parameters.');
+            throw new BridgeRequestException();
         }
         $actions->assertLibraryAccess($identity, 'movies');
         bridgeResponse(200, ['up_next' => $library->upNext($identity, $mediaItemId, $limit)]);
@@ -895,14 +944,14 @@ try {
     if ($method === 'GET' && $action === 'account') {
         $username = $_GET['username'] ?? null;
         if ($username !== null && !is_string($username)) {
-            throw new BridgeRequestException('Invalid profile name.');
+            throw new CatalogItemNotFoundException('Ten profil nie istnieje albo jest prywatny.');
         }
         bridgeResponse(200, ['account' => $actions->account($identity, $username)]);
     }
     if ($method === 'GET' && $action === 'profile_search') {
         $query = $_GET['query'] ?? '';
         if (!is_string($query)) {
-            throw new BridgeRequestException('Invalid profile query.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, ['profiles' => $actions->profileSearch($identity, $query)]);
     }
@@ -916,7 +965,7 @@ try {
         $randomSeed = $_GET['random_seed'] ?? '';
         if (!is_string($section) || !is_string($kind) || !is_string($sort) || !is_int($page) || !is_int($limit)
             || ($username !== null && !is_string($username)) || !is_string($randomSeed)) {
-            throw new BridgeRequestException('Invalid account entries parameters.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, [
             'entries' => $actions->accountEntries($identity, $section, $kind, $sort, $page, $limit, $username, $randomSeed),
@@ -928,10 +977,10 @@ try {
         $visibility = $_GET['visibility'] ?? 'all';
         $sort = $_GET['sort'] ?? 'updated_desc';
         if (($kind !== null && !is_string($kind)) || !is_string($owner) || !is_string($visibility) || !is_string($sort)) {
-            throw new BridgeRequestException('Invalid collection kind.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, [
-            'collections' => $actions->collections($identity, $kind, $owner, $visibility, true, $sort),
+            'collections' => $actions->collections($identity, $kind, $owner, $visibility, true, $sort, namesOnly: ($_GET['names'] ?? '') === '1'),
         ]);
     }
     if ($method === 'GET' && $action === 'collection') {
@@ -944,7 +993,7 @@ try {
         $around = isset($_GET['around']) ? filter_var($_GET['around'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : null;
         if (!is_int($collectionId) || !is_int($page) || !is_int($limit) || !is_string($shuffleSeed)
             || !is_int($offset) || !is_string($sort) || $around === false) {
-            throw new BridgeRequestException('Invalid collection parameters.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, [
             'collection' => $actions->collectionPage($identity, $collectionId, $page, $limit, $shuffleSeed, $offset, $sort, $around),
@@ -953,7 +1002,7 @@ try {
     if ($method === 'GET' && $action === 'collection_preview') {
         $collectionId = filter_var($_GET['collection_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($collectionId)) {
-            throw new BridgeRequestException('Invalid playlist identifier.');
+            throw new BridgeRequestException();
         }
         // No own cover: the card falls back to the artwork of what is on the
         // list, which it already has as preview candidates.
@@ -970,7 +1019,7 @@ try {
         $limit = filter_var($_GET['limit'] ?? '25', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 100]]);
         $actor = $actorRaw === '' ? null : filter_var($actorRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_string($event) || !is_int($page) || !is_int($limit) || ($actorRaw !== '' && !is_int($actor))) {
-            throw new BridgeRequestException('Invalid activity parameters.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, ['activity' => $actions->activityLog($identity, $event, $actor, $page, $limit)]);
     }
@@ -982,13 +1031,13 @@ try {
             $collectionId = filter_var($_GET['collection_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             $format = $_GET['format'] ?? 'm3u';
             if (!is_int($collectionId) || !is_string($format)) {
-                throw new BridgeRequestException('Invalid export parameters.');
+                throw new BridgeRequestException();
             }
             $export = $actions->exportCollection($identity, $collectionId, $format);
         } else {
             $ratingsFormat = $_GET['format'] ?? 'csv';
             if (!is_string($ratingsFormat)) {
-                throw new BridgeRequestException('Invalid export parameters.');
+                throw new BridgeRequestException();
             }
             $export = $actions->exportRatings($identity, $ratingsFormat);
         }
@@ -1006,7 +1055,7 @@ try {
         $idRaw = $_GET['import_id'] ?? '';
         $importId = $idRaw === '' ? null : filter_var($idRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if ($idRaw !== '' && !is_int($importId)) {
-            throw new BridgeRequestException('Invalid import identifier.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, [
             'imports' => $importId === null
@@ -1018,14 +1067,14 @@ try {
         $folder = $_GET['folder'] ?? '';
         $status = $_GET['status'] ?? 'review';
         if (!is_string($folder) || !is_string($status)) {
-            throw new BridgeRequestException('Invalid folder parameters.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, ['works' => $actions->titleLookupFolderWorks($identity, $folder, $status)]);
     }
     if ($method === 'GET' && $action === 'admin_title_folders') {
         $status = $_GET['status'] ?? 'review';
         if (!is_string($status)) {
-            throw new BridgeRequestException('Invalid lookup parameters.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, ['folders' => $actions->titleLookupFolders($identity, $status)]);
     }
@@ -1034,7 +1083,7 @@ try {
         $page = filter_var($_GET['page'] ?? '1', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 10000]]);
         $limit = filter_var($_GET['limit'] ?? '25', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 100]]);
         if (!is_string($status) || !is_int($page) || !is_int($limit)) {
-            throw new BridgeRequestException('Invalid lookup parameters.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, ['lookups' => $actions->titleLookups($identity, $status, $page, $limit)]);
     }
@@ -1055,13 +1104,23 @@ try {
                     $overview['users']
                 );
                 return $overview;
-            })($actions->adminOverview($identity)) + ['groups' => $groups->all(), 'stepup' => $stepUp->recentSubjects()],
+            })($actions->adminOverview($identity)) + ['groups' => $groups->all(), 'stepup' => $stepUp->recentSubjects(), 'title_lookup_locked' => !$config['titles']['enabled'], 'notices' => [
+                ...array_map(static fn (string $entry): array => [
+                    'text' => 'Adres w [proxy] trusted jest nieczytelny, więc wszyscy goście za tym pośrednikiem liczą się jako jeden', 'detail' => $entry,
+                ], $config['proxy']['unreadable'] ?? []),
+                ...(isset($_SERVER['HTTP_X_FORWARDED_FOR']) && !TrustedProxy::isTrusted($remoteAddress, $trustedProxies) ? [[
+                    'text' => 'Strona działa za pośrednikiem, którego nie ma w [proxy] trusted, więc wszyscy goście liczą się jako jeden', 'detail' => $remoteAddress,
+                ]] : []),
+                ...(in_array($config['mail']['security'] ?? 'starttls', Mailer::SECURITY, true) ? [] : [[
+                    'text' => 'Nieznana wartość mail.security, więc poczta nie zostanie wysłana', 'detail' => (string) $config['mail']['security'],
+                ]]),
+            ]],
         ]);
     }
     if ($method === 'GET' && $action === 'preview') {
         $mediaItemId = filter_var($_GET['media_item_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($mediaItemId)) {
-            throw new BridgeRequestException('Invalid preview identifier.');
+            throw new BridgeRequestException();
         }
         $artwork = $actions->artwork($identity, $mediaItemId);
         if ($artwork !== null) {
@@ -1121,9 +1180,8 @@ try {
             'sessions' => $actions->activeSessions(
                 $identity,
                 is_int($subject) ? $subject : null,
-                LegacySessionBridge::sessionFingerprint($sessionId),
-                // What counts as open is what PHP itself would still accept.
-                (int) ini_get('session.gc_maxlifetime')
+                $sessionPrint,
+                $sessions->idleSeconds
             ),
         ]);
     }
@@ -1144,8 +1202,7 @@ try {
             'devices' => $actions->playbackQueues(
                 $identity,
                 is_string($device) ? $device : '',
-                // "Live" is what the session panel calls open (see 'sessions').
-                (int) ini_get('session.gc_maxlifetime')
+                $sessions->idleSeconds
             ),
         ]);
     }
@@ -1172,19 +1229,22 @@ try {
     if ($action === 'guest_link_create') {
         $actions->assertCanShare($identity);
         $appStepUp('guest_link');
-        bridgeResponse(201, ['link' => (new GuestLinks($database))->issue(
-            $identity,
-            $payload,
-            rtrim((string) ($config['app']['base_url'] ?? '/'), '/')
-        )]);
+        $link = (new GuestLinks($database))->issue($identity, $payload, rtrim((string) ($config['app']['base_url'] ?? '/'), '/'));
+        // What was opened, for how long and how much — never the address: it is the key.
+        $actions->auditEvent($identity->userId, 'guest_link.create', (string) $payload['target_kind'], (string) $payload['target_id'], [
+            'days' => $payload['days'] ?? null, 'max_downloads' => $link['max_downloads'],
+        ]);
+        bridgeResponse(201, ['link' => $link]);
     }
     if ($action === 'guest_link_revoke') {
-        bridgeResponse(200, (new GuestLinks($database))->revoke($identity, $payload));
+        $revoked = (new GuestLinks($database))->revoke($identity, $payload);
+        $actions->auditEvent($identity->userId, 'guest_link.revoke', 'guest_link', (string) $payload['link_id']);
+        bridgeResponse(200, $revoked);
     }
     if ($action === 'digest_subscribe') {
         $frequency = $payload['frequency'] ?? 'off';
         if (!is_string($frequency)) {
-            throw new BridgeRequestException('Nieprawidłowa częstotliwość powiadomień.');
+            throw new BridgeRequestException();
         }
         $digest->subscribe($identity->userId, $frequency);
         bridgeResponse(200, ['success' => true, 'digest' => $digest->subscription($identity->userId)]);
@@ -1201,7 +1261,7 @@ try {
     }
     if ($action === 'session_revoke') {
         // Closing "everywhere else" must not close the browser asking for it.
-        $payload['keep_fingerprint'] = LegacySessionBridge::sessionFingerprint($sessionId);
+        $payload['keep_fingerprint'] = $sessionPrint;
         bridgeResponse(200, $actions->revokeSessions($identity, $payload));
     }
     if ($action === 'visualizer_favorites_save') {
@@ -1213,7 +1273,7 @@ try {
         bridgeResponse(200, $actions->savePlaybackQueue(
             $identity,
             $payload,
-            LegacySessionBridge::sessionFingerprint($sessionId)
+            $sessionPrint
         ));
     }
     if ($action === 'playback_queue_forget') {
@@ -1278,7 +1338,7 @@ try {
         $collectionId = $payload['collection_id'] ?? null;
         $name = $payload['download_name'] ?? 'playlista.zip';
         if (!is_int($collectionId) || !is_string($name)) {
-            throw new BridgeRequestException('Invalid playlist archive request.');
+            throw new BridgeRequestException();
         }
         $gateway->assertDownloadScope($identity, 'folder');
         $appStepUp('download');
@@ -1287,16 +1347,22 @@ try {
         bridgeResponse(200, ['transfer' => $gateway->archive($identity, $ids, $name, 'folder')]);
     }
     if ($action === 'admin_user_create') {
+        if (($payload['role'] ?? 'user') !== 'user') {
+            $requireConfirmed();
+        }
         bridgeResponse(201, $actions->createUser($identity, $payload));
     }
     if ($action === 'admin_user_update') {
-        bridgeResponse(200, $actions->updateUser($identity, $payload));
+        bridgeResponse(200, $actions->updateUser($identity, $payload, $requireConfirmed));
     }
     if ($action === 'admin_user_activate') {
         bridgeResponse(200, $actions->activateUser($identity, $payload));
     }
     if ($action === 'admin_user_delete') {
-        bridgeResponse(200, $actions->deleteUser($identity, $payload));
+        if (($payload['dry_run'] ?? false) !== true) {
+            $requireConfirmed();
+        }
+        bridgeResponse(200, $actions->deleteUser($identity, $payload, Mailer::fromConfig($config)->forget(...)));
     }
     if ($action === 'admin_user_resend_activation') {
         if (!$identity->isOperator()) {
@@ -1304,7 +1370,7 @@ try {
         }
         $userId = filter_var($payload['user_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($userId)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator konta.');
+            throw new BridgeRequestException();
         }
         bridgeResponse(200, ['success' => true, 'spooled' => $accounts->adminResendActivation($userId)]);
     }
@@ -1315,10 +1381,11 @@ try {
         if (!is_string($current) || !is_string($new) || !is_string($confirm) || !hash_equals($new, $confirm)) {
             throw new BridgeRequestException('Potwierdzenie hasła nie pasuje.');
         }
-        $accounts->changePassword($identity->userId, $current, $new, $clientAddress);
+        $accounts->changePassword($identity->userId, $current, $new, $clientAddress, $sessionPrint);
+        $actions->auditEvent($identity->userId, 'user.password_change', 'user', (string) $identity->userId);
         // Everywhere else signs out; this browser stays.
         $sessionBridge->revokeOtherSessions($sessionId, $identity->userId, $identity->userId);
-        bridgeResponse(200, ['success' => true]);
+        bridgeResponse(200, ['success' => true, 'guest_links' => (new GuestLinks($database))->countOpen($identity->userId)]);
     }
     if ($action === 'twofa_begin' || $action === 'twofa_confirm' || $action === 'twofa_disable' || $action === 'twofa_recovery') {
         // Turning 2FA on starts with the password (a borrowed session must not
@@ -1327,24 +1394,19 @@ try {
         $password = is_string($payload['current_password'] ?? null) ? $payload['current_password'] : '';
         $code = is_string($payload['code'] ?? null) ? $payload['code'] : '';
         if ($action === 'twofa_confirm') {
-            $accounts->assertSecondFactorAllowed($clientAddress, $identity->userId);
-            $codes = $twoFactor->confirmSetup($identity->userId, $code);
-            if ($codes === []) {
-                $accounts->recordSecondFactor($clientAddress, $identity->userId, false);
+            $codes = $accounts->checkCode($identity->userId, $clientAddress, $deviceCookieValue, static fn (): ?array => $twoFactor->confirmSetup($identity->userId, $code) ?: null);
+            if ($codes === null) {
                 throw new BridgeRequestException('Nieprawidłowy kod.');
             }
             $actions->auditEvent($identity->userId, 'user.twofa_enable', 'user', (string) $identity->userId);
             bridgeResponse(200, ['recovery_codes' => $codes, 'twofa' => $twoFactor->status($identity->userId)]);
         }
-        if (!$accounts->verifyPassword($identity->userId, $password, $clientAddress)) {
-            throw new BridgeRequestException('Obecne hasło jest nieprawidłowe.');
-        }
+        $accounts->requirePassword($identity->userId, $password, $clientAddress, $sessionPrint);
         if ($action === 'twofa_begin') {
             bridgeResponse(200, $twoFactor->beginSetup($identity->userId, $identity->username, $twoFactorIssuer));
         }
-        $accepted = $twoFactor->verify($identity->userId, $code);
+        $accepted = $accounts->checkCode($identity->userId, $clientAddress, $deviceCookieValue, static fn (): ?string => $twoFactor->verify($identity->userId, $code));
         if ($accepted === null) {
-            $accounts->recordSecondFactor($clientAddress, $identity->userId, false);
             throw new BridgeRequestException('Nieprawidłowy kod.');
         }
         if ($action === 'twofa_disable') {
@@ -1359,9 +1421,10 @@ try {
     if ($action === 'admin_user_twofa_reset') {
         $userId = filter_var($payload['user_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($userId)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator konta.');
+            throw new BridgeRequestException();
         }
         $actions->assertManageableUser($identity, $userId);
+        $requireConfirmed();
         $removed = $twoFactor->disable($userId);
         $actions->auditEvent($identity->userId, 'user.twofa_reset', 'user', (string) $userId, ['had_two_factor' => $removed]);
         bridgeResponse(200, ['success' => true, 'removed' => $removed]);
@@ -1370,31 +1433,24 @@ try {
         $email = $payload['email'] ?? '';
         $password = $payload['current_password'] ?? '';
         if (!is_string($email) || !is_string($password)) {
-            throw new BridgeRequestException('Nieprawidłowe dane żądania.');
+            throw new BridgeRequestException();
         }
         // Reports success whether or not the address was free, so this endpoint
         // cannot be used to probe which mailboxes have accounts.
-        $result = $accounts->requestEmailChange($identity->userId, $email, $password);
+        $result = $accounts->requestEmailChange($identity->userId, $email, $password, $clientAddress, $sessionPrint);
+        $actions->auditEvent($identity->userId, 'user.email_request', 'user', (string) $identity->userId);
         bridgeResponse(200, ['success' => true, 'spooled' => $result['spooled']]);
     }
     if ($action === 'admin_group_save') {
-        if (!$identity->isOperator()) {
-            throw new BridgeAuthorizationException('Brak uprawnień administratora.');
-        }
-        $id = $groups->save($payload);
-        bridgeResponse(200, ['success' => true, 'id' => $id, 'groups' => $groups->all()]);
+        bridgeResponse(200, $actions->saveGroup($identity, $payload));
     }
     if ($action === 'admin_group_delete') {
-        if (!$identity->isOperator()) {
-            throw new BridgeAuthorizationException('Brak uprawnień administratora.');
-        }
         $id = filter_var($payload['id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($id)) {
-            throw new BridgeRequestException('Invalid group identifier.');
+            throw new BridgeRequestException();
         }
         $replacement = filter_var($payload['replacement_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        $groups->delete($id, is_int($replacement) ? $replacement : null);
-        bridgeResponse(200, ['success' => true, 'groups' => $groups->all()]);
+        bridgeResponse(200, $actions->deleteGroup($identity, $id, is_int($replacement) ? $replacement : null));
     }
     if ($action === 'admin_stepup_release') {
         if (!$identity->isOperator()) {
@@ -1402,13 +1458,16 @@ try {
         }
         $subject = $payload['subject'] ?? null;
         if (!is_string($subject)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator.');
+            throw new BridgeRequestException();
         }
         $stepUp->release($subject, $identity->userId);
         bridgeResponse(200, ['success' => true, 'stepup' => $stepUp->recentSubjects()]);
     }
     if ($action === 'admin_settings') {
-        bridgeResponse(200, $actions->saveAdminSettings($identity, $payload));
+        if ($identity->isOperator()) {
+            $captcha->assertUsable($payload);
+        }
+        bridgeResponse(200, $actions->saveAdminSettings($identity, $payload, $requireConfirmed));
     }
     if ($action === 'import_start' || $action === 'import_resolve'
         || $action === 'import_apply' || $action === 'import_discard') {
@@ -1422,7 +1481,7 @@ try {
             $sourceName = $payload['source_name'] ?? 'playlist';
             $mediaKind = $payload['media_kind'] ?? 'music';
             if (!is_string($encoded) || !is_string($sourceName) || !is_string($mediaKind)) {
-                throw new BridgeRequestException('Nieprawidłowe dane importu.');
+                throw new BridgeRequestException();
             }
             $document = base64_decode($encoded, true);
             if ($document === false) {
@@ -1435,7 +1494,7 @@ try {
             bridgeResponse(200, $importer->resolve($identity, $payload));
         }
         if (!is_int($importId)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator importu.');
+            throw new BridgeRequestException();
         }
         if ($action === 'import_apply') {
             bridgeResponse(200, $importer->apply($identity, $importId, $payload));
@@ -1462,7 +1521,7 @@ try {
             // interprets the numbers — they pass through as they were written.
             $hours = filter_var($payload['hours'] ?? 24, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 720]]);
             if (!is_int($hours)) {
-                throw new BridgeRequestException('Nieprawidłowy zakres statystyk.');
+                throw new BridgeRequestException();
             }
             $result = bridgeInternalPost($internalUrl . '/v1/stats', bridgeInternalApiKey(bridgeConfigValue($config, 'transfer', 'key')), ['hours' => $hours]);
             bridgeResponse(200, ['stats' => $result]);
@@ -1473,9 +1532,9 @@ try {
             bridgeResponse($started ? 202 : 200, ['subtitles' => $result]);
         }
         if ($action === 'admin_metadata') {
-            $limit = filter_var($payload['limit'] ?? 200, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 5000]]);
+            $limit = filter_var($payload['limit'] ?? 200, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 100000]]);
             if (!is_int($limit)) {
-                throw new BridgeRequestException('Nieprawidłowy rozmiar porcji.');
+                throw new BridgeRequestException();
             }
             $result = bridgeInternalPost($internalUrl . '/v1/metadata-worker', bridgeInternalApiKey(bridgeConfigValue($config, 'transfer', 'key')), ['limit' => $limit]);
             bridgeResponse(($result['status'] ?? '') === 'already_running' ? 200 : 202, ['metadata' => $result]);
@@ -1489,7 +1548,7 @@ try {
             $itemRaw = $payload['media_item_id'] ?? null;
             $itemId = $itemRaw === null ? null : filter_var($itemRaw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             if ($itemRaw !== null && !is_int($itemId)) {
-                throw new BridgeRequestException('Nieprawidłowy identyfikator pliku.');
+                throw new BridgeRequestException();
             }
             $requeued = $actions->retryMetadataJobs($identity, $itemId);
             if ($requeued === 0) {
@@ -1499,7 +1558,7 @@ try {
                 $result = bridgeInternalPost(
                     $internalUrl . '/v1/metadata-worker',
                     bridgeInternalApiKey(bridgeConfigValue($config, 'transfer', 'key')),
-                    ['limit' => min(5000, $requeued)]
+                    ['limit' => min(100000, $requeued)]
                 );
             } catch (RuntimeException $error) {
                 // Queued all the same: the next run, scheduled or by hand, reads them.
@@ -1515,7 +1574,7 @@ try {
             $limit = filter_var($payload['limit'] ?? 50, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 5000]]);
             $root = $payload['root'] ?? 'movies';
             if (!is_int($limit) || !is_string($root) || preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $root) !== 1) {
-                throw new BridgeRequestException('Nieprawidłowe parametry wyszukiwania gatunków.');
+                throw new BridgeRequestException();
             }
             $result = bridgeInternalPost($internalUrl . '/v1/title-worker', bridgeInternalApiKey(bridgeConfigValue($config, 'transfer', 'key')), ['limit' => $limit, 'root' => $root]);
             bridgeResponse(($result['status'] ?? '') === 'already_running' ? 200 : 202, ['title_worker' => $result]);
@@ -1524,7 +1583,7 @@ try {
         $kind = $payload['kind'] ?? null;
         if (!is_string($root) || preg_match('/^[a-z][a-z0-9_-]{0,31}$/D', $root) !== 1
             || !is_string($kind) || !in_array($kind, ['music', 'movies', 'mixed'], true)) {
-            throw new BridgeRequestException('Nieprawidłowe parametry skanu.');
+            throw new BridgeRequestException();
         }
         $result = bridgeInternalPost($internalUrl . '/v1/catalog-scan', bridgeInternalApiKey(bridgeConfigValue($config, 'transfer', 'key')), ['root' => $root, 'kind' => $kind]);
         bridgeResponse(202, ['scan' => $result]);
@@ -1536,7 +1595,7 @@ try {
         $filters = $payload['filters'] ?? [];
         $name = $payload['download_name'] ?? 'wyniki-wyszukiwania.zip';
         if (!is_int($directoryId) || !is_string($kind) || !is_string($query) || !is_array($filters) || !is_string($name)) {
-            throw new BridgeRequestException('Invalid search archive request.');
+            throw new BridgeRequestException();
         }
         $filters = bridgeLibraryFilters($filters);
         // Rights first: a group that may not do this should hear so, not "too
@@ -1555,7 +1614,7 @@ try {
         $kind = $payload['kind'] ?? null;
         $name = $payload['download_name'] ?? 'folder.zip';
         if (!is_int($directoryId) || !is_string($kind) || !is_string($name)) {
-            throw new BridgeRequestException('Invalid folder archive request.');
+            throw new BridgeRequestException();
         }
         $actions->assertLibraryAccess($identity, $kind);
         $scope = $library->directoryScope($kind, $directoryId);
@@ -1568,11 +1627,11 @@ try {
     if ($action === 'file') {
         $mediaItemId = $payload['media_item_id'] ?? null;
         if (!is_int($mediaItemId)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator pliku.');
+            throw new BridgeRequestException();
         }
         $inline = $payload['inline'] ?? true;
         if (!is_bool($inline)) {
-            throw new BridgeRequestException('Nieprawidłowy tryb transferu.');
+            throw new BridgeRequestException();
         }
         if (!$inline) {
             // Playing is not downloading; only a real download climbs this ladder.
@@ -1584,7 +1643,7 @@ try {
     if ($action === 'stereo') {
         $mediaItemId = $payload['media_item_id'] ?? null;
         if (!is_int($mediaItemId)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator filmu.');
+            throw new BridgeRequestException();
         }
         $appStepUp('compat');
         bridgeResponse(200, ['transfer' => $gateway->stereo($identity, $mediaItemId)]);
@@ -1594,7 +1653,7 @@ try {
         $ids = $payload['media_item_ids'] ?? null;
         $name = $payload['download_name'] ?? 'media.zip';
         if (!is_array($ids) || !is_string($name)) {
-            throw new BridgeRequestException('Nieprawidłowe dane archiwum.');
+            throw new BridgeRequestException();
         }
         $gateway->assertDownloadScope($identity, 'selection');
         $appStepUp('download');
@@ -1609,11 +1668,19 @@ try {
 // instead of a generic status; anything else stays opaque below.
 } catch (BridgeAuthorizationException $error) {
     bridgeResponse(403, ['error' => 'forbidden', 'message' => $error->getMessage()]);
+} catch (BridgeCsrfException $error) {
+    bridgeResponse(403, ['error' => 'csrf_invalid', 'message' => $error->getMessage()]);
+} catch (BridgeConfirmationException $error) {
+    bridgeResponse(403, ['error' => 'confirm_password', 'message' => $error->getMessage(), 'two_factor' => $error->twoFactor]);
+} catch (BridgeAccountStateException $error) {
+    // Not 401: the page takes that for the end of a session.
+    bridgeResponse(403, ['error' => $error->state, 'message' => $error->getMessage()]);
 } catch (CatalogItemNotFoundException $error) {
     bridgeResponse(404, ['error' => 'media_not_found', 'message' => $error->getMessage()]);
 } catch (BridgeRateLimitException $error) {
     if ($error->reason !== '' && isset($clientDigest, $action) && is_string($action)) {
-        bridgeAuthLog($error->reason === 'blocked' ? 'blocked' : 'paused', $clientDigest, $action);
+        // Another name than fail2ban reads: the whole house shares the address.
+        bridgeAuthLog((isset($identity) ? 'account_' : '') . ($error->reason === 'blocked' ? 'blocked' : 'paused'), $clientDigest, $action);
     }
     if ($error->retryAfter > 0) {
         header('Retry-After: ' . $error->retryAfter);

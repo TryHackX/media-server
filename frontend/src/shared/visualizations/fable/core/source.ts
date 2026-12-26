@@ -1,3 +1,6 @@
+import { calmMode } from "../../calm";
+import { SlowPicture } from "../../calm-picture";
+import { NewFrames } from "../../new-frames";
 import { COMMON } from "./glsl";
 import { Kit, type Program, type Target, type Uniforms } from "./kit";
 
@@ -39,6 +42,8 @@ void main() {
 `;
 
 const PAINTING_SIZE = 1024;
+/** The longer side of a picture on the card, at most: finer than any visualization shows it. A panorama can be wider than a texture may be. */
+const PICTURE_SIZE = 2048;
 
 export class Source {
   public kind: "none" | "image" | "video" = "none";
@@ -47,16 +52,36 @@ export class Source {
   private readonly kit: Kit;
   private readonly picture: WebGLTexture;
   private video: HTMLVideoElement | null = null;
+  private frames: NewFrames | null = null;
+  private readonly reduced = document.createElement("canvas");
+  private readonly most: number;
+  /** The video in the calm mode: a strobe filmed at a concert does not get through. */
+  private slow: SlowPicture | null = null;
   private painting: Target | null = null;
   private readonly program: Program;
   private seed = 0.37;
 
   public constructor(gl: WebGL2RenderingContext) {
     this.kit = new Kit(gl);
+    this.most = Math.min(PICTURE_SIZE, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || PICTURE_SIZE);
     this.picture = this.kit.imageTexture("mirror");
     // Compiled from the start, in the background where the browser can: the first frame that
     // needs the painting does not wait for it.
     this.program = this.kit.program(PAINTING);
+  }
+
+  /** The picture itself, or on a canvas as large as the card should have it. */
+  private fitted(source: HTMLImageElement | ImageBitmap | HTMLCanvasElement | HTMLVideoElement): TexImageSource & CanvasImageSource {
+    const scale = this.most / Math.max(this.width, this.height);
+    if (scale >= 1) return source;
+    const canvas = this.reduced;
+    canvas.width = Math.max(1, Math.round(this.width * scale));
+    canvas.height = Math.max(1, Math.round(this.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return source;
+    context.imageSmoothingQuality = "high";
+    context.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return canvas;
   }
 
   private upload(source: TexImageSource, mipmaps: boolean): void {
@@ -70,22 +95,27 @@ export class Source {
     if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
   }
 
-  /** A cover or a picture the listener picked. */
-  public setImage(image: HTMLImageElement | ImageBitmap | HTMLCanvasElement): void {
+  /** A cover or a picture the listener picked; false when the card would not take it. */
+  public setImage(image: HTMLImageElement | ImageBitmap | HTMLCanvasElement): boolean {
     this.video = null;
     this.width = "naturalWidth" in image ? image.naturalWidth : image.width;
     this.height = "naturalHeight" in image ? image.naturalHeight : image.height;
-    if (!this.width || !this.height) {
-      this.clear();
-      return;
+    if (this.width && this.height) {
+      const gl = this.kit.gl;
+      while (gl.getError() !== gl.NO_ERROR) { /* somebody else's */ }
+      this.upload(this.fitted(image), true);
+      this.kind = "image";
+      if (gl.getError() === gl.NO_ERROR) return true;
     }
-    this.upload(image, true);
-    this.kind = "image";
+    this.clear();
+    return false;
   }
 
   /** A video the listener picked: the caller plays (or seeks) it, `update` reads its frames. */
   public setVideo(video: HTMLVideoElement): void {
     this.video = video;
+    this.frames = new NewFrames(video);
+    this.slow = null;
     this.kind = "video";
     this.update();
   }
@@ -104,11 +134,16 @@ export class Source {
   /** Once a frame: the video's current frame, or the painting drawn anew. */
   public update(time = 0, energy = 0): void {
     if (this.kind === "video" && this.video) {
-      if (this.video.readyState >= 2 && this.video.videoWidth) {
-        this.width = this.video.videoWidth;
-        this.height = this.video.videoHeight;
-        this.upload(this.video, false);
-      }
+      const { video } = this;
+      if (video.readyState < 2 || !video.videoWidth) return;
+      this.slow = calmMode() ? this.slow ?? new SlowPicture() : null;
+      // The calm mode follows the video between its frames too.
+      if (!this.frames?.take() && !this.slow) return;
+      this.width = video.videoWidth;
+      this.height = video.videoHeight;
+      const picture = this.fitted(video);
+      this.slow?.follow(picture, this.width, this.height, performance.now());
+      this.upload(this.slow?.canvas ?? picture, false);
       return;
     }
     if (this.kind === "none") {

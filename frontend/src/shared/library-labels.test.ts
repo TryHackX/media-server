@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { decadeLabel, itemIconName, positiveId, resolutionLabel } from "./library-labels.ts";
+import { decadeLabel, itemIconName, positiveId, resolutionLabel, supportsThumbnail } from "./library-labels.ts";
 
 test("an id from an address is a positive whole number or nothing", () => {
   assert.equal(positiveId("42"), 42);
@@ -30,6 +30,11 @@ test("the width names the picture, the height only breaks ties", () => {
   assert.equal(resolutionLabel({ video_width: 1440, video_height: 1080 }), "1080p");
   assert.equal(resolutionLabel({ video_width: 7680, video_height: 4320 }), "8K");
   assert.equal(resolutionLabel({ video_width: 720, video_height: 576 }), "720×576");
+  // Wide, and held upright: the same sizes stand in the test of the filter (test_bridge_library.py).
+  assert.equal(resolutionLabel({ video_width: 3840, video_height: 1600 }), "4K");
+  assert.equal(resolutionLabel({ video_width: 1280, video_height: 536 }), "720p");
+  assert.equal(resolutionLabel({ video_width: 1080, video_height: 1920 }), "1080p");
+  assert.equal(resolutionLabel({ video_width: 720, video_height: 1280 }), "720p");
   assert.equal(resolutionLabel({ video_width: 0, video_height: 1080 }), null);
   assert.equal(resolutionLabel({}), null);
 });
@@ -52,4 +57,12 @@ test("a mark on the picture names a class, never a measurement", async () => {
   assert.equal(resolutionBadge({ video_width: 640, video_height: 480 }), null);
   assert.equal(resolutionBadge({ video_width: 720, video_height: 576 }), null);
   assert.equal(resolutionBadge({ video_width: null, video_height: null }), null);
+});
+
+test("thumbnail requests support lazy audio artwork", () => {
+  assert.equal(supportsThumbnail("audio"), true);
+  assert.equal(supportsThumbnail("other"), false);
+  assert.equal(supportsThumbnail(null), false);
+  assert.equal(supportsThumbnail("image"), true);
+  assert.equal(supportsThumbnail("video"), true);
 });

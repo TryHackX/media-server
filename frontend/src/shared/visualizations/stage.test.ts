@@ -51,7 +51,7 @@ function stageOf(members: string[], options: { broken?: Set<string>; warmup?: nu
       stage.play(choice, now, start);
       let dark = 1;
       for (const child of (stage.element as unknown as FakeNode).children) {
-        const layer = made.find((each) => each.element === child)!;
+        const layer = made.find((each) => child.contains(each.element))!;
         if (!child.classList.contains("is-visible")) continue;
         layer.seenAt ||= now;
         dark *= 1 - ease((now - layer.seenAt) / FADE);

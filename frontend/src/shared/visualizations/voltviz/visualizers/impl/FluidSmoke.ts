@@ -27,6 +27,7 @@ const FluidSmoke: VisualizerFactory = ({ container, settings: initialSettings })
   let latestSettings = initialSettings;
 
   let time = 0;
+  let sinceDrip = 0;
 
   const spawnParticles = (x: number, y: number, color: {h: number, s: number, l: number}, count: number, intensity: number) => {
     const currentSettings = latestSettings;
@@ -56,12 +57,16 @@ const FluidSmoke: VisualizerFactory = ({ container, settings: initialSettings })
 
   return {
     resize: (w, h, dpr) => c.resize(w, h, dpr),
-    frame({ audio, settings }) {
+    frame({ audio, settings, dt }) {
       latestSettings = settings;
       const w = canvas.width;
       const h = canvas.height;
       const currentSettings = settings;
-      time += 1 * currentSettings.speed;
+      // Fork: upstream moved the smoke by the frame; this many of its sixtieths of a second have passed.
+      const k = dt * 60;
+      const several = (count: number) => Math.floor(count * k + Math.random());
+      time += k * currentSettings.speed;
+      sinceDrip += k * currentSettings.speed;
 
       const dataArray = audio.spectrum({ fftSize: 256, smoothing: 0.8 });
 
@@ -80,19 +85,20 @@ const FluidSmoke: VisualizerFactory = ({ container, settings: initialSettings })
       // Spawn new particles based on audio
       // Orange for bass (top left drift)
       if (bass > 180) {
-        spawnParticles(cx - 50, cy - 50, {h: 25, s: 100, l: 50}, Math.floor((bass - 180) / 10), bass / 255);
+        spawnParticles(cx - 50, cy - 50, {h: 25, s: 100, l: 50}, several(Math.floor((bass - 180) / 10)), bass / 255);
       }
       // Green for mid (top right drift)
       if (mid > 140) {
-        spawnParticles(cx + 50, cy - 50, {h: 110, s: 90, l: 55}, Math.floor((mid - 140) / 10), mid / 255);
+        spawnParticles(cx + 50, cy - 50, {h: 110, s: 90, l: 55}, several(Math.floor((mid - 140) / 10)), mid / 255);
       }
       // Yellow for treble (bottom drift)
       if (treble > 100) {
-        spawnParticles(cx, cy + 100, {h: 55, s: 100, l: 50}, Math.floor((treble - 100) / 10), treble / 255);
+        spawnParticles(cx, cy + 100, {h: 55, s: 100, l: 50}, several(Math.floor((treble - 100) / 10)), treble / 255);
       }
 
       // Continuous slow spawn to keep it alive even when quiet
-      if (time % 5 === 0) {
+      if (sinceDrip >= 5) {
+        sinceDrip %= 5;
         spawnParticles(cx, cy, {h: 25, s: 100, l: 50}, 1, 0.2);
         spawnParticles(cx, cy, {h: 110, s: 90, l: 55}, 1, 0.2);
       }
@@ -110,18 +116,18 @@ const FluidSmoke: VisualizerFactory = ({ container, settings: initialSettings })
         const p = particles[i];
 
         // Update physics
-        p.x += p.vx + Math.sin(time * p.wobbleSpeed + p.wobbleOffset) * 2 * currentSettings.speed;
-        p.y += p.vy;
-        p.radius += p.growth * currentSettings.speed;
-        p.life -= p.maxLife * currentSettings.speed;
+        p.x += (p.vx + Math.sin(time * p.wobbleSpeed + p.wobbleOffset) * 2 * currentSettings.speed) * k;
+        p.y += p.vy * k;
+        p.radius += p.growth * currentSettings.speed * k;
+        p.life -= p.maxLife * currentSettings.speed * k;
 
         // Add some turbulence based on audio
-        p.vx += (Math.random() - 0.5) * (bass / 255) * 0.5;
-        p.vy += (Math.random() - 0.5) * (bass / 255) * 0.5;
+        p.vx += (Math.random() - 0.5) * (bass / 255) * 0.5 * Math.sqrt(k);
+        p.vy += (Math.random() - 0.5) * (bass / 255) * 0.5 * Math.sqrt(k);
 
         // Friction
-        p.vx *= 0.98;
-        p.vy *= 0.98;
+        p.vx *= Math.pow(0.98, k);
+        p.vy *= Math.pow(0.98, k);
 
         if (p.life <= 0 || p.radius > Math.max(w, h)) {
           particles.splice(i, 1);

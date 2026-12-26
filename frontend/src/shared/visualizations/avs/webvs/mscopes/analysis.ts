@@ -368,6 +368,12 @@ export class AudioFeatures {
     return Math.exp(-((this.written - at) / this.sr) / tau);
   }
 
+  /** The next onset is looked for in samples that all came after this moment: the splice is no attack. */
+  public gap(): void {
+    this.nextHopEnd = this.written + ONSET_N;
+    this.havePrevLog = false;
+  }
+
   private runHop(end: number, out: { kick: boolean; snare: boolean; hat: boolean; onsetPeak: number }): void {
     const N = ONSET_N;
     const H = N / 2;
@@ -654,6 +660,11 @@ export class MscopesAnalyzer {
 
   public setSampleRate(hz: number): void {
     this.features.setSampleRate(hz);
+  }
+
+  /** Samples were missed since the last frame: what comes now does not follow on from what was heard. */
+  public gap(): void {
+    this.features.gap();
   }
 
   /** Analyse after `count` new samples (oldest first) arrived over `frameDt` seconds. */

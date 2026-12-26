@@ -1,11 +1,12 @@
 import "./stage.css";
 
 import { t } from "../../i18n";
-import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
+import { decimate, rateFactor, scaledFftSize, stereoTap } from "../audio-rate";
 import { pcmTopByte, winampSpectrum } from "../avs/winamp-visdata";
 import { AUTO } from "../choice";
 import { amongFavorites, presetDeck } from "../random-next";
 import { readStored, writeStored } from "../storage";
+import { trackLine } from "../track";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool } from "../types";
 import { PictureBudget } from "./budget";
 import { GEISS_MAPS, geissMap, geissMapId, mapRatings } from "./maps";
@@ -77,59 +78,6 @@ function storage(): Storage | null {
   }
 }
 
-/** The track playing now as the player announces it ("title — artist"), or "" without one. */
-function playingTitle(): string {
-  const session = typeof navigator !== "undefined" && "mediaSession" in navigator ? navigator.mediaSession.metadata : null;
-  return session ? [session.title, session.artist].filter(Boolean).join(" — ") : "";
-}
-
-interface StereoTap {
-  left: AnalyserNode;
-  right: AnalyserNode;
-  disconnect(): void;
-}
-
-/**
- * Left and right of the player's node at full float precision (Winamp took the top byte of its
- * 16-bit samples, which bytes from getByteTimeDomainData are not). A mono track goes to both
- * channels, as Winamp gave it; null where the node cannot be split.
- */
-function stereoTap(node: AnalyserNode, factor: number): StereoTap | null {
-  const context = node.context;
-  try {
-    const mix = context.createGain();
-    mix.channelCount = 2;
-    mix.channelCountMode = "explicit";
-    mix.channelInterpretation = "speakers";
-    const splitter = context.createChannelSplitter(2);
-    const channel = (): AnalyserNode => {
-      const analyser = context.createAnalyser();
-      analyser.fftSize = scaledFftSize(TAP_SAMPLES, factor);
-      analyser.smoothingTimeConstant = 0;
-      return analyser;
-    };
-    const left = channel();
-    const right = channel();
-    node.connect(mix);
-    mix.connect(splitter);
-    splitter.connect(left, 0);
-    splitter.connect(right, 1);
-    return {
-      left,
-      right,
-      disconnect(): void {
-        try {
-          node.disconnect(mix);
-        } catch { /* już odłączony */ }
-        mix.disconnect();
-        splitter.disconnect();
-      }
-    };
-  } catch {
-    return null;
-  }
-}
-
 export async function createGeiss(analyser: AnalyserNode, options: ExternalOptions = {}): Promise<ExternalVisualizer> {
   // The stage: the picture, and the presets box over it.
   const stage = document.createElement("div");
@@ -144,7 +92,8 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
   // PCM (−128…127) and Winamp's 576-byte spectrum of them, read at 44.1/48 kHz on a faster
   // context (audio-rate.ts).
   const factor = rateFactor(analyser.context.sampleRate);
-  const tap = stereoTap(analyser, factor);
+  // At full float precision: Winamp took the top byte of its 16-bit samples, which getByteTimeDomainData's bytes are not.
+  const tap = stereoTap(analyser, scaledFftSize(TAP_SAMPLES, factor));
   const audio: WinampFrame = { wave: new Int16Array(WINAMP_SAMPLES * 2), spectrum: new Uint8Array(WINAMP_SAMPLES * 2) };
   const samples = [new Float32Array(WINAMP_SAMPLES), new Float32Array(WINAMP_SAMPLES)];
   const top = new Int16Array(WINAMP_SAMPLES);
@@ -156,9 +105,8 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
     decimate(raw, factor, out);
   };
   const listen = (): void => {
-    fill(tap?.left ?? analyser, samples[0]!);
-    if (tap) fill(tap.right, samples[1]!);
-    else samples[1]!.set(samples[0]!);
+    fill(tap.left, samples[0]!);
+    fill(tap.right, samples[1]!);
     for (let channel = 0; channel < 2; channel += 1) {
       const from = samples[channel]!;
       for (let index = 0; index < WINAMP_SAMPLES; index += 1) top[index] = pcmTopByte(from[index]!);
@@ -210,11 +158,11 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
   let listener: (() => void) | null = null;
   /**
    * The song's title. Geiss read Winamp's window title every frame, so started in the middle of
-   * a song it showed that title at once (and took its colour); the player announces only a new
-   * track, so a Geiss started later reads the one playing from the media session, in the
-   * player's "title — artist".
+   * a song it showed that title at once (and took its colour); so does this one, though the
+   * player announces only a new track.
    */
-  let title = playingTitle();
+  const playing = options.track?.();
+  let title = playing ? trackLine(playing) : "";
   let destroyed = false;
   /** Geiss's clock() runs from its start, without the pauses of a hidden page. */
   let clockStart = -1;
@@ -469,9 +417,9 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
       box.refresh();
       listener?.();
     },
-    announce(text: string): void {
-      title = text;
-      sim?.announce(text);
+    announce(track): void {
+      title = trackLine(track);
+      sim?.announce(title);
     },
     render(time: number): void {
       if (destroyed) return;
@@ -528,7 +476,7 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
       destroyed = true;
       listener = null;
       sim = null;
-      tap?.disconnect();
+      tap.disconnect();
       window.removeEventListener("storage", onStorage);
       stage.remove();
     }

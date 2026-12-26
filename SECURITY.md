@@ -34,15 +34,24 @@
   directories in Apache.
 - Do not place the repository tree in a public directory on Debian.
 
+## What is kept about people
+
+- A client address is stored only as an HMAC under the server's own key, so a copy of the database
+  does not give it away. Attempts to sign in and mailed links are forgotten after 30 days by the
+  scheduled run, messages written to disk instead of being sent after 14 (`[mail] spool_days`).
+- Deleting an account removes its address everywhere: counters, links and messages on disk.
+- Filmweb is asked for films by title, one at a time and never with anything about an account. The
+  panel and `[titles] enabled = false` switch it off.
+- A private profile is seen by its owner and by administrators. Every account can leave the shelf of
+  what is popular and the lists by other people's plays.
+
 ## Known limitations
 
 - A ticket is not registered in the database, so an individual ticket cannot be revoked before it
   expires. The short TTL bounds the risk; recorded grants are planned before the cutover.
 - Replacing a symlink between validation and open is a local TOCTOU race. Source directories and
   their symlinks must stay under the administrator's control.
-- The session cookie is the application's own (`TRYHACKXSESSID`, configurable under `[session]`).
-  It used to be the shared `PHPSESSID` of the portal that lived in the same DocumentRoot, so a
-  session here could be handed to — or taken over by — anything else on the host.
+- A session that is closed ends with its next request, not at once.
 
 ## Reporting
 

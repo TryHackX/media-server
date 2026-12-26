@@ -1,8 +1,6 @@
-/**
- * The library page's small answers that need no page: what an address
- * parameter means, how a decade or a picture is named.
- * No DOM and no translation in here, so Node can test it as it stands.
- */
+import type { MediaKind } from "./types";
+
+/** The library page's small answers that need no page: what an address parameter means, how a decade or a picture is named. */
 
 /** A positive whole number out of an address parameter, or null. */
 export function positiveId(value: string | null): number | null {
@@ -18,29 +16,24 @@ export function decadeLabel(decade: number | string): string {
 }
 
 /**
- * How a film's picture is worth naming on a card.
- *
- * The catalogue stores the exact height, but a viewer thinks in labels, and a
- * 2,35:1 film is 1920x800 rather than 1920x1080 — so the width decides the class
- * and the height only breaks ties.
+ * How a film's picture is worth naming on a card: a 2,35:1 film is 1920×800 rather than 1920×1080, and one held
+ * upright 1080×1920, so the longer side or the shorter one decides. The filter counts films by the same numbers
+ * (LibraryBrowser::PICTURE_CLASSES).
  */
 export function resolutionLabel(item: { video_width?: number | null; video_height?: number | null }): string | null {
   const width = item.video_width ?? 0;
   const height = item.video_height ?? 0;
   if (width <= 0 || height <= 0) return null;
-  if (width >= 7000 || height >= 4000) return "8K";
-  if (width >= 3400 || height >= 1800) return "4K";
-  if (width >= 2400 || height >= 1300) return "2K";
-  if (width >= 1800 || height >= 1000) return "1080p";
-  if (width >= 1200 || height >= 700) return "720p";
-  return `${width}×${height}`;
+  const longer = Math.max(width, height);
+  const shorter = Math.min(width, height);
+  const classes: Array<[string, number, number]> = [["8K", 7000, 4000], ["4K", 3400, 1800], ["2K", 2400, 1300], ["1080p", 1800, 1000], ["720p", 1200, 700]];
+  return classes.find(([, long, short]) => longer >= long || shorter >= short)?.[0] ?? `${width}×${height}`;
 }
 
 /**
- * The same, for a mark laid on the picture itself: only a class with a name
- * ("4K", "1080p"). A picture below 720p has none — "640×480" over a still is a
- * measurement, not something a viewer chooses a film by; the exact size stays
- * in the film's details.
+ * The same, for a mark laid on the picture itself: only a class with a name ("4K", "1080p"). A picture below 720p
+ * has none — "640×480" over a still is a measurement, not something a viewer chooses a film by; the exact size
+ * stays in the film's details.
  */
 export function resolutionBadge(item: { video_width?: number | null; video_height?: number | null }): string | null {
   const label = resolutionLabel(item);
@@ -55,4 +48,9 @@ export function itemIconName(item: { media_kind: string; file_extension?: string
   if (item.file_extension === "torrent") return "magnet";
   if (["zip", "rar", "7z"].includes(item.file_extension ?? "")) return "archive";
   return "file";
+}
+
+/** Whether the server draws a picture for a file of this kind. */
+export function supportsThumbnail(kind: MediaKind | null): kind is "audio" | "image" | "video" {
+  return kind === "audio" || kind === "image" || kind === "video";
 }

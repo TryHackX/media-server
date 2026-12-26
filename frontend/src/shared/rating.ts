@@ -1,5 +1,6 @@
 import { el } from "./dom";
-import { currentLanguage, t } from "./i18n";
+import { formatRating } from "./format";
+import { t } from "./i18n";
 import { pulse } from "./motion";
 import { starFill } from "./player-state";
 import { ratingAt, ratingStep } from "./rating-steps";
@@ -20,42 +21,20 @@ interface RatingPickerOptions {
   onSelect: (value: number) => void | Promise<void>;
 }
 
-function formattedRating(value: number): string {
-  // "4,5" in a Polish interface, "4.5" in an English one.
-  const locale = currentLanguage() === "en" ? "en-GB" : "pl-PL";
-  return value.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-}
-
 /** How long the arrow keys may rest before the value they stopped on is saved. */
 const KEY_COMMIT_MS = 800;
 
 /**
- * Five stars that take a rating in halves.
- *
- * One control, not ten. Each half star used to be a button of its own, so a
- * library page of fifty tracks put five hundred rating buttons in the tab order
- * — fourteen stops a card before the keyboard reached the next one — and each
- * was a target ten pixels wide, which no finger hits on purpose. The row is now
- * a single slider:
- *
- * - **pointer** — the place pressed along the row is the rating (the row is
- *   five equal stars, so the position is the value); a mouse sees it before
- *   pressing;
- * - **keyboard** — one tab stop; arrows move by half a star, Page Up/Down by a
- *   whole one, Home/End and the digits 1–5 jump; the value is saved when the
- *   keys rest, on Enter or Space at once, and Escape puts it back;
- * - **screen reader** — a slider named after the track, with its value read as
- *   "4,5 z 5".
- *
- * Choosing the rating already given clears it, as before — that is the caller's
- * rule (`onSelect` receives the value; it decides what the value means).
+ * Five stars that take a rating in halves: one slider, not ten buttons. The place pressed along the row is the
+ * rating; the arrows move by half a star, Page Up and Down by a whole one, Home, End and the digits jump, and the
+ * value is saved once the keys rest, or at once on Enter and Space.
  */
 export function ratingPicker(options: RatingPickerOptions): HTMLElement {
   const disabled = options.disabled === true;
   const visuals: HTMLSpanElement[] = [];
   for (let star = 1; star <= 5; star += 1) visuals.push(starVisual(options.value, star));
   const valueText = (value: number): string =>
-    value > 0 ? t("{value} z 5", { value: formattedRating(value) }) : t("Brak oceny");
+    value > 0 ? t("{value} z 5", { value: formatRating(value) }) : t("Brak oceny");
   const stars = el(
     "span",
     {
@@ -84,7 +63,7 @@ export function ratingPicker(options: RatingPickerOptions): HTMLElement {
     visuals.forEach((visual, index) => {
       visual.dataset.fill = starFill(value, index + 1);
     });
-    label.textContent = preview ? `${formattedRating(value)} / 5` : options.summary;
+    label.textContent = preview ? `${formatRating(value)} / 5` : options.summary;
     stars.setAttribute("aria-valuenow", String(value));
     stars.setAttribute("aria-valuetext", valueText(value));
   };
@@ -104,9 +83,7 @@ export function ratingPicker(options: RatingPickerOptions): HTMLElement {
     paint(value, true);
     void Promise.resolve(options.onSelect(value))
       .catch(() => restore())
-      // Ready again whatever the caller does next. It used to stay switched off
-      // until the caller replaced the picker — and one that did not left a row
-      // of stars that could be used exactly once.
+      // Ready again whatever the caller does next.
       .finally(() => {
         busy = false;
         stars.removeAttribute("aria-busy");

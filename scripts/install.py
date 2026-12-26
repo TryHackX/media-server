@@ -25,6 +25,12 @@ class InstallError(RuntimeError):
     """Something the person can act on; the message is the whole output."""
 
 
+def _say(text: str, /, **values: object) -> str:
+    """One sentence in the language of the installer that started this, Polish when nobody did."""
+    template = ENGLISH[text] if os.environ.get("MEDIA_SERVER_LANGUAGE") == "en" else text
+    return template.format(**values) if values else template
+
+
 def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
@@ -32,7 +38,7 @@ def _toml_string(value: str) -> str:
 def _absolute_directory(raw: str, label: str) -> Path:
     path = Path(raw).expanduser()
     if not path.is_absolute():
-        raise ValueError(f"{label} musi być ścieżką bezwzględną")
+        raise ValueError(_say("{label} musi być ścieżką bezwzględną", label=label))
     return path
 
 
@@ -40,13 +46,13 @@ def _root_argument(raw: str) -> tuple[str, Path]:
     root_id, separator, path = raw.partition("=")
     root_id = root_id.lower()
     if not separator or not root_id or not path:
-        raise argparse.ArgumentTypeError("Źródło wymaga formatu ID=ŚCIEŻKA, np. filmy=E:/Filmy")
+        raise argparse.ArgumentTypeError(_say("Źródło wymaga formatu ID=ŚCIEŻKA, np. filmy=E:/Filmy"))
     if not _ROOT_ID.fullmatch(root_id):
         raise argparse.ArgumentTypeError(
-            "ID źródła zaczyna się od litery i ma najwyżej 32 znaki: a-z bez polskich liter, cyfry, _ i -, np. ksiazki=E:/Książki"
+            _say("ID źródła zaczyna się od litery i ma najwyżej 32 znaki: a-z bez polskich liter, cyfry, _ i -, np. ksiazki=E:/Książki")
         )
     try:
-        return root_id, _absolute_directory(path, f"Źródło {root_id}")
+        return root_id, _absolute_directory(path, _say("Źródło {root_id}", root_id=root_id))
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
 
@@ -65,7 +71,7 @@ def _base_url_argument(raw: str) -> str:
     if value.startswith("/"):
         return value
     raise argparse.ArgumentTypeError(
-        "base_url musi być pełnym adresem (https://twoj.host/) albo ścieżką zaczynającą się od /"
+        _say("base_url musi być pełnym adresem (https://twoj.host/) albo ścieżką zaczynającą się od /")
     )
 
 
@@ -80,14 +86,12 @@ def _proxy_trusted_argument(raw: str) -> str:
     """
     entries = [entry for entry in re.split(r"[\s,]+", raw.strip()) if entry]
     if not entries:
-        raise argparse.ArgumentTypeError("Lista zaufanych proxy nie może być pusta")
+        raise argparse.ArgumentTypeError(_say("Lista zaufanych proxy nie może być pusta"))
     for entry in entries:
         try:
             ipaddress.ip_address(entry)
         except ValueError as exc:
-            raise argparse.ArgumentTypeError(
-                f"„{entry}” nie jest adresem IP — most porównuje adresy, nie nazwy"
-            ) from exc
+            raise argparse.ArgumentTypeError(_say("„{entry}” nie jest adresem IP, a most porównuje adresy, nie nazwy", entry=entry)) from exc
     return ", ".join(entries)
 
 
@@ -124,7 +128,7 @@ def _ffmpeg_config_value(raw: str) -> str:
 
 def _prompt_path(label: str, example: str) -> Path | None:
     while True:
-        value = input(f"{label}, np. {example} (Enter = pomiń): ").strip()
+        value = input(_say("{label}, np. {example} (Enter = pomiń): ", label=label, example=example)).strip()
         if not value:
             return None
         try:
@@ -134,7 +138,7 @@ def _prompt_path(label: str, example: str) -> Path | None:
             continue
         if path.is_dir():
             return path
-        print(f"Nie ma takiego folderu: {path}")
+        print(_say("Nie ma takiego folderu: {path}", path=path))
 
 
 def _build_config(
@@ -202,6 +206,13 @@ def _build_config(
             "[proxy]",
             f"trusted = {_toml_string(args.proxy_trusted)}",
         ])
+    if args.no_title_lookup:
+        lines.extend([
+            "",
+            "# Serwer nie pyta filmweb.pl o gatunki i lata filmów, więc nie wysyła tam ich tytułów.",
+            "[titles]",
+            "enabled = false",
+        ])
     for root_id, path in sorted(roots.items()):
         lines.extend(["", f"[roots.{root_id}]", f"path = {_toml_string(str(path))}"])
     return "\n".join(lines) + "\n"
@@ -216,7 +227,7 @@ def _restrict_config_permissions(path: Path) -> None:
     identity = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], check=True, capture_output=True)
     match = re.search(rb'"(S-1-[0-9-]+)"', identity.stdout)
     if match is None:
-        raise InstallError("Nie udało się odczytać numeru (SID) bieżącego konta Windows")
+        raise InstallError(_say("Nie udało się odczytać numeru (SID) bieżącego konta Windows"))
     current_sid = match.group(1).decode("ascii")
 
     subprocess.run(
@@ -266,10 +277,10 @@ def _write_private_config(path: Path, text: str) -> None:
 def _run_pip(commands: list[list[str]]) -> None:
     for command in commands:
         if subprocess.run(command, cwd=PROJECT_ROOT, check=False).returncode != 0:
-            raise InstallError(
+            raise InstallError(_say(
                 "Nie udało się pobrać albo zainstalować paczek Pythona. Sprawdź połączenie z internetem i spróbuj ponownie. "
                 "Pełny powód jest wyżej."
-            )
+            ))
 
 
 def _python_dependency_commands(
@@ -292,10 +303,10 @@ def _python_dependency_commands(
     lock_name = "requirements-dev.lock" if dev else "requirements.lock"
     lock_path = PROJECT_ROOT / lock_name
     if not lock_path.is_file():
-        raise InstallError(
-            f"Brak {lock_name}; instalacja musi być reprodukowalna. "
-            "Wygeneruj lock przez scripts/lock-deps.py albo użyj jawnie --no-lock."
-        )
+        raise InstallError(_say(
+            "Brak {lock_name}, a to on mówi, które wersje zainstalować. Wygeneruj go przez scripts/lock-deps.py albo użyj --no-lock.",
+            lock_name=lock_name,
+        ))
     source = ["--no-index", "--find-links", str(packages)] if packages is not None else []
     return [
         pip + source + ["--require-hashes", "-r", str(lock_path)],
@@ -304,14 +315,10 @@ def _python_dependency_commands(
 
 
 def _validate_existing_config(config_path: Path) -> str | None:
-    """Read a configuration we are not going to rewrite, and say now if it is broken.
+    """Read a configuration we are not going to rewrite, and say now what neither the service nor the site would take.
 
-    Without this the file is taken on faith and only `media-server check` — the
-    very last step, after the environment and the frontend are built — discovers
-    that it still says GENERATE_WITH_INSTALLER, or points at a drive nobody
-    mounted. Ten minutes of pip, then a traceback. The real loader is reused so
-    the rules cannot drift; it needs nothing but the standard library, and if it
-    ever does, validation steps aside rather than blocking the install.
+    The real loader is reused so the rules cannot drift; it needs nothing but the standard library, and
+    if it ever does, validation steps aside rather than blocking the install.
     """
     sys.path.insert(0, str(PROJECT_ROOT / "src"))
     try:
@@ -321,29 +328,91 @@ def _validate_existing_config(config_path: Path) -> str | None:
     finally:
         sys.path.pop(0)
     try:
-        load_config(config_path)
+        config = load_config(config_path)
     except ConfigError as failure:
         return str(failure)
-    return None
+    return "; ".join(config.bridge_errors) or None
 
 
 def _build_frontend() -> None:
     frontend = PROJECT_ROOT / "frontend"
     lockfile = frontend / "package-lock.json"
     if not lockfile.is_file():
-        raise InstallError("Brak frontend/package-lock.json; build musi być reprodukowalny")
+        raise InstallError(_say("Brak frontend/package-lock.json, a to on mówi, z czego zbudować stronę"))
 
     npm = next((path for name in ("npm.cmd", "npm") if (path := shutil.which(name))), None)
     if npm is None:
-        raise InstallError("Nie znaleziono npm; zainstaluj wspieraną wersję Node.js")
+        raise InstallError(_say("Nie znaleziono npm. Zainstaluj Node.js 22.12 lub nowszy."))
 
     subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=frontend, check=True)
     # A pack of which nothing is left stops the build instead of leaving a site without it.
     subprocess.run([npm, "run", "build"], cwd=frontend, check=True, env={"MEDIA_BUILD_STRICT": "1", **os.environ})
 
 
+ENGLISH = {
+    "{label} musi być ścieżką bezwzględną": "{label} must be an absolute path",
+    "Źródło wymaga formatu ID=ŚCIEŻKA, np. filmy=E:/Filmy": "A media folder is given as ID=PATH, for example films=E:/Films",
+    "ID źródła zaczyna się od litery i ma najwyżej 32 znaki: a-z bez polskich liter, cyfry, _ i -, np. ksiazki=E:/Książki":
+        "The ID of a folder starts with a letter and has at most 32 characters: a-z, digits, _ and -, for example books=E:/Books",
+    "Źródło {root_id}": "The folder {root_id}",
+    "base_url musi być pełnym adresem (https://twoj.host/) albo ścieżką zaczynającą się od /":
+        "base_url must be a full address (https://your.host/) or a path that starts with /",
+    "Lista zaufanych proxy nie może być pusta": "The list of trusted proxies must not be empty",
+    "„{entry}” nie jest adresem IP, a most porównuje adresy, nie nazwy": '"{entry}" is not an IP address, and the bridge compares addresses, not names',
+    "{label}, np. {example} (Enter = pomiń): ": "{label}, for example {example} (Enter = skip): ",
+    "Nie ma takiego folderu: {path}": "There is no such folder: {path}",
+    "Nie udało się odczytać numeru (SID) bieżącego konta Windows": "The number (SID) of the current Windows account could not be read",
+    "Nie udało się pobrać albo zainstalować paczek Pythona. Sprawdź połączenie z internetem i spróbuj ponownie. Pełny powód jest wyżej.":
+        "The Python packages could not be downloaded or installed. Check the internet connection and try again. The full reason is above.",
+    "Brak {lock_name}, a to on mówi, które wersje zainstalować. Wygeneruj go przez scripts/lock-deps.py albo użyj --no-lock.":
+        "{lock_name} is missing, and it says which versions to install. Make it with scripts/lock-deps.py or use --no-lock.",
+    "Brak frontend/package-lock.json, a to on mówi, z czego zbudować stronę": "frontend/package-lock.json is missing, and it says what the site is built from",
+    "Nie znaleziono npm. Zainstaluj Node.js 22.12 lub nowszy.": "npm was not found. Install Node.js 22.12 or newer.",
+    "Bezpieczny instalator TryHackX Media Server": "The safe installer of TryHackX Media Server",
+    "Prywatny katalog cache miniaturek; domyślnie runtime/thumbnails": "Private folder for thumbnails; runtime/thumbnails unless given",
+    "Prywatny katalog cache napisów WebVTT; domyślnie runtime/subtitles": "Private folder for WebVTT subtitles; runtime/subtitles unless given",
+    "Ścieżka do FFmpeg lub nazwa polecenia": "Path of FFmpeg, or the name of the command",
+    "Publiczny adres aplikacji, np. https://twoj.host/ (domyślnie katalog główny)": "Public address of the site, for example https://your.host/ (the root unless given)",
+    "Adresy reverse proxy przed serwerem, po przecinku (patrz docs/PUBLIC-EXPOSURE.md)": "Addresses of the reverse proxies in front of the server, separated by commas (see docs/PUBLIC-EXPOSURE.md)",
+    "Wykonaj reprodukowalny npm ci i produkcyjny build frontendu": "Also build the site with npm",
+    "Zainstaluj również zależności testowe": "Also install what the tests need",
+    "Instaluj z zakresów pyproject.toml zamiast z requirements*.lock (bez weryfikacji hashy)": "Install from the ranges of pyproject.toml instead of requirements*.lock (hashes are not checked)",
+    "Instaluj z paczek pobranych wcześniej przez pip download, bez łączenia się z internetem": "Install from packages fetched earlier with pip download, without going to the internet",
+    "Zastosuj migracje po instalacji": "Apply the migrations after the installation",
+    "Nie pytaj filmweb.pl o gatunki i lata filmów": "Do not ask filmweb.pl for genres and years of films",
+    "Tylko sprawdź istniejącą konfigurację, niczego nie zmieniaj": "Only check the configuration that is there, change nothing",
+    "nie ma tego pliku": "there is no such file",
+    "Popraw {path}: {problem}": "Correct {path}: {problem}",
+    "Polecenie {name} zakończyło się kodem {code}. Szczegóły są wyżej.": "The command {name} ended with code {code}. The details are above.",
+    "--config-only i --build-frontend nie mogą być użyte razem": "--config-only and --build-frontend cannot be used together",
+    "Wymagany jest Python 3.11 lub nowszy": "Python 3.11 or newer is needed",
+    "Port musi mieścić się w zakresie 1..65535": "A port must be between 1 and 65535",
+    "Istniejąca konfiguracja jest nie do użycia: {problem}": "The configuration that is already there cannot be used: {problem}",
+    "Popraw {path} albo usuń ten plik, a instalator utworzy nowy.": "Correct {path}, or delete the file and the installer makes a new one.",
+    "Folder z muzyką": "Folder with music",
+    "Folder z filmami": "Folder with films",
+    "Podaj przynajmniej jedno źródło przez --root, --music-root lub --movies-root": "Give at least one folder with --root, --music-root or --movies-root",
+    "Hasło konta {user} w bazie {name}: ": "Password of the account {user} in the database {name}: ",
+    "Podaj hasło bazy w zmiennej MEDIA_SERVER_DB_PASSWORD. W poleceniu widziałby je każdy.":
+        "Give the database password in the variable MEDIA_SERVER_DB_PASSWORD. In the command everybody would see it.",
+    "Nie ma folderów: {missing}": "These folders do not exist: {missing}",
+    "Konfiguracja już istnieje i zostaje bez zmian: {path}": "The configuration is already there and stays as it is: {path}",
+    "Prywatna konfiguracja: {path}": "The private configuration: {path}",
+    "Konfiguracja gotowa. Środowisko Pythona nie jest tworzone.": "The configuration is ready. No Python environment is made.",
+    "Środowisko Pythona: {path}": "The Python environment: {path}",
+    "Paczki Pythona z zakresów pyproject.toml, bez sprawdzania sum": "Python packages from the ranges of pyproject.toml, hashes not checked",
+    "Paczki Pythona w wersjach z pliku .lock, ze sprawdzaniem sum": "Python packages in the versions of the .lock file, hashes checked",
+    "Uwaga: część folderów z mediami jest teraz niedostępna (odłączony dysk?). Środowisko jest\ngotowe; podłącz dysk albo zmień foldery, a serwer zobaczy je przy następnym skanie.":
+        "Note: some of the media folders are out of reach now (a drive unplugged?). The environment is\nready; connect the drive or change the folders, and the server sees them at its next scan.",
+    "Kod {code}.": "Code {code}.",
+    "Konfiguracja nie przeszła sprawdzenia. {reason}": "The configuration did not pass the check. {reason}",
+    "Budowanie strony z frontend/package-lock.json": "Building the site from frontend/package-lock.json",
+    "Gotowe. Co dalej (baza, Apache, start usługi): docs/{guide}": "Ready. What comes next (the database, Apache, starting the service): docs/{guide}",
+}
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Bezpieczny instalator TryHackX Media Server")
+    parser = argparse.ArgumentParser(description=_say("Bezpieczny instalator TryHackX Media Server"))
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--root", action="append", type=_root_argument, default=[], metavar="ID=PATH")
     parser.add_argument("--music-root")
@@ -351,26 +420,27 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--thumbnail-cache",
         type=Path,
-        help="Prywatny katalog cache miniaturek; domyślnie runtime/thumbnails",
+        help=_say("Prywatny katalog cache miniaturek; domyślnie runtime/thumbnails"),
     )
     parser.add_argument(
         "--subtitle-cache",
         type=Path,
-        help="Prywatny katalog cache napisów WebVTT; domyślnie runtime/subtitles",
+        help=_say("Prywatny katalog cache napisów WebVTT; domyślnie runtime/subtitles"),
     )
 
-    parser.add_argument("--ffmpeg-path", default="ffmpeg", help="Ścieżka do FFmpeg lub nazwa polecenia")
+    parser.add_argument("--ffmpeg-path", default="ffmpeg", help=_say("Ścieżka do FFmpeg lub nazwa polecenia"))
     parser.add_argument(
         "--base-url",
         type=_base_url_argument,
-        help="Publiczny adres aplikacji, np. https://twoj.host/ (domyślnie katalog główny)",
+        help=_say("Publiczny adres aplikacji, np. https://twoj.host/ (domyślnie katalog główny)"),
     )
     parser.add_argument(
         "--proxy-trusted",
         type=_proxy_trusted_argument,
         metavar="ADRESY",
-        help="Adresy reverse proxy przed serwerem, po przecinku (patrz docs/PUBLIC-EXPOSURE.md)",
+        help=_say("Adresy reverse proxy przed serwerem, po przecinku (patrz docs/PUBLIC-EXPOSURE.md)"),
     )
+    parser.add_argument("--no-title-lookup", action="store_true", help=_say("Nie pytaj filmweb.pl o gatunki i lata filmów"))
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--db-host", default="127.0.0.1")
     parser.add_argument("--db-port", type=int, default=3306)
@@ -378,24 +448,25 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--db-user", default="media_server")
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--config-only", action="store_true")
+    parser.add_argument("--check-config", action="store_true", help=_say("Tylko sprawdź istniejącą konfigurację, niczego nie zmieniaj"))
     parser.add_argument(
         "--build-frontend",
         action="store_true",
-        help="Wykonaj reprodukowalny npm ci i produkcyjny build frontendu",
+        help=_say("Wykonaj reprodukowalny npm ci i produkcyjny build frontendu"),
     )
-    parser.add_argument("--dev", action="store_true", help="Zainstaluj również zależności testowe")
+    parser.add_argument("--dev", action="store_true", help=_say("Zainstaluj również zależności testowe"))
     parser.add_argument(
         "--no-lock",
         action="store_true",
-        help="Instaluj z zakresów pyproject.toml zamiast z requirements*.lock (bez weryfikacji hashy)",
+        help=_say("Instaluj z zakresów pyproject.toml zamiast z requirements*.lock (bez weryfikacji hashy)"),
     )
     parser.add_argument(
         "--packages",
         type=Path,
         metavar="KATALOG",
-        help="Instaluj z paczek pobranych wcześniej przez pip download, bez łączenia się z internetem",
+        help=_say("Instaluj z paczek pobranych wcześniej przez pip download, bez łączenia się z internetem"),
     )
-    parser.add_argument("--migrate", action="store_true", help="Zastosuj migracje po instalacji")
+    parser.add_argument("--migrate", action="store_true", help=_say("Zastosuj migracje po instalacji"))
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -423,19 +494,20 @@ def main(argv: list[str] | None = None) -> int:
         print(exc, file=sys.stderr)
     except subprocess.CalledProcessError as exc:
         sys.stdout.flush()
-        print(f"Polecenie {Path(str(exc.cmd[0])).name} zakończyło się kodem {exc.returncode}. Szczegóły są wyżej.", file=sys.stderr)
+        name = Path(str(exc.cmd[0])).name
+        print(_say("Polecenie {name} zakończyło się kodem {code}. Szczegóły są wyżej.", name=name, code=exc.returncode), file=sys.stderr)
     return 1
 
 
 def _install(args: argparse.Namespace) -> int:
     if args.config_only and args.build_frontend:
-        print("--config-only i --build-frontend nie mogą być użyte razem", file=sys.stderr)
+        print(_say("--config-only i --build-frontend nie mogą być użyte razem"), file=sys.stderr)
         return 1
     if sys.version_info < (3, 11):
-        print("Wymagany jest Python 3.11 lub nowszy", file=sys.stderr)
+        print(_say("Wymagany jest Python 3.11 lub nowszy"), file=sys.stderr)
         return 1
     if not 1 <= args.port <= 65535 or not 1 <= args.db_port <= 65535:
-        print("Port musi mieścić się w zakresie 1..65535", file=sys.stderr)
+        print(_say("Port musi mieścić się w zakresie 1..65535"), file=sys.stderr)
         return 1
 
     config_path = args.config.expanduser().resolve()
@@ -447,6 +519,11 @@ def _install(args: argparse.Namespace) -> int:
     if args.movies_root:
         roots["movies"] = _absolute_directory(args.movies_root, "Movies")
     password = os.environ.get("MEDIA_SERVER_DB_PASSWORD", "")
+    if args.check_config:
+        problem = _validate_existing_config(config_path) if config_exists else _say("nie ma tego pliku")
+        if problem is not None:
+            print(_say("Popraw {path}: {problem}", path=config_path, problem=problem), file=sys.stderr)
+        return 0 if problem is None else 1
     if config_exists:
         # Re-runs (e.g. recreating .venv after moving the tree) never rewrite the private
         # config, so media roots and the database password are not demanded again —
@@ -454,29 +531,29 @@ def _install(args: argparse.Namespace) -> int:
         # instead of after the environment and the frontend are already built.
         problem = _validate_existing_config(config_path)
         if problem is not None:
-            print(f"Istniejąca konfiguracja jest nie do użycia: {problem}", file=sys.stderr)
-            print(f"Popraw {config_path} albo usuń ją, żeby instalator utworzył nową.", file=sys.stderr)
+            print(_say("Istniejąca konfiguracja jest nie do użycia: {problem}", problem=problem), file=sys.stderr)
+            print(_say("Popraw {path} albo usuń ten plik, a instalator utworzy nowy.", path=config_path), file=sys.stderr)
             return 1
     else:
         if not roots and not args.non_interactive:
             examples = ("D:/Muzyka", "D:/Filmy") if os.name == "nt" else ("/srv/media/muzyka", "/srv/media/filmy")
-            for root_id, label, example in (("music", "Folder z muzyką", examples[0]), ("movies", "Folder z filmami", examples[1])):
+            for root_id, label, example in (("music", _say("Folder z muzyką"), examples[0]), ("movies", _say("Folder z filmami"), examples[1])):
                 path = _prompt_path(label, example)
                 if path is not None:
                     roots[root_id] = path
         if not roots:
-            print("Podaj przynajmniej jedno źródło przez --root, --music-root lub --movies-root", file=sys.stderr)
+            print(_say("Podaj przynajmniej jedno źródło przez --root, --music-root lub --movies-root"), file=sys.stderr)
             return 1
 
         if not password and not args.non_interactive:
-            password = getpass.getpass("Hasło użytkownika jednej bazy media_server: ")
+            password = getpass.getpass(_say("Hasło konta {user} w bazie {name}: ", user=args.db_user, name=args.db_name))
         if not password:
-            print("Ustaw MEDIA_SERVER_DB_PASSWORD; hasło nie jest przyjmowane jako argument CLI", file=sys.stderr)
+            print(_say("Podaj hasło bazy w zmiennej MEDIA_SERVER_DB_PASSWORD. W poleceniu widziałby je każdy."), file=sys.stderr)
             return 1
 
     missing = [f"{root_id}={path}" for root_id, path in roots.items() if not path.is_dir()]
     if missing:
-        print("Nie istnieją katalogi źródłowe: " + ", ".join(missing), file=sys.stderr)
+        print(_say("Nie ma folderów: {missing}", missing=", ".join(missing)), file=sys.stderr)
         return 1
 
     thumbnail_cache = (
@@ -491,9 +568,9 @@ def _install(args: argparse.Namespace) -> int:
     )
 
     if config_exists:
-        print(f"Konfiguracja już istnieje i nie zostanie nadpisana: {config_path}")
+        print(_say("Konfiguracja już istnieje i zostaje bez zmian: {path}", path=config_path))
     else:
-        print(f"Utworzenie prywatnej konfiguracji: {config_path}")
+        print(_say("Prywatna konfiguracja: {path}", path=config_path))
         if not args.dry_run:
             config_path.parent.mkdir(parents=True, exist_ok=True)
             thumbnail_cache.mkdir(parents=True, exist_ok=True)
@@ -504,20 +581,20 @@ def _install(args: argparse.Namespace) -> int:
             )
 
     if args.config_only:
-        print("Konfiguracja gotowa; pominięto tworzenie środowiska Python.")
+        print(_say("Konfiguracja gotowa. Środowisko Pythona nie jest tworzone."))
         return 0
 
     venv_path = PROJECT_ROOT / ".venv"
     python = _python_in_venv(venv_path)
     if not _venv_is_usable(python):
-        print(f"Tworzenie środowiska Python: {venv_path}")
+        print(_say("Środowisko Pythona: {path}", path=venv_path))
         if not args.dry_run:
             venv.EnvBuilder(with_pip=True, clear=True).create(venv_path)
     commands = _python_dependency_commands(python, dev=args.dev, no_lock=args.no_lock, packages=args.packages)
     if args.no_lock:
-        print("Instalacja zależności w prywatnym venv z zakresów pyproject.toml (bez weryfikacji hashy)")
+        print(_say("Paczki Pythona z zakresów pyproject.toml, bez sprawdzania sum"))
     else:
-        print("Instalacja zależności w prywatnym venv z locka z hashami")
+        print(_say("Paczki Pythona w wersjach z pliku .lock, ze sprawdzaniem sum"))
     if not args.dry_run:
         _run_pip(commands)
         check_command = [str(python), "-m", "media_server", "--config", str(config_path), "check"]
@@ -529,14 +606,13 @@ def _install(args: argparse.Namespace) -> int:
             # `check` answers 2 for one thing only: a media folder it cannot see (a drive
             # unplugged, a share asleep). The environment is ready all the same, so an update
             # or a repair goes on instead of ending in a traceback.
-            print(
+            print(_say(
                 "Uwaga: część folderów z mediami jest teraz niedostępna (odłączony dysk?). Środowisko jest\n"
-                "gotowe; podłącz dysk albo zmień foldery, a serwer zobaczy je przy następnym skanie.",
-                file=sys.stderr,
-            )
+                "gotowe; podłącz dysk albo zmień foldery, a serwer zobaczy je przy następnym skanie."
+            ), file=sys.stderr)
         elif checked.returncode != 0:
-            reason = (checked.stderr or "").strip().rpartition("\n")[2] or f"Kod {checked.returncode}."
-            print(f"Konfiguracja nie przeszła sprawdzenia. {reason}", file=sys.stderr)
+            reason = (checked.stderr or "").strip().rpartition("\n")[2] or _say("Kod {code}.", code=checked.returncode)
+            print(_say("Konfiguracja nie przeszła sprawdzenia. {reason}", reason=reason), file=sys.stderr)
             return checked.returncode
         if args.migrate:
             subprocess.run(
@@ -546,13 +622,11 @@ def _install(args: argparse.Namespace) -> int:
             )
 
     if args.build_frontend:
-        print("Budowanie wspólnego frontendu z frontend/package-lock.json")
+        print(_say("Budowanie strony z frontend/package-lock.json"))
         if not args.dry_run:
             _build_frontend()
 
-    print("Instalacja przygotowana. Migracje i konfiguracja Apache nie są wykonywane bez jawnych opcji.")
-    print("Windows: scripts\\start-windows.bat")
-    print("Debian:   zobacz docs/INSTALL-DEBIAN.md")
+    print(_say("Gotowe. Co dalej (baza, Apache, start usługi): docs/{guide}", guide="INSTALL-WINDOWS.md" if os.name == "nt" else "INSTALL-DEBIAN.md"))
     return 0
 
 

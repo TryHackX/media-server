@@ -1,7 +1,9 @@
 import { t } from "../../i18n";
+import { AdaptiveScale } from "../adaptive";
 import { PresetChoice } from "../choice";
 import { failedPresets } from "../failed-presets";
 import { fetchJson, FILE_LIMIT_MS, Unavailable } from "../fetching";
+import { FrameLimit } from "../frame-limit";
 import { presetDeck } from "../random-next";
 import { readStored, writeStored } from "../storage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool } from "../types";
@@ -37,12 +39,10 @@ const POOL_KEY = "media-visualizer-pack:shaders";
 const ALL_POOL = "all";
 const MAX_PIXEL_RATIO = 2;
 const MAX_PIXELS = 2560 * 1440;
-/** Monkey Hi Hat's FrameRateLimit: feedback shaders move per frame, not per second. */
-const FRAME_MS = 1000 / 60;
 /** How long the picture may stay black while music plays before Auto moves on. */
 const DARK_SECONDS = 6;
-/** The picture may get this much smaller, side by side, when frames come too slowly. */
-const MIN_SCALE = 0.35;
+/** The frame time (ms) a preset's picture is made smaller for (adaptive.ts, which allows some more). */
+const SLOW_MS = 1000 / 40;
 
 /** Visualizations tried under an effect when their files do not come. */
 const UNDER_TRIES = 3;
@@ -124,11 +124,16 @@ export async function createShaders(
   let cssWidth = 0;
   let cssHeight = 0;
   let ratio = 1;
-  let scale = 1;
-  const scales = new Map<string, number>();
+  /** Monkey Hi Hat's FrameRateLimit: feedback shaders move per frame, not per second. */
+  const limit = new FrameLimit();
   let lastFrame = 0;
-  const intervals: number[] = [];
-  let adaptedAt = 0;
+  /** Each preset's size, kept for when it comes back. */
+  const sizes = new Map<string, AdaptiveScale>();
+  const sizeOf = ({ entry }: Layer): AdaptiveScale => {
+    let size = sizes.get(entry.id);
+    if (!size) sizes.set(entry.id, size = new AdaptiveScale(SLOW_MS));
+    return size;
+  };
   const seed = Math.random();
   let darkSince = 0;
   let probedAt = 0;
@@ -181,10 +186,11 @@ export async function createShaders(
     }
   };
 
-  /** The sizes a layer draws at: the canvas's (made smaller by `scale`), within each shader's limit. */
+  /** The sizes a layer draws at: the canvas's, smaller where frames came too slowly, within each shader's limit. */
   const resizeLayer = (layer: Layer): void => {
     const graph = layer.graph;
     if (!graph || !canvas.width) return;
+    const { scale } = sizeOf(layer);
     const width = canvas.width * scale;
     const height = canvas.height * scale;
     graph.resize(...limitSize(width, height, graph.program.limit));
@@ -229,7 +235,6 @@ export async function createShaders(
     }
     const layer: Layer = { entry, graph: null, under: null, readyAt: 0 };
     incoming = layer;
-    scale = scales.get(id) ?? 1;
     void build(layer).catch((error: unknown) => {
       if (layer !== incoming) return;
       dropLayer(layer);
@@ -246,7 +251,6 @@ export async function createShaders(
     incoming = null;
     if (transition?.program) gpu.release(transition.program);
     transition = null;
-    intervals.length = 0;
     prepareFade();
   };
 
@@ -285,25 +289,12 @@ export async function createShaders(
     return { eyecandy, stereo };
   };
 
-  /** Frames that come too slowly make the picture smaller; a long run of fast ones, larger again. */
-  const adapt = (now: number): void => {
-    if (!lastFrame) return;
-    intervals.push(now - lastFrame);
-    if (intervals.length > 90) intervals.shift();
-    if (transition || incoming || now - adaptedAt < 1500 || intervals.length < 45) return;
-    const sorted = [...intervals].sort((a, b) => a - b);
-    const median = sorted[Math.floor(sorted.length / 2)]!;
-    let next = scale;
-    if (median > 30 && scale > MIN_SCALE) next = Math.max(MIN_SCALE, scale * 0.8);
-    else if (median < 19 && scale < 1 && intervals.length >= 90) next = Math.min(1, scale * 1.12);
-    if (next === scale) return;
-    scale = next;
-    adaptedAt = now;
-    intervals.length = 0;
-    if (base) {
-      scales.set(base.entry.id, scale);
-      resizeLayer(base);
-    }
+  /** Frames that come too slowly make the picture smaller; those of two presets at once say nothing of either. */
+  const adapt = (passed: number): void => {
+    if (!base || incoming || transition) return;
+    const size = sizeOf(base);
+    const before = size.scale;
+    if (size.update(passed) !== before) resizeLayer(base);
   };
 
   /** Black while music plays: Auto moves on rather than wait out the preset's turn. */
@@ -348,11 +339,10 @@ export async function createShaders(
     next: () => choice.next(),
     lost,
     announce: () => undefined,
-    render(time: number): void {
+    render(time: number): void | false {
       if (lost() || !cssWidth) return;
-      // At most 60 frames a second: a faster display shows each frame for two of its own.
-      if (lastFrame && time - lastFrame < FRAME_MS - 2) return;
-      adapt(time);
+      if (!limit.passes(time)) return false;
+      if (lastFrame) adapt(time - lastFrame);
       lastFrame = time;
       const next = choice.due(time);
       if (incoming && !incoming.readyAt && !choice.wants(incoming.entry.id)) {
@@ -416,6 +406,9 @@ export async function createShaders(
         gpu.show(older.texture, canvas.width, canvas.height);
         watchForDark(time, older);
       }
+    },
+    pause(): void {
+      for (const layer of [base, incoming]) layer?.graph?.pause();
     },
     resize(width: number, height: number): void {
       const nextRatio = Math.max(0.5, Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1,

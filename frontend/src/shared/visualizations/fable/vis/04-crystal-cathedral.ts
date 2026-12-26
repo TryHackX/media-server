@@ -89,7 +89,7 @@ const SCENE = COMMON + AUDIO + /* glsl */ `
 uniform vec2 uScale;
 uniform vec3 uCam;
 uniform mat3 uView;
-uniform float uFocal, uSeed, uBay, uSpark, uVeinGain, uGrow, uSlender, uFacet, uCut, uLight, uShaft, uFlare;
+uniform float uFocal, uSeed, uBay, uSpark, uVeinGain, uGrow, uSlender, uFacet, uCut, uLight, uShaft;
 uniform vec3 uGlass[4];
 uniform vec3 uGlow, uHaze, uTint, uVein, uVeinHot, uSun, uFold;
 uniform vec3 uShardA[${SHARDS}];
@@ -357,7 +357,7 @@ vec3 env(vec3 p, vec3 d, float soft, vec3 far) {
   float tx = (XW - side * p.x) / max(abs(d.x), 0.02);
   vec3 h = p + d * tx;
   vec3 g = glassAt(vec2(h.z, abs(h.y)), side, soft, d) * (h.y < 0.0 ? 0.5 : 1.0);
-  g *= (1.0 + uFlare * pulse(h.z).y) * (1.0 + 30.0 * pow(saturate(dot(d, -uSun)), 500.0));
+  g *= (1.0 + 0.4 * pulse(h.z).y) * (1.0 + 30.0 * pow(saturate(dot(d, -uSun)), 500.0));
   return mix(far, g, exp(-FOG * tx));
 }
 
@@ -513,7 +513,7 @@ void main() {
   else if (tWall <= t + 1e-3 && tWall < FAR) {
     float side = rd.x < 0.0 ? -1.0 : 1.0;
     float soften = max(smoothstep(4.0, 14.0, dist), smoothstep(0.25, 1.1, dist * 0.012 / max(abs(rd.x), 0.01)));
-    c = glassAt(p.zy, side, soften, rd) * (1.0 + uFlare * pulse(p.z).y) * (1.0 + 30.0 * pow(saturate(dot(rd, -uSun)), 500.0));
+    c = glassAt(p.zy, side, soften, rd) * (1.0 + 0.4 * pulse(p.z).y) * (1.0 + 30.0 * pow(saturate(dot(rd, -uSun)), 500.0));
     c += beyond(reflect(rd, vec3(-side, 0.0, 0.0))) * (0.04 + 0.96 * pow(1.0 - abs(rd.x), 5.0)) * 0.6;
   } else c = beyond(rd);
   col += carry * mix(beyond(rd), c, exp(-FOG * t));
@@ -593,12 +593,13 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
       const wrapBase = Math.floor(travel / WRAP) * WRAP;
       const camZ = travel - wrapBase;
 
-      // Waves of light: one from every kick, and a faint one per breath while there are none.
+      // Waves of light: one from every kick, and a faint one per breath while there are none. No
+      // stronger than this: brighter ones flicker in places more than three times a second.
       sinceKick += dt;
       const breath = Math.floor(f.breath * 0.5);
       let power = 0;
       if (f.onset) {
-        power = frame.gentle ? 0.5 : 1;
+        power = 0.5;
         sinceKick = 0;
       } else if (breath !== lastBreath && sinceKick > 1.5) power = 0.3;
       lastBreath = breath;
@@ -651,7 +652,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         uFocal: 1.3 * (1 - (frame.gentle ? 0 : 0.06) * f.kick), uSeed: glassSeed, uBay: (bayStart + wrapBase / 2) % 65536,
         uSpark: 0.35 + 1.1 * high + 1.4 * f.hat, uVeinGain: 0.25 + 1.15 * bass,
         uGrow: look.growth * (1 + 0.07 * Math.sin(f.breath * Math.PI * 0.25) * (0.3 + mid)), uSlender: look.slender,
-        uFacet: look.facets, uCut: look.cut, uLight: look.light, uShaft: look.shaft, uFlare: frame.gentle ? 0.4 : 1,
+        uFacet: look.facets, uCut: look.cut, uLight: look.light, uShaft: look.shaft,
         uGlass: look.glass, uGlow: look.glow, uHaze: look.haze, uTint: look.tint, uVein: look.vein, uVeinHot: look.veinHot,
         uSun: sun.map((value) => value / sunLength), uFold: fold, uShardA: shardAxis, uShardE: shardAcross, uWave: waves
       });

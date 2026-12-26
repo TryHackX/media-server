@@ -1,3 +1,5 @@
+import { plainLetters } from "../spelling";
+
 /**
  * A block font for the rotating 3D letters of Cthugha-4-Winamp's song intro: our own outlines,
  * square letters with 45° corners as the plug-in's letters were (its own came from files in its
@@ -65,10 +67,10 @@ export const BLOCK_HEIGHT = 7;
 
 const parsed = new Map<string, Float32Array[]>();
 
-/** A letter as the block font spells it: capitals, accents dropped, Ł as L; null for none. */
+/** A letter as the block font spells it: a capital without its accent; null for none. */
 export function blockChar(char: string): string | null {
-  const plain = char.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
-  const mapped = plain === "Ł" ? "L" : plain === "&" ? "+" : plain === "ß" ? "S" : plain;
+  const plain = plainLetters(char).toUpperCase();
+  const mapped = plain === "&" ? "+" : plain;
   return mapped.length === 1 && mapped in GLYPHS ? mapped : null;
 }
 
@@ -84,14 +86,10 @@ export function blockGlyph(char: string): Float32Array[] | null {
   return contours;
 }
 
-/**
- * The letters a song title is spelt with: the song's name (before " — artist"), in block capitals,
- * what the font lacks left out, at most `most` of them.
- */
-export function spellTitle(title: string, most: number): string[] {
-  const name = title.split(" — ")[0]!.trim() || title.trim();
+/** The letters a song's name is spelt with, in block capitals, what the font lacks left out, at most `most` of them. */
+export function spellTitle(name: string, most: number): string[] {
   const letters: string[] = [];
-  for (const char of name) {
+  for (const char of plainLetters(name)) {
     const block = blockChar(char);
     if (block) letters.push(block);
     if (letters.length >= most) break;

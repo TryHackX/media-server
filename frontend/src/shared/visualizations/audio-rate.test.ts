@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { decimate, rateFactor, scaledFftSize } from "./audio-rate.ts";
+const { decimate, rateFactor, scaledFftSize, stereoTap } = await import("./audio-rate.ts");
 
 test("44.1 and 48 kHz are read as they are, faster contexts down to them", () => {
   assert.equal(rateFactor(44100), 1);
@@ -40,4 +40,51 @@ test("a sine read at 192 kHz comes out as the same sine at 48 kHz", () => {
   const crossings = out.reduce((count, value, index) => count + (index && Math.sign(value) !== Math.sign(out[index - 1]!) ? 1 : 0), 0);
   assert.ok(crossings >= 2 && crossings <= 3, `crossings ${crossings}`);
   assert.ok(Math.max(...out) > 0.95);
+});
+
+test("samples that are no numbers are silence, and what follows them is heard again", () => {
+  const damaged = new Float32Array([0.5, Number.NaN, Number.POSITIVE_INFINITY, 0.25]);
+  assert.deepEqual([...decimate(damaged, 1, new Float32Array(4))], [0.5, 0, 0, 0.25]);
+  assert.deepEqual([...decimate(damaged, 2, new Float32Array(2))], [0.25, 0.125]);
+});
+
+/** As much of Web Audio as decides what an analyser hears: channels pass on, mixed as the node taking them says. */
+class Piece {
+  channelCount = 2;
+  channelCountMode = "max";
+  channelInterpretation = "speakers";
+  fftSize = 2048;
+  smoothingTimeConstant = 0.8;
+  #from: { piece: Piece; output: number }[] = [];
+  readonly #make: (heard: number[]) => number[][];
+  readonly context: object;
+  constructor(context: object, make: (heard: number[]) => number[][] = (heard) => [heard]) {
+    this.context = context;
+    this.#make = make;
+  }
+  connect(to: Piece, output = 0): Piece { to.#from.push({ piece: this, output }); return to; }
+  disconnect(to?: Piece): void { if (to) to.#from = to.#from.filter(({ piece }) => piece !== this); }
+  get outputs(): number[][] { return this.#make(this.heard); }
+  get heard(): number[] {
+    const [source] = this.#from;
+    const channels = source ? source.piece.outputs[source.output] ?? [] : [];
+    return channels.length === 1 && this.channelCountMode === "explicit" && this.channelCount === 2 ? [channels[0]!, channels[0]!] : channels;
+  }
+}
+
+test("a mono track is heard on both sides, a stereo one as it is, and closing lets go of it", () => {
+  const context: Record<string, unknown> = {};
+  Object.assign(context, {
+    createAnalyser: () => new Piece(context), createGain: () => new Piece(context),
+    createChannelSplitter: () => new Piece(context, (heard) => [[heard[0] ?? 0], [heard[1] ?? 0]])
+  });
+  for (const [track, left, right] of [[[0.5], 0.5, 0.5], [[0.5, -0.25], 0.5, -0.25]] as const) {
+    const player = new Piece(context, () => [[...track]]);
+    const tap = stereoTap(player as never, 1024);
+    const heard = (node: AnalyserNode): number => (node as unknown as Piece).heard[0] ?? 0;
+    assert.deepEqual([heard(tap.left), heard(tap.right)], [left, right], `${track.length} channels`);
+    assert.deepEqual([tap.left.fftSize, tap.right.smoothingTimeConstant], [1024, 0]);
+    tap.disconnect();
+    assert.deepEqual([heard(tap.left), heard(tap.right)], [0, 0]);
+  }
 });

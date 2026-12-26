@@ -338,7 +338,7 @@ export function createAHX(): RetroScene {
     values.forEach((value, index) => s.text(data, 26, FIELD_TOP + index * FIELD_STEP + 2, decimal(value, 3), WHITE));
     ghost(s, 26, FIELD_TOP + 6 * FIELD_STEP + 1, 24, 9);
     // The song's name; the instrument the lead plays, its number and name.
-    let name = printable(frame.track.title.replace(/[\u2012-\u2015]/g, "-"), data).replace(/\s+/g, " ").trim();
+    let name = printable(frame.track.title, data).replace(/\s+/g, " ").trim();
     if (name.length > 22) name = name.slice(0, 22);
     s.text(data, 104, 80, name, WHITE);
     const instrument = Math.max(1, song.instrumentOf(2) || 1);

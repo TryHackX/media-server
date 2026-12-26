@@ -103,7 +103,7 @@ export default class Avi extends Component {
                     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
                     this.textures[page] = texture;
                     this.sizes[page] = { width: image.naturalWidth || image.width, height: image.naturalHeight || image.height };
-                });
+                }, false);
             } catch (missing) {
                 // a page that cannot load: those frames draw nothing
             }

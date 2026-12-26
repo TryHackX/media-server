@@ -75,6 +75,7 @@ export class GridMovement extends CpuDynamicMovement {
             code: { init: "", onBeat: "", perFrame: "", perPixel: code },
             coord: rect ? "RECT" : "POLAR",
             bFilter: opts.bilinear !== false,
+            wrap: Boolean(opts.wrap),
             blend: String(opts.output || "").indexOf("50") >= 0,
             // AVS blends Movement's 50/50 as (a >> 1) + (b >> 1).
             averageBlend: true,

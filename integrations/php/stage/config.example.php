@@ -20,11 +20,12 @@ return [
         // gdy na tym hoście coś innego używa tej samej nazwy; same litery i cyfry.
         'name' => 'TRYHACKXSESSID',
         // Wyłączyć wyłącznie w sieci prywatnej bez TLS (patrz docs/PUBLIC-EXPOSURE.md,
-        // kształt D). Przy dostępie z internetu HTTPS jest obowiązkowe: bez niego
+        // „Sieć domowa”). Przy dostępie z internetu HTTPS jest obowiązkowe: bez niego
         // hasło i ciasteczko sesji lecą tekstem.
         'require_https' => true,
     ],
     // Bez 'mail.host' wiadomości aktywacyjne trafiają do logs/mail/ jako pliki .eml.
+    // 'security': 'starttls' przy porcie 587, 'tls' przy 465, 'none' tylko w sieci domowej.
     // 'mail' => [
     //     'host' => 'smtp.example.com',
     //     'port' => 587,
@@ -35,7 +36,12 @@ return [
     //     'from_name' => 'TryHackX Media',
     //     // Nazwa w EHLO; domyślnie host z 'app.base_url'.
     //     'helo_name' => 'media.example.com',
+    //     // Folder na wiadomości, gdy nie ma 'host'; domyślnie logs/mail.
+    //     'spool_path' => '/var/lib/tryhackx-media-server/mail',
     // ],
+    // Adres własnego reverse proxy (VPS), któremu wolno powiedzieć, kto jest gościem.
+    // Bez niego wszyscy goście za tym proxy liczą się jako jeden adres.
+    // 'proxy' => ['trusted' => '203.0.113.10'],
     // Publiczny adres aplikacji. Domyślnie '/', czyli katalog główny serwera.
     // Przy wystawieniu publicznym **musi** to być pełny adres — link aktywacyjny
     // idzie e-mailem, a w ścieżce względnej nikt nie kliknie.

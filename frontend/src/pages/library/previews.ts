@@ -1,7 +1,7 @@
 import { previewUrl } from "../../shared/api";
 import { el } from "../../shared/dom";
 import { icon, type IconName } from "../../shared/icons";
-import { supportsThumbnail } from "../../shared/library-state";
+import { supportsThumbnail } from "../../shared/library-labels";
 import type { MediaItem, MediaKind } from "../../shared/types";
 
 interface SlidingPreview {
@@ -12,9 +12,10 @@ interface SlidingPreview {
   visible: boolean;
   busy: boolean;
   failures: number;
+  slideshow: boolean;
 }
 
-export interface PreviewSource {
+interface PreviewSource {
   /** The item whose own thumbnail this is, when there are no candidates. */
   itemId: number | null;
   kind: MediaItem["media_kind"] | null;
@@ -50,7 +51,8 @@ const LEAVE_MS = 1900;
  * and decoded, and nobody is looking.
  */
 export function createPreviews(): Previews {
-  let sliding: SlidingPreview[] = [];
+  /** The pictures that turn over, of the cards on the page. */
+  const sliding = new Set<SlidingPreview>();
   const states = new WeakMap<Element, SlidingPreview>();
   const observer = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -95,7 +97,7 @@ export function createPreviews(): Previews {
     }
     if (sources.length === 0) return visual;
 
-    const state: SlidingPreview = { visual, candidates: sources, index: 0, visible: observer === null, busy: false, failures: 0 };
+    const state: SlidingPreview = { visual, candidates: sources, index: 0, visible: observer === null, busy: false, failures: 0, slideshow };
     const load = (): void => {
       if (state.busy || !state.candidates[state.index]) return;
       state.busy = true;
@@ -124,19 +126,19 @@ export function createPreviews(): Previews {
     load();
     if (slideshow) {
       visual.classList.add("is-slideshow");
-      sliding.push(state);
+      sliding.add(state);
     }
     return visual;
   };
 
   const timer = window.setInterval(() => {
     if (document.hidden || document.querySelector('[aria-modal="true"]:not([aria-hidden="true"])')) return;
-    sliding = sliding.filter((state) => {
-      if (!state.visual.isConnected) observer?.unobserve(state.visual);
-      return state.visual.isConnected;
-    });
     for (const state of sliding) {
-      if (!state.visible || state.busy) continue;
+      if (!state.visual.isConnected) {
+        observer?.unobserve(state.visual);
+        sliding.delete(state);
+      }
+      if (!state.visible || state.busy || !sliding.has(state)) continue;
       state.index = (state.index + 1) % state.candidates.length;
       state.visual.querySelector<HTMLImageElement>(".media-preview__image:not(.is-active)")?.remove();
       const candidate = state.candidates[state.index];
@@ -159,6 +161,7 @@ export function createPreviews(): Previews {
       for (const visual of Array.from(card.querySelectorAll(".media-card__preview"))) {
         const state = states.get(visual);
         if (state) state.visible = active;
+        if (active && state?.slideshow) sliding.add(state);
         if (active) observer?.observe(visual);
         else observer?.unobserve(visual);
       }

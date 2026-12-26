@@ -5,9 +5,9 @@
 .DESCRIPTION
     One task beside the service supervisor does everything that should happen on
     its own: the catalogue scan, the metadata queue, the film lookups and the
-    library digest. -MultipleInstances IgnoreNew matters here - a run longer
-    than a day must not start a second one alongside itself, and that setting is
-    the only thing preventing overlap (the code holds no lock of its own).
+    library digest. -MultipleInstances IgnoreNew keeps a run longer than a day
+    from starting a second one; the scan, the queue and the lookups hold locks of
+    their own in the database too.
 
     Registration needs an elevated PowerShell/UAC once.
 
@@ -23,32 +23,33 @@ param(
     [string] $PhpPath = '',
     # How many queued files one nightly run reads tags and video facts from.
     [ValidateRange(1, 100000)]
-    [int] $MetadataLimit = 500,
+    [int] $MetadataLimit = 100000,
     [switch] $Replace
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'say-windows.ps1')
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $MediaPython = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
 $ConfigPath = Join-Path $ProjectRoot 'config\config.local.toml'
 $RunnerPath = Join-Path $PSScriptRoot 'run-maintenance-windows.ps1'
 
 if (-not (Test-Path -LiteralPath $MediaPython)) {
-    throw "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw."
+    throw (Say "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw." "There is no Python environment ($MediaPython). Run Install.cmd and choose Repair.")
 }
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    throw "Brak prywatnej konfiguracji: $ConfigPath"
+    throw (Say "Brak prywatnej konfiguracji: $ConfigPath" "The private configuration is missing: $ConfigPath")
 }
 if (-not (Test-Path -LiteralPath $RunnerPath)) {
-    throw "Brak pliku $RunnerPath. Wgraj program jeszcze raz (Zainstaluj.cmd, Aktualizacja)."
+    throw (Say "Brak pliku $RunnerPath. Wgraj program jeszcze raz (Zainstaluj.cmd, Aktualizacja)." "$RunnerPath is missing. Install the program again (Install.cmd, Update).")
 }
 if ($PhpPath -and -not (Test-Path -LiteralPath $PhpPath -PathType Leaf)) {
-    throw "Nie ma programu PHP: $PhpPath"
+    throw (Say "Nie ma programu PHP: $PhpPath" "There is no PHP program: $PhpPath")
 }
 
 $Existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($Existing -and -not $Replace) {
-    throw "Zadanie $TaskName juz istnieje. Dodaj -Replace, zeby utworzyc je od nowa."
+    throw (Say "Zadanie $TaskName juz istnieje. Dodaj -Replace, zeby utworzyc je od nowa." "The task $TaskName already exists. Add -Replace to make it anew.")
 }
 if ($Existing -and $Replace -and $PSCmdlet.ShouldProcess($TaskName, 'replace scheduled task')) {
     # Removing a task does not end the program it started.
@@ -59,7 +60,7 @@ if ($Existing -and $Replace -and $PSCmdlet.ShouldProcess($TaskName, 'replace sch
 $PowerShell = Join-Path $PSHOME 'powershell.exe'
 $Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $RunnerPath +
     '" -ConfigPath "' + $ConfigPath + '"'
-if ($MetadataLimit -ne 500) {
+if ($MetadataLimit -ne 100000) {
     $Arguments += ' -MetadataLimit ' + $MetadataLimit
 }
 if ($PhpPath) {
@@ -84,5 +85,5 @@ if ($PSCmdlet.ShouldProcess($TaskName, 'register daily maintenance task')) {
         -Principal $Principal `
         -Settings $Settings `
         -Description 'Daily TryHackX Media Server maintenance: catalogue scan, metadata queue, film lookups, digest.' | Out-Null
-    Write-Output "Zadanie $TaskName jest zarejestrowane (konto $Identity, codziennie o $At)."
+    Write-Output (Say "Zadanie $TaskName jest zarejestrowane (konto $Identity, codziennie o $At)." "The task $TaskName is registered (account $Identity, every day at $At).")
 }

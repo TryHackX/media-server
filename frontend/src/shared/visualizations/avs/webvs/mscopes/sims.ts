@@ -94,6 +94,13 @@ function stateType(gl: WebGLRenderingContext): number {
     return caps.float || caps.half;
 }
 
+/** A simulation lives in float textures. Without them there would be only black, so its preset is passed over (avs/index.ts). */
+function needFloats(has: unknown) {
+    if (!has) {
+        throw new Error("no float textures to simulate in");
+    }
+}
+
 // ---- shared GLSL -------------------------------------------------------------------
 
 // A float hash for the random draws (mscopes used its integer hash): 0…1.
@@ -283,6 +290,7 @@ export class MscopesFlowParticles extends MscopesEffect {
     private gradData: Float32Array;
 
     protected setup() {
+        needFloats(stateType(this.gl) && glCaps(this.gl).vertexTextures);
         this.time = 0;
         this.started = false;
         this.frameIndex = 0;
@@ -308,12 +316,9 @@ export class MscopesFlowParticles extends MscopesEffect {
         }
     }
 
-    private allocate(count: number): boolean {
+    private allocate(count: number) {
         const gl = this.gl;
         const type = stateType(gl);
-        if (!type || !glCaps(gl).vertexTextures) {
-            return false;
-        }
         const size = Math.ceil(Math.sqrt(count));
         if (size !== this.stateSize || !this.states.length) {
             for (const state of this.states) {
@@ -342,7 +347,6 @@ export class MscopesFlowParticles extends MscopesEffect {
             gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
             this.count = count;
         }
-        return true;
     }
 
     /** The gradients of every lattice point the noise can be asked for this frame. */
@@ -389,9 +393,7 @@ export class MscopesFlowParticles extends MscopesEffect {
         const count = Math.min(1000000, Math.max(1000, Math.trunc(this.param("count", 150000, 10000, 400000))));
         let reset = !this.started;
         const before = this.count;
-        if (!this.allocate(count)) {
-            return;
-        }
+        this.allocate(count);
         if (before !== this.count) {
             reset = true;
         }
@@ -587,6 +589,7 @@ export class MscopesFluid extends MscopesEffect {
     private gridSize: string;
 
     protected setup() {
+        needFloats(glCaps(this.gl).half);
         this.time = 0;
         this.hits = 0;
         this.grids = null;
@@ -671,9 +674,6 @@ export class MscopesFluid extends MscopesEffect {
     protected render(audio: MscopesAudioFrame) {
         const gl = this.gl;
         const caps = glCaps(gl);
-        if (!caps.half) {
-            return;
-        }
         const W = this.width(), H = this.height();
         const dt = Math.min(0.1, Math.max(0, this.host.dt));
         this.time += dt;
@@ -849,6 +849,7 @@ export class MscopesReactionDiffusion extends MscopesEffect {
     private seedIndex: number;
 
     protected setup() {
+        needFloats(stateType(this.gl));
         this.started = false;
         this.random = { rng: 0x2545f491 };
         this.feedNow = 0;
@@ -870,9 +871,6 @@ export class MscopesReactionDiffusion extends MscopesEffect {
     protected render(audio: MscopesAudioFrame) {
         const gl = this.gl;
         const type = stateType(gl);
-        if (!type) {
-            return;
-        }
         const W = this.width(), H = this.height();
         const dt = Math.min(0.1, Math.max(0, this.host.dt));
         const { band, level } = audioLevels(audio);

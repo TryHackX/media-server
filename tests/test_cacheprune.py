@@ -6,19 +6,23 @@ scanner.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from media_server import cacheprune, cli, maintenance, thumbnails
+from media_server.audio import audio_cache_name
 from media_server.cacheprune import PruneError, prune_caches
 from media_server.config import AppConfig, StereoConfig, ThumbnailConfig
 from media_server.paths import resolve_item
 from media_server.security import GrantItem
-from media_server.stereo import subtitle_cache_file
+from media_server.stereo import embedded_subtitle_cache_names, subtitle_cache_file
+from media_server.subtitle_jobs import _catalog_videos
 from media_server.subtitle_pictures import picture_cache_dir
 
 FILES = ["Album/01 - One.mp3", "Album/02 - Two.mp3", "Film (2001)/Film (2001).mkv", "Series/Show S01E01.mkv"]
@@ -32,6 +36,7 @@ def library(app_config: AppConfig, bridge_db, bridge_library, tmp_path: Path, mo
     bridge_library.scan("media", "mixed", FILES)
     caches = tmp_path / "caches"
     (caches / "thumbnails").mkdir(parents=True)
+    (caches / "audio").mkdir()
     (caches / "subtitles" / "pictures").mkdir(parents=True)
     (caches / "project" / "runtime" / "filmweb-cache").mkdir(parents=True)
     monkeypatch.setattr(cacheprune, "PROJECT_ROOT", caches / "project")
@@ -40,7 +45,7 @@ def library(app_config: AppConfig, bridge_db, bridge_library, tmp_path: Path, mo
         database=bridge_db.config,
         roots={"media": bridge_library.root_path("media")},
         thumbnails=ThumbnailConfig(cache_path=caches / "thumbnails", seek_seconds=120),
-        stereo=StereoConfig(ffmpeg_path="ffmpeg", subtitle_cache_path=caches / "subtitles"),
+        stereo=StereoConfig(ffmpeg_path="ffmpeg", subtitle_cache_path=caches / "subtitles", audio_cache_path=caches / "audio"),
     )
 
 
@@ -66,10 +71,12 @@ def _fill(config: AppConfig) -> dict[str, Path]:
     """Entries a catalogued file still asks for, stale ones, fresh ones, and things that are not ours."""
     thumbs = config.thumbnails.cache_path
     subtitles = config.stereo.subtitle_cache_path
+    caches = config.stereo.audio_cache_path.parent
     track = _item(config, "Album/01 - One.mp3")
     film = _item(config, "Film (2001)/Film (2001).mkv")
     current, former, missing = thumbnails._cache_names(track, config.thumbnails)
     film_current, film_former, _ = thumbnails._cache_names(film, config.thumbnails)
+    _, earlier = embedded_subtitle_cache_names(film, 5)
     return {
         # thumbnails
         "thumb_current": _aged(thumbs / current, OLD),
@@ -91,11 +98,19 @@ def _fill(config: AppConfig) -> dict[str, Path]:
         "pictures_foreign": _aged(subtitles / "pictures" / "notes", OLD, folder=True),
         # WebVTT
         "vtt_live": _aged(subtitle_cache_file(film, config.stereo, 2), 90 * DAY, content=b"WEBVTT\n"),
+        # The conversion of the version before, which a viewer still gets until there is a new one.
+        "vtt_earlier": _aged(subtitles / earlier[:2] / f"{earlier}.vtt", 90 * DAY, content=b"WEBVTT\n"),
         "vtt_stale": _aged(subtitles / "ab" / ("ab" + "4" * 62 + ".vtt"), 90 * DAY, content=b"WEBVTT\n"),
         # Not the film's own track — a subtitle file beside a film, perhaps. Kept for a month.
         "vtt_sidecar_recent": _aged(subtitles / "cd" / ("cd" + "5" * 62 + ".vtt"), 10 * DAY, content=b"WEBVTT\n"),
         "vtt_half_written": _aged(subtitles / "ef" / ("ef" + "6" * 62 + ".1700000000.tmp"), 2 * DAY),
         "warm_state": _aged(subtitles / "warm-state.json", OLD, content=b"{}"),
+        # music turned into what browsers play
+        "audio_live": _aged(caches / "audio" / audio_cache_name(track), OLD),
+        "audio_stale": _aged(caches / "audio" / ("7" * 64 + ".m4a"), OLD),
+        "audio_fresh": _aged(caches / "audio" / ("8" * 64 + ".m4a"), DAY),
+        "audio_half_written": _aged(caches / "audio" / ("9" * 64 + ".m4a." + "a" * 32 + ".tmp"), 2 * DAY),
+        "audio_foreign": _aged(caches / "audio" / "mine.m4a", OLD),
         # Filmweb answers
         "filmweb_old": _aged(cacheprune.PROJECT_ROOT / "runtime" / "filmweb-cache" / "search-matrix-0123.json", 60 * DAY),
         "filmweb_recent": _aged(cacheprune.PROJECT_ROOT / "runtime" / "filmweb-cache" / "film-603-4567.json", 5 * DAY),
@@ -103,7 +118,7 @@ def _fill(config: AppConfig) -> dict[str, Path]:
 
 
 STALE = {"thumb_stale", "thumb_stale_marker", "thumb_by_name", "thumb_half_written", "pictures_stale",
-         "pictures_killed_render", "vtt_stale", "vtt_half_written", "filmweb_old"}
+         "pictures_killed_render", "vtt_stale", "vtt_half_written", "audio_stale", "audio_half_written", "filmweb_old"}
 
 
 def test_a_report_names_what_is_stale_and_deletes_nothing(library: AppConfig) -> None:
@@ -114,7 +129,8 @@ def test_a_report_names_what_is_stale_and_deletes_nothing(library: AppConfig) ->
     caches = report["caches"]
     assert (caches["thumbnails"]["entries"], caches["thumbnails"]["stale"], caches["thumbnails"]["kept_as_recent"]) == (7, 4, 1)
     assert (caches["pictures"]["entries"], caches["pictures"]["stale"], caches["pictures"]["kept_as_recent"]) == (4, 2, 1)
-    assert (caches["subtitles"]["entries"], caches["subtitles"]["stale"], caches["subtitles"]["kept_as_recent"]) == (3, 2, 1)
+    assert (caches["subtitles"]["entries"], caches["subtitles"]["stale"], caches["subtitles"]["kept_as_recent"]) == (4, 2, 1)
+    assert (caches["audio"]["entries"], caches["audio"]["stale"], caches["audio"]["kept_as_recent"]) == (3, 2, 1)
     assert (caches["filmweb"]["entries"], caches["filmweb"]["stale"]) == (2, 1)
     assert all(cache["removed"] == 0 for cache in caches.values())
     assert caches["pictures"]["stale_bytes"] == 6 and caches["thumbnails"]["stale_bytes"] == 4
@@ -127,7 +143,7 @@ def test_applied_it_removes_exactly_the_stale_entries(library: AppConfig) -> Non
     report = prune_caches(config=library, apply=True)
     assert report["mode"] == "apply" and report["status"] == "ok"
     assert {name: cache["removed"] for name, cache in report["caches"].items()} == {
-        "thumbnails": 4, "pictures": 2, "subtitles": 2, "filmweb": 1,
+        "thumbnails": 4, "pictures": 2, "subtitles": 2, "audio": 2, "filmweb": 1,
     }
     gone = {name for name, path in placed.items() if not path.exists()} - {"thumb_film_current_absent"}
     assert gone == STALE
@@ -212,7 +228,7 @@ def test_the_command_and_the_optional_maintenance_step(library: AppConfig, monke
     capsys.readouterr()
     assert not placed["filmweb_old"].exists() and placed["thumb_stale"].exists()
 
-    # Maintenance prunes only when the step is named; a default run never deletes.
+    # By name, at once and for real; the scheduled run has its own week (below).
     assert "prune" not in maintenance.STEPS and maintenance.OPTIONAL_STEPS == ("prune",)
     report = maintenance.run_maintenance(config=library, steps=("prune",))
     assert [(step["step"], step["status"]) for step in report["steps"]] == [("prune", "ok")]
@@ -237,3 +253,58 @@ def test_a_database_that_is_down_is_one_line_not_a_traceback(app_config: AppConf
         captured = capsys.readouterr()
         assert captured.err.startswith("Błąd bazy danych:") and "2003" in captured.err
         assert "Traceback" not in captured.err
+
+
+def test_a_source_taken_out_of_the_settings_does_not_stop_the_cleaning(library: AppConfig, bridge_library, bridge_db) -> None:
+    """Its files stay in the catalogue, switched off: neither the cleaning nor the subtitles may wait for them."""
+    bridge_library.scan("away", "movies", ["Gone.mkv"])
+    assert prune_caches(config=library)["status"] == "skipped", "włączone źródło bez folderu dalej wszystko zatrzymuje"
+    bridge_db.execute("UPDATE media_roots SET is_enabled = 0 WHERE slug = 'away'")
+    assert prune_caches(config=library)["status"] == "ok"
+    assert "away" not in {root for root, _path in _catalog_videos(library, None, [])}
+
+
+def test_the_nightly_run_cleans_once_a_week_and_only_reports_the_first_time(library: AppConfig, bridge_db, monkeypatch) -> None:
+    placed = _fill(library)
+    for name in ("run_metadata_worker", "run_title_lookups", "scan_catalog"):
+        monkeypatch.setattr(maintenance, name, lambda **_options: {})
+
+    def night() -> list[dict]:
+        return [step for step in maintenance.run_maintenance(config=library, weekly=True)["steps"] if step["step"] == "prune"]
+
+    def last() -> dict:
+        return json.loads(bridge_db.value("SELECT setting_value FROM app_settings WHERE setting_key = 'cache_cleaning_last'"))
+
+    first = night()
+    assert first[0]["report"]["mode"] == "dry-run" and placed["thumb_stale"].exists()
+    noted = last()
+    assert noted["removed"] is False and noted["entries"] == len(STALE) and noted["bytes"] > 0 and noted["refused"] is False
+    assert night() == [], "następnej nocy nie ma czego robić"
+    week_ago = datetime.now(UTC) - timedelta(days=7)
+    bridge_db.execute("UPDATE app_settings SET setting_value = %s WHERE setting_key = 'cache_cleaning_last'",
+                      (json.dumps({**noted, "at": week_ago.isoformat()}),))
+    bridge_db.insert("app_settings", setting_key="cache_cleaning", setting_value="0")
+    assert night() == [] and placed["thumb_stale"].exists(), "wyłączone w panelu"
+    bridge_db.execute("UPDATE app_settings SET setting_value = '1' WHERE setting_key = 'cache_cleaning'")
+    assert night()[0]["report"]["mode"] == "apply" and not placed["thumb_stale"].exists() and placed["thumb_current"].exists()
+    assert last()["removed"] is True and last()["entries"] == noted["entries"]
+
+
+def test_the_panel_shows_the_last_cleaning_and_switches_the_next_one_off(bridge_http, bridge_db) -> None:
+    bridge_db.user("boss", role="admin")
+    boss = bridge_http.client()
+    assert boss.sign_in("boss").status == 200
+    overview = boss.get("admin").json["admin"]
+    assert overview["settings"]["cache_cleaning"] is True and overview["cache_cleaning"] is None
+    noted = {"at": "2026-12-26T04:20:00+00:00", "removed": False, "entries": 3, "bytes": 1024, "refused": False}
+    bridge_db.insert("app_settings", setting_key="cache_cleaning_last", setting_value=json.dumps(noted))
+    assert boss.post("admin_settings", {"cache_cleaning": "no"}).status == 422
+    assert boss.post("admin_settings", {"cache_cleaning": False}).json["settings"]["cache_cleaning"] is False
+    assert boss.get("admin").json["admin"]["cache_cleaning"] == noted
+    assert bridge_db.value("SELECT setting_value FROM app_settings WHERE setting_key = 'cache_cleaning'") == "0"
+
+
+def test_a_source_that_is_away_leaves_the_cleaning_for_the_next_night(library: AppConfig, bridge_library, bridge_db) -> None:
+    bridge_library.scan("away", "movies", ["Gone.mkv"])
+    assert maintenance._clean_weekly(library, datetime.now(UTC))["status"] == "skipped"
+    assert bridge_db.value("SELECT COUNT(*) FROM app_settings WHERE setting_key = 'cache_cleaning_last'") == 0

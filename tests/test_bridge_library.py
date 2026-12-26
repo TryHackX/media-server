@@ -8,6 +8,9 @@ an accent (the column's collation calls them equal).
 from __future__ import annotations
 
 import json
+import unicodedata
+
+import pytest
 
 MUSIC = [
     "Abba/Arrival/01 - Dancing Queen.mp3",
@@ -373,14 +376,46 @@ def test_search_finds_a_file_by_name_path_tags_and_corrected_tags(bridge_db, bri
     assert loose > 0
 
 
+def test_a_search_says_how_much_it_found_however_it_is_paged(bridge_db, bridge_library, bridge_php) -> None:
+    """The toolbar showed the size of the whole folder beside what a search found in it."""
+    _library(bridge_db, bridge_library)
+    result = bridge_php.run(SETUP + r"""
+    $answers = [];
+    foreach ([['', []], ['abba', []], ['loose', []], ['', ['format' => 'mp3']], ['abba', ['format' => 'mp3']], ['nothing like this', []]] as [$query, $filters]) {
+        $found = $listed = [];
+        foreach ([48, 2] as $limit) {
+            $count = 0;
+            for ($page = 1; ; $page++) {
+                $part = $browser->browse($me, 'music', null, $query, $page, $limit, 'title_asc', '', $filters);
+                $count += count($part['directories']) + count($part['items']);
+                $found[] = $part['found'];
+                if (!$part['has_more']) {
+                    break;
+                }
+            }
+            $listed[] = $count;
+        }
+        $answers[] = [$found, $listed];
+    }
+    out($answers);
+    """)
+    plain, *narrowed = result
+    assert set(plain[0]) == {None}
+    for found, listed in narrowed:
+        assert listed[0] == listed[1]
+        # Said with the first part of each listing, and not again.
+        assert [count for count in found if count is not None] == listed, (found, listed)
+    assert [listed[0] for _, listed in narrowed] == [7, 1, 10, 3, 0]
+
+
 def test_filter_options_are_counted_from_the_catalogue_and_remembered_until_the_next_scan(
     bridge_db, bridge_library, bridge_php
 ) -> None:
     _library(bridge_db, bridge_library)
-    bridge_db.tag("Dune (2021)/Dune (2021).mkv", video_height=2160, video_codec="hevc", audio_codec="eac3", is_hdr=1)
+    bridge_db.tag("Dune (2021)/Dune (2021).mkv", video_width=3840, video_height=2160, video_codec="hevc", audio_codec="eac3", is_hdr=1)
     for episode in ("1x01 - Serenity", "1x02 - The Train Job", "1x03 - Bushwhacked"):
-        bridge_db.tag(f"Firefly/Firefly - {episode}.mkv", video_height=1080, video_codec="h264", audio_codec="aac")
-    bridge_db.tag("Loose Film (1999).mkv", video_height=720, video_codec="h264", audio_codec="ac3", release_year=1999)
+        bridge_db.tag(f"Firefly/Firefly - {episode}.mkv", video_width=1920, video_height=1080, video_codec="h264", audio_codec="aac")
+    bridge_db.tag("Loose Film (1999).mkv", video_width=1280, video_height=720, video_codec="h264", audio_codec="ac3", release_year=1999)
     script = SETUP + r"""out(['movies' => $browser->filterOptions('movies'), 'music' => $browser->filterOptions('music')]);"""
     first = bridge_php.run(script)
     movies = first["movies"]
@@ -397,7 +432,7 @@ def test_filter_options_are_counted_from_the_catalogue_and_remembered_until_the_
     assert music["quality"] == {"lossless": 0, "high": 0, "standard": 10}
 
     # The catalogue moves on; the answer is kept until a scan completes (or five minutes pass).
-    bridge_db.tag("Loose Film (1999).mkv", video_height=2160)
+    bridge_db.tag("Loose Film (1999).mkv", video_width=3840, video_height=2160)
     assert bridge_php.run(script) == first
     bridge_library.scan("movies", "movies", MOVIES)
     after_scan = bridge_php.run(script)
@@ -420,6 +455,10 @@ def test_a_second_source_and_a_mixed_one_are_reachable_from_the_top_of_the_libra
     out([
         'music_top' => $top('music'), 'movies_top' => $top('movies'),
         'second' => [array_column($second['directories'], 'name'), array_column($second['breadcrumbs'], 'name')],
+        'second_deep' => array_column($browser->browse($me, 'music', SECOND)['breadcrumbs'], 'name'),
+        'first_crumb_is_the_top' => $second['breadcrumbs'][0]['id'] === $music['directory']['id'],
+        'top_by_its_number' => array_slice(array_column($browser->browse($me, 'music', $music['directory']['id'])['directories'], 'name'), 0, 3),
+        'counted_at_the_top' => $music['directory']['descendant_file_count'],
         'second_queue' => $titles($browser->queue($me, 'music', SECOND)['items']),
         'both_as_music' => $both('music'), 'both_as_movies' => $both('movies'),
         'first_page_only' => array_column($browser->browse($me, 'music', null, '', 2, 3)['directories'], 'name'),
@@ -429,13 +468,190 @@ def test_a_second_source_and_a_mixed_one_are_reachable_from_the_top_of_the_libra
     """.replace("BOTH", str(bridge_db.directory_id("Both", "shared"))).replace("SECOND", str(bridge_db.directory_id("Second", "music2"))))
     assert result["music_top"] == ["Music2", "Shared", "100%"]
     assert result["movies_top"] == ["Shared", "Dune (2021)", "Firefly"]
-    assert result["second"] == [["Second"], ["Music2"]]
+    # The first crumb is the library, and Back from another source ends there too.
+    assert result["second"] == [["Second"], ["Music", "Music2"]]
+    assert result["second_deep"] == ["Music", "Music2", "Second"] and result["first_crumb_is_the_top"] is True
+    assert result["top_by_its_number"] == result["music_top"]
+    assert result["counted_at_the_top"] == len(MUSIC) + 1 + 3
     assert result["second_queue"] == ["Second/01 - Track.mp3"]
     # A mixed source shows each library its own kind of file (and the pictures beside them).
     assert sorted(result["both_as_music"]) == ["Both/cover.jpg", "Both/song.mp3"]
     assert sorted(result["both_as_movies"]) == ["Both/cover.jpg", "Both/film.mkv"]
     assert "Music2" not in result["first_page_only"] and result["not_in_a_search"] is False
     assert result["wrong_library"]["error"] == "CatalogItemNotFoundException"
+
+
+def test_from_the_top_of_a_library_every_source_is_searched_filtered_played_and_packed(bridge_db, bridge_library, bridge_php) -> None:
+    """A search looked through the first disk only, and nothing said so; the filter promised 18 files and showed 15."""
+    _library(bridge_db, bridge_library)
+    bridge_library.scan("music2", "music", ["Second/01 - Zenek.flac", "Second/02 - Gold.mp3", "Loose Zenek.mp3"])
+    bridge_library.scan("shared", "mixed", ["Both/Zenek live.mp3", "Both/Zenek film.mkv", "Both/cover.jpg"])
+    rated = bridge_db.item_id("Second/02 - Gold.mp3")
+    bridge_db.insert("user_ratings", user_id=bridge_db.value("SELECT id FROM users"), media_item_id=rated, rating=5)
+    bridge_db.insert("media_play_totals", media_item_id=rated, play_count=7)
+    result = bridge_php.run(SETUP + r"""
+    $top = $browser->browse($me, 'music', null)['directory']['id'];
+    $paths = static function (array $ids) use ($db): array {
+        $rows = $db->query('SELECT relative_path FROM media_items WHERE id IN (' . implode(',', $ids) . ')')->fetchAll(PDO::FETCH_COLUMN);
+        sort($rows);
+        return $rows;
+    };
+    $found = $browser->browse($me, 'music', null, 'zenek');
+    $mp3 = $browser->browse($me, 'music', $top, '', 1, 100, 'title_asc', '', ['format' => 'mp3']);
+    $offered = array_column($browser->filterOptions('music')['formats'], 'count', 'value');
+    $folders = $browser->browse($me, 'music', null, 'o', 1, 100, 'plays_desc');
+    $everything = $browser->queue($me, 'music', $top);
+    out([
+        'found' => $titles($found['items']), 'as_films' => $titles($browser->browse($me, 'movies', null, 'zenek')['items']),
+        'mp3' => [count($mp3['items']), $mp3['found'], $offered['mp3']],
+        'folders' => array_column($folders['directories'], 'name'), 'most_played' => $folders['directories'][0]['name'],
+        'queue' => $titles($browser->queue($me, 'music', $top, query: 'zenek')['items']),
+        'everything' => [$everything['total'], $titles($everything['items'])[0], $titles($everything['items'])[$everything['total'] - 1]],
+        'shuffled' => $browser->queue($me, 'music', $top, shuffleMode: 'all', shuffleSeed: 'seedseed1')['total'],
+        'shuffled_from_a_folder' => $browser->queue($me, 'music', FOLDER, shuffleMode: 'all', shuffleSeed: 'seedseed1')['total'],
+        'packed' => $paths($browser->archiveSearchItemIds('music', $top, 'zenek')),
+        'packed_folders' => $paths($browser->archiveSearchItemIds('music', $top, 'second')),
+        'packed_filtered' => $paths($browser->archiveSearchItemIds('music', $top, '', ['format' => 'flac'])),
+        'packed_whole' => count($browser->archiveItemIds('music', $top)),
+        'packed_mixed' => [$paths($browser->archiveItemIds('music', BOTH)), $paths($browser->archiveItemIds('movies', BOTH))],
+        'packed_mixed_search' => $paths($browser->archiveSearchItemIds('music', SHARED, 'both')),
+        'inside_one' => $titles($browser->browse($me, 'music', FOLDER, 'zenek')['items']),
+        'rating' => array_column($browser->browse($me, 'music', null)['directories'], 'avg_rating', 'name')['Music2'],
+    ]);
+    """.replace("FOLDER", str(bridge_db.directory_id("Second", "music2"))).replace("BOTH", str(bridge_db.directory_id("Both", "shared")))
+       .replace("SHARED", str(bridge_db.directory_id("", "shared"))))
+    songs = [path for path in MUSIC if path.endswith(".mp3")]
+    zenek = ["Both/Zenek live.mp3", "Loose Zenek.mp3", "Second/01 - Zenek.flac"]
+    assert sorted(result["found"]) == sorted(result["queue"]) == result["packed"] == zenek
+    assert result["as_films"] == ["Both/Zenek film.mkv"]
+    assert result["mp3"] == [len(songs) + 3] * 3
+    # Folders of every source, each by the plays of its own files.
+    assert result["most_played"] == "Second" and "Both" in result["folders"] and "Gold" in result["folders"]
+    assert result["everything"] == [len(songs) + 4, "Second/01 - Zenek.flac", "Loose.mp3"]
+    assert result["shuffled"] == result["shuffled_from_a_folder"] == len(songs) + 4
+    assert result["packed_folders"] == ["Second/01 - Zenek.flac", "Second/02 - Gold.mp3"] and result["packed_filtered"] == ["Second/01 - Zenek.flac"]
+    assert result["packed_whole"] == len(MUSIC) + 3 + 2
+    # An album of a mixed source used to come with gigabytes of films in it.
+    assert result["packed_mixed"] == [["Both/Zenek live.mp3", "Both/cover.jpg"], ["Both/Zenek film.mkv", "Both/cover.jpg"]]
+    assert result["packed_mixed_search"] == ["Both/Zenek live.mp3", "Both/cover.jpg"]
+    assert result["inside_one"] == ["Second/01 - Zenek.flac"] and result["rating"] == 5
+
+
+def test_a_search_in_a_folder_leaves_its_accented_neighbour_alone(bridge_db, bridge_library, bridge_php) -> None:
+    bridge_library.scan("music", "music", ["Cafe/Live/01.mp3", "Café/Live 2/02.mp3", "Cafe/Else/03.mp3"])
+    bridge_db.user("listener")
+    result = bridge_php.run(SETUP + r"""
+    $found = $browser->browse($me, 'music', CAFE, 'live');
+    out(['folders' => array_column($found['directories'], 'relative_path'), 'files' => $titles($found['items']),
+         'more' => $found['has_more'], 'packed' => $browser->archiveSearchItemIds('music', CAFE, 'live')]);
+    """.replace("CAFE", str(bridge_db.value("SELECT id FROM media_directories WHERE relative_path = BINARY 'Cafe'"))))
+    assert (result["folders"], result["files"], result["more"]) == (["Cafe/Live"], ["Cafe/Live/01.mp3"], False)
+    assert _paths(bridge_db, result["packed"]) == ["Cafe/Live/01.mp3"]
+
+
+def test_names_are_found_without_polish_letters_and_as_a_mac_writes_them(bridge_db, bridge_library, bridge_php) -> None:
+    """On a phone people type "zolw"; the list was empty, and they took it that there was no such film."""
+    mac = unicodedata.normalize("NFD", "Sól ziemi/Źdźbło.mp3")
+    assert mac != "Sól ziemi/Źdźbło.mp3"
+    files = ["Miłość/Żółw.mp3", mac, "Łódź.mp3", "Sola.mp3"]
+    bridge_library.scan("music", "music", files)
+    bridge_db.insert("media_metadata_overrides", media_item_id=bridge_db.item_id("Sola.mp3"), title="Żółta łódka")
+    bridge_db.user("listener")
+    expected = {
+        "zolw": [files[0]], "ŻÓŁW": [files[0]], "żółw": [files[0]], "milosc": [files[0]], "miłość zolw": [files[0]],
+        "sol ziemi": [mac], "Sól": [mac, files[3]], unicodedata.normalize("NFD", "Sól"): [mac, files[3]], "zdzblo": [mac],
+        "lodz": [files[2]], "zolta lodka": [files[3]], "łodka": [files[3]],
+    }
+    result = bridge_php.run(SETUP + r"""
+    $answers = [];
+    foreach (json_decode(QUERIES, true) as $query) {
+        $found = $browser->browse($me, 'music', null, $query);
+        $answers[] = [$titles($found['items']), $titles($browser->queue($me, 'music', $found['directory']['id'], query: $query)['items']),
+                      array_column($found['directories'], 'name')];
+    }
+    out($answers);
+    """.replace("QUERIES", "<<<'WORDS'\n" + json.dumps(list(expected)) + "\nWORDS"))
+    for (query, paths), (items, queue, _) in zip(expected.items(), result, strict=True):
+        assert sorted(items) == sorted(queue) == sorted(paths), query
+    folders_of = dict(zip(expected, (answer[2] for answer in result), strict=True))
+    assert folders_of["milosc"] == ["Miłość"] and folders_of["sol ziemi"] == [mac.split("/")[0]]
+
+
+def test_every_word_of_a_long_query_counts(bridge_db, bridge_library, bridge_php) -> None:
+    """The fifth word and all after it were left out without a word about it."""
+    name = "jeden dwa trzy cztery pięć sześć siedem osiem dziewięć dziesięć"
+    bridge_library.scan("music", "music", [f"{name}.mp3", "jeden dwa trzy cztery.mp3"])
+    bridge_db.user("listener")
+    queries = ["jeden dwa trzy cztery", "jeden dwa trzy cztery piec", "cztery jeden siedem", name, f"{name} jedenaście", "jeden dwa trzy cztery pięć sześć siedem dziewięć osiem", "- . _"]
+    found = bridge_php.run(SETUP + "out(array_map(static fn (string $query): int => count($browser->browse($me, 'music', null, $query)['items']),"
+                           + f" json_decode('{json.dumps(queries)}', true)));")
+    assert found == [2, 1, 1, 1, 0, 0, 2]
+
+
+def test_a_film_is_in_the_filter_its_badge_names(bridge_db, bridge_library, bridge_php) -> None:
+    """The badge went by the width and the filter by the height, so a wide 4K film was missing from "4K". Sizes as in library-labels.test.ts."""
+    sizes = {"wide 4K": (3840, 1600), "wide 1080p": (1920, 800), "wide 720p": (1280, 536), "upright 1080p": (1080, 1920), "upright 720p": (720, 1280),
+             "8K": (7680, 4320), "old": (720, 576), "square": (1440, 1080)}
+    bridge_library.scan("movies", "movies", [*(f"{name}.mkv" for name in sizes), "unread.mkv", "poster.jpg", "words.srt"])
+    for name, (width, height) in sizes.items():
+        bridge_db.tag(f"{name}.mkv", video_width=width, video_height=height, is_hdr=int(name == "8K"))
+    bridge_db.user("listener")
+    result = bridge_php.run(SETUP + r"""
+    $with = static fn (array $filters): array => $browser->browse($me, 'movies', null, '', 1, 100, 'title_asc', '', $filters);
+    $shown = static fn (array $page): array => array_map(static fn (string $path): string => basename($path, '.mkv'), $titles($page['items']));
+    $options = $browser->filterOptions('movies');
+    out(['uhd' => $shown($with(['resolution' => 'uhd'])), 'fhd' => $shown($with(['resolution' => 'fhd'])), 'hd' => $shown($with(['resolution' => 'hd'])),
+         'plain' => [$with(['hdr' => 'no'])['found'], $shown($with(['hdr' => 'no']))], 'options' => [$options['resolutions'], $options['probed'], $options['hdr']]]);
+    """)
+    assert result["uhd"] == ["8K", "wide 4K"]
+    assert result["fhd"] == ["8K", "square", "upright 1080p", "wide 1080p", "wide 4K"]
+    assert result["hd"] == ["8K", "square", "upright 1080p", "upright 720p", "wide 1080p", "wide 4K", "wide 720p"]
+    # Without HDR are films that somebody has read, not posters, subtitles and what waits its turn.
+    assert result["plain"] == [7, ["old", "square", "upright 1080p", "upright 720p", "wide 1080p", "wide 4K", "wide 720p"]]
+    assert result["options"] == [{"uhd": 2, "fhd": 3, "hd": 2}, 8, 1]
+
+
+def test_a_genre_the_filter_offers_can_be_chosen(bridge_db, bridge_library, bridge_php) -> None:
+    long, endless = "Rock, Pop, Jazz, Blues, Soul, Funk, Disco, House, Techno, Trance, Ambient, Folk", "Rock and " * 40
+    files = [f"{number}.mp3" for number in range(6)]
+    bridge_library.scan("music", "music", files)
+    for number, file in enumerate(files):
+        bridge_db.tag(file, metadata_json=json.dumps({"audio": {"genre": long if number < 3 else endless}}))
+    bridge_db.user("listener")
+    result = bridge_php.run(SETUP + r"""
+    $offered = array_column($browser->filterOptions('music')['tag_genres'], 'count', 'value');
+    out([$offered, array_map(static fn (string $genre): int => count($browser->browse($me, 'music', null, '', 1, 48, 'title_asc', '', ['tag_genre' => $genre])['items']), array_keys($offered))]);
+    """)
+    assert result == [{long: 3}, [3]]
+
+
+@pytest.mark.parametrize("section", ["favorites", "rated", "recent"])
+def test_a_long_list_of_an_account_shows_everything_once(bridge_db, bridge_library, bridge_php, section: str) -> None:
+    """With many equal ratings or none, a page repeated what the one before had shown, and a third of the list was never seen."""
+    files = [f"Album/{number:03}.mp3" for number in range(90)]
+    bridge_library.scan("music", "music", files)
+    user = bridge_db.user("listener")
+    at = "2026-01-02 03:04:05"
+    for file in files:
+        item = bridge_db.item_id(file)
+        bridge_db.insert("user_ratings", user_id=user, media_item_id=item, rating=4, favorite=1, updated_at=at)
+        bridge_db.insert("playback_stats", user_id=user, media_item_id=item, play_count=1, last_played_at=at)
+        bridge_db.tag(file, title="The same title")
+    seen = bridge_php.run(SETUP + r"""
+    $actions = new CatalogActions($db);
+    $seen = [];
+    foreach (['newest', 'oldest', 'title_asc', 'own_rating_desc', 'average_rating_desc', 'own_plays_desc', 'all_plays_desc', 'random'] as $sort) {
+        $ids = [];
+        for ($page = 1, $more = true; $more; $page++) {
+            $answer = $actions->accountEntries($me, 'SECTION', 'all', $sort, $page, 7, null, 'seedseed1');
+            array_push($ids, ...array_column($answer['items'], 'id'));
+            $more = $answer['has_more'];
+        }
+        $seen[$sort] = [count($ids), count(array_unique($ids))];
+    }
+    out($seen);
+    """.replace("SECTION", section))
+    assert set(map(tuple, seen.values())) == {(90, 90)}, seen
 
 
 def test_behind_the_credits_a_series_is_offered_in_order(bridge_db, bridge_library, bridge_php) -> None:
@@ -499,3 +715,35 @@ def test_a_listing_says_where_this_account_left_each_film(bridge_db, bridge_libr
     # Under 2 % (just opened) and over 95 % (finished) draw no line; another account's position is not mine.
     assert by_path["1x02 - The Train Job.mkv"]["progress"] is None
     assert by_path["1x03 - Bushwhacked.mkv"]["progress"] is None
+
+
+def test_a_library_with_nothing_to_show_says_whether_a_folder_or_the_first_scan_is_missing(bridge_db, bridge_library, bridge_php) -> None:
+    bridge_db.user("listener")
+    bridge_db.insert("media_roots", slug="music", media_kind="music", display_name="Muzyka", filesystem_path="D:/Muzyka")
+    look = SETUP + r"""
+    out([$browser->browse($me, 'movies', null), $browser->browse($me, 'music', null), attempt(static fn () => $browser->browse($me, 'music', 999))['ok']]);
+    """
+    assert bridge_php.run(look) == [{"state": "no_source"}, {"state": "first_scan"}, False]
+    bridge_db.execute("UPDATE media_roots SET is_enabled = 0")
+    assert bridge_php.run(look)[1] == {"state": "no_source"}
+
+
+def test_one_title_is_found_by_its_number_in_its_own_library(bridge_db, bridge_library, bridge_php) -> None:
+    _library(bridge_db, bridge_library)
+    bridge_library.scan("disk", "mixed", ["Koncert/Nagranie.mp3", "Koncert/Obraz.mkv"])
+    me = bridge_db.value("SELECT id FROM users WHERE username = 'listener'")
+    song, film = bridge_db.item_id("Abba/Gold/01 - Waterloo.mp3"), bridge_db.item_id("Loose Film (1999).mkv")
+    sound, picture = bridge_db.item_id("Koncert/Nagranie.mp3"), bridge_db.item_id("Koncert/Obraz.mkv")
+    bridge_db.execute("UPDATE media_items SET duration_ms = 6000000 WHERE id = %s", (film,))
+    bridge_db.insert("playback_stats", user_id=me, media_item_id=film, play_count=1, last_position_ms=1200000)
+    result = bridge_php.run(SETUP + f"""
+    $find = static fn (string $kind, int $id): ?array => attempt(static fn () => $browser->card($me, $kind, $id))['value'] ?? null;
+    out(['song' => $find('music', {song}), 'film' => $find('movies', {film}), 'sound' => $find('music', {sound})['item']['id'],
+         'elsewhere' => [$find('movies', {song}), $find('music', {film}), $find('music', {picture}), $find('movies', {sound}), $find('music', 999999)]]);
+    """)
+    assert (result["song"]["item"]["id"], result["song"]["directory_id"]) == (song, bridge_db.directory_id("Abba/Gold", "music"))
+    assert (result["film"]["item"]["position_ms"], result["sound"]) == (1200000, sound)
+    assert result["elsewhere"] == [None] * 5
+    bridge_db.execute("UPDATE media_items SET deleted_at = CURRENT_TIMESTAMP(6) WHERE id = %s", (song,))
+    gone = bridge_php.run(SETUP + f"out(attempt(static fn () => $browser->card($me, 'music', {song})));")
+    assert gone["ok"] is False and gone["message"] == "Tej pozycji nie ma już w bibliotece."

@@ -1,0 +1,230 @@
+@layer pages {
+  .admin-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+  }
+
+  /* The section switcher of the account page and of the panel (shared/section-tabs.ts): a row of pills that
+     wraps inside its own column, with the refresh button at the end of the last line. */
+  .admin-subnav-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+    /* Stays in reach under the header (its height: shell.ts) while a long list is scrolled. */
+    position: sticky;
+    top: calc(var(--topbar-height, var(--header-height)) + var(--space-2));
+    z-index: 3;
+  }
+
+  /* A phone held sideways has no height to spare. */
+  @media (max-height: 32rem) {
+    .admin-subnav-bar {
+      position: static;
+    }
+  }
+
+  .admin-subnav {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+    min-width: 0;
+  }
+
+  .admin-subnav__item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.45rem 0.7rem;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--color-text-muted);
+    font: inherit;
+    font-size: 0.86rem;
+    cursor: pointer;
+    transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+  }
+
+  .admin-subnav__item:hover {
+    border-color: var(--color-border-strong);
+    color: var(--color-text);
+  }
+
+  .admin-subnav__item.is-active {
+    border-color: var(--color-accent);
+    background: var(--color-accent-soft);
+    box-shadow: 0 0 0 1px rgb(var(--color-accent-rgb) / 18%), 0 0.4rem 1.2rem rgb(var(--color-accent-rgb) / 12%);
+    color: var(--color-accent);
+  }
+
+  /* The mark of the open section is one element that slides from the section that was open to the one that is
+     (section-tabs.ts places it and says so with `data-pill`); the button under it then keeps only its colour. */
+  .admin-subnav__pill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border: 1px solid var(--color-accent);
+    border-radius: 999px;
+    background: var(--color-accent-soft);
+    box-shadow: 0 0 0 1px rgb(var(--color-accent-rgb) / 18%), 0 0.4rem 1.2rem rgb(var(--color-accent-rgb) / 12%);
+    pointer-events: none;
+  }
+
+  .admin-subnav[data-pill] .admin-subnav__item {
+    position: relative;
+  }
+
+  .admin-subnav[data-pill] .admin-subnav__item.is-active {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .admin-subnav-bar__reload {
+    margin-left: auto;
+    border-radius: 999px;
+  }
+
+  /* A laptop: the picture alone, so that nine sections and this button share one line. */
+  @media (min-width: 48.0625rem) and (max-width: 100rem) {
+    .admin-subnav-bar__reload {
+      width: 2.65rem;
+      padding: 0;
+    }
+
+    .admin-subnav-bar__reload > .admin-subnav__label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+
+  /* A phone: the row scrolls sideways, and says so. */
+  @media (max-width: 48rem) {
+    .admin-subnav {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scroll-snap-type: x proximity;
+      scrollbar-width: none;
+    }
+
+    .admin-subnav::-webkit-scrollbar {
+      display: none;
+    }
+
+    .admin-subnav__item,
+    .admin-subnav-bar__reload {
+      min-width: 4.25rem;
+      min-height: 3.25rem;
+      flex: 0 0 auto;
+      flex-direction: column;
+      justify-content: center;
+      gap: 0.25rem;
+      padding: var(--space-2);
+      border-radius: var(--radius-md);
+      font-size: 0.72rem;
+      scroll-snap-align: center;
+    }
+
+    .admin-subnav__pill {
+      border-radius: var(--radius-md);
+    }
+
+    .admin-subnav__label {
+      display: block;
+      max-width: 6.5rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .admin-subnav-bar[data-more-end] .admin-subnav {
+      -webkit-mask-image: linear-gradient(to right, var(--color-black) calc(100% - 2.5rem), transparent);
+      mask-image: linear-gradient(to right, var(--color-black) calc(100% - 2.5rem), transparent);
+    }
+
+    .admin-subnav-bar[data-more-start] .admin-subnav {
+      -webkit-mask-image: linear-gradient(to left, var(--color-black) calc(100% - 2.5rem), transparent);
+      mask-image: linear-gradient(to left, var(--color-black) calc(100% - 2.5rem), transparent);
+    }
+
+    .admin-subnav-bar[data-more-start][data-more-end] .admin-subnav {
+      -webkit-mask-image: linear-gradient(to right, transparent, var(--color-black) 2.5rem, var(--color-black) calc(100% - 2.5rem), transparent);
+      mask-image: linear-gradient(to right, transparent, var(--color-black) 2.5rem, var(--color-black) calc(100% - 2.5rem), transparent);
+    }
+
+    .admin-subnav-bar__reload {
+      margin-left: 0;
+    }
+  }
+
+  .admin-stage {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+  }
+
+  .admin-stage[aria-busy="true"] {
+    opacity: 0.55;
+    transition: opacity 160ms ease;
+  }
+
+  .section-heading > div {
+    display: grid;
+    gap: var(--space-1);
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: var(--space-3);
+    border-bottom: 1px solid var(--color-border);
+    text-align: left;
+  }
+
+  .data-table tbody tr:hover {
+    background: var(--color-surface-hover);
+  }
+
+  .data-table th {
+    color: var(--color-text-muted);
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* Section headings: title, then its description underneath. */
+  .section-heading {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-2);
+  }
+
+  .section-heading > p {
+    max-width: 68ch;
+    color: var(--color-text-muted);
+    font-size: 0.86rem;
+    text-align: start;
+  }
+}

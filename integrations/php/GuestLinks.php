@@ -87,11 +87,11 @@ final class GuestLinks
         }
         $kind = $payload['target_kind'] ?? '';
         if (!is_string($kind) || !in_array($kind, ['directory', 'collection'], true)) {
-            throw new BridgeRequestException('Nieprawidłowy rodzaj udostępnienia.');
+            throw new BridgeRequestException();
         }
         $targetId = $payload['target_id'] ?? null;
         if (!is_int($targetId) || $targetId < 1) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator udostępnienia.');
+            throw new BridgeRequestException();
         }
         $days = $payload['days'] ?? self::DEFAULT_TTL_DAYS;
         if (!is_int($days) || $days < 1 || $days > self::MAX_TTL_DAYS) {
@@ -126,7 +126,8 @@ final class GuestLinks
         $row->execute(['id' => (int) $this->database->lastInsertId()]);
         return [
             'token' => $token,
-            'url' => rtrim($baseUrl, '/') . '/guest/?token=' . rawurlencode($token),
+            // Behind the "#" the key is sent to nobody and stands in no web server's log.
+            'url' => rtrim($baseUrl, '/') . '/guest/#' . $token,
             'expires_at' => (string) $row->fetchColumn(),
             'max_downloads' => $maxDownloads,
             'label' => $label,
@@ -167,18 +168,28 @@ final class GuestLinks
         return ['links' => $links, 'total' => (int) $count->fetchColumn(), 'limit' => self::MINE_LIMIT];
     }
 
-    /** Stop a link working. Kept as a row so the list still shows what happened. */
+    public function countOpen(int $userId): int
+    {
+        $statement = $this->database->prepare(
+            'SELECT COUNT(*) FROM guest_links WHERE created_by = :author AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP(6)'
+        );
+        $statement->execute(['author' => $userId]);
+        return (int) $statement->fetchColumn();
+    }
+
+    /** Kept as rows, so that the list still shows what happened. */
     public function revoke(LegacyIdentity $identity, array $payload): array
     {
+        $all = ($payload['all'] ?? false) === true;
         $id = $payload['link_id'] ?? null;
-        if (!is_int($id) || $id < 1) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator linku.');
+        if (!$all && (!is_int($id) || $id < 1)) {
+            throw new BridgeRequestException();
         }
         $statement = $this->database->prepare(
             'UPDATE guest_links SET revoked_at = CURRENT_TIMESTAMP(6)
-              WHERE id = :id AND created_by = :author AND revoked_at IS NULL'
+              WHERE created_by = :author AND revoked_at IS NULL' . ($all ? '' : ' AND id = :id')
         );
-        $statement->execute(['id' => $id, 'author' => $identity->userId]);
+        $statement->execute(['author' => $identity->userId] + ($all ? [] : ['id' => $id]));
         return ['success' => true, 'revoked' => $statement->rowCount()];
     }
 

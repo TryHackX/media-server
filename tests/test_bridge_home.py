@@ -542,6 +542,10 @@ def test_popular_is_what_others_play_and_this_account_has_not_opened(bridge_db, 
     assert _dismiss(bridge_php, {"key": shelf["cards"][0]["key"]})["ok"] is True
     assert _titles(_page(bridge_php)["shelves"]["popular"]) == ["Dune (2021)/Dune (2021).mkv"]
 
+    # Anna minds: what only she played is nobody's business.
+    bridge_db.execute("UPDATE users SET preferences_json = '{\"uncounted\": true}' WHERE username = 'anna'")
+    assert _titles(_page(bridge_php)["shelves"]["popular"]) == []
+
 
 # -- surprise ------------------------------------------------------------------------------------
 

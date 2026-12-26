@@ -7,8 +7,11 @@ accepts only your certificate" — is promised here, so it is tested here.
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime
 import json
+import re
+import string
 import subprocess
 import sys
 import tomllib
@@ -17,7 +20,7 @@ from pathlib import Path
 import pytest
 from test_apache_examples import BROAD_OPEN, NARROW_DENY, _internal_routes
 
-from installer.setup_helper import apacheconf, naming, tomledit, vpsbundle
+from installer.setup_helper import apacheconf, naming, texts, tomledit, vpsbundle
 from installer.setup_helper import cli as helper_cli
 from media_server.config import load_config
 from scripts import install
@@ -27,7 +30,62 @@ WAMP_EXAMPLE = PROJECT_ROOT / "deploy" / "apache" / "media-next-stage-wamp.conf.
 VPS_TEMPLATES = PROJECT_ROOT / "installer" / "templates" / "vps"
 
 
+# -- the language of the installer -------------------------------------------------------------
+
+POLISH = re.compile("[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ„”]")
+HELPER = [path for path in sorted((PROJECT_ROOT / "installer" / "setup_helper").glob("*.py")) if path.name not in {"texts.py", "flat.py"}]
+
+
+@pytest.mark.parametrize(("files", "function", "english"), [
+    (HELPER, "say", texts.ENGLISH), ([PROJECT_ROOT / "scripts" / "install.py"], "_say", install.ENGLISH),
+], ids=["helper", "install.py"])
+def test_every_sentence_has_its_english_and_none_is_left_over(files: list[Path], function: str, english: dict[str, str]) -> None:
+    said: set[str] = set()
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        translated: set[ast.AST] = set()
+        for call in ast.walk(tree):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == function:
+                said.add(ast.literal_eval(call.args[0]))
+                translated.update(ast.walk(call))
+        for statement in ast.walk(tree):
+            if isinstance(statement, ast.Raise):
+                loose = [part.value for part in ast.walk(statement) if isinstance(part, ast.Constant) and part not in translated]
+                assert not [text for text in loose if isinstance(text, str) and POLISH.search(text)], (path.name, statement.lineno)
+    assert said == set(english)
+    for polish, text in english.items():
+        places = [{name for _, name, _, _ in string.Formatter().parse(sentence) if name} for sentence in (polish, text)]
+        assert places[0] == places[1] and not POLISH.search(text), text
+
+
+def test_a_refusal_comes_in_the_language_of_the_installer(monkeypatch) -> None:
+    asked = [("validate-access", {"host_name": "media"}), ("validate-access", {"vps_addresses": ["300.1.1.1"]}),
+             ("validate-access", {"home_address": "127.0.0.1"}), ("no-such-command", {})]
+    before, after = '[roots.films]\npath = "/srv/films"\n', '[roots.music]\npath = "/srv/music"\n'
+    said: dict[str, list[str]] = {}
+    for language in ("pl", "en"):
+        monkeypatch.setenv("MEDIA_SERVER_LANGUAGE", language)
+        said[language] = [helper_cli.run(command, request)["error"] for command, request in asked] + tomledit.describe_change(before, after)
+    assert said["pl"][0].startswith("„media” nie jest") and said["pl"][-2:] == ["[roots.films] usunięte", "[roots.music] dodane: /srv/music"]
+    assert said["en"][0].startswith('"media" is not') and said["en"][-2:] == ["[roots.films] removed", "[roots.music] added: /srv/music"]
+    assert not set(said["pl"]) & set(said["en"]) and not POLISH.search(" ".join(said["en"]))
+
+
 # -- the private configuration ---------------------------------------------------------------
+
+
+def test_asking_filmweb_is_switched_off_and_on_again_in_the_configuration(tmp_path: Path) -> None:
+    before = _generated_config(tmp_path)
+    assert "[titles]" not in before and _generated_config(tmp_path, no_title_lookup=True).count("[titles]\nenabled = false\n") == 1
+    path = tmp_path / "config.local.toml"
+    path.write_text(before, encoding="utf-8")
+    roots = [{"id": key, "path": str(value["path"])} for key, value in tomllib.loads(before)["roots"].items()]
+    request = {"config": str(path), "roots": roots, "project_root": str(PROJECT_ROOT)}
+    assert helper_cli.run("config-roots", {**request, "title_lookup": "0"})["changes"] == ["[titles] enabled = false"]
+    assert load_config(path).titles_enabled is False
+    assert helper_cli.run("config-roots", request)["changes"] == [], "bez pytania nic się nie zmienia"
+    helper_cli.run("config-roots", {**request, "title_lookup": "1"})
+    assert load_config(path).titles_enabled is True
 
 
 def _generated_config(tmp_path: Path, **overrides: object) -> str:
@@ -36,7 +94,7 @@ def _generated_config(tmp_path: Path, **overrides: object) -> str:
     (tmp_path / "films").mkdir(exist_ok=True)
     args = argparse.Namespace(
         port=8765, db_host="127.0.0.1", db_port=3306, db_name="media_server", db_user="media_server",
-        ffmpeg_path="ffmpeg", base_url=None, proxy_trusted=None,
+        ffmpeg_path="ffmpeg", base_url=None, proxy_trusted=None, no_title_lookup=False,
     )
     for key, value in overrides.items():
         setattr(args, key, value)
@@ -309,6 +367,16 @@ def test_a_changed_example_is_noticed_rather_than_half_translated() -> None:
         apacheconf.render_wamp_conf(template.replace("127.0.0.1:8765", "localhost:8765"), conf)
 
 
+@pytest.mark.parametrize("options", [o for o in ALL_MODES if o["mode"] in {"direct", "vps"}], ids=lambda o: o["mode"] + ("+lan" if o.get("allow_lan") else ""))
+def test_an_address_that_is_a_key_is_not_written_into_wamps_log(options: dict[str, object]) -> None:
+    hosts = _render(**options).split("<VirtualHost ")[1:]
+    assert hosts
+    for host in hosts:
+        directives = _directives(host.partition("</VirtualHost>")[0])
+        assert [line for line in directives if line.startswith("CustomLog")] == [f'CustomLog "${{INSTALL_DIR}}/logs/access.log" common {apacheconf.LOG_CONDITION}']
+        assert set(apacheconf.UNLOGGED) <= set(directives)
+
+
 def test_modules_follow_the_shape() -> None:
     assert "ssl_module" not in apacheconf.required_modules("local")
     assert {"ssl_module", "socache_shmcb_module", "proxy_http_module", "headers_module"} <= set(
@@ -431,7 +499,7 @@ def test_a_listener_is_found_in_any_of_its_spellings() -> None:
 
 
 def test_an_alias_file_says_whose_it_is() -> None:
-    assert apacheconf.managed_root(WAMP_EXAMPLE.read_text(encoding="utf-8")) == ("C:/wamp64/media-server", False)
+    assert apacheconf.managed_root(WAMP_EXAMPLE.read_text(encoding="utf-8")) == ("C:/TryHackX/MediaServer", False)
     assert apacheconf.managed_root(_render(mode="local")) == ("C:/TryHackX/MediaServer", True)
     assert apacheconf.managed_root('Alias /adminer "c:/wamp64/apps/adminer/"') == (None, False)
 
@@ -630,10 +698,38 @@ def test_a_new_folder_never_inherits_the_catalogue_of_a_removed_one() -> None:
 
 def test_a_library_removed_in_an_earlier_run_keeps_its_identifier_out_of_reach() -> None:
     # "filmy" left the configuration a run ago; the catalogue still has its rows (switched off).
-    assigned = naming.assign_root_ids([{"path": r"F:\Nowe\Filmy", "kind": "movies"}], [], reserved_ids=["filmy"])
+    recorded = [{"id": "filmy", "path": r"E:\Filmy"}]
+    assigned = naming.assign_root_ids([{"path": r"F:\Nowe\Filmy", "kind": "movies"}], [], recorded=recorded)
     assert assigned == [{"id": "filmy2", "path": r"F:\Nowe\Filmy", "kind": "movies"}]
-    answer = helper_cli.assign_ids({"folders": [{"path": r"F:\Nowe\Filmy", "kind": "movies"}], "existing": [], "reserved": ["filmy"]})
+    answer = helper_cli.assign_ids({"folders": [{"path": r"F:\Nowe\Filmy", "kind": "movies"}], "existing": [], "recorded": recorded})
     assert [entry["id"] for entry in answer["roots"]] == ["filmy2"]
+
+
+def test_a_library_added_again_from_the_same_folder_gets_its_identifier_back() -> None:
+    """It came back as "muzyka2", an empty library: its ratings stayed with the "muzyka" nobody saw any more."""
+    recorded = [{"id": "muzyka", "path": r"E:\Muzyka"}, {"id": "filmy", "path": r"E:\Filmy"}, {"id": "stare", "path": ""}]
+
+    def given(path: str, **options: object) -> str:
+        return naming.assign_root_ids([{"path": path, "kind": "music"}], options.pop("existing", []), recorded=recorded, **options)[0]["id"]  # type: ignore[arg-type]
+
+    assert given("e:/muzyka/") == "muzyka"
+    assert given(r"F:\Muzyka") == "muzyka2", "another folder of the same name is another library"
+    assert given("e:/muzyka", case_sensitive=True) == "muzyka2"
+    assert given(r"E:\Muzyka", existing=[{"id": "muzyka", "path": r"G:\Muzyka"}]) == "muzyka2", "the library has moved and lives elsewhere"
+    recorded.append({"id": "muzyka2", "path": r"E:\Muzyka"})
+    assert given(r"E:\Muzyka") == "muzyka2", "the one used last"
+
+
+def test_a_link_is_recognised_by_the_folder_it_leads_to(tmp_path: Path) -> None:
+    (tmp_path / "disk" / "Muzyka").mkdir(parents=True)
+    try:
+        (tmp_path / "Muzyka").symlink_to(tmp_path / "disk" / "Muzyka", target_is_directory=True)
+    except OSError:
+        pytest.skip("Links cannot be made here")
+    answer = helper_cli.assign_ids({"folders": [{"path": str(tmp_path / "Muzyka"), "kind": "music"}], "case_sensitive": True,
+                                    "recorded": [{"id": "stara", "path": str((tmp_path / "disk" / "Muzyka").resolve())}]})
+    assert [entry["id"] for entry in answer["roots"]] == ["stara"]
+    assert answer["roots"][0]["path"] == str(tmp_path / "Muzyka")
 
 
 # -- the helper as the wizard calls it ---------------------------------------------------------
@@ -648,7 +744,7 @@ def test_requests_are_answered_not_crashed_on(tmp_path: Path) -> None:
     fine = helper_cli.run("validate-access", {"host_name": "Media.Example.org", "vps_addresses": ["203.0.113.10"],
                                               "home_address": "198.51.100.7"})
     assert fine == {"ok": True, "host_name": "media.example.org", "vps_addresses": ["203.0.113.10"],
-                    "home_target": "198.51.100.7", "home_kind": "ipv4"}
+                    "home_target": "198.51.100.7", "home_kind": "ipv4", "home_reach": ""}
 
 
 def test_the_access_settings_reach_the_private_file_with_a_private_backup(tmp_path: Path) -> None:
@@ -815,3 +911,42 @@ def test_a_database_that_does_not_answer_is_said_without_the_password(monkeypatc
 
     answer, _ = _schema_answer(monkeypatch, tmp_path, migrations, pymysql.err.OperationalError(2003, "Can't connect to MySQL server"))
     assert answer == {"ok": False, "error": "Can't connect to MySQL server"}
+
+
+def test_an_address_is_not_a_name_a_certificate_can_be_made_out_to() -> None:
+    for address in ("203.0.113.5", "192.168.1.20", "2001:db8::1", "[2001:db8::1]"):
+        refused = helper_cli.run("validate-access", {"host_name": address, "vps_addresses": []})
+        assert refused["ok"] is False and "adres IP" in refused["error"], address
+    assert apacheconf.normalise_host_name("203-0-113-5.example.org") == "203-0-113-5.example.org"
+
+
+def test_https_in_a_file_of_its_own_is_seen_switched_off_and_given_back(tmp_path: Path) -> None:
+    """WampServer's httpd-ssl.conf: with its Listen 443 unseen, Apache refused the wizard's second one."""
+    httpd, vhosts, ssl = tmp_path / "httpd.conf", tmp_path / "httpd-vhosts.conf", tmp_path / "httpd-ssl.conf"
+    httpd.write_bytes(b"Listen 0.0.0.0:80\r\nInclude conf/extra/httpd-ssl.conf\r\n")
+    vhosts.write_bytes(STOCK_VHOSTS.encode("latin-1"))
+    original = b"Listen 443\r\n<VirtualHost _default_:443>\r\n  ServerName home.example.org\r\n  # \xf3\r\n</VirtualHost>\r\n"
+    ssl.write_bytes(original)
+    request = {"httpd_conf": str(httpd), "vhosts_conf": str(vhosts)}
+    assert helper_cli.run("apache-inspect", request)["listen_443"] is False
+    seen = helper_cli.run("apache-inspect", {**request, "files": [str(httpd), str(ssl), str(tmp_path / "gone.conf")]})
+    assert seen["listen_443"] is True
+    assert [(host["file"], host["server_name"]) for host in seen["virtual_hosts"] if 443 in host["ports"]] == [(str(ssl), "home.example.org")]
+    off = helper_cli.run("apache-hosts", {"path": str(ssl), "output": str(ssl)})
+    assert off["hosts"] == ["home.example.org"] and ssl.read_bytes().startswith(b"Listen 443\r\n#TRYHACKX-OFF# <VirtualHost")
+    later = helper_cli.run("apache-inspect", {**request, "files": [str(ssl)]})
+    assert later["switched_off"] == [{"file": str(ssl), "server_name": "home.example.org"}]
+    assert not [host for host in later["virtual_hosts"] if 443 in host["ports"]]
+    assert helper_cli.run("apache-hosts", {"path": str(ssl), "restore": True, "output": str(ssl)})["hosts"] == ["home.example.org"]
+    assert ssl.read_bytes() == original
+
+
+def test_hosts_switched_off_for_https_come_back_with_a_mode_that_does_not_need_it(tmp_path: Path) -> None:
+    vhosts = tmp_path / "httpd-vhosts.conf"
+    text = STOCK_VHOSTS + "<VirtualHost *:443>\r\n  ServerName old.example.org\r\n</VirtualHost>\r\n"
+    vhosts.write_bytes(text.encode("latin-1"))
+    request = {"path": str(vhosts), "document_root": "C:/TryHackX/MediaServer/public/assets/build", "output": str(vhosts)}
+    assert helper_cli.run("apache-vhosts-set", {**request, "disable_port": 443})["disabled_hosts"] == ["old.example.org"]
+    back = helper_cli.run("apache-vhosts-set", {**request, "restore_hosts": True})
+    assert back["restored_hosts"] == ["old.example.org"] and back["changed"] is True
+    assert b"#TRYHACKX-OFF#" not in vhosts.read_bytes() and b"\r\n<VirtualHost *:443>" in vhosts.read_bytes()

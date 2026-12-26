@@ -3,10 +3,13 @@ import "./stage.css";
 import extraCatalog from "virtual:voltviz-extra";
 import logoFiles from "virtual:voltviz-logos";
 
+import { calmMode } from "../calm";
 import { NothingToPlay, PresetChoice } from "../choice";
 import { Unavailable } from "../fetching";
+import { FrameLimit } from "../frame-limit";
 import { FadingStage, startedLayer, type StartedLayer } from "../stage";
 import { readStored, writeStored } from "../storage";
+import { trackCover, type Track } from "../track";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup } from "../types";
 import { AudioEngine } from "./audio/AudioEngine";
 import type { AudioFrame } from "./audio/types";
@@ -78,27 +81,15 @@ const LOGO_SIDE = 1024;
 const SETTINGS: VisualizerSettings = { sensitivity: 1, speed: 1, hueShift: 0, scale: 1 };
 
 /**
- * The cover the player's dock shows, once it has loaded. The player does not hand its track
- * to visualizers, and its Media Session entry carries no artwork, so it is read where it is.
+ * The track playing now, in the shape voltviz's visualizations read (Sendspin's metadata); `before`
+ * while its cover is still on the way, so that the stand-in cover does not show between two tracks.
  */
-function dockCover(): string | null {
-  const image = document.querySelector<HTMLImageElement>(".audio-dock__artwork.has-image .audio-dock__artwork-image");
-  return image?.currentSrc || image?.src || null;
-}
-
-/** The track playing now, in the shape voltviz's visualizations read (Sendspin's metadata). */
-function readTrack(announced: string): ServerStateMetadata | null {
-  const session = "mediaSession" in navigator ? navigator.mediaSession.metadata : null;
-  let title = session?.title ?? "";
-  let artist = session?.artist ?? "";
-  if (!title && announced) {
-    const [first = "", second = ""] = announced.split(" — ");
-    title = first;
-    artist = second;
-  }
-  const cover = session?.artwork.find((artwork) => artwork.src)?.src ?? dockCover();
-  if (!title && !artist && !cover) return null;
-  return { title: title || null, artist: artist || null, album: session?.album || null, artwork_url: cover };
+function readTrack(playing: Track | null | undefined, before: ServerStateMetadata | null): ServerStateMetadata | null {
+  const cover = trackCover();
+  if (cover === undefined && before) return before;
+  const album = "mediaSession" in navigator ? navigator.mediaSession.metadata?.album : null;
+  if (!playing && !cover) return null;
+  return { title: playing?.title || null, artist: playing?.artist || null, album: album || null, artwork_url: cover ?? null };
 }
 
 function sameTrack(left: ServerStateMetadata | null, right: ServerStateMetadata | null): boolean {
@@ -155,6 +146,7 @@ function logoEntry(logo: { id: string; name: string; kind: "svg" | "image"; url:
   };
   return {
     ...logoListed(logo),
+    perFrame: true,
     load: async (): Promise<VisualizerModule> => {
       const [module, drawn] = await Promise.all([import("./visualizers/impl/YourLogo"), shape()]);
       return {
@@ -234,7 +226,7 @@ export async function createVoltViz(analyser: AnalyserNode, options: ExternalOpt
   let listener: (() => void) | null = null;
   const choice = new PresetChoice({
     visualizer: "voltviz", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, members: () => ids, steps: reachable,
-    dealt: (id) => !variantOf(id), card: family, doubtful: true, changed: () => listener?.()
+    dealt: (id) => !variantOf(id) && !(calmMode() && entries.get(id)?.flashing), card: family, doubtful: true, changed: () => listener?.()
   });
   if (!choice.list().length) {
     choice.dispose();
@@ -251,8 +243,7 @@ export async function createVoltViz(analyser: AnalyserNode, options: ExternalOpt
   let width = 0;
   let height = 0;
   let dpr = 1;
-  let announced = "";
-  let track = readTrack("");
+  let track = readTrack(options.track?.(), null);
   let trackCheckAt = 0;
   let renderedAt = performance.now();
   const idle = window.setInterval(() => {
@@ -371,15 +362,18 @@ export async function createVoltViz(analyser: AnalyserNode, options: ExternalOpt
   const show = (id: string): void => {
     const entry = entries.get(id)!;
     const element = document.createElement("div");
+    const limit = entry.perFrame ? new FrameLimit() : null;
     let startedAt = 0;
     let previous = 0;
     const started = mount(entry, element).then(({ instance, look }): Mounted => ({ instance, overlay: overlayFor(entry, layer, instance, look) }));
     const layer: Layer = startedLayer(id, element, started, {
-      paint({ instance }, time): void {
+      paint({ instance }, time): true | "same" {
+        if (limit?.passes(time) === false) return "same";
         startedAt ||= time;
         const dt = previous ? Math.min(0.1, Math.max(0, (time - previous) / 1000)) : 0;
         previous = time;
         instance.frame({ audio: audio!, settings: SETTINGS, metadata: track, time: (time - startedAt) / 1000, dt, width, height, dpr });
+        return true;
       },
       close({ instance, overlay }): void {
         overlay?.dispose();
@@ -396,7 +390,7 @@ export async function createVoltViz(analyser: AnalyserNode, options: ExternalOpt
   const refreshTrack = (now: number): void => {
     if (now < trackCheckAt) return;
     trackCheckAt = now + TRACK_POLL_MS;
-    const next = readTrack(announced);
+    const next = readTrack(options.track?.(), track);
     if (sameTrack(next, track)) return;
     const coverChanged = (next?.artwork_url ?? null) !== (track?.artwork_url ?? null);
     track = next;
@@ -414,6 +408,7 @@ export async function createVoltViz(analyser: AnalyserNode, options: ExternalOpt
   let size = "";
   return {
     canvas: stage.element,
+    calmsItself: true,
     presets: () => choice.list(),
     // One list without headings, but for the choices of a visualization (Halftone Pulse's modes
     // and shapes), each kind under its own.
@@ -427,8 +422,7 @@ export async function createVoltViz(analyser: AnalyserNode, options: ExternalOpt
     setAutoFilter: (favourites) => choice.setFavorites(favourites),
     choose: (id) => choice.choose(id),
     next: () => choice.next(),
-    announce(text: string): void {
-      announced = text;
+    announce(): void {
       trackCheckAt = 0;
       // A new song: voltviz looks for its beat afresh instead of carrying the last one over.
       engine.notifySongChange();

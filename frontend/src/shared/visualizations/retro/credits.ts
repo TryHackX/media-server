@@ -110,6 +110,9 @@ const FADE = 18;
 const STARS = 90;
 const BANDS = 40;
 
+/** Seconds the roll has run, kept for the next time: Auto's turn is shorter than one round of it. */
+let rolled = 0;
+
 export function createCredits(): RetroScene {
   const target = new Target();
   let screen: Surface | null = null;
@@ -183,7 +186,8 @@ export function createCredits(): RetroScene {
 
       // The roll: from below the window to above it, again and again.
       const total = lines.length * LINE + (WINDOW_BOTTOM - WINDOW_TOP);
-      const offset = (time * SPEED) % total;
+      rolled = (rolled + frame.dt) % (total / SPEED);
+      const offset = rolled * SPEED;
       for (let index = 0; index < lines.length; index += 1) {
         const line = lines[index]!;
         if (line.kind === "space") continue;

@@ -431,6 +431,8 @@ class Parser {
 }
 
 const MAX_INLINE_DEPTH = 16;
+/** Calls inlined in one section: functions that call one another a few times each multiply the code at every level. */
+const MAX_INLINED = 4096;
 
 type Definitions = Map<string, FunctionDefinition & { index: number }>;
 
@@ -484,6 +486,7 @@ function inline(node: Eel2Node, functions: Definitions, depth: number, scope: Sc
         }
       };
       const call = counter.calls++;
+      if (call >= MAX_INLINED) throw new Eel2SyntaxError("too many function calls to inline");
       const body: Eel2Node[] = [];
       args.forEach((arg, k) => body.push({ type: "ASSIGNMENT_EXPRESSION", operator: "=", left: { type: "IDENTIFIER", value: `__a${call}_${k}` }, right: arg }));
       fn.params.forEach((param, k) => body.push({ type: "ASSIGNMENT_EXPRESSION", operator: "=", left: { type: "IDENTIFIER", value: slot(param) }, right: { type: "IDENTIFIER", value: `__a${call}_${k}` } }));
@@ -516,13 +519,14 @@ export function parseEel2(source: string, shared: FunctionDefinition[] = []): Ee
 
 /** The function definitions in a section (for the other sections of the same effect). */
 export function eel2Functions(source: string): FunctionDefinition[] {
-  const parser = new Parser(tokenize(source));
+  let parser: Parser | undefined;
   try {
+    parser = new Parser(tokenize(source));
     parser.program();
   } catch {
     /* the definitions read before the error still count */
   }
-  return parser.functions;
+  return parser?.functions ?? [];
 }
 
 /** Tokens only EEL2 has. */

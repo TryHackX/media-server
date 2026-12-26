@@ -16,7 +16,8 @@
  * lines) and is drawn scaled up, as the Starfield is. At up to 480 lines that is
  * AVS's frame exactly.
  */
-import { AVS_BLEND_GLSL, AVS_MAX_COLORS, avsChannel, avsColor, avsCycleColor, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, BLEND_AVERAGE, BLEND_REPLACE, int32, matrixApply, matrixMultiply, matrixRotate, matrixTranslate } from "../avsDraw";
+import { AVS_BLEND_GLSL, AVS_MAX_COLORS, avsChannel, avsColor, avsCycleColor, avsLine, avsLineMode, avsPlotter, avsVisdata, BLEND_ADDITIVE, BLEND_AVERAGE, BLEND_REPLACE, int32, matrixApply, matrixMultiply, matrixRotate, matrixTranslate, plotDenseDot, plotDot } from "../avsDraw";
+import { avsFrame } from "../avsWindow";
 import Component from "../Component";
 import { WebGLVarType } from "../utils";
 import ShaderProgram from "../webgl/ShaderProgram";
@@ -24,29 +25,6 @@ import ShaderProgram from "../webgl/ShaderProgram";
 /** Colours of a colour-list effect; AVS read more than 16 as none (`fallback`, if any). */
 function colorList(value, fallback: number[]): number[] {
     return Array.isArray(value) && value.length <= AVS_MAX_COLORS ? value.map(avsColor) : fallback;
-}
-
-/** The frame's size, and the size of the AVS window it stands for. */
-function frameSize(main) {
-    const gl = main.getRctx().getGl();
-    const w = gl.drawingBufferWidth;
-    const h = gl.drawingBufferHeight;
-    const scale = main.avsScale || 1;
-    return { h, w, avsH: Math.max(1, Math.round(h / scale)), avsW: Math.max(1, Math.round(w / scale)) };
-}
-
-/** AVS's one-pixel dot at (x, y), as a `size` × `size` block on a frame larger than AVS's window. */
-function plotDot(plotter, x: number, y: number, w: number, h: number, size: number, color: number) {
-    if (size === 1) {
-        plotter.plot(y * w + x, color);
-        return;
-    }
-    const lead = size >> 1;
-    for (let row = Math.max(0, y - lead); row < Math.min(h, y - lead + size); row++) {
-        for (let column = Math.max(0, x - lead); column < Math.min(w, x - lead + size); column++) {
-            plotter.plot(row * w + column, color);
-        }
-    }
 }
 
 const f = Math.fround;
@@ -86,7 +64,7 @@ export class Simple extends Component {
         const kind = dots ? (scope ? 2 : 0) : render === "LINES" ? (scope ? 2 : 1) : (scope ? 3 : 0);
         const channel = { LEFT: 0, RIGHT: 1, CENTER: 2 }[String(opts.audioChannel || "").toUpperCase()] ?? 3;
         const yPos = { TOP: 0, BOTTOM: 1, CENTER: 2 }[String(opts.positionY || "").toUpperCase()] ?? 3;
-        const { w, h } = frameSize(this.main);
+        const { w, h } = avsFrame(this.main);
         const yscale = f(f(h / 2) / 256);
         const xscale = f(288 / w);
         this.colorPos++;
@@ -302,7 +280,7 @@ export class DotGrid extends Component {
             mode = line.mode;
             adjust = line.adjust;
         }
-        const { avsW, avsH } = frameSize(this.main);
+        const { avsW, avsH } = avsFrame(this.main);
         this.program.run(this.parent.getTSM(), {
             adjust,
             color: [(color >> 16) & 255, (color >> 8) & 255, color & 255],
@@ -355,7 +333,7 @@ export class OscilliscopeStar extends Component {
             this.colorPos = 0;
         }
         const color = avsCycleColor(colors, this.colorPos);
-        const { w, h } = frameSize(this.main);
+        const { w, h } = avsFrame(this.main);
         // fa_data: the waveform's channel, or its centre visdata[1][0][x] / 2 + visdata[1][1][x] / 2.
         const fa = avsChannel(avsVisdata(this.main), true, this.channel);
         const scale = int32(Number(this.opts.size) || 0) / 32.0;
@@ -435,7 +413,7 @@ export class Ring extends Component {
             this.colorPos = 0;
         }
         const color = avsCycleColor(colors, this.colorPos);
-        const { w, h } = frameSize(this.main);
+        const { w, h } = avsFrame(this.main);
         const fa = avsChannel(avsVisdata(this.main), !this.spectrum, this.channel);
         const s = int32(Number(this.opts.size) || 0) / 32.0;
         const size = Math.min(h * s, w * s);
@@ -496,7 +474,7 @@ export class RotatingStars extends Component {
             this.colorPos = 0;
         }
         const color = avsCycleColor(colors, this.colorPos);
-        const { w, h } = frameSize(this.main);
+        const { w, h } = avsFrame(this.main);
         const { spectrum } = avsVisdata(this.main);
         // visdata[0][star][l] as C's signed char: loud values are negative there.
         const signed = (star, index) => (spectrum[star][index] >= 128 ? spectrum[star][index] - 256 : spectrum[star][index]);
@@ -558,7 +536,7 @@ export class Timescope extends Component {
     public draw() {
         const opts = this.opts;
         const mode = String(opts.blendMode || "").toUpperCase();
-        const { w, h, avsW, avsH } = frameSize(this.main);
+        const { w, h, avsW, avsH } = avsFrame(this.main);
         this.column++;
         this.column %= avsW;
         const { spectrum, wave } = avsVisdata(this.main);
@@ -695,7 +673,7 @@ export class BassSpin extends Component {
         const enabled = (opts.enabledLeft ? 1 : 0) | (opts.enabledRight ? 2 : 0);
         const colors = [avsColor(opts.colorLeft), avsColor(opts.colorRight)];
         const mode = { LINES: 0, TRIANGLES: 1 }[String(opts.mode || "").toUpperCase()] ?? -1;
-        const { w, h } = frameSize(this.main);
+        const { w, h } = avsFrame(this.main);
         const { spectrum } = avsVisdata(this.main);
         const line = avsLineMode(this.main);
         const plotter = avsPlotter(this.main);
@@ -872,14 +850,13 @@ export class DotFountain extends Component {
             floats[o + 1] = 0;
         }
 
-        const { w, h } = frameSize(this.main);
+        const { w, h, scale } = avsFrame(this.main);
         let adj = f(f(w * f(440)) / f(640));
         const adj2 = f(f(h * f(440)) / f(480));
         if (adj2 < adj) {
             adj = adj2;
         }
         const line = avsLineMode(this.main);
-        const dot = Math.max(1, Math.round(this.main.avsScale || 1));
         const plotter = avsPlotter(this.main);
         plotter.begin(w, h);
         const out = new Float32Array(3);
@@ -894,7 +871,7 @@ export class DotFountain extends Component {
                 const ix = Math.trunc(f(out[0] * z)) + halfW;
                 const iy = Math.trunc(f(out[1] * z)) + halfH;
                 if (iy >= 0 && iy < h && ix >= 0 && ix < w) {
-                    plotDot(plotter, ix, iy, w, h, dot, ints[i + 6]);
+                    plotDenseDot(plotter, ix, iy, w, scale, ints[i + 6]);
                 }
             }
         }

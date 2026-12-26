@@ -1,0 +1,209 @@
+@layer pages {
+  .empty-state {
+    display: grid;
+    min-height: 18rem;
+    place-items: center;
+    padding: var(--space-8);
+    border: 1px dashed var(--color-border-strong);
+    border-radius: var(--radius-lg);
+    color: var(--color-text-muted);
+    text-align: center;
+  }
+
+  .rating-picker,
+  .rating-inline {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+    color: var(--color-text-subtle);
+    font-size: 0.72rem;
+  }
+
+  .rating-picker__stars {
+    position: relative;
+    display: grid;
+    width: 6.25rem;
+    height: 1.6rem;
+    flex: 0 0 auto;
+    grid-template-columns: repeat(5, 1.25rem);
+    align-items: center;
+  }
+
+  .rating-picker__stars > .rating-star-visual {
+    justify-self: center;
+    font-size: 1.05rem;
+  }
+
+  /* One slider (shared/rating.ts): the place pressed along the row is the rating. Sideways drags are the
+     row's, vertical ones still scroll the page. */
+  .rating-picker__stars[role="slider"] {
+    border-radius: 0.3rem;
+    cursor: pointer;
+    touch-action: pan-y;
+  }
+
+  .rating-picker__stars[role="slider"]:focus-visible {
+    outline: 0.125rem solid var(--color-focus);
+    outline-offset: 0.15rem;
+  }
+
+  .rating-picker__stars[aria-disabled="true"] {
+    cursor: default;
+  }
+
+  .rating-picker__stars[aria-busy="true"] {
+    opacity: 0.6;
+  }
+
+  /* The row is 26 px tall, which a finger does not hit on purpose. */
+  @media (pointer: coarse) {
+    .rating-picker__stars[role="slider"]::before {
+      position: absolute;
+      inset: -0.6rem -0.3rem;
+      content: "";
+    }
+  }
+
+  .rating-picker__label {
+    min-width: 4.6rem;
+    overflow: hidden;
+    color: var(--color-text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rating-inline--summary > span:last-child {
+    margin-left: var(--space-2);
+    color: var(--color-text-muted);
+  }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+
+  .form-note,
+  .empty-copy {
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+  }
+
+  @media (max-width: 50rem) {
+    .form-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .rating-inline--summary {
+    min-height: 2rem;
+    gap: 0.12rem;
+    font-size: 0.82rem;
+  }
+
+  .rating-inline--summary > .rating-star-visual {
+    width: 1.35rem;
+    height: 1.35rem;
+    font-size: 1.25rem;
+  }
+
+  .icon-button[data-tooltip] {
+    position: relative;
+  }
+
+  .floating-tooltip {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 1000;
+    width: max-content;
+    max-width: min(20rem, calc(100vw - 1.25rem));
+    padding: 0.5rem 0.7rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-md);
+    background: rgb(var(--color-canvas-raised-rgb) / 98%);
+    box-shadow: var(--shadow-float);
+    color: var(--color-text);
+    font-size: 0.72rem;
+    font-weight: 650;
+    line-height: 1.35;
+    opacity: 1;
+    pointer-events: none;
+    text-align: left;
+    transform: translateY(0);
+    transition: opacity 120ms ease, transform 120ms ease;
+  }
+
+  .floating-tooltip[aria-hidden="true"] {
+    opacity: 0;
+    transform: translateY(0.25rem);
+  }
+
+  .empty-state--compact {
+    min-height: 8rem;
+  }
+
+  .toggle-field {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .toggle-field input {
+    width: 1.15rem;
+    height: 1.15rem;
+    flex: 0 0 auto;
+    accent-color: var(--color-accent);
+  }
+
+  .button--danger {
+    border: 1px solid var(--color-danger-border);
+    background: var(--color-danger-soft);
+    color: var(--color-on-danger-soft);
+  }
+
+  .button--danger:hover {
+    border-color: var(--color-danger-border-strong);
+  }
+
+  /* --- Small answers to a press --- A rating given and a favourite marked answer where they were pressed. */
+  @media (prefers-reduced-motion: no-preference) {
+    /* The stars that were just given fill and lift one after another, left to right (rating.ts marks the row
+       `is-filling` for the moment it takes). */
+    .rating-picker__stars > :nth-child(2) {
+      --star-index: 1;
+    }
+
+    .rating-picker__stars > :nth-child(3) {
+      --star-index: 2;
+    }
+
+    .rating-picker__stars > :nth-child(4) {
+      --star-index: 3;
+    }
+
+    .rating-picker__stars > :nth-child(5) {
+      --star-index: 4;
+    }
+
+    .rating-picker__stars.is-filling > .rating-star-visual::after {
+      transition: clip-path 180ms var(--ease-out);
+      transition-delay: calc(var(--star-index, 0) * 40ms);
+    }
+  }
+
+  @keyframes rating-star-lift {
+      40% {
+        scale: 1.28;
+      }
+    }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .rating-picker__stars.is-filling > .rating-star-visual:is([data-fill="full"], [data-fill="half"]) {
+      animation: rating-star-lift 320ms var(--ease-out) backwards;
+      animation-delay: calc(var(--star-index, 0) * 40ms);
+    }
+  }
+}

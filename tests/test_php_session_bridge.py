@@ -70,9 +70,21 @@ def test_bridge_csrf_is_session_bound_stable_and_constant_time_checked() -> None
         "$bridge=$reflection->newInstanceWithoutConstructor();$session=[];"
         "$first=$bridge->csrfToken($session);$second=$bridge->csrfToken($session);"
         "$bridge->assertCsrf($session,$first);$wrongRejected=false;"
-        "try{$bridge->assertCsrf($session,str_repeat('A',43));}"
-        "catch(TryHackX\\Media\\Integration\\BridgeAuthorizationException){$wrongRejected=true;}"
-        "echo json_encode(['same'=>$first===$second,'length'=>strlen($first),'wrong_rejected'=>$wrongRejected],"
-        "JSON_THROW_ON_ERROR);"
+        "$other=[];$wrongRejected=[];"
+        "foreach([[$session,str_repeat('A',43)],[$session,null],[$session,''],[[],$first],[[],null],[$other,$bridge->csrfToken($other)]] as [$held,$sent])"
+        "{try{$bridge->assertCsrf($held,$sent);$wrongRejected[]=false;}"
+        "catch(TryHackX\\Media\\Integration\\BridgeCsrfException){$wrongRejected[]=true;}}"
+        "echo json_encode(['same'=>$first===$second,'length'=>strlen($first),'wrong_rejected'=>$wrongRejected,"
+        "'each_its_own'=>$bridge->csrfToken($other)!==$first],JSON_THROW_ON_ERROR);"
     )
-    assert json.loads(output) == {"same": True, "length": 43, "wrong_rejected": True}
+    assert json.loads(output) == {"same": True, "length": 43, "wrong_rejected": [True] * 6, "each_its_own": True}
+
+
+def test_a_device_is_called_what_the_queue_calls_it() -> None:
+    """A television stood on the list of sessions as "Linux", an iPad as a Mac (M03-35); the page reads the same table (device-label.test.ts)."""
+    table = Path(__file__).with_name("device-names.json")
+    output = _php_eval(
+        f"$names=json_decode(file_get_contents({json.dumps(str(table))}),true,512,JSON_THROW_ON_ERROR);"
+        "echo json_encode(array_map(fn($row)=>TryHackX\\Media\\Integration\\LegacySessionBridge::deviceLabel($row[0],$row[1]),$names),JSON_THROW_ON_ERROR);"
+    )
+    assert json.loads(output) == [name for _, _, name in json.loads(table.read_text(encoding="utf-8"))]

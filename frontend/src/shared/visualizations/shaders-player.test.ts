@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
-import { card, fakeAnalyser, forget, network, play, setOnline, storage } from "../../../scripts/test-fakes.mjs";
+import { card, clock, FakeCanvas, fakeAnalyser, forget, network, play, setOnline, storage } from "../../../scripts/test-fakes.mjs";
 import { stub } from "../../../scripts/test-hooks.mjs";
 import type { ExternalOptions, ExternalVisualizer } from "./types";
 
@@ -145,4 +145,22 @@ test("without the graphics card nothing is dealt or blamed, and the engine is to
   assert.ok(shaders.lost!());
   assert.deepEqual([failedPresets("shaders").size, shaders.presets().length], [0, 3]);
   shaders.destroy();
+});
+
+test("a faster screen does not play the shaders faster", async () => {
+  files([[entry("A"), program("A")]]);
+  for (const rate of [60, 75, 100, 144]) {
+    const shaders = await open("A");
+    await play(shaders, 500, 1000 / rate);
+    const { state } = (shaders.canvas as unknown as FakeCanvas).gl!;
+    const before = state.draws;
+    let shown = 0;
+    for (let frame = 0; frame < 2 * rate; frame += 1) {
+      await clock.step(1000 / rate);
+      if (shaders.render(clock.now) !== false) shown += 1;
+    }
+    assert.ok(Math.abs(shown / 2 - 60) <= 2, `${rate} Hz: ${shown / 2}`);
+    assert.equal((state.draws - before) % shown, 0, "and draws nothing in between");
+    shaders.destroy();
+  }
 });

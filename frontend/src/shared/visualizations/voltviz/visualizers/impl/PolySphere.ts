@@ -101,6 +101,8 @@ const PolySphere: VisualizerFactory = ({ container }) => {
 
       const cx = w / 2;
       const cy = h / 2;
+      // Fork: far enough for the whole body, which grows with the window; at 500 it reached behind the camera.
+      const camera = Math.max(500, Math.min(w, h) * 0.7);
       const baseRadius = Math.min(w, h) * 0.25 * currentSettings.scale;
       const radius = baseRadius * (1 + (bass / 255) * 0.3 * currentSettings.sensitivity);
 
@@ -151,7 +153,7 @@ const PolySphere: VisualizerFactory = ({ container }) => {
         }
 
         const [rx, ry, rz] = rotate(p.x, p.y, p.z);
-        const scale = 500 / (500 + rz);
+        const scale = camera / (camera + rz);
         const px = cx + rx * scale;
         const py = cy + ry * scale;
 
@@ -196,9 +198,9 @@ const PolySphere: VisualizerFactory = ({ container }) => {
         // Backface culling (simple)
         const isFront = face.z < 0;
 
-        const s0 = 500 / (500 + face.p0[2]);
-        const s1 = 500 / (500 + face.p1[2]);
-        const s2 = 500 / (500 + face.p2[2]);
+        const s0 = camera / (camera + face.p0[2]);
+        const s1 = camera / (camera + face.p1[2]);
+        const s2 = camera / (camera + face.p2[2]);
 
         const x0 = cx + face.p0[0] * s0;
         const y0 = cy + face.p0[1] * s0;

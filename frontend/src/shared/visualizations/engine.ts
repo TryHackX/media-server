@@ -1,4 +1,5 @@
 import { decimate, rateFactor, scaledFftSize } from "./audio-rate";
+import { CalmPicture } from "./calm-picture";
 import { AUTO, NothingToPlay } from "./choice";
 import { failedPresets } from "./failed-presets";
 import {
@@ -9,7 +10,7 @@ import { FAVORITES_VISUALIZER } from "./favorites-plugin";
 import { canonicalVisualizerId } from "./internal-plugin";
 import { RANDOM_NEXT_KEY, randomPreset } from "./random-next";
 import { readStored, writeStored } from "./storage";
-import type { ExternalVisualizer, PresetGroup, PresetPool, VisualizerPlugin } from "./types";
+import type { ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool, VisualizerPlugin } from "./types";
 
 const STORAGE_KEY = "media-visualizer-mode";
 
@@ -63,6 +64,7 @@ const MINUTE_MS = 60_000;
 interface Mounted {
   id: string;
   renderer: ExternalVisualizer | null;
+  calm?: CalmPicture | null;
   problem: VisualizerProblem | null;
 }
 
@@ -123,7 +125,10 @@ export class VisualizerEngine {
    */
   private startPreset: { plugin: string; preset: string } | null = null;
   /** The player's track position and length, handed to the visualizers that ask (AVS). */
-  private playback: (() => { position: number; duration: number } | null) | null = null;
+  /** What the player lets the visualizers know. */
+  private player: Pick<ExternalOptions, "playback" | "track"> = {};
+  /** The visualizer has not been told of the track playing. */
+  private unannounced = false;
   /** The panel's "random next": › picks a preset at random (random-next.ts), kept per browser. */
   private randomNext = readStored(RANDOM_NEXT_KEY) === "1";
 
@@ -145,7 +150,7 @@ export class VisualizerEngine {
     const index = plugins.findIndex((plugin) => plugin.id === canonicalVisualizerId(readStored(STORAGE_KEY) ?? ""));
     if (index >= 0) this.pluginIndex = index;
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) this.cancelFrame();
+      if (document.hidden) this.rest();
       else if (this.running) this.schedule();
     });
     this.configurePlugin();
@@ -242,9 +247,9 @@ export class VisualizerEngine {
     this.external?.renderer?.next();
   }
 
-  /** The source of the track's position and length (the player's audio element). */
-  public setPlayback(source: (() => { position: number; duration: number } | null) | null): void {
-    this.playback = source;
+  /** Where the track stands and what it is called, asked whenever a visualizer needs it. */
+  public setPlayer(player: Pick<ExternalOptions, "playback" | "track">): void {
+    this.player = player;
   }
 
   /** ‹: the preset shown before this one, chosen (it stays until something else is chosen). */
@@ -375,9 +380,18 @@ export class VisualizerEngine {
     return pluginId !== FAVORITES_VISUALIZER && autoFavoritesOnly(pluginId) ? favoritePresets(pluginId) : null;
   }
 
-  /** The new track's title, for a visualizer that shows one (MilkDrop does). */
-  public announce(text: string): void {
-    if (this.running) this.external?.renderer?.announce(text);
+  /** A new track: the visualizer is told at once, or when the panel is opened again. */
+  public announce(): void {
+    this.unannounced = true;
+    this.tellTrack();
+  }
+
+  private tellTrack(): void {
+    const track = this.player.track?.();
+    const renderer = this.external?.renderer;
+    if (!this.running || !this.unannounced || !track || !renderer) return;
+    this.unannounced = false;
+    renderer.announce(track);
   }
 
   public next(direction: 1 | -1): VisualizerPlugin | undefined {
@@ -393,15 +407,18 @@ export class VisualizerEngine {
     void loadFavorites();
     if (this.external?.problem && this.external.problem !== "unsupported") this.retry();
     else this.prepareExternal();
+    this.tellTrack();
     this.schedule();
   }
 
   public stop(): void {
     this.running = false;
-    this.cancelFrame();
+    this.rest();
   }
 
+  /** The panel has another size; before `start` there is nothing to draw in it. */
   public resize(reset = false): void {
+    if (!this.running) return;
     if (reset) this.current()?.reset?.();
     this.paint(performance.now());
   }
@@ -441,6 +458,12 @@ export class VisualizerEngine {
     this.frame = 0;
   }
 
+  /** No more frames until somebody can see them. */
+  private rest(): void {
+    this.cancelFrame();
+    this.external?.renderer?.pause?.();
+  }
+
   private mountExternal(plugin: VisualizerPlugin): void {
     const factory = plugin.external;
     if (!factory) return;
@@ -453,11 +476,10 @@ export class VisualizerEngine {
     const sources = plugin.id === FAVORITES_VISUALIZER
       ? this.plugins.filter((candidate) => candidate.id !== FAVORITES_VISUALIZER && this.offered.includes(candidate.id))
       : undefined;
-    const playback = this.playback ? { playback: () => this.playback?.() ?? null } : {};
     const start = this.startPreset?.plugin === plugin.id ? this.startPreset.preset : undefined;
     this.startPreset = null;
     void factory(this.analyser, {
-      autoFilter: this.autoFilterFor(plugin.id), ...(sources ? { sources } : {}), ...playback,
+      autoFilter: this.autoFilterFor(plugin.id), ...(sources ? { sources } : {}), ...this.player,
       ...(start !== undefined ? { preset: start } : {}), ...(resume ? { resume } : {})
     })
       .then((renderer) => {
@@ -466,6 +488,7 @@ export class VisualizerEngine {
           return;
         }
         slot.renderer = renderer;
+        slot.calm = renderer.calmsItself ? null : new CalmPicture(renderer.canvas);
         this.refusals = 0;
         // The preset it was started on, chosen through the visualizer itself (before its first
         // frame, so nothing is shown twice): that is what remembers it as the visualizer's choice,
@@ -527,6 +550,7 @@ export class VisualizerEngine {
   private unmountExternal(): void {
     const leaving = this.external?.renderer;
     window.clearTimeout(this.comeback);
+    this.external?.calm?.leave();
     this.external = null;
     this.canvas.hidden = false;
     try {
@@ -631,7 +655,7 @@ export class VisualizerEngine {
     const width = Math.max(1, Math.floor(host?.clientWidth || 1));
     const height = Math.max(1, Math.floor(host?.clientHeight || 1));
     renderer.resize(width, height);
-    renderer.render(time);
+    if (renderer.render(time) !== false) this.external?.calm?.follow(time);
     this.previousTime = time;
     // "Auto" moved on (or a preset failed): the panel shows what is on screen.
     if (renderer.current() !== this.shownPreset) this.notifyPresets();

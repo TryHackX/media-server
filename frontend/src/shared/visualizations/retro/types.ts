@@ -41,6 +41,9 @@ export interface RetroAudio {
 export interface RetroTrack {
   /** "Title — Artist", or an empty string. */
   title: string;
+  /** The title and the artist on their own. */
+  name: string;
+  artist: string;
   /** Seconds into the track, and its length (0 when unknown). */
   position: number;
   duration: number;
@@ -93,6 +96,8 @@ export interface ScenePreset {
   /** Polish source text when `translate`, else a proper name as it is. */
   name: string;
   translate: boolean;
+  /** It flashes by nature: Auto leaves it out in the calm mode. */
+  flashing?: true;
   /** Fetches the scene's code on its first use; what comes back makes the scene. */
   load(): Promise<() => RetroScene | Promise<RetroScene>>;
 }

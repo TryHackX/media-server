@@ -4,12 +4,13 @@ import { Kit, type Program, type Target } from "./kit";
  * From a visualization's linear HDR picture to the screen: bloom over six octaves, a tone curve
  * that keeps hue, the luminance governor, grading, grain and dither.
  *
- * The governor is the photosensitivity guard every visualization passes through. It measures
- * the mean relative luminance of the finished frame and holds what is shown to a limited rate
- * of change: the picture may brighten quickly but darkens no faster than `fall` per second
- * (0.3 by default), so a pair of opposing changes of 10 % of full luminance — WCAG 2.3.1's
- * "flash" — cannot complete more than three times a second. In gentle mode the rise is held
- * as well. It works by a gain on the frame, so it reads as the eye adapting, never as a cut.
+ * The governor softens changes of light. It measures the mean relative luminance of the finished
+ * frame and holds what is shown to a limited rate of change: the picture may brighten quickly but
+ * darkens no faster than `fall` per second (0.3 by default); in gentle mode the rise is held as
+ * well. It works by a gain on the frame, two and a bit times either way at most, so it reads as
+ * the eye adapting, never as a cut — and a flash stronger than that, or one in a part of the
+ * picture, gets through. The guard for whom flashes harm is the calm mode: there every field of a
+ * fine grid is held on its own, and light is added where the gain cannot hold it.
  */
 
 export interface PostOptions {
@@ -145,17 +146,20 @@ void main() {
 const GOVERN = /* glsl */ `
 uniform sampler2D uMeter;
 uniform sampler2D uState;
-uniform ivec2 uMeterSize;
-uniform float uRise, uFall, uFirst;
-// r: the luminance shown, g: the gain that gives it, b: the luminance measured.
+uniform ivec2 uField;
+uniform float uRise, uFall, uFirst, uCalm;
+// For the whole picture, or in the calm mode for each field of it (uField texels of the meter):
+// r: the luminance shown, g: the gain that gives it, b: the light added where the gain falls short.
 void main() {
+  ivec2 here = ivec2(gl_FragCoord.xy);
   float sum = 0.0;
-  for (int y = 0; y < uMeterSize.y; y++) for (int x = 0; x < uMeterSize.x; x++) sum += texelFetch(uMeter, ivec2(x, y), 0).r;
-  float measured = sum / float(uMeterSize.x * uMeterSize.y);
-  float shown = texelFetch(uState, ivec2(0), 0).r;
+  for (int y = 0; y < uField.y; y++) for (int x = 0; x < uField.x; x++) sum += texelFetch(uMeter, here * uField + ivec2(x, y), 0).r;
+  float measured = sum / float(uField.x * uField.y);
+  float shown = texelFetch(uState, here, 0).r;
   float next = uFirst > 0.5 ? measured : clamp(measured, shown - uFall, shown + uRise);
-  float gain = clamp(next / max(measured, 1e-4), 0.45, 2.2);
-  fragColor = vec4(measured * gain, gain, measured, 1.0);
+  float gain = clamp(next / max(measured, 1e-4), mix(0.45, 0.02, uCalm), 2.2);
+  float added = uCalm * max(next - measured * gain, 0.0);
+  fragColor = vec4(measured * gain + added, gain, added, 1.0);
 }
 `;
 
@@ -166,10 +170,11 @@ float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx
 vec3 encode(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
 void main() {
   vec3 c = graded(vUv, true);
-  float gain = texelFetch(uState, ivec2(0), 0).g;
+  vec3 held = texture(uState, vUv).rgb;
+  float gain = held.g;
   // The gain bends rather than clips where it lifts the picture.
   c = gain <= 1.0 ? c * gain : 1.0 - pow(1.0 - c, vec3(gain));
-  c = encode(clamp(c, 0.0, 1.0));
+  c = encode(clamp(c + held.b, 0.0, 1.0));
   // Grain and a triangular dither: no banding in the dark gradients.
   vec2 p = gl_FragCoord.xy + uSeed * 61.7;
   float n = hash(p) + hash(p + 17.31) - 1.0;
@@ -179,6 +184,8 @@ void main() {
 `;
 
 export class Post {
+  /** The calm mode (../../calm.ts), told by the host. */
+  public calm = false;
   private readonly kit: Kit;
   private readonly prefilter: Program;
   private readonly down: Program;
@@ -203,7 +210,7 @@ export class Post {
     this.meterDown = this.kit.program(METER_DOWN);
     this.govern = this.kit.program(GOVERN);
     this.final = this.kit.program(FINAL);
-    this.state = [this.kit.target(1, 1, "rgba16f", { filter: "nearest" }), this.kit.target(1, 1, "rgba16f", { filter: "nearest" })];
+    this.state = [this.kit.target(1, 1, "rgba16f"), this.kit.target(1, 1, "rgba16f")];
   }
 
   /** Forget the luminance shown so far: a new visualization starts from its own first frame. */
@@ -275,10 +282,15 @@ export class Post {
       const source = meters[level - 1]!;
       kit.draw(this.meterDown, meters[level]!, { uSource: source, uTexel: [1 / source.width, 1 / source.height] });
     }
-    const smallest = meters[meters.length - 1]!;
+    const meter = this.calm ? meters[1]! : meters[meters.length - 1]!;
+    const [across, down] = this.calm ? [meter.width, meter.height] : [1, 1];
+    if (this.state[0].width !== across || this.state[0].height !== down) {
+      this.state = [kit.fit(this.state[0], across, down, "rgba16f"), kit.fit(this.state[1], across, down, "rgba16f")];
+      this.first = true;
+    }
     const step = Math.min(0.1, Math.max(0.001, dt));
     kit.draw(this.govern, this.state[1], {
-      uMeter: smallest, uState: this.state[0], uMeterSize: [smallest.width, smallest.height],
+      uMeter: meter, uState: this.state[0], uField: [meter.width / across, meter.height / down], uCalm: this.calm ? 1 : 0,
       uRise: (options.gentle ? 0.45 : 6) * step, uFall: (options.gentle ? 0.22 : 0.3) * step, uFirst: this.first ? 1 : 0
     });
     this.state = [this.state[1], this.state[0]];

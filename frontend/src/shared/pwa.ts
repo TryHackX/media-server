@@ -1,18 +1,9 @@
 import { appUrl } from "./config";
 
 /**
- * Install the offline shell, once, quietly.
- *
- * The worker is what makes the application installable on a phone: with it the
- * icon on the home screen opens a window with no address bar, and opening it
- * out of range says so instead of showing the browser's error page. It caches
- * the shell and nothing else — no films, no API answers (see `public/sw.js`).
- *
- * Registration is deliberately late and deliberately silent. Late, because a
- * worker registering during start-up competes with the first screen for the
- * network; silent, because a browser that refuses (no secure context, private
- * window, a policy) has not broken anything — the application works exactly as
- * it did before, and telling somebody about it would be noise.
+ * Install the offline shell (public/sw.js), which gives the icon on a phone's home screen a window of its own.
+ * Late, so that it does not compete with the first screen for the network; silent, because a browser that refuses
+ * loses nothing else.
  */
 export function installOfflineShell(): void {
   if (!("serviceWorker" in navigator)) return;
@@ -30,4 +21,17 @@ export function installOfflineShell(): void {
   };
   if (document.readyState === "complete") window.setTimeout(register, 1200);
   else window.addEventListener("load", () => window.setTimeout(register, 1200), { once: true });
+}
+
+/** Whether the server can be reached right now, asked past every cache and for no longer than three seconds. */
+export async function serverAnswers(): Promise<boolean> {
+  const patience = new AbortController();
+  const timer = window.setTimeout(() => patience.abort(), 3000);
+  try {
+    return (await fetch(appUrl("manifest.json"), { cache: "no-store", signal: patience.signal })).ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }

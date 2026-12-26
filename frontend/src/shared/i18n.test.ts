@@ -1,14 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { english } from "./i18n-en.ts";
-import { DEFAULT_LANGUAGE, currentLanguage, isLanguage, provideDictionary, setLanguage, t, tn } from "./i18n.ts";
+import admin from "./i18n-en/admin.ts";
+import english from "./i18n-en/pages.ts";
+import visualizers from "./i18n-en/visualizers.ts";
+import { DEFAULT_LANGUAGE, currentLanguage, isLanguage, loadLanguage, needWords, provideDictionary, setLanguage, t, tn } from "./i18n.ts";
 
 test("English is not there until it is handed over — and reads as Polish meanwhile", () => {
   setLanguage("en");
   assert.equal(t("Kontynuuj oglądanie"), "Kontynuuj oglądanie");
   provideDictionary("en", english);
   assert.equal(t("Kontynuuj oglądanie"), "Continue watching");
+  setLanguage("pl");
+});
+
+test("a part of the interface that comes by itself brings its words, also after the language is changed", async () => {
+  const [inPanel, inVisualizers] = [Object.entries(admin)[0]!, Object.entries(visualizers)[0]!];
+  await needWords("visualizers");
+  await loadLanguage("en");
+  assert.equal(t(inVisualizers[0]), inVisualizers[1]);
+  assert.equal(t(inPanel[0]), inPanel[0]);
+  await needWords("admin");
+  assert.equal(t(inPanel[0]), inPanel[1]);
   setLanguage("pl");
 });
 

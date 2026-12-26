@@ -38,7 +38,7 @@ export interface FvFrame {
   audio: AudioAnalysis;
   /** Where the finished picture goes: null is the canvas. */
   out: Target | null;
-  /** Photosensitive mode. */
+  /** No sudden light and slower motion: always on for the psychedelic ones, for every preset in the calm mode (../../calm.ts). */
   gentle: boolean;
 }
 

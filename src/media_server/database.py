@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 import pymysql
 from pymysql.cursors import Cursor, DictCursor
@@ -21,6 +23,8 @@ _LEADING_COMMENTS = re.compile(r"(?:\s+|--[^\n]*|/\*.*?\*/)*", re.DOTALL)
 _ROW_STATEMENTS = frozenset({"INSERT", "UPDATE", "DELETE", "REPLACE"})
 # What the server answers when a table, column, key or constraint is already there, or already gone.
 _ALREADY_DONE = frozenset({1050, 1051, 1060, 1061, 1091, 1826, 3821, 3822, 3940})
+# The same as in integrations/php/Database.php. Left to the server, a word too long was cut on one machine and refused on another.
+SQL_MODE = "STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"
 _ANSWER_SECONDS = 30
 _BUSY_TABLE_SECONDS = 20
 _OTHER_RUN_SECONDS = 30
@@ -36,6 +40,7 @@ def _connect(config: DatabaseConfig, *, timeout: int | None = None, cursorclass:
         database=config.name,
         charset="utf8mb4",
         cursorclass=cursorclass,
+        init_command=f"SET SESSION sql_mode = '{SQL_MODE}'",
         autocommit=True,
         connect_timeout=5,
         read_timeout=timeout,
@@ -46,6 +51,18 @@ def _connect(config: DatabaseConfig, *, timeout: int | None = None, cursorclass:
 def connect_rows(config: DatabaseConfig):
     """A connection whose rows are dictionaries, with the long timeouts a scan or a worker needs."""
     return _connect(config, timeout=120, cursorclass=DictCursor)
+
+
+def in_transaction(connection: Any, work: Callable[[Any], None]) -> None:
+    """Run ``work(cursor)`` as one transaction: one commit, and with it one flush of the log, however many rows."""
+    connection.begin()
+    try:
+        with connection.cursor() as cursor:
+            work(cursor)
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
 
 
 def lock_name(config: DatabaseConfig, purpose: str) -> str:

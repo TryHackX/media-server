@@ -1,0 +1,129 @@
+@layer pages {
+  @media (max-width: 64rem) {
+    .app-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .app-main {
+      padding-left: var(--safe-left);
+    }
+
+    .sidebar {
+      position: fixed;
+      left: 0;
+      max-width: calc(100vw - var(--space-8));
+      overscroll-behavior: contain;
+      transform: translateX(-100%);
+      transition: transform var(--duration-normal) var(--ease-standard);
+    }
+
+    html.has-open-sidebar {
+      overflow: hidden;
+    }
+
+    .app-shell[data-sidebar-open="true"] .sidebar {
+      transform: translateX(0);
+    }
+
+    .sidebar-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 25;
+      display: block;
+      visibility: hidden;
+      background: var(--color-overlay);
+      opacity: 0;
+      transition: opacity var(--duration-normal) var(--ease-standard),
+        visibility var(--duration-normal) var(--ease-standard);
+    }
+
+    .app-shell[data-sidebar-open="true"] .sidebar-backdrop {
+      visibility: visible;
+      opacity: 1;
+    }
+
+    .mobile-menu-button {
+      display: inline-flex;
+    }
+  }
+
+  @media (max-width: 34rem) {
+    .topbar {
+      min-height: 4.5rem;
+      flex-wrap: wrap;
+    }
+
+    .topbar__eyebrow {
+      display: none;
+    }
+  }
+
+  .search-field {
+    display: flex;
+    width: min(24rem, 32vw);
+    min-height: 2.7rem;
+    align-items: center;
+    gap: var(--space-2);
+    padding-inline: var(--space-3);
+    border: 1px solid var(--color-border-control);
+    border-radius: var(--radius-md);
+    background: var(--color-canvas-raised);
+  }
+
+  .search-field:focus-within {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 0.2rem rgb(var(--color-accent-rgb) / 14%);
+  }
+
+  .topbar-search {
+    min-width: 0;
+    flex: 1;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--color-text);
+  }
+
+  @media (max-width: 50rem) {
+    .search-field {
+      width: min(15rem, 46vw);
+    }
+  }
+
+  @media (max-width: 34rem) {
+    .topbar__actions,
+    .search-field {
+      width: 100%;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* The drawer slides in from the left over a backdrop that fades; its links follow it in, one after another. */
+    @media (max-width: 64rem) {
+      .app-shell[data-sidebar-open="true"] .nav-list > .nav-link {
+        animation: surface-enter 300ms var(--ease-out) backwards;
+        animation-delay: calc(60ms + var(--link-step, 0) * 60ms);
+      }
+
+      .nav-list > .nav-link:nth-child(2) {
+        --link-step: 1;
+      }
+
+      .nav-list > .nav-link:nth-child(3) {
+        --link-step: 2;
+      }
+
+      .nav-list > .nav-link:nth-child(4) {
+        --link-step: 3;
+      }
+
+      .nav-list > .nav-link:nth-child(5) {
+        --link-step: 4;
+      }
+
+      .nav-list > .nav-link:nth-child(n + 6) {
+        --link-step: 5;
+      }
+    }
+  }
+}

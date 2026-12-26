@@ -33,6 +33,10 @@ export interface VoltVizEntry {
   overlay?: "icons" | "halftone";
   /** Halftone Pulse's look, set before the first frame (setMode, setShape, setNeon). */
   look?: () => HalftoneLook;
+  /** It flashes by nature: Auto leaves it out in the calm mode. */
+  flashing?: true;
+  /** It moves by the frame, not by the clock: sixty frames a second at most (../frame-limit.ts). */
+  perFrame?: true;
 }
 
 /**
@@ -59,42 +63,42 @@ export const voltvizCatalog: readonly VoltVizEntry[] = [
   { id: "kaleidoscope", name: "Kaleidoscope", load: () => import("./visualizers/impl/Kaleidoscope") },
   { id: "lasershow", name: "Laser Show", load: () => import("./visualizers/impl/LaserShow") },
   { id: "halftonepulse", name: "Halftone Pulse", load: () => import("./visualizers/impl/HalftonePulse") },
-  { id: "sungalizer", name: "Sungalizer", load: () => import("./visualizers/impl/Sungalizer") },
-  { id: "holoblinds", name: "Holo Blinds", load: () => import("./visualizers/impl/HoloBlinds") },
-  { id: "shambhala", name: "Shambhala", load: () => import("./visualizers/impl/Shambhala") },
-  { id: "trailsstream", name: "Trails Stream", load: () => import("./visualizers/impl/TrailsStream") },
-  { id: "anunakisphere", name: "Anunaki Sphere", load: () => import("./visualizers/impl/AnunakiSphere") },
-  { id: "aurumleaf", name: "Aurum Leaf", load: () => import("./visualizers/impl/AurumLeaf") },
+  { id: "sungalizer", name: "Sungalizer", load: () => import("./visualizers/impl/Sungalizer"), perFrame: true },
+  { id: "holoblinds", name: "Holo Blinds", load: () => import("./visualizers/impl/HoloBlinds"), perFrame: true },
+  { id: "shambhala", name: "Shambhala", load: () => import("./visualizers/impl/Shambhala"), perFrame: true },
+  { id: "trailsstream", name: "Trails Stream", load: () => import("./visualizers/impl/TrailsStream"), perFrame: true },
+  { id: "anunakisphere", name: "Anunaki Sphere", load: () => import("./visualizers/impl/AnunakiSphere"), perFrame: true },
+  { id: "aurumleaf", name: "Aurum Leaf", load: () => import("./visualizers/impl/AurumLeaf"), perFrame: true },
   { id: "rawaudio", name: "Raw Audio", load: () => import("./visualizers/impl/RawAudio") },
-  { id: "cybercity", name: "Cyber City", load: () => import("./visualizers/impl/CyberCity") },
-  { id: "razor1911", name: "Razor 1911", load: () => import("./visualizers/impl/Razor1911") },
-  { id: "fractalorb", name: "Fractal Orb", load: () => import("./visualizers/impl/FractalOrb") },
-  { id: "msdefrag", name: "MS Defrag", load: () => import("./visualizers/impl/MsDefrag") },
+  { id: "cybercity", name: "Cyber City", load: () => import("./visualizers/impl/CyberCity"), perFrame: true },
+  { id: "razor1911", name: "Razor 1911", load: () => import("./visualizers/impl/Razor1911"), perFrame: true },
+  { id: "fractalorb", name: "Fractal Orb", load: () => import("./visualizers/impl/FractalOrb"), perFrame: true },
+  { id: "msdefrag", name: "MS Defrag", load: () => import("./visualizers/impl/MsDefrag"), perFrame: true },
   { id: "hexglobe", name: "Hex Globe", load: () => import("./visualizers/impl/HexGlobe") },
   { id: "vumeter", name: "VU Meter", load: () => import("./visualizers/impl/VUMeter") },
-  { id: "blurimage", name: "Blur Image", load: () => import("./visualizers/impl/BlurImage") },
+  { id: "blurimage", name: "Blur Image", load: () => import("./visualizers/impl/BlurImage"), perFrame: true },
   { id: "backgroundimagesendspin", name: "Background Image", load: () => import("./visualizers/impl/BackgroundImageSendspin") },
   { id: "vinylsendspin", name: "Vinyl", load: () => import("./visualizers/impl/VinylSendspin") },
-  { id: "datadashboard", name: "Data Dashboard", load: () => import("./visualizers/impl/DataDashboard") },
-  { id: "fireworksshow", name: "Fireworks Show", load: () => import("./visualizers/impl/FireworksShow") },
+  { id: "datadashboard", name: "Data Dashboard", load: () => import("./visualizers/impl/DataDashboard"), perFrame: true },
+  { id: "fireworksshow", name: "Fireworks Show", load: () => import("./visualizers/impl/FireworksShow"), perFrame: true },
   { id: "disneydroneshow", name: "Disney Drone Show", load: () => import("./visualizers/impl/DisneyDroneShow") },
   { id: "defqonmainstage", name: "Defqon Mainstage", load: () => import("./visualizers/impl/DefqonMainstage") },
   { id: "3dequalizer", name: "3D Equalizer", load: () => import("./visualizers/impl/ThreeDEqualizer") },
   { id: "fluidsmoke", name: "Fluid Smoke", load: () => import("./visualizers/impl/FluidSmoke") },
-  { id: "psychedelicskull", name: "Psychedelic Skull", load: () => import("./visualizers/impl/PsychedelicSkull") },
-  { id: "polysphere", name: "Poly Sphere", load: () => import("./visualizers/impl/PolySphere") },
+  { id: "psychedelicskull", name: "Psychedelic Skull", load: () => import("./visualizers/impl/PsychedelicSkull"), perFrame: true },
+  { id: "polysphere", name: "Poly Sphere", load: () => import("./visualizers/impl/PolySphere"), perFrame: true },
   { id: "bars", name: "Bars", load: () => import("./visualizers/impl/Bars") },
-  { id: "cybergridcanvas", name: "Cyber Grid Canvas", load: () => import("./visualizers/impl/CyberGridCanvas") },
+  { id: "cybergridcanvas", name: "Cyber Grid Canvas", load: () => import("./visualizers/impl/CyberGridCanvas"), perFrame: true },
   { id: "cybermatrix", name: "Cyber Matrix", load: () => import("./visualizers/impl/CyberMatrix") },
-  { id: "circular", name: "Circular", load: () => import("./visualizers/impl/Circular") },
-  { id: "tunnel", name: "Tunnel", load: () => import("./visualizers/impl/Tunnel") },
+  { id: "circular", name: "Circular", load: () => import("./visualizers/impl/Circular"), perFrame: true },
+  { id: "tunnel", name: "Tunnel", load: () => import("./visualizers/impl/Tunnel"), perFrame: true },
   { id: "sheetmusic", name: "Sheet Music", load: () => import("./visualizers/impl/SheetMusic") },
-  { id: "neonwave", name: "Neon Wave", load: () => import("./visualizers/impl/NeonWave") },
+  { id: "neonwave", name: "Neon Wave", load: () => import("./visualizers/impl/NeonWave"), perFrame: true },
   { id: "cosmicparticles", name: "Cosmic Particles", load: () => import("./visualizers/impl/CosmicParticles") },
   { id: "crtterminal", name: "CRT Terminal", load: () => import("./visualizers/impl/CRTTerminal") },
-  { id: "icons", name: "Icons", load: () => import("./visualizers/impl/Icons"), overlay: "icons" },
-  { id: "glitchdatabend", name: "Glitch Databend", load: () => import("./visualizers/impl/GlitchDatabend") },
-  { id: "glitchbackgroundsendspin", name: "Glitch Background", load: () => import("./visualizers/impl/GlitchBackgroundSendspin") },
-  { id: "dutchgridwebgl", name: "Dutch Grid (WebGL)", load: () => import("./visualizers/impl/DutchGridWebGL") },
-  { id: "dutchgrid", name: "Dutch Grid", load: () => import("./visualizers/impl/DutchGrid") }
+  { id: "icons", name: "Icons", load: () => import("./visualizers/impl/Icons"), overlay: "icons", perFrame: true },
+  { id: "glitchdatabend", name: "Glitch Databend", load: () => import("./visualizers/impl/GlitchDatabend"), flashing: true },
+  { id: "glitchbackgroundsendspin", name: "Glitch Background", load: () => import("./visualizers/impl/GlitchBackgroundSendspin"), perFrame: true },
+  { id: "dutchgridwebgl", name: "Dutch Grid (WebGL)", load: () => import("./visualizers/impl/DutchGridWebGL"), perFrame: true },
+  { id: "dutchgrid", name: "Dutch Grid", load: () => import("./visualizers/impl/DutchGrid"), perFrame: true }
 ];

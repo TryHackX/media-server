@@ -1,11 +1,14 @@
 import { formatCount } from "../format";
 import { t } from "../i18n";
 import { showToast } from "../toast";
+import { asStereo, atRate, decimate, rateFactor, scaledFftSize, stereoBytes, stereoTap, type StereoTap } from "./audio-rate";
 import { AUTO, NothingToPlay, PresetChoice } from "./choice";
 import { failedPresets, type FailedPresets } from "./failed-presets";
 import { fetchJson, FILE_LIMIT_MS } from "./fetching";
+import { FrameLimit } from "./frame-limit";
 import type { DoublePreset, PackInfo, PackPreset } from "./milkdrop-packs";
 import { readStored, writeStored } from "./storage";
+import { trackLine } from "./track";
 import type {
   CatalogFetch, ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool, VisualizerPlugin
 } from "./types";
@@ -297,12 +300,11 @@ async function openMilkdrop(
   taken: (() => void)[],
   release: () => void
 ): Promise<ExternalVisualizer> {
-  const [{ default: butterchurn }, all, info, { textureBinder }, { atRate, rateFactor, stereoTap }] = await Promise.all([
+  const [{ default: butterchurn }, all, info, { textureBinder }] = await Promise.all([
     import("butterchurn"),
     loadPresets(),
     buildInfo(),
-    import("./milkdrop-textures"),
-    import("./audio-rate")
+    import("./milkdrop-textures")
   ]);
   const packList = withPacks && info?.packs.length ? info.packs : null;
   const failed = failedPresets(visualizerId);
@@ -326,7 +328,7 @@ async function openMilkdrop(
   // Above 48 kHz butterchurn is handed samples read down to 48 kHz, and told that rate
   // (its bass, mid and treble bands are set from it); at 44.1/48 it reads its own.
   const factor = rateFactor(analyser.context.sampleRate);
-  const tap = factor > 1 ? stereoTap(analyser, BUTTERCHURN_SAMPLES, factor) : null;
+  const tap = factor > 1 ? stereoBytes(analyser, BUTTERCHURN_SAMPLES, factor) : null;
   if (tap) taken.push(() => tap.disconnect());
   const audioLevels = tap
     ? (): { timeByteArray: Uint8Array; timeByteArrayL: Uint8Array; timeByteArrayR: Uint8Array } => {
@@ -347,8 +349,13 @@ async function openMilkdrop(
     if (!gl?.isContextLost?.()) visualizer.loseGLContext?.();
   });
   if (!tap) {
-    visualizer.connectAudio(analyser);
-    taken.push(() => visualizer.disconnectAudio(analyser));
+    // butterchurn splits what it is given into left and right itself.
+    const stereo = asStereo(analyser);
+    visualizer.connectAudio(stereo.node);
+    taken.push(() => {
+      visualizer.disconnectAudio(stereo.node);
+      stereo.disconnect();
+    });
   }
   const choice = new PresetChoice({
     visualizer: visualizerId, key: storageKey, options, seconds: AUTO_SECONDS, lost,
@@ -504,6 +511,7 @@ async function openMilkdrop(
   /** A preset chosen in another pack, until that pack's list is there. */
   let wish: string | null = null;
   let size = "";
+  const limit = new FrameLimit();
   return {
     canvas,
     presets: () => choice.list(),
@@ -540,13 +548,15 @@ async function openMilkdrop(
     },
     next: () => choice.next(),
     lost,
-    announce(text: string): void {
+    announce(track): void {
       try {
-        visualizer.launchSongTitleAnim?.(text);
+        visualizer.launchSongTitleAnim?.(trackLine(track));
       } catch { /* napis to ozdoba */ }
     },
-    render(time: number): void {
+    render(time: number): void | false {
       if (lost()) return;
+      // The presets move by the frame, sixty of them a second.
+      if (!limit.passes(time)) return false;
       const next = choice.due(time);
       if (next !== null) load(next);
       try {
@@ -622,47 +632,26 @@ function shaderAudioSource(source: AnalyserNode, factor: number): {
   read: () => { left: Float32Array; right: Float32Array } | null;
   disconnect: () => void;
 } {
-  let nodes: { splitter: ChannelSplitterNode; left: AnalyserNode; right: AnalyserNode; raw: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] } | null = null;
+  let tap: StereoTap | null = null;
+  const span = scaledFftSize(SHADER_FFT_WINDOW, factor);
+  const raw = [new Float32Array(new ArrayBuffer(span * 4)), new Float32Array(new ArrayBuffer(span * 4))] as const;
   const out = { left: new Float32Array(SHADER_FFT_WINDOW), right: new Float32Array(SHADER_FFT_WINDOW) };
   return {
     read() {
       try {
-        if (!nodes) {
-          const context = source.context;
-          const span = Math.min(32768, SHADER_FFT_WINDOW * factor);
-          const splitter = context.createChannelSplitter(2);
-          const channel = (): AnalyserNode => {
-            const node = context.createAnalyser();
-            node.fftSize = span;
-            node.smoothingTimeConstant = 0;
-            return node;
-          };
-          nodes = { splitter, left: channel(), right: channel(), raw: [new Float32Array(span), new Float32Array(span)] };
-          source.connect(splitter);
-          splitter.connect(nodes.left, 0);
-          splitter.connect(nodes.right, 1);
-        }
-        nodes.left.getFloatTimeDomainData(nodes.raw[0]);
-        nodes.right.getFloatTimeDomainData(nodes.raw[1]);
-        // Read down to the visualizers' rate: every factor-th sample, the newest at the end.
-        const step = nodes.raw[0].length / SHADER_FFT_WINDOW;
-        for (let index = 0; index < SHADER_FFT_WINDOW; index += 1) {
-          const at = Math.min(nodes.raw[0].length - 1, Math.round((index + 1) * step) - 1);
-          out.left[index] = nodes.raw[0][at]!;
-          out.right[index] = nodes.raw[1][at]!;
-        }
+        tap ??= stereoTap(source, span);
+        tap.left.getFloatTimeDomainData(raw[0]);
+        tap.right.getFloatTimeDomainData(raw[1]);
+        decimate(raw[0], factor, out.left);
+        decimate(raw[1], factor, out.right);
         return out;
       } catch {
         return null;
       }
     },
     disconnect() {
-      if (!nodes) return;
-      try {
-        source.disconnect(nodes.splitter);
-        nodes.splitter.disconnect();
-      } catch { /* już odłączony */ }
-      nodes = null;
+      tap?.disconnect();
+      tap = null;
     }
   };
 }
@@ -715,7 +704,7 @@ function pointerInput(canvas: HTMLCanvasElement): { state: PointerState; frame: 
 /**
  * The samples butterchurn takes a frame, per channel: 23 ms at 44.1 kHz, but 5 ms at 192 kHz,
  * where every wave came out a nearly flat line and the bass band was two bins. Above 48 kHz it
- * is handed them read down to 48 kHz instead (audio-rate.ts, stereoTap).
+ * is handed them read down to 48 kHz instead (audio-rate.ts, stereoBytes).
  */
 const BUTTERCHURN_SAMPLES = 1024;
 

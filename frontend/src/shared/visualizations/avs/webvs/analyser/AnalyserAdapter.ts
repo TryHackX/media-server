@@ -14,9 +14,9 @@ export default abstract class AnalyserAdapter {
     public abstract isBeat(): boolean;
 
     /**
-     * Called every frame. Override and implement analyser code
+     * Called every frame, with its time in ms (Fork). Override and implement analyser code
      */
-    public abstract update(): void;
+    public abstract update(time?: number): void;
 
     /**
      * Returns array of waveform values. Override and implement analyser code

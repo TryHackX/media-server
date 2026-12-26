@@ -4,7 +4,7 @@ import test from "node:test";
 import { envelope, fft, FFT_SIZE, loudness, noteName, noteOf, RetroAnalysis, WINDOW } from "./analysis.ts";
 import { CREDITS } from "./credits-list.ts";
 import { TRACKER_PRESETS } from "./trackers/presets.ts";
-import { english } from "../../i18n-en.ts";
+import english from "../../i18n-en/visualizers.ts";
 import { provideDictionary, setLanguage, t } from "../../i18n.ts";
 import {
   COLOR_VOLTS, colourIndex, contourRelease, RAMP_COLOR_VOLTS, ramp, RING_CLOCKS, shapeLine, stageDegrees, tapChroma,

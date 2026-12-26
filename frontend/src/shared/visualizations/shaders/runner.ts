@@ -572,6 +572,12 @@ export class Graph {
     return entry.targets[1 - entry.current] ?? entry.targets[0] ?? null;
   }
 
+  /** Until the next `render`. */
+  public pause(): void {
+    for (const video of this.videos.values()) video.pause();
+    this.primary?.pause();
+  }
+
   /** Draws a frame; the picture is in the returned target. */
   public render(state: FrameState, audio: ShaderAudio, primaryOutput: Target | null): Target | null {
     if (this.state !== "ready" || !this.width) return null;

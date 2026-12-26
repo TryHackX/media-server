@@ -1,4 +1,4 @@
-import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
+import { decimate, rateFactor, scaledFftSize, stereoTap, type StereoTap } from "../audio-rate";
 import { RetroAnalysis, WINDOW } from "./analysis";
 
 /**
@@ -14,9 +14,7 @@ import { RetroAnalysis, WINDOW } from "./analysis";
 export class RetroAudioFeed {
   readonly analysis = new RetroAnalysis();
   private readonly factor: number;
-  private readonly splitter: ChannelSplitterNode;
-  private readonly leftNode: AnalyserNode;
-  private readonly rightNode: AnalyserNode;
+  private readonly tap: StereoTap;
   private readonly rawLeft: Float32Array<ArrayBuffer>;
   private readonly rawRight: Float32Array<ArrayBuffer>;
   /** The context's clock at the last read, in samples at the nominal rate; −1 before. */
@@ -24,22 +22,11 @@ export class RetroAudioFeed {
   private connected = true;
 
   constructor(private readonly source: AnalyserNode) {
-    const context = source.context;
-    this.factor = rateFactor(context.sampleRate);
-    this.splitter = context.createChannelSplitter(2);
-    const make = (): AnalyserNode => {
-      const node = context.createAnalyser();
-      node.fftSize = scaledFftSize(WINDOW, this.factor);
-      node.smoothingTimeConstant = 0;
-      return node;
-    };
-    this.leftNode = make();
-    this.rightNode = make();
-    source.connect(this.splitter);
-    this.splitter.connect(this.leftNode, 0);
-    this.splitter.connect(this.rightNode, 1);
-    this.rawLeft = new Float32Array(new ArrayBuffer(this.leftNode.fftSize * 4));
-    this.rawRight = new Float32Array(new ArrayBuffer(this.rightNode.fftSize * 4));
+    this.factor = rateFactor(source.context.sampleRate);
+    const span = scaledFftSize(WINDOW, this.factor);
+    this.tap = stereoTap(source, span);
+    this.rawLeft = new Float32Array(new ArrayBuffer(span * 4));
+    this.rawRight = new Float32Array(new ArrayBuffer(span * 4));
   }
 
   /** The nominal rate the scenes see. */
@@ -50,8 +37,8 @@ export class RetroAudioFeed {
   /** Read both channels and move the analysis on; `dt` in seconds. */
   update(dt: number): RetroAnalysis {
     if (!this.connected) return this.analysis;
-    this.leftNode.getFloatTimeDomainData(this.rawLeft);
-    this.rightNode.getFloatTimeDomainData(this.rawRight);
+    this.tap.left.getFloatTimeDomainData(this.rawLeft);
+    this.tap.right.getFloatTimeDomainData(this.rawRight);
     decimate(this.rawLeft, this.factor, this.analysis.left);
     decimate(this.rawRight, this.factor, this.analysis.right);
     const now = Math.round(this.source.context.currentTime * this.rate);
@@ -64,9 +51,6 @@ export class RetroAudioFeed {
   dispose(): void {
     if (!this.connected) return;
     this.connected = false;
-    try {
-      this.source.disconnect(this.splitter);
-    } catch { /* już odłączony */ }
-    this.splitter.disconnect();
+    this.tap.disconnect();
   }
 }

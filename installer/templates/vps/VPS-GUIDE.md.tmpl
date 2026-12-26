@@ -58,7 +58,7 @@ reservation") so that `{{LAN_IP}}` does not change.
 {{STEP4_INTRO_EN}}```bash
 apt update
 apt install -y apache2 certbot
-a2enmod proxy proxy_http ssl headers
+a2enmod proxy proxy_http ssl headers setenvif
 
 mkdir -p /var/www/tryhackx-media/.well-known/acme-challenge /etc/apache2/tryhackx-media
 cd /root/tryhackx-bundle

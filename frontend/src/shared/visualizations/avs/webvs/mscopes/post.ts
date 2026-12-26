@@ -482,7 +482,7 @@ export class MscopesBlur extends MscopesEffect {
     public static componentName = "MscopesBlur";
 
     protected render() {
-        const radius = Math.min(64, Math.trunc(this.param("radius", 1, 0, 4)));
+        const radius = Math.trunc(this.param("radius", 1, 0, 4));
         if (radius <= 0) {
             return;
         }
@@ -494,9 +494,11 @@ export class MscopesBlur extends MscopesEffect {
             void main() {
                 vec2 g = floor(gl_FragCoord.xy);
                 vec3 acc = vec3(0.0);
-                for (int k = -64; k <= 64; k++) {
-                    if (abs(float(k)) > u_p.x) continue;
-                    vec2 q = clamp(g + u_p.yz * float(k), vec2(0.0), u_size - 1.0);
+                // Nine at the largest radius, 4.
+                for (int k = 0; k <= 8; k++) {
+                    float at = float(k) - u_p.x;
+                    if (at > u_p.x) break;
+                    vec2 q = clamp(g + u_p.yz * at, vec2(0.0), u_size - 1.0);
                     acc += readAt(q).rgb;
                 }
                 acc /= 2.0 * u_p.x + 1.0;

@@ -31,12 +31,17 @@
  */
 
 /** ns-eel 2.81's functions (nseel-compiler.c fnTable) and AVS 2.81's (avs_eelif.cpp), by arity. */
-export const NSEEL_281_FUNCTIONS: Readonly<Record<string, number>> = {
+const NSEEL_281_FUNCTIONS: Readonly<Record<string, number>> = {
   if: 3, loop: 2, sin: 1, cos: 1, tan: 1, asin: 1, acos: 1, atan: 1, atan2: 2, sqr: 1, sqrt: 1,
   pow: 2, exp: 1, log: 1, log10: 1, abs: 1, min: 2, max: 2, sigmoid: 2, sign: 1, rand: 1, band: 2,
   bor: 2, bnot: 1, equal: 2, below: 2, above: 2, floor: 1, ceil: 1, invsqrt: 1, assign: 2,
   exec2: 2, exec3: 3,
   getosc: 3, getspec: 3, gettime: 1, getkbmouse: 1, setmousepos: 2, megabuf: 1, gmegabuf: 1
+};
+/** How many arguments one of its functions takes; undefined for any other name (`constructor` is on every object). */
+const arityOf = (name: string): number | undefined => {
+  const key = name.toLowerCase();
+  return Object.hasOwn(NSEEL_281_FUNCTIONS, key) ? NSEEL_281_FUNCTIONS[key] : undefined;
 };
 
 type Token = { kind: "number" | "name" | "op"; text: string; value?: number };
@@ -152,7 +157,7 @@ function parsePiece(piece: string): Token[] | null {
       return binary(0) && expect(")");
     }
     at += 1;
-    const arity = NSEEL_281_FUNCTIONS[token.text.toLowerCase()];
+    const arity = arityOf(token.text);
     if (arity === undefined) return true; // a variable
     if (!expect("(")) return false;
     for (let index = 0; index < arity; index += 1) {
@@ -163,7 +168,7 @@ function parsePiece(piece: string): Token[] | null {
   };
   // `identifier = expression`, or an expression.
   const first = tokens[0]!;
-  if (first.kind === "name" && NSEEL_281_FUNCTIONS[first.text.toLowerCase()] === undefined && tokens[1]?.kind === "op" && tokens[1].text === "=") {
+  if (first.kind === "name" && arityOf(first.text) === undefined && tokens[1]?.kind === "op" && tokens[1].text === "=") {
     at = 2;
   }
   return binary(0) && at === tokens.length ? tokens : null;

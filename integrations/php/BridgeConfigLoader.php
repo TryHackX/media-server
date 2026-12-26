@@ -68,6 +68,7 @@ final class BridgeConfigLoader
                 // wspólnie dla obu formatów konfiguracji.
                 'name' => $toml['session']['name'] ?? null,
                 'require_https' => $toml['session']['require_https'] ?? null,
+                'path' => self::optional($toml, 'session', 'path'),
             ],
             'mail' => [
                 'host' => self::optional($toml, 'mail', 'host'),
@@ -79,12 +80,16 @@ final class BridgeConfigLoader
                 'from_name' => self::optional($toml, 'mail', 'from_name'),
                 'helo_name' => self::optional($toml, 'mail', 'helo_name'),
                 'spool_path' => self::optional($toml, 'mail', 'spool_path'),
+                'spool_days' => self::optional($toml, 'mail', 'spool_days'),
             ],
             'app' => [
                 'base_url' => self::optional($toml, 'app', 'base_url'),
             ],
             'proxy' => [
                 'trusted' => self::optional($toml, 'proxy', 'trusted'),
+            ],
+            'titles' => [
+                'enabled' => $toml['titles']['enabled'] ?? null,
             ],
         ]);
     }
@@ -103,26 +108,26 @@ final class BridgeConfigLoader
         $app = is_array($config['app'] ?? null) ? $config['app'] : [];
         // Both formats end up here, so the cookie name is validated once and
         // defaults the same way whichever file the operator chose.
+        $projectRoot = dirname(__DIR__, 2);
         $session = is_array($config['session'] ?? null) ? $config['session'] : [];
         $config['session'] = [
             'name' => self::sessionName($session['name'] ?? null),
             'require_https' => (bool) ($session['require_https'] ?? true),
+            'path' => self::anchored($session['path'] ?? null, $projectRoot) ?? $projectRoot . '/runtime/sessions',
         ];
         // Empty by default: without a named proxy in front of us, X-Forwarded-For
         // is the client's own claim and is never read.
         $proxy = is_array($config['proxy'] ?? null) ? $config['proxy'] : [];
-        $config['proxy'] = ['trusted' => TrustedProxy::parseList($proxy['trusted'] ?? null)];
+        $config['proxy'] = [
+            'trusted' => TrustedProxy::parseList($proxy['trusted'] ?? null),
+            'unreadable' => TrustedProxy::unreadable($proxy['trusted'] ?? null),
+        ];
+        $config['titles'] = ['enabled' => ($config['titles']['enabled'] ?? true) !== false];
         $mailPort = $mail['port'] ?? null;
-        $projectRoot = dirname(__DIR__, 2);
-        $spoolPath = self::nonEmptyString($mail['spool_path'] ?? null);
-        if ($spoolPath !== null && !self::isAbsolutePath($spoolPath)) {
-            // Relative like the Python-side caches: anchored to the project tree, not CWD.
-            $spoolPath = $projectRoot . DIRECTORY_SEPARATOR . $spoolPath;
-        }
         $config['mail'] = [
             'host' => self::nonEmptyString($mail['host'] ?? null),
             'port' => is_int($mailPort) || (is_string($mailPort) && $mailPort !== '') ? (int) $mailPort : 587,
-            'security' => self::nonEmptyString($mail['security'] ?? null) ?? 'starttls',
+            'security' => self::mailSecurity($mail['security'] ?? null),
             'username' => self::nonEmptyString($mail['username'] ?? null),
             'password' => self::nonEmptyString($mail['password'] ?? null),
             'from_address' => self::nonEmptyString($mail['from_address'] ?? null) ?? 'no-reply@localhost',
@@ -131,7 +136,8 @@ final class BridgeConfigLoader
             // Without a host the mailer writes messages to disk instead of sending
             // them, so account activation still works end to end before a mail
             // server is available.
-            'spool_path' => $spoolPath ?? $projectRoot . '/logs/mail',
+            'spool_path' => self::anchored($mail['spool_path'] ?? null, $projectRoot) ?? $projectRoot . '/logs/mail',
+            'spool_days' => filter_var($mail['spool_days'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 14,
         ];
         // The root, because that is where the frontend is built to stand unless
         // somebody asks for a subdirectory (`MEDIA_APP_BASE=/media-next/`). The
@@ -199,6 +205,13 @@ final class BridgeConfigLoader
         return is_string($host) && $host !== '' ? self::heloFromHost($host) : null;
     }
 
+    /** Other programs say ssl or smtps for what is tls here. An unknown word stops the mail and not the application (Mailer::transmit). */
+    private static function mailSecurity(mixed $value): string
+    {
+        $value = strtolower(trim(self::nonEmptyString($value) ?? 'starttls'));
+        return in_array($value, ['ssl', 'smtps', 'ssl/tls'], true) ? 'tls' : $value;
+    }
+
     private static function heloFromHost(string $host): ?string
     {
         // RFC 5321 wants a bare address as a literal in brackets, not as a name.
@@ -211,6 +224,13 @@ final class BridgeConfigLoader
         }
 
         return strtolower($host);
+    }
+
+    /** A relative path is meant from the project's folder, as on the Python side. */
+    private static function anchored(mixed $path, string $projectRoot): ?string
+    {
+        $path = self::nonEmptyString($path);
+        return $path === null || self::isAbsolutePath($path) ? $path : $projectRoot . DIRECTORY_SEPARATOR . $path;
     }
 
     private static function isAbsolutePath(string $path): bool
@@ -271,6 +291,13 @@ final class BridgeConfigLoader
      */
     public static function parseToml(string $source): array
     {
+        // PowerShell 5.1 begins a file it writes as UTF-8 with this mark.
+        if (str_starts_with($source, "\xEF\xBB\xBF")) {
+            $source = substr($source, 3);
+        }
+        if (!mb_check_encoding($source, 'UTF-8')) {
+            throw new RuntimeException('Plik konfiguracji nie jest zapisany jako UTF-8.');
+        }
         $root = [];
         $current = &$root;
         $tables = [];

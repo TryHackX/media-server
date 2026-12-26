@@ -106,7 +106,7 @@ const trailFragmentShader = `
   uniform float uIsReflection;
   uniform float uDotDensity;
   uniform float uDotSize;
-  uniform float uDotSpeed;
+  uniform float uDotTravel;
   uniform float uBrightness;
 
   float hash(vec2 p) {
@@ -127,7 +127,7 @@ const trailFragmentShader = `
 
     float core = pow(max(0.0, baseAlpha), 3.0) * 1.5;
 
-    float movingUV = vUv.x - (uTime * uSpeed * uDotSpeed) - uOffset;
+    float movingUV = vUv.x - (uSpeed * uDotTravel) - uOffset;
     float signalPos = movingUV * uDotDensity;
     float dotId = floor(signalPos);
     float dotLocal = fract(signalPos);
@@ -205,7 +205,7 @@ type TrailUniforms = {
   uIsReflection: { value: number };
   uDotDensity: { value: number };
   uDotSize: { value: number };
-  uDotSpeed: { value: number };
+  uDotTravel: { value: number };
   uBrightness: { value: number };
 };
 
@@ -335,7 +335,7 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
       uIsReflection: { value: 0.0 },
       uDotDensity: { value: DOT_DENSITY },
       uDotSize: { value: DOT_SIZE },
-      uDotSpeed: { value: DOT_SPEED },
+      uDotTravel: { value: 0 },
       uBrightness: { value: BASE_BRIGHTNESS },
     };
 
@@ -374,6 +374,7 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
 
   // ---- Animation loop ----
   let globalTime = 0;
+  let dotTravel = 0;
 
   return {
     // ---- Resize ----
@@ -416,12 +417,14 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
       smoothedHighs += ((highMids + highs) * 0.5 - smoothedHighs) * 0.15;
 
       // Bass boosts forward flow
-      globalTime += dt * BASE_GLOBAL_SPEED * s.speed * (1 + smoothedBass * 2.5);
+      const flow = dt * BASE_GLOBAL_SPEED * s.speed * (1 + smoothedBass * 2.5);
+      globalTime += flow;
 
       // --- Effective values ---
       bloomPass.strength = Math.min(MAX_BLOOM_STRENGTH, BASE_BLOOM_STRENGTH + smoothedSubBass * 0.20);
       const brightness = BASE_BRIGHTNESS * (1 + smoothedSubBass * 0.9);
-      const dotSpeed = DOT_SPEED * (1 + smoothedHighs * 2.5);
+      // Fork: added up. Upstream multiplied the whole time since the start by the loudness, and the dots jumped more the longer it ran.
+      dotTravel += flow * DOT_SPEED * (1 + smoothedHighs * 2.5);
       const dotSize = DOT_SIZE * (1 + smoothedBass * 0.6);
       const tailLengthMul = 1 + smoothedMids * 0.9;
 
@@ -442,8 +445,8 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
         ref.uTime.value = globalTime;
         main.uBrightness.value = brightness;
         ref.uBrightness.value = brightness;
-        main.uDotSpeed.value = dotSpeed;
-        ref.uDotSpeed.value = dotSpeed;
+        main.uDotTravel.value = dotTravel;
+        ref.uDotTravel.value = dotTravel;
         main.uDotSize.value = dotSize;
         ref.uDotSize.value = dotSize;
         main.uTailLength.value = tailLen;

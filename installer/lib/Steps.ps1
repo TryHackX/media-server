@@ -120,6 +120,76 @@ function Invoke-SetupMySql {
     return $lines
 }
 
+# The server's own databases and phpMyAdmin's. Whatever an installation creates, its uninstall drops.
+$script:SetupForeignDatabases = @('mysql', 'sys', 'information_schema', 'performance_schema', 'phpmyadmin')
+
+function Test-SetupDatabaseNames {
+    <# Problems with the names of the database and the account an installation is about to make its own. #>
+    param([hashtable] $Database)
+    $name = [string] $Database.Name; $user = [string] $Database.User
+    if ($name -notmatch '^[A-Za-z0-9_]{1,64}$') { return @((T 'db.error.name')) }
+    if ($user -notmatch '^[A-Za-z0-9_]{1,32}$') { return @((T 'db.error.user')) }
+    if ($script:SetupForeignDatabases -contains $name) { return @((T 'db.error.foreign' $name)) }
+    if ($user -ieq 'root' -or $user -ieq [string] $Database.AdminUser) { return @((T 'db.error.administrator' $user)) }
+    return @()
+}
+
+function Get-SetupMade {
+    <# The databases and accounts this installation has created: in this window, or before it stopped. #>
+    param([hashtable] $State)
+    $made = @{ databases = @(); accounts = @() }
+    foreach ($source in @($State.Results.Made, $(if ($State.Pending) { $State.Pending.made }))) {
+        if (-not $source) { continue }
+        foreach ($kind in @($made.Keys)) { $made[$kind] = @(@($made[$kind]) + @($source[$kind]) | Where-Object { $_ } | Select-Object -Unique) }
+    }
+    return $made
+}
+
+function Get-SetupDatabaseFindings {
+    <# What the connection test found that an installation is about to share: one sentence each. #>
+    param([hashtable] $State)
+    $database = $State.Database
+    $test = $database.Test
+    if ($State.Flow -ne 'install' -or -not $test -or -not $test.Ok) { return @() }
+    $made = Get-SetupMade $State
+    $findings = @()
+    if ($test.Tables -gt 0 -and $made.databases -notcontains $database.Name) { $findings += (T 'database.existing' $database.Name $test.Tables) }
+    if ($test.UserExists -and $made.accounts -notcontains $database.User) { $findings += (T 'database.userExists' $database.User) }
+    return @($findings)
+}
+
+function Get-SetupUninstall {
+    <# What an uninstall takes: the database and its account only when this installation made them, and never the database without the configuration that opens it. #>
+    param([hashtable] $State)
+    $asked = $State.Uninstall
+    # Without WampServer there is no client to ask for anything.
+    $reachable = [bool] $State.Database.Client
+    $saved = if ($State.SavedState) { $State.SavedState.database } else { $null }
+    $user = [string] $State.Database.User
+    $ours = [bool] ($saved -and $saved.created_by_wizard -and (-not $saved.name -or [string] $saved.name -ieq [string] $State.Database.Name))
+    # A record from before the account had an entry of its own.
+    $account = if ($saved -and $null -ne $saved.account_by_wizard) { [bool] $saved.account_by_wizard } else { $ours }
+    if ($user -ieq 'root' -or $user -ieq [string] $State.Database.AdminUser -or ($saved -and $saved.user -and [string] $saved.user -ine $user)) { $account = $false }
+    $drop = [bool] ($asked.DropDatabase -and $ours -and $reachable)
+    return @{ DatabaseIsOurs = $ours; DatabaseReachable = $reachable; Database = $drop; Account = ($drop -and $account); Data = [bool] $asked.RemoveData; Config = [bool] ($asked.RemoveConfig -or $drop) }
+}
+
+function Get-SetupGrantName {
+    <#
+        The database's name the way a GRANT has to spell it. There "_" stands for any character, so
+        media_server let the account into media-server too; "\_" is the underscore alone. A MySQL with
+        partial_revokes reads names letter by letter, and "\_" would open nothing.
+    #>
+    param([hashtable] $Database)
+    $name = [string] $Database.Name
+    if (-not $name.Contains('_')) { return $name }
+    if (-not $script:SetupContext.DryRun) {
+        $literal = @(Invoke-SetupMySql -Database $Database -Sql "SHOW VARIABLES LIKE 'partial_revokes';" | Where-Object { $_ -match '^partial_revokes\s+ON\s*$' })
+        if ($literal.Count -gt 0) { return $name }
+    }
+    return $name.Replace('_', '\_')
+}
+
 function Test-SetupDatabase {
     <#
         The "Test connection" button: signs in as the administrator and looks at what
@@ -145,7 +215,24 @@ SELECT CONCAT('user=', COUNT(*)) FROM mysql.user WHERE user = '$user';
     } catch {
         return @{ Ok = $false; Message = [string] $_.Exception.Message }
     }
-    return (ConvertFrom-SetupDatabaseAnswer $lines)
+    $answer = ConvertFrom-SetupDatabaseAnswer $lines
+    if ($answer.Ok -and $answer.Tables -gt 0) { $answer.Recorded = @(Get-SetupRecordedRoots $Database) }
+    return $answer
+}
+
+function Get-SetupRecordedRoots {
+    <# The libraries of a database that is already there and where they were. As hexadecimal: the client escapes backslashes. #>
+    param([hashtable] $Database)
+    $lines = try {
+        @(Invoke-SetupMySql -Database $Database -Sql "SELECT CONCAT('root=', slug, ' ', HEX(filesystem_path)) FROM ``$($Database.Name)``.media_roots;")
+    } catch { @() }
+    return @($lines | ForEach-Object {
+            if ($_ -match '^root=(\S+) ((?:[0-9A-F]{2})+)$') {
+                $id = $Matches[1]; $hex = $Matches[2]
+                $bytes = [byte[]] @(for ($at = 0; $at -lt $hex.Length; $at += 2) { [Convert]::ToByte($hex.Substring($at, 2), 16) })
+                @{ id = $id; path = [System.Text.Encoding]::UTF8.GetString($bytes) }
+            }
+        })
 }
 
 function ConvertFrom-SetupDatabaseAnswer {
@@ -177,8 +264,8 @@ function ConvertFrom-SetupDatabaseAnswer {
 # -- validation shared by the pages and the unattended run ---------------------------------------
 
 function Test-SetupMediaFolder {
-    <# Problems with one media folder: @{ Errors = @(...); Warnings = @(...) }. Reads only. #>
-    param([string] $Path, [string] $ProjectRoot, [string[]] $Others = @())
+    <# Problems with one media folder: @{ Errors = @(...); Warnings = @(...) }. Reads only. -Known: it is served already, so when it is not there now its drive may only be unplugged. #>
+    param([string] $Path, [string] $ProjectRoot, [string[]] $Others = @(), [switch] $Known)
     $errors = @(); $warnings = @()
     $trimmed = ([string] $Path).Trim()
     if (-not $trimmed) { return @{ Errors = @((T 'media.error.empty')); Warnings = @() } }
@@ -187,7 +274,9 @@ function Test-SetupMediaFolder {
     }
     $full = $trimmed
     try { $full = [System.IO.Path]::GetFullPath($trimmed) } catch { return @{ Errors = @((T 'media.error.invalid' $trimmed)); Warnings = @() } }
-    if (-not (Test-Path -LiteralPath $full -PathType Container)) { $errors += (T 'media.error.missing' $full) }
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+        if ($Known) { $warnings += (T 'media.warn.away' $full) } else { $errors += (T 'media.error.missing' $full) }
+    }
     $normal = $full.TrimEnd('\') + '\'
     if ($ProjectRoot) {
         $project = [System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\') + '\'
@@ -206,13 +295,58 @@ function Test-SetupMediaFolder {
             $errors += (T 'media.error.nested' $full $other)
         }
     }
-    if ($full.StartsWith('\\')) { $warnings += (T 'media.warn.network') }
-    else {
+    if ($full.StartsWith('\\')) {
+        if (-not $Known) { $warnings += (T 'media.warn.network') }
+        return @{ Errors = @($errors); Warnings = @($warnings); Network = (-not $Known) }
+    } else {
         $root = [System.IO.Path]::GetPathRoot($full)
         if ($root -ieq $full -or $root -ieq ($full + '\')) { $warnings += (T 'media.warn.driveRoot' $root) }
         try { if ((New-Object System.IO.DriveInfo $root).DriveType -eq 'Network') { $errors += (T 'media.error.mapped' $root) } } catch { }
     }
     return @{ Errors = @($errors); Warnings = @($warnings) }
+}
+
+function Test-SetupSharesFromTask {
+    <#
+        The shared folders a background task cannot open. The service's task keeps no password, so it
+        cannot sign in to the network; a share that lets anybody in works all the same, and only a task
+        of the same kind can tell. This one lives for a few seconds.
+    #>
+    param([string[]] $Paths)
+    $quote = { param($text) "'" + ([string] $text).Replace("'", "''") + "'" }
+    $closed = @()
+    foreach ($path in $Paths) {
+        $name = 'TryHackX Media Share Test ' + [Guid]::NewGuid().ToString('N')
+        $answer = Join-Path ([System.IO.Path]::GetTempPath()) ('thx-share-' + [Guid]::NewGuid().ToString('N') + '.txt')
+        $look = "`$said = try { `$null = Get-ChildItem -LiteralPath $(& $quote $path) -ErrorAction Stop; 'open' } catch { 'closed' }; [System.IO.File]::WriteAllText($(& $quote $answer), `$said)"
+        $said = ''
+        Write-SetupLog (T 'log.share.task' $path $name) 'cmd'
+        try {
+            $action = New-ScheduledTaskAction -Execute (Get-SetupPowerShell) -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($look)))
+            $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType S4U -RunLevel Limited
+            Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -ErrorAction Stop | Out-Null
+            Start-ScheduledTask -TaskName $name -ErrorAction Stop
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            while (-not $said -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 300
+                if (Test-Path -LiteralPath $answer) { $said = [System.IO.File]::ReadAllText($answer) }
+            }
+        } catch { Write-SetupLog ([string] $_.Exception.Message) 'warn' }
+        finally {
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $answer -Force -ErrorAction SilentlyContinue
+        }
+        if ($said -ne 'open') { $closed += $path }
+    }
+    return , @($closed)
+}
+
+function Test-SetupProgramTree {
+    <# Whether a folder holds this program and nothing private: what an uninstall leaves for the owner to delete. #>
+    param([string] $Path)
+    $project = Join-Path $Path 'pyproject.toml'
+    if (-not (Test-Path -LiteralPath $project -PathType Leaf)) { return $false }
+    return ([System.IO.File]::ReadAllText($project) -match '(?m)^\s*name\s*=\s*"tryhackx-media-server"')
 }
 
 function Test-SetupTargetFolder {
@@ -244,9 +378,15 @@ function Test-SetupTargetFolder {
     $resuming = ($ResumeRoot -and $full -ieq $ResumeRoot.TrimEnd('\'))
     if (-not $same -and -not $resuming -and (Test-Path -LiteralPath $full)) {
         if (Test-Path -LiteralPath (Join-Path $full 'config\config.local.toml')) { $problems += (T 'location.error.installed' $full) }
-        elseif (@(Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0) { $problems += (T 'location.error.notEmpty' $full) }
+        elseif (-not (Test-SetupProgramTree $full) -and @(Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0) { $problems += (T 'location.error.notEmpty' $full) }
     }
-    try { if ((New-Object System.IO.DriveInfo ([System.IO.Path]::GetPathRoot($full))).DriveType -ne 'Fixed') { $problems += (T 'location.error.drive') } } catch { }
+    $disk = Get-SetupDisk $full
+    if ($disk.Drive) {
+        if ($disk.Type -ne 'Fixed') { $problems += (T 'location.error.drive') }
+        # Files without rights of their own: neither the folder nor the private configuration could be closed.
+        elseif (@('NTFS', 'ReFS') -notcontains $disk.Format) { $problems += (T 'location.error.format' $disk.Drive $disk.Format) }
+        elseif ($disk.FreeBytes -lt 1GB) { $problems += (T 'location.error.space' $disk.Drive ([Math]::Round($disk.FreeBytes / 1MB))) }
+    }
     return @($problems)
 }
 
@@ -259,9 +399,9 @@ function Test-SetupAdminAccount {
         $at = $Email.LastIndexOf('@')
         if ($at -lt 1 -or $Email.Substring($at + 1) -notmatch '\.' -or $Email -match '\s' -or $Email.Length -gt 254) { $problems += (T 'admin.error.email') }
     }
-    $bytes = [System.Text.Encoding]::UTF8.GetByteCount([string] $Password)
-    if ($bytes -lt 12) { $problems += (T 'admin.error.short') }
-    elseif ($bytes -gt 4096) { $problems += (T 'admin.error.long') }
+    # Characters, as the panel counts them: four bytes each in UTF-32, whatever the letter.
+    if ([System.Text.Encoding]::UTF32.GetByteCount([string] $Password) -lt 4 * 12) { $problems += (T 'admin.error.short') }
+    elseif ([System.Text.Encoding]::UTF8.GetByteCount([string] $Password) -gt 4096) { $problems += (T 'admin.error.long') }
     elseif ($Password -ne $Repeat) { $problems += (T 'admin.error.mismatch') }
     return @($problems)
 }
@@ -270,7 +410,7 @@ function Test-SetupAdminAccount {
 
 # Private files and everything a machine builds for itself stay behind: the target gets its
 # own environment, its own configuration and its own caches. Shared by the copy and its file list.
-$script:SetupCopyExcludeDirs = @('.git', '.venv', 'node_modules', 'runtime', 'logs', 'scratch', 'dist', 'backups', '.pytest_cache', '.ruff_cache', '__pycache__', '.claude', '.idea', '.vscode')
+$script:SetupCopyExcludeDirs = @('.git', '.venv', 'node_modules', 'runtime', 'logs', 'scratch', 'dist', 'backups', '.pytest_cache', '.ruff_cache', '__pycache__', 'build.next', 'build.old', '.claude', '.idea', '.vscode')
 $script:SetupCopyExcludeFiles = @('*.local.toml', '*.local.php', '*.local.json', 'installer.pending.json', 'installer.update.json', '*.pyc', '*.log', '*.pid')
 
 # Folders left behind only where they stand at the top of the tree. frontend\ holds the
@@ -373,6 +513,52 @@ function Save-SetupRecord {
     Invoke-SetupChange -What (T 'log.state.write' $file) -Do { Write-SetupTextFile $file (ConvertTo-Json -InputObject $record -Depth 6) } | Out-Null
 }
 
+function Start-SetupInstallation {
+    <#
+        From here on the folder is an installation in progress, until Step-SaveState takes the marker
+        away: a run that stops half way (a failed download, a closed window) is offered to be finished
+        next time. The registry says where it is; the package it was started from does not know.
+    #>
+    param([hashtable] $State)
+    $paths = Get-SetupPaths $State
+    if ($State.Flow -ne 'install' -or (Test-Path -LiteralPath $paths.PendingFile)) { return }
+    $marker = @{ started = (Get-Date).ToString('s'); source = [string] $State.SourceRoot; parent_made = [string] $State.Results.ParentMade }
+    Invoke-SetupChange -What (T 'log.pending.write' $paths.PendingFile) -Do { Write-SetupTextFile $paths.PendingFile (ConvertTo-Json -InputObject $marker -Depth 2) } | Out-Null
+    try { Set-SetupInstallRoot $paths.Root } catch { Write-SetupLog ([string] $_.Exception.Message) 'warn' }
+}
+
+function Set-SetupInstallRoot {
+    param([string] $Root)
+    Invoke-SetupChange -What "New-ItemProperty -Path '$script:SetupRegistryKey' -Name InstallRoot -Value '$Root'" -Do {
+        if (-not (Test-Path -Path $script:SetupRegistryKey)) { New-Item -Path $script:SetupRegistryKey -Force -ErrorAction Stop | Out-Null }
+        New-ItemProperty -Path $script:SetupRegistryKey -Name 'InstallRoot' -Value $Root -PropertyType String -Force -ErrorAction Stop | Out-Null
+    } | Out-Null
+}
+
+function Step-RemoveRecord {
+    <# The last thing an uninstall does: until then a later start still finds the installation. #>
+    param([hashtable] $State)
+    $paths = Get-SetupPaths $State
+    foreach ($file in @($paths.PendingFile, $paths.UpdateFile)) {
+        if (Test-Path -LiteralPath $file) { Invoke-SetupChange -What "Remove-Item '$file'" -Do { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } | Out-Null }
+    }
+    if (Get-SetupInstallRoot) { Remove-SetupInstallRoot }
+    # The configuration stays, and with it the record "Repair" brings the server back from.
+    $record = Read-SetupJsonFile $paths.StateFile
+    if ($record) {
+        $record.uninstalled = (Get-Date).ToString('s')
+        Invoke-SetupChange -What (T 'log.state.write' $paths.StateFile) -Do { Write-SetupTextFile $paths.StateFile (ConvertTo-Json -InputObject $record -Depth 6) } | Out-Null
+    }
+}
+
+function Remove-SetupInstallRoot {
+    Invoke-SetupChange -What "Remove-Item '$script:SetupRegistryKey'" -Do {
+        Remove-Item -Path $script:SetupRegistryKey -Force -ErrorAction Stop
+        $parent = Split-Path -Parent $script:SetupRegistryKey
+        if (@(Get-ChildItem -Path $parent -ErrorAction SilentlyContinue).Count -eq 0 -and @((Get-Item -Path $parent).Property).Count -eq 0) { Remove-Item -Path $parent -Force -ErrorAction SilentlyContinue }
+    } | Out-Null
+}
+
 function Set-SetupUpdateMarker {
     <# While it is there the site says that an update is running, and the next start of the wizard offers to finish it. #>
     param([hashtable] $State, [hashtable] $Change)
@@ -392,9 +578,30 @@ function Clear-SetupUpdateMarker {
     Invoke-SetupChange -What (T 'log.update.markerGone' $file) -Do { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } | Out-Null
 }
 
+function Copy-SetupFfmpeg {
+    <# An FFmpeg found inside the package goes along: the package may be deleted afterwards. #>
+    param([hashtable] $State)
+    $source = $State.SourceRoot.TrimEnd('\') + '\'
+    $path = [string] $State.FfmpegPath
+    if (-not $path.StartsWith($source, [StringComparison]::OrdinalIgnoreCase)) { return }
+    $relative = $path.Substring($source.Length)
+    $target = Join-Path $State.TargetRoot $relative
+    if (-not (Test-Path -LiteralPath $target)) {
+        # runtime\ffmpeg-7.1\bin\ffmpeg.exe: the folder below runtime, with its licences.
+        $parts = $relative.Split('\')
+        $folder = if ($parts.Count -gt 3) { $parts[0..1] -join '\' } else { Split-Path -Parent $relative }
+        Invoke-SetupCommand -File (Join-Path $env:SystemRoot 'System32\robocopy.exe') -OemOutput -SuccessCodes @(0, 1, 2, 3, 4, 5, 6, 7) -Arguments @(
+            (Join-Path $source $folder), (Join-Path $State.TargetRoot $folder), '/E', '/R:2', '/W:2', '/NP', '/NFL', '/NDL', '/NJH') | Out-Null
+    }
+    $State.FfmpegPath = $target
+}
+
 function Step-CopyFiles {
     param([hashtable] $State)
     if ($State.InPlace) { Write-SetupLog (T 'log.copy.inPlace' $State.TargetRoot); return }
+    Start-SetupInstallation $State
+    # The folder is this window's own now: going back to its page must not refuse it.
+    $State.Results.CopiedTo = [string] $State.TargetRoot
     if ($State.Flow -eq 'update') { $State.Results.HalfDone = $true }
     $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
     $source = $State.SourceRoot.TrimEnd('\')
@@ -411,6 +618,7 @@ function Step-CopyFiles {
         Invoke-SetupCommand -File $robocopy -Arguments @((Join-Path $source $build), (Join-Path $target $build), '/MIR', '/R:2', '/W:2', '/NP', '/NFL', '/NDL', '/NJH') `
             -OemOutput -SuccessCodes @(0, 1, 2, 3, 4, 5, 6, 7) | Out-Null
     }
+    if ($State.Flow -eq 'install') { Copy-SetupFfmpeg $State }
     Remove-SetupStaleFiles $State $target (Get-SetupPackageFiles $source)
     if ($State.Flow -eq 'update') { Set-SetupUpdateMarker $State @{ copied = $true } }
 }
@@ -440,12 +648,26 @@ function Get-SetupServiceAccountSids {
 
 function Step-HardenFolder {
     param([hashtable] $State)
+    $target = $State.TargetRoot.TrimEnd('\')
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
     $grants = @(Get-SetupServiceAccountSids $State | ForEach-Object { "*${_}:(OI)(CI)M" })
+    $parent = [string] (@($State.SavedState, $State.Pending) | Where-Object { $_ } | ForEach-Object { $_.parent_made } | Where-Object { $_ } | Select-Object -First 1)
+    if ($State.Flow -eq 'install') {
+        # Before the copy, so that nothing stands open meanwhile. The folders above that are made for
+        # this one are closed too: whoever may rename C:\TryHackX puts a folder of their own in its place.
+        for ($above = Split-Path -Parent $target; $above -and -not (Test-Path -LiteralPath $above); $above = Split-Path -Parent $above) { $parent = $above }
+        if (-not (Test-Path -LiteralPath $target)) { Invoke-SetupChange -What (T 'log.folder.create' $target) -Do { New-Item -ItemType Directory -Path $target -Force | Out-Null } | Out-Null }
+    }
+    if ($parent -and ($State.Flow -eq 'install' -or (Test-Path -LiteralPath $parent -PathType Container))) {
+        Invoke-SetupCommand -File $icacls -OemOutput -Arguments @(
+            $parent, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-545:(OI)(CI)RX', '/Q') | Out-Null
+        $State.Results.ParentMade = $parent
+    }
     # A folder created under C:\ lets every signed-in user change it. This one holds
     # code that Apache runs as SYSTEM, so it is closed to everybody but the
     # administrators, SYSTEM and the account that installs (and later runs) the server.
-    Invoke-SetupCommand -File (Join-Path $env:SystemRoot 'System32\icacls.exe') -OemOutput -Arguments (@(
-            $State.TargetRoot.TrimEnd('\'), '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F') + $grants + @('/Q')
+    Invoke-SetupCommand -File $icacls -OemOutput -Arguments (@(
+            $target, '/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F') + $grants + @('/Q')
     ) | Out-Null
     # Remembered, so that a repair puts it back after a move or a restore took it away.
     $State.Results.Hardened = $true
@@ -498,6 +720,23 @@ function Step-DownloadPackages {
     $State.Results.Packages = $folder
 }
 
+function Step-CheckSettings {
+    <# The settings as the new version reads them, asked while the old one still runs. Reads only, so a dry run asks too. #>
+    param([hashtable] $State)
+    $paths = Get-SetupPaths $State
+    $result = Invoke-SetupProcess -File (Get-SetupHelperPython $State) -WorkingDirectory $State.SourceRoot -Quiet -TimeoutSeconds 60 `
+        -Environment @{ PYTHONIOENCODING = 'utf-8'; PYTHONUTF8 = '1'; PYTHONDONTWRITEBYTECODE = '1' } `
+        -Arguments @((Join-Path $State.SourceRoot 'scripts\install.py'), '--check-config', '--config', $paths.Config)
+    if ($result.ExitCode -ne 0) { throw [string] (@($result.Output | Where-Object { $_ -and $_.Trim() }) | Select-Object -Last 1) }
+    Write-SetupLog (T 'log.settings.ok') 'ok'
+}
+
+function Step-LongPaths {
+    param([hashtable] $State)
+    $key = $script:SetupNames.LongPaths
+    Invoke-SetupChange -What "Set-ItemProperty '$key' LongPathsEnabled 1" -Do { Set-ItemProperty -LiteralPath $key -Name 'LongPathsEnabled' -Value 1 -Type DWord } | Out-Null
+}
+
 function Step-PythonEnvironment {
     param([hashtable] $State)
     $paths = Get-SetupPaths $State
@@ -511,16 +750,7 @@ function Step-PythonEnvironment {
     if ((Test-Path -LiteralPath $venvDir) -and -not (Test-SetupPip $paths.VenvPython)) {
         Invoke-SetupChange -What (T 'log.venv.broken' $venvDir) -Do { Remove-Item -LiteralPath $venvDir -Recurse -Force } | Out-Null
     }
-    if ($State.Flow -eq 'install') {
-        # The folder is an installation in progress until Step-SaveState removes this: a run
-        # that stops half way (a failed download, a closed window) is offered to be finished
-        # next time instead of being taken for a finished installation (Detect, PagesInstall).
-        $pending = $paths.PendingFile
-        if (-not (Test-Path -LiteralPath $pending)) {
-            $marker = ConvertTo-Json -InputObject @{ started = (Get-Date).ToString('s'); source = [string] $State.SourceRoot } -Depth 2
-            Invoke-SetupChange -What (T 'log.pending.write' $pending) -Do { Write-SetupTextFile $pending $marker } | Out-Null
-        }
-    }
+    Start-SetupInstallation $State
     if ($State.Flow -eq 'install' -and (Test-Path -LiteralPath $paths.Config)) {
         # install.py never rewrites a configuration that exists, and the answers may have changed since
         # the last attempt. One from an earlier start of the wizard may have been in use: it is kept.
@@ -538,6 +768,7 @@ function Step-PythonEnvironment {
         $ffmpeg = if ($State.FfmpegPath) { $State.FfmpegPath } else { 'ffmpeg' }
         $arguments += @('--ffmpeg-path', $ffmpeg)
         foreach ($root in @($State.Roots)) { $arguments += @('--root', ('{0}={1}' -f $root.Id, $root.Path)) }
+        if (-not $State.Options.TitleLookup) { $arguments += '--no-title-lookup' }
         # install.py takes the password from the environment of its own process and
         # from nowhere else; it is not an argument and it is not ours to keep.
         $environment['MEDIA_SERVER_DB_PASSWORD'] = [string] $database.AppPassword
@@ -603,21 +834,63 @@ function Step-DatabaseCreate {
     param([hashtable] $State)
     $database = $State.Database
     $name = [string] $database.Name; $user = [string] $database.User; $password = [string] $database.AppPassword
-    if ($name -notmatch '^[A-Za-z0-9_]{1,64}$' -or $user -notmatch '^[A-Za-z0-9_]{1,32}$' -or $password -notmatch '^[A-Za-z0-9_-]{20,}$') {
-        throw (T 'db.error.name')
-    }
+    $problems = @(Test-SetupDatabaseNames $database)
+    if ($problems.Count -gt 0) { throw $problems[0] }
+    if ($password -notmatch '^[A-Za-z0-9_-]{20,}$') { throw (T 'db.error.name') }
     # Two accounts with one password: a server set to skip name resolution sees the
     # application arrive from 127.0.0.1, any other sees it arrive from localhost.
     # Data rights only - the schema is changed by the administrator, never by the app.
+    $grantName = Get-SetupGrantName $database
     $sql = "CREATE DATABASE IF NOT EXISTS ``$name`` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`n"
     foreach ($origin in @('localhost', '127.0.0.1')) {
         $sql += "CREATE USER IF NOT EXISTS '$user'@'$origin' IDENTIFIED BY '$password';`n"
         $sql += "ALTER USER '$user'@'$origin' IDENTIFIED BY '$password';`n"
-        $sql += "GRANT SELECT, INSERT, UPDATE, DELETE ON ``$name``.* TO '$user'@'$origin';`n"
+        $sql += "GRANT SELECT, INSERT, UPDATE, DELETE ON ``$grantName``.* TO '$user'@'$origin';`n"
     }
-    $note = "CREATE DATABASE IF NOT EXISTS $name (utf8mb4); CREATE USER $user@localhost, $user@127.0.0.1; GRANT SELECT, INSERT, UPDATE, DELETE ON $name.*"
+    $note = "CREATE DATABASE IF NOT EXISTS $name (utf8mb4); CREATE USER $user@localhost, $user@127.0.0.1; GRANT SELECT, INSERT, UPDATE, DELETE ON $grantName.*"
     Invoke-SetupMySql -Database $database -Sql $sql -Change -Note $note | Out-Null
-    $State.Results.DatabaseCreated = $true
+    # The test looked before anything was created, and "Try again" does not look again.
+    $test = $database.Test
+    $made = Get-SetupMade $State
+    if ($test -and -not $test.DatabaseExists) { $made.databases = @(@($made.databases) + $name | Select-Object -Unique) }
+    if ($test -and -not $test.UserExists) { $made.accounts = @(@($made.accounts) + $user | Select-Object -Unique) }
+    $State.Results.Made = $made
+    Save-SetupRecord $State { param($record) $record.made = $made }
+}
+
+function Step-DatabaseRights {
+    <#
+        An installation made before Get-SetupGrantName: the same rights under the exact name, and the
+        old ones go. Not worth stopping an update for: what cannot be changed stays as it was.
+    #>
+    param([hashtable] $State)
+    $paths = Get-SetupPaths $State
+    $database = $State.Database
+    $name = [string] $database.Name; $user = [string] $database.User
+    $origins = @('localhost', '127.0.0.1')
+    $change = {
+        param($from, $to)
+        $sql = (@($origins | ForEach-Object { "GRANT SELECT, INSERT, UPDATE, DELETE ON ``$to``.* TO '$user'@'$_';" }) +
+            @($origins | ForEach-Object { "REVOKE SELECT, INSERT, UPDATE, DELETE ON ``$from``.* FROM '$user'@'$_';" })) -join "`n"
+        Invoke-SetupMySql -Database $database -Sql ($sql + "`n") -Change -Note "GRANT SELECT, INSERT, UPDATE, DELETE ON $to.* TO $user; REVOKE SELECT, INSERT, UPDATE, DELETE ON $from.* FROM $user" | Out-Null
+    }
+    try {
+        $exact = Get-SetupGrantName $database
+        if ($exact -ne $name -and -not $script:SetupContext.DryRun) {
+            foreach ($origin in $origins) {
+                $grants = @(Invoke-SetupMySql -Database $database -Sql "SHOW GRANTS FOR '$user'@'$origin';")
+                if (@($grants | Where-Object { $_.StartsWith("GRANT SELECT, INSERT, UPDATE, DELETE ON ``$name``.* TO ") }).Count -eq 0) { $exact = $name }
+            }
+        }
+        if ($exact -eq $name) { Write-SetupLog (T 'log.db.rightsOk' $user) 'ok'; return }
+        & $change $name $exact
+        if ($script:SetupContext.DryRun) { return }
+        $check = Invoke-SetupProcess -File $paths.VenvPython -WorkingDirectory $paths.Root -Quiet -TimeoutSeconds 60 -Environment @{ PYTHONIOENCODING = 'utf-8' } `
+            -Arguments @('-m', 'media_server', '--config', $paths.Config, 'roots', 'list')
+        if ($check.ExitCode -eq 0) { Write-SetupLog (T 'log.db.rightsOk' $user) 'ok'; return }
+        & $change $exact $name
+        Write-SetupLog (T 'log.db.rightsBack' $user) 'warn'
+    } catch { Write-SetupLog (T 'log.db.rightsFailed' $user ([string] $_.Exception.Message)) 'warn' }
 }
 
 function Step-DatabaseMigrate {
@@ -683,11 +956,20 @@ function Step-DatabaseBackup {
     Write-SetupLog (T 'log.db.backup' $file $megabytes) 'ok'
 }
 
+function Get-SetupDatabaseCopies {
+    <# The copies of the database that updates left, the newest first. #>
+    param([hashtable] $State)
+    return @(Get-ChildItem -LiteralPath (Join-Path $State.TargetRoot 'backups\database') -Filter '*.sql' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+}
+
 function Step-RegisterRoots {
     param([hashtable] $State)
     $paths = Get-SetupPaths $State
     $arguments = @('-m', 'media_server', '--config', $paths.Config, 'roots', 'sync', '--disable-unconfigured')
-    foreach ($root in @($State.Roots)) { $arguments += @('--kind', ('{0}={1}' -f $root.Id, $root.Kind)) }
+    foreach ($root in @($State.Roots)) {
+        # One folder that is not there would have the whole command refused.
+        if (Test-Path -LiteralPath $root.Path -PathType Container) { $arguments += @('--kind', ('{0}={1}' -f $root.Id, $root.Kind)) }
+    }
     Invoke-SetupCommand -File $paths.VenvPython -WorkingDirectory $paths.Root -Environment @{ PYTHONIOENCODING = 'utf-8' } -Arguments $arguments -TimeoutSeconds 120 | Out-Null
     # The configuration and the catalogue agree on the folders from here on.
     if ($State.Flow -eq 'folders') { Clear-SetupUndo $State }
@@ -697,31 +979,27 @@ function Step-CreateAdmin {
     param([hashtable] $State)
     $paths = Get-SetupPaths $State
     $admin = $State.Admin
-    if ($State.Results.AdminCreated -and $State.Results.AdminCreated -eq [string] $admin.Username) {
-        # "Try again" after a later step failed: the account is already there.
-        Write-SetupLog (T 'log.admin.exists' $admin.Username) 'ok'
-        return
+    $name = [string] $admin.Username
+    # Accounts of this same installation, from an attempt that stopped later. One found in a database
+    # that was there before is not among them, and its password is not ours to change.
+    $made = @(@($State.Results.Admins) + @(if ($State.Pending) { $State.Pending.admins }) | Where-Object { $_ } | Select-Object -Unique)
+    $arguments = @('-m', 'media_server', '--config', $paths.Config)
+    if ($State.Flow -eq 'install' -and $made -contains $name) { $arguments += @('account-password', '--username', $name) }
+    else {
+        $arguments += @('account-create', '--username', $name, '--role', 'super_admin')
+        if ($admin.Email) { $arguments += @('--email', [string] $admin.Email) }
     }
-    if ($State.ResumeRoot) {
-        # Finishing an installation that stopped after this step: the account may exist already.
-        $name = [string] $admin.Username; $db = [string] $State.Database.Name
-        if ($name -match '^[A-Za-z0-9._-]{3,32}$' -and $db -match '^[A-Za-z0-9_]{1,64}$') {
-            try {
-                $count = @(Invoke-SetupMySql -Database $State.Database -Sql "SELECT COUNT(*) FROM ``$db``.users WHERE username = '$name';" |
-                    Where-Object { $_ -match '^\s*\d+\s*$' } | Select-Object -First 1)
-                if ($count.Count -gt 0 -and [int] $count[0] -gt 0) {
-                    Write-SetupLog (T 'log.admin.kept' $name) 'ok'
-                    $State.Results.AdminCreated = $name
-                    return
-                }
-            } catch { }
-        }
-    }
-    $arguments = @('-m', 'media_server', '--config', $paths.Config, 'account-create', '--username', [string] $admin.Username, '--role', 'super_admin', '--password-stdin', '--php', [string] $State.Env.Wamp.Php.Exe)
-    if ($admin.Email) { $arguments += @('--email', [string] $admin.Email) }
+    $arguments += @('--password-stdin', '--php', [string] $State.Env.Wamp.Php.Exe)
     Invoke-SetupCommand -File $paths.VenvPython -WorkingDirectory $paths.Root -Environment @{ PYTHONIOENCODING = 'utf-8' } -Arguments $arguments `
         -StdinText ([string] $admin.Password + "`n") -StdinNote (T 'log.stdin.accountPassword') -TimeoutSeconds 120 | Out-Null
-    $State.Results.AdminCreated = [string] $admin.Username
+    foreach ($other in @($made | Where-Object { $_ -ne $name })) {
+        $note = T 'log.admin.other' $other
+        Write-SetupLog $note 'warn'
+        [void] $State.Results.Warnings.Add($note)
+    }
+    if ($State.Flow -ne 'install') { return }
+    $State.Results.Admins = @($made + $name | Select-Object -Unique)
+    Save-SetupRecord $State { param($record) $record.admins = @($State.Results.Admins) }
 }
 
 function Protect-SetupFolder {
@@ -746,7 +1024,7 @@ function Find-SetupAdoptableOrigin {
         new one would show its maintenance page until the new certificate is installed there.
     #>
     param([hashtable] $State)
-    foreach ($entry in @($State.Env.Wamp.Apache.HttpsCertificates)) {
+    foreach ($entry in @($State.Env.Wamp.Apache.HttpsEntries)) {
         if (-not $entry -or -not $entry.Certificate -or -not $entry.Key -or ([string] $entry.Certificate).Contains('${')) { continue }
         if (-not (Test-Path -LiteralPath $entry.Certificate -PathType Leaf) -or -not (Test-Path -LiteralPath $entry.Key -PathType Leaf)) { continue }
         try {
@@ -919,7 +1197,7 @@ function Get-SetupAliasTarget {
 function Step-ApacheModules {
     param([hashtable] $State)
     $apache = $State.Env.Wamp.Apache
-    $missing = @(Get-SetupRequiredModules $State.Access.Mode | Where-Object { $apache.Modules -notcontains $_ })
+    $missing = @(Get-SetupMissingModules $State.Access.Mode $apache)
     if ($missing.Count -eq 0) { Write-SetupLog (T 'log.apache.modulesOk') 'ok'; return }
     $request = @{ path = $apache.Conf; modules = $missing }
     $newFile = Join-Path (Get-SetupBackupDir $State) 'new\httpd.conf'
@@ -947,17 +1225,25 @@ function Set-SetupServerQuiet {
     param([hashtable] $State)
     $edits = @(
         @{ Path = [string] $State.Env.Wamp.Apache.Conf; Pairs = @(@('ServerTokens', 'ServerTokens Prod'), @('ServerSignature', 'ServerSignature Off')) },
-        @{ Path = [string] $State.Env.Wamp.Php.Ini; Pairs = @(@('expose_php', 'expose_php = Off')) }
+        # The comma keeps one pair a pair. Without it versions up to 1.2.0 wrote a lone "x" into php.ini instead.
+        @{ Path = [string] $State.Env.Wamp.Php.Ini; Pairs = @(, @('expose_php', 'expose_php = Off')); Stray = '(?m)^x\r?\n' }
     )
     $latin = [System.Text.Encoding]::GetEncoding(28591)
+    $replaced = @(Get-SetupQuietRecord $State)
     foreach ($edit in $edits) {
         if (-not $edit.Path -or -not (Test-Path -LiteralPath $edit.Path -PathType Leaf)) { continue }
         $original = $latin.GetString([System.IO.File]::ReadAllBytes($edit.Path))
-        $text = $original
+        $text = if ($edit.Stray) { [regex]::Replace($original, $edit.Stray, '') } else { $original }
         $newline = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
         foreach ($pair in $edit.Pairs) {
             $pattern = '(?im)^[ \t]*' + [regex]::Escape($pair[0]) + '\b[^\r\n]*'
-            if ([regex]::IsMatch($text, $pattern)) { $text = [regex]::Replace($text, $pattern, $pair[1]) }
+            $before = @([regex]::Matches($text, $pattern) | ForEach-Object { $_.Value })
+            if ($before.Count -gt 0 -and @($before | Where-Object { $_ -cne $pair[1] }).Count -eq 0) { continue }
+            # What was there first is what an uninstall puts back.
+            if (@($replaced | Where-Object { $_.path -ieq $edit.Path -and $_.name -eq $pair[0] }).Count -eq 0) {
+                $replaced += @{ path = $edit.Path; name = $pair[0]; line = $pair[1]; previous = $before }
+            }
+            if ($before.Count -gt 0) { $text = [regex]::Replace($text, $pattern, $pair[1]) }
             else { $text = $text.TrimEnd("`r", "`n") + $newline + $pair[1] + $newline }
         }
         if ($text -ceq $original) { Write-SetupLog (T 'log.apache.quietOk' $edit.Path) 'ok'; continue }
@@ -967,6 +1253,67 @@ function Set-SetupServerQuiet {
         [System.IO.File]::WriteAllBytes($newFile, $latin.GetBytes($text))
         Update-SetupServerFile $State $edit.Path $newFile
         Write-SetupLog (T 'log.apache.quiet' $edit.Path) 'ok'
+        $State.ApacheChanged = $true
+    }
+    if ($replaced.Count -eq 0) { return }
+    $State.Results.Quiet = $replaced
+    Save-SetupRecord $State { param($record) $record.quiet = $replaced }
+}
+
+function Get-SetupQuietRecord {
+    param([hashtable] $State)
+    foreach ($record in @(@{ quiet = $State.Results.Quiet }, $State.SavedState, $State.Pending)) {
+        if ($record -and $record.quiet) { return @($record.quiet) }
+    }
+    return @()
+}
+
+function Restore-SetupServerQuiet {
+    <# Gives back what Set-SetupServerQuiet replaced, where the wizard's line is still the one in the file. #>
+    param([hashtable] $State)
+    $latin = [System.Text.Encoding]::GetEncoding(28591)
+    foreach ($file in @(Get-SetupQuietRecord $State | Group-Object { $_.path })) {
+        if (-not (Test-Path -LiteralPath $file.Name -PathType Leaf)) { continue }
+        $original = $latin.GetString([System.IO.File]::ReadAllBytes($file.Name))
+        $text = $original
+        foreach ($entry in $file.Group) {
+            $pattern = '(?im)^[ \t]*' + [regex]::Escape($entry.name) + '\b[^\r\n]*'
+            $found = @([regex]::Matches($text, $pattern))
+            $previous = @($entry.previous | Where-Object { $_ })
+            if (@($found | Where-Object { $_.Value -cne $entry.line }).Count -gt 0) { continue }
+            if ($previous.Count -eq 0) { $text = [regex]::Replace($text, $pattern + '(\r?\n)?', ''); continue }
+            for ($i = $found.Count - 1; $i -ge 0; $i--) {
+                $text = $text.Remove($found[$i].Index, $found[$i].Length).Insert($found[$i].Index, $previous[[Math]::Min($i, $previous.Count - 1)])
+            }
+        }
+        if ($text -ceq $original) { continue }
+        if ($script:SetupContext.DryRun) { Write-SetupLog (T 'log.apache.quietBack' $file.Name) 'dry'; continue }
+        $newFile = Join-Path (Join-Path (Get-SetupBackupDir $State) 'new') ([System.IO.Path]::GetFileName($file.Name))
+        New-Item -ItemType Directory -Path (Split-Path -Parent $newFile) -Force | Out-Null
+        [System.IO.File]::WriteAllBytes($newFile, $latin.GetBytes($text))
+        Update-SetupServerFile $State $file.Name $newFile
+        Write-SetupLog (T 'log.apache.quietBack' $file.Name) 'ok'
+        $State.ApacheChanged = $true
+    }
+}
+
+function Switch-SetupHttpsHosts {
+    <# HTTPS hosts in Apache's other files (httpd-vhosts.conf is changed in one go with its DocumentRoot): off, or back on. #>
+    param([hashtable] $State, [string] $Python, $Hosts, [bool] $Restore)
+    $dry = [bool] $script:SetupContext.DryRun
+    $files = @($Hosts | Where-Object { $_ -and $_.file -ine [string] $State.Env.Wamp.Apache.VhostsConf } | ForEach-Object { [string] $_.file } | Select-Object -Unique)
+    foreach ($file in $files) {
+        $request = @{ path = $file; restore = $Restore }
+        $newFile = Join-Path (Get-SetupBackupDir $State) ('new\{0}-{1}' -f [array]::IndexOf($files, $file), [System.IO.Path]::GetFileName($file))
+        if (-not $dry) { $request.output = $newFile }
+        $answer = Invoke-SetupHelper -Python $Python -Command 'apache-hosts' -Request $request
+        if (-not $answer.changed) { continue }
+        foreach ($name in @($answer.hosts)) {
+            if ($Restore) { Write-SetupLog (T 'log.apache.hostBack' "$name  ($file)") $(if ($dry) { 'dry' } else { 'ok' }) }
+            else { Write-SetupLog (T 'log.apache.hostOff' "$name  ($file)") $(if ($dry) { 'dry' } else { 'warn' }) }
+        }
+        if ($dry) { continue }
+        Update-SetupServerFile $State $file $newFile
         $State.ApacheChanged = $true
     }
 }
@@ -985,7 +1332,7 @@ function Step-ApacheConfig {
     $newDir = Join-Path (Get-SetupBackupDir $State) 'new'
 
     $inspect = Invoke-SetupHelper -Python $python -Command 'apache-inspect' -Request @{
-        httpd_conf = $apache.Conf; vhosts_conf = $apache.VhostsConf; alias_dir = $wamp.AliasDir; our_alias = $aliasFile
+        httpd_conf = $apache.Conf; vhosts_conf = $apache.VhostsConf; alias_dir = $wamp.AliasDir; our_alias = $aliasFile; files = @($apache.Files)
     }
     $https = ($access.Mode -eq 'vps' -or $access.Mode -eq 'direct')
     $secureHosts = @($inspect.virtual_hosts | Where-Object { @($_.ports) -contains 443 })
@@ -1024,12 +1371,15 @@ function Step-ApacheConfig {
         $State.ApacheChanged = $true
     }
 
-    $vhostRequest = @{ path = $apache.VhostsConf; document_root = $paths.Build }
-    if ($https -and $secureHosts.Count -gt 0 -and $access.DisableExistingHttps) { $vhostRequest.disable_port = 443 }
+    # Port 443 is the wizard's while a mode needs it; afterwards the hosts it switched off come back.
+    $vhostRequest = @{ path = $apache.VhostsConf; document_root = $paths.Build; restore_hosts = (-not $https) }
+    if ($https -and $secureHosts.Count -gt 0) { $vhostRequest.disable_port = 443 }
+    Switch-SetupHttpsHosts $State $python $(if ($https) { $secureHosts } else { $inspect.switched_off }) (-not $https)
     $newVhosts = Join-Path $newDir 'httpd-vhosts.conf'
     if (-not $dry) { $vhostRequest.output = $newVhosts }
     $vhosts = Invoke-SetupHelper -Python $python -Command 'apache-vhosts-set' -Request $vhostRequest
     foreach ($name in @($vhosts.disabled_hosts)) { Write-SetupLog (T 'log.apache.hostOff' $name) $(if ($dry) { 'dry' } else { 'warn' }) }
+    foreach ($name in @($vhosts.restored_hosts)) { Write-SetupLog (T 'log.apache.hostBack' $name) $(if ($dry) { 'dry' } else { 'ok' }) }
     if ($vhosts.info.adopted) { Write-SetupLog (T 'log.apache.docrootAdopted' $apache.VhostsConf) 'ok' }
     elseif (-not $vhosts.changed) { Write-SetupLog (T 'log.apache.docrootOk' $apache.VhostsConf) 'ok' }
     elseif ($dry) { Write-SetupLog (T 'log.apache.docroot' $apache.VhostsConf $vhosts.info.previous $paths.Build) 'dry' }
@@ -1124,6 +1474,14 @@ function Test-SetupLanRulePublic {
 function Step-Firewall {
     param([hashtable] $State)
     $group = $script:SetupNames.FirewallGroup
+    if (-not $State.Env.Firewall.Available) {
+        # Nothing can be added, and nothing filters: the server works, but it is open to every address that reaches this computer.
+        if ($State.Access.Mode -eq 'local') { Write-SetupLog (T 'plan.firewall.none') 'ok'; return }
+        $note = if ($State.Access.Mode -eq 'direct') { T 'log.firewall.off' } else { T 'log.firewall.offOpen' }
+        Write-SetupLog $note 'warn'
+        [void] $State.Results.Warnings.Add($note)
+        return
+    }
     # Our own rules are always rebuilt from nothing. What is there is asked of Windows
     # now, not taken from the first look at the machine: a second attempt after a
     # failed one must not trip over rules the first attempt created.
@@ -1146,27 +1504,36 @@ function Step-Firewall {
     }
     $previously = @(Get-SetupDisabledRules $State)
     $disabled = New-Object System.Collections.ArrayList
-    foreach ($name in $previously) { [void] $disabled.Add([string] $name) }
-    $narrow = ($State.Access.Mode -eq 'vps' -or $State.Access.Mode -eq 'lan')
-    if (-not $narrow) {
-        # "This computer only" leaves the firewall alone and "own domain" opens the ports to
-        # everybody anyway: either way, rules an earlier, narrower mode switched off come back.
-        foreach ($name in $previously) {
-            Invoke-SetupChange -What "Enable-NetFirewallRule -Name '$name'" -Do { Enable-NetFirewallRule -Name $name -ErrorAction SilentlyContinue } | Out-Null
-        }
-        $disabled.Clear()
-    } elseif ($State.Options.DisableGenericRules) {
-        foreach ($rule in @($State.Env.Firewall.Generic | Where-Object { $_.Enabled })) {
-            Invoke-SetupChange -What "Disable-NetFirewallRule -Name '$($rule.Name)'   # $($rule.DisplayName), $($rule.Profile)" -Do {
-                Disable-NetFirewallRule -Name $rule.Name -ErrorAction Stop
-            } | Out-Null
-            if (-not $disabled.Contains([string] $rule.Name)) { [void] $disabled.Add([string] $rule.Name) }
-        }
+    $blocking = @($State.Env.Firewall.Blocking | Where-Object { $_ } | ForEach-Object { [string] $_.Name })
+    foreach ($name in $previously) {
+        # "This computer only" leaves the firewall alone, and "own domain" opens the ports to everybody
+        # anyway: rules an earlier, narrower mode switched off come back - but not one that keeps out
+        # the very devices this mode is for.
+        $stays = if ($blocking -contains $name) { $State.Access.Mode -ne 'local' } else { @('vps', 'lan') -contains $State.Access.Mode }
+        if ($stays) { [void] $disabled.Add([string] $name); continue }
+        Invoke-SetupChange -What "Enable-NetFirewallRule -Name '$name'" -Do { Enable-NetFirewallRule -Name $name -ErrorAction SilentlyContinue } | Out-Null
+    }
+    foreach ($rule in @(Get-SetupRulesInTheWay $State)) {
+        Invoke-SetupChange -What "Disable-NetFirewallRule -Name '$($rule.Name)'   # $($rule.DisplayName), $($rule.Profile)" -Do {
+            Disable-NetFirewallRule -Name $rule.Name -ErrorAction Stop
+        } | Out-Null
+        if (-not $disabled.Contains([string] $rule.Name)) { [void] $disabled.Add([string] $rule.Name) }
     }
     $State.Results.DisabledRules = @($disabled)
     if ($disabled.Count -gt 0 -or $previously.Count -gt 0) {
         Save-SetupRecord $State { param($record) $record.firewall = @{ group = $group; disabled_rules = @($disabled); disable_generic = [bool] $State.Options.DisableGenericRules } }
     }
+}
+
+function Get-SetupRulesInTheWay {
+    <# Other people's rules a mode switches off, when the summary's boxes say so: those that let in everybody, and those that let in nobody. #>
+    param([hashtable] $State)
+    $mode = [string] $State.Access.Mode
+    $firewall = $State.Env.Firewall
+    $rules = @()
+    if (@('vps', 'lan') -contains $mode -and $State.Options.DisableGenericRules) { $rules += @($firewall.Generic) }
+    if ($mode -ne 'local' -and $State.Options.UnblockApache) { $rules += @($firewall.Blocking) }
+    return @($rules | Where-Object { $_ -and $_.Enabled })
 }
 
 function Get-SetupDisabledRules {
@@ -1259,7 +1626,7 @@ function Step-Tasks {
         Write-SetupLog (T 'log.tasks.keptMaintenance' $State.Names.MaintenanceTask) 'ok'
         return
     }
-    $maintenance = $common + @((Join-Path $paths.Scripts 'register-maintenance-task-windows.ps1'), '-TaskName', [string] $State.Names.MaintenanceTask, '-Replace', '-MetadataLimit', '5000')
+    $maintenance = $common + @((Join-Path $paths.Scripts 'register-maintenance-task-windows.ps1'), '-TaskName', [string] $State.Names.MaintenanceTask, '-Replace')
     if ($State.Env.Wamp.Php.Exe) { $maintenance += @('-PhpPath', [string] $State.Env.Wamp.Php.Exe) }
     Invoke-SetupCommand -File $powershell -WorkingDirectory $paths.Root -OemOutput -TimeoutSeconds 120 -Uninterruptible -Arguments $maintenance | Out-Null
 }
@@ -1378,6 +1745,7 @@ function Step-SaveState {
     $saved = if ($State.SavedState) { $State.SavedState } else { @{} }
     $access = $State.Access
     $results = $State.Results
+    $made = Get-SetupMade $State
     $record = @{
         version = 1
         product_version = [string] $State.Version
@@ -1397,11 +1765,14 @@ function Step-SaveState {
         }
         firewall = @{ group = $script:SetupNames.FirewallGroup; disabled_rules = @(Get-SetupDisabledRules $State); disable_generic = [bool] $State.Options.DisableGenericRules }
         services_autostart = @(Get-SetupAutoStarted $State)
+        quiet = @(Get-SetupQuietRecord $State)
         hardened = ([bool] $results.Hardened -or [bool] $saved.hardened)
+        parent_made = $(if ($results.ParentMade) { [string] $results.ParentMade } else { $saved.parent_made })
         database = $(if ($State.Database) { @{
                     engine = [string] $State.Database.Engine; host = [string] $State.Database.Host; port = [int] $State.Database.Port
                     name = [string] $State.Database.Name; user = [string] $State.Database.User
-                    created_by_wizard = ([bool] $results.DatabaseCreated -or ($saved.database -and [bool] $saved.database.created_by_wizard))
+                    created_by_wizard = ($made.databases -contains $State.Database.Name -or ($saved.database -and [bool] $saved.database.created_by_wizard))
+                    account_by_wizard = ($made.accounts -contains $State.Database.User -or ($saved.database -and [bool] $(if ($null -ne $saved.database.account_by_wizard) { $saved.database.account_by_wizard } else { $saved.database.created_by_wizard })))
                 } } else { $saved.database })
         bundle_dir = $(if ($results.BundleDir) { $results.BundleDir } else { $saved.bundle_dir })
     }
@@ -1443,6 +1814,12 @@ function Step-Verify {
             else { Write-SetupLog $message 'warn'; [void] $State.Results.Warnings.Add($message) }
         }
     }
+    # The three newest copies stay, and only once the update works: until then the oldest one may be the only good one.
+    if ($State.Flow -eq 'update' -and $State.Results.DatabaseBackup -and @($checks | Where-Object { -not $_.Ok }).Count -eq 0) {
+        foreach ($old in @(Get-SetupDatabaseCopies $State | Where-Object { $_.Name -like "$($State.Database.Name)-*-before-*.sql" } | Select-Object -Skip 3)) {
+            Invoke-SetupChange -What "Remove-Item '$($old.FullName)'" -Do { Remove-Item -LiteralPath $old.FullName -Force } | Out-Null
+        }
+    }
 }
 
 # -- uninstall ---------------------------------------------------------------------------------
@@ -1453,8 +1830,9 @@ function Step-RemoveTasks {
     $paths = Get-SetupPaths $State
     $powershell = Get-SetupPowerShell
     foreach ($pair in @(@('unregister-stage-task-windows.ps1', $State.Names.ServiceTask), @('unregister-maintenance-task-windows.ps1', $State.Names.MaintenanceTask))) {
-        Invoke-SetupCommand -File $powershell -WorkingDirectory $paths.Root -OemOutput -TimeoutSeconds 120 -Arguments @(
-            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $paths.Scripts $pair[0]), '-TaskName', [string] $pair[1]
+        # The package's own scripts: the installation may be half copied, or gone.
+        Invoke-SetupCommand -File $powershell -OemOutput -TimeoutSeconds 120 -Arguments @(
+            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $State.SourceRoot ('scripts\' + $pair[0])), '-TaskName', [string] $pair[1]
         ) | Out-Null
     }
 }
@@ -1474,6 +1852,8 @@ function Step-RemoveApache {
             $State.ApacheChanged = $true
         }
     }
+    Restore-SetupServerQuiet $State
+    Switch-SetupHttpsHosts $State (Get-SetupHelperPython $State) @($apache.HttpsOff | Where-Object { $_ } | ForEach-Object { @{ file = $_.File } }) $true
     $request = @{ path = $apache.VhostsConf }
     $newFile = Join-Path (Get-SetupBackupDir $State) 'new\httpd-vhosts.conf'
     if (-not $dry) { $request.output = $newFile }
@@ -1514,8 +1894,13 @@ function Step-DropDatabase {
     $name = [string] $database.Name; $user = [string] $database.User
     if ($name -notmatch '^[A-Za-z0-9_]{1,64}$' -or $user -notmatch '^[A-Za-z0-9_]{1,32}$') { throw (T 'db.error.name') }
     if ($State.Uninstall.ConfirmText -cne $name) { throw (T 'uninstall.error.confirm') }
-    $sql = "DROP DATABASE IF EXISTS ``$name``;`nDROP USER IF EXISTS '$user'@'localhost';`nDROP USER IF EXISTS '$user'@'127.0.0.1';`n"
-    Invoke-SetupMySql -Database $database -Sql $sql -Change -Note "DROP DATABASE $name; DROP USER $user@localhost, $user@127.0.0.1" | Out-Null
+    $sql = "DROP DATABASE IF EXISTS ``$name``;`n"
+    $note = "DROP DATABASE $name"
+    if ((Get-SetupUninstall $State).Account) {
+        $sql += "DROP USER IF EXISTS '$user'@'localhost';`nDROP USER IF EXISTS '$user'@'127.0.0.1';`n"
+        $note += "; DROP USER $user@localhost, $user@127.0.0.1"
+    } else { Write-SetupLog (T 'plan.remove.accountStays' $user) 'ok' }
+    Invoke-SetupMySql -Database $database -Sql $sql -Change -Note $note | Out-Null
 }
 
 function Step-RemoveData {
@@ -1524,9 +1909,13 @@ function Step-RemoveData {
     $root = [System.IO.Path]::GetFullPath($State.TargetRoot).TrimEnd('\')
     # What the server made for itself, by name. Anything else somebody put into
     # runtime\ (a bundled FFmpeg, for one) is not ours to delete.
-    $targets = @('.venv', 'logs', 'runtime\thumbnails', 'runtime\subtitles', 'runtime\filmweb-cache', 'runtime\stats', 'runtime\vps-bundle',
-        'runtime\transfer-stage.json', 'runtime\transfer-stage.pid', $script:SetupNames.UpdateFile)
-    if ($State.Uninstall.RemoveConfig) {
+    $takes = Get-SetupUninstall $State
+    $targets = @()
+    if ($takes.Data) {
+        $targets += @('.venv', 'logs', 'runtime\sessions', 'runtime\thumbnails', 'runtime\subtitles', 'runtime\audio', 'runtime\filmweb-cache', 'runtime\stats', 'runtime\vps-bundle',
+            'runtime\transfer-stage.json', 'runtime\transfer-stage.pid', $script:SetupNames.UpdateFile)
+    }
+    if ($takes.Config) {
         $targets += @('config\config.local.toml', 'config\origin', 'config\tls', $script:SetupNames.PendingFile, $script:SetupNames.StateFile)
         # The copies the helper keeps before each change hold the same database password and
         # transfer key: "remove the configuration" means them too (audit P3-11).
@@ -1539,16 +1928,11 @@ function Step-RemoveData {
             if ($run.FullName.TrimEnd('\') -ine $current) { $targets += ('backups\installer\' + $run.Name) }
         }
     }
+    if ($State.Uninstall.RemoveCopies) { $targets += 'backups\database' }
     foreach ($relative in $targets) {
         $path = Join-Path $root $relative
         if (-not (Test-Path -LiteralPath $path)) { continue }
         Invoke-SetupChange -What "Remove-Item -Recurse -Force '$path'" -Do { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop } | Out-Null
-    }
-    if (-not $State.Uninstall.RemoveConfig) {
-        $stateFile = Join-Path $root $script:SetupNames.StateFile
-        if (Test-Path -LiteralPath $stateFile) {
-            Invoke-SetupChange -What "Remove-Item '$stateFile'" -Do { Remove-Item -LiteralPath $stateFile -Force -ErrorAction Stop } | Out-Null
-        }
     }
 }
 
@@ -1566,7 +1950,7 @@ function Get-SetupApacheSteps {
     $apache = $wamp.Apache
     $access = $State.Access
     $steps = @()
-    $missing = @(Get-SetupRequiredModules $access.Mode | Where-Object { $apache.Modules -notcontains $_ })
+    $missing = @(Get-SetupMissingModules $access.Mode $apache)
     if ($missing.Count -gt 0) {
         $steps += New-SetupStep 'apache-modules' 'Step-ApacheModules' @((T 'plan.apache.modules' $apache.Conf ($missing -join ', ')))
     }
@@ -1577,12 +1961,26 @@ function Get-SetupApacheSteps {
     foreach ($alias in @($State.Env.Existing.Aliases)) {
         if ($alias -and ($alias.File -ine (Get-SetupAliasTarget $State))) { $details += (T 'plan.apache.otherAlias' $alias.File) }
     }
-    if ($access.DisableExistingHttps) { $details += (T 'plan.apache.httpsOff' $apache.VhostsConf) }
+    if (@('vps', 'direct') -contains [string] $access.Mode) { foreach ($entry in @($apache.HttpsEntries | Where-Object { $_ })) { $details += (T 'plan.apache.httpsOff' $entry.File $entry.Host) } }
+    else { foreach ($entry in @($apache.HttpsOff | Where-Object { $_ })) { $details += (T 'plan.apache.httpsBack' $entry.File $entry.Host) } }
     if (@('vps', 'direct') -contains [string] $access.Mode) { $details += (T 'plan.apache.quiet' $apache.Conf $wamp.Php.Ini) }
     $steps += New-SetupStep 'apache-config' 'Step-ApacheConfig' $details
     $steps += New-SetupStep 'apache-test' 'Step-ApacheTest' @((T 'plan.apache.test'))
     $steps += New-SetupStep 'apache-restart' 'Step-ApacheRestart' @((T 'plan.apache.restart' $apache.Service.Name))
     return $steps
+}
+
+function Get-SetupApacheRemoval {
+    <# The Apache steps of an uninstall; none when WampServer itself is gone. #>
+    param([hashtable] $State)
+    $apache = $State.Env.Wamp.Apache
+    if (-not $State.Env.Wamp.Found -or -not $apache -or -not $apache.Found) { return @() }
+    $details = @((T 'plan.remove.alias' (Get-SetupAliasTarget $State)), (T 'plan.remove.vhosts' $apache.VhostsConf))
+    foreach ($file in @(Get-SetupQuietRecord $State | ForEach-Object { $_.path } | Select-Object -Unique)) { $details += (T 'plan.remove.quiet' $file) }
+    return @(
+        (New-SetupStep 'remove-apache' 'Step-RemoveApache' $details),
+        (New-SetupStep 'apache-test' 'Step-ApacheTest' @((T 'plan.apache.test'))),
+        (New-SetupStep 'apache-restart' 'Step-ApacheRestart' @((T 'plan.apache.restart' $apache.Service.Name))))
 }
 
 function Get-SetupFirewallDetails {
@@ -1594,14 +1992,16 @@ function Get-SetupFirewallDetails {
     }
     if ($details.Count -eq 0) { $details += (T 'plan.firewall.none') }
     if (Test-SetupLanRulePublic $State) { $details += (T 'log.firewall.publicNetwork') }
-    if ($State.Options.DisableGenericRules -and @('vps', 'lan') -contains $State.Access.Mode) {
-        foreach ($rule in @($State.Env.Firewall.Generic | Where-Object { $_.Enabled })) { $details += (T 'plan.firewall.disable' $rule.DisplayName $rule.Profile) }
+    if (-not $State.Env.Firewall.Available -and $State.Access.Mode -ne 'local') { $details = @((T 'req.firewall.off')) }
+    $blocking = @($State.Env.Firewall.Blocking | Where-Object { $_ } | ForEach-Object { $_.Name })
+    foreach ($rule in @(Get-SetupRulesInTheWay $State)) {
+        $details += $(if ($blocking -contains $rule.Name) { T 'plan.firewall.unblock' $rule.DisplayName $rule.Profile } else { T 'plan.firewall.disable' $rule.DisplayName $rule.Profile })
     }
     return $details
 }
 
 function Get-SetupPlan {
-    <# The steps for a flow: install, folders, access, admin, update, repair or uninstall. #>
+    <# The steps for a flow: install, folders, access, admin, update, repair, uninstall or cleanup. #>
     param([hashtable] $State)
     $paths = Get-SetupPaths $State
     $access = $State.Access
@@ -1636,16 +2036,19 @@ function Get-SetupPlan {
         T 'plan.config.access' ($(if ($accessValues.BaseUrl) { $accessValues.BaseUrl } else { '/' })) ($(if ($accessValues.Trusted) { $accessValues.Trusted } else { '-' })) ($(if ($accessValues.RequireHttps) { 'true' } else { 'false' }))
     } else { '' }
 
+    # Before the service starts: a program learns it when it starts.
+    $longPaths = @(if ($State.Env.LongPaths -eq $false -and $State.Options.LongPaths) { New-SetupStep 'long-paths' 'Step-LongPaths' @((T 'plan.longPaths')) })
+
     switch ($State.Flow) {
         'install' {
             if ($buildStep) { $steps += $buildStep }
             if (-not $State.InPlace) {
-                $steps += New-SetupStep 'copy' 'Step-CopyFiles' @((T 'plan.copy' $State.SourceRoot $State.TargetRoot))
                 if ($State.Options.HardenFolder) { $steps += New-SetupStep 'harden' 'Step-HardenFolder' @((T 'plan.harden' $State.TargetRoot)) }
+                $steps += New-SetupStep 'copy' 'Step-CopyFiles' @((T 'plan.copy' $State.SourceRoot $State.TargetRoot))
             }
             $steps += New-SetupStep 'python' 'Step-PythonEnvironment' @((T 'plan.python.venv' (Join-Path $paths.Root '.venv')), (T 'plan.python.config' $paths.Config))
             $steps += New-SetupStep 'config-access' 'Step-ConfigAccess' @($configAccessDetail)
-            $steps += New-SetupStep 'db-create' 'Step-DatabaseCreate' @((T 'plan.db.create' $State.Database.Name $State.Database.User $State.Database.Label))
+            $steps += New-SetupStep 'db-create' 'Step-DatabaseCreate' (@((T 'plan.db.create' $State.Database.Name $State.Database.User $State.Database.Label)) + @(Get-SetupDatabaseFindings $State))
             $steps += New-SetupStep 'db-migrate' 'Step-DatabaseMigrate' @((T 'plan.db.migrate' $State.Database.AdminUser))
             $steps += New-SetupStep 'roots' 'Step-RegisterRoots' @(@($State.Roots) | ForEach-Object { T 'plan.roots.entry' $_.Path (T ('media.kind.' + $_.Kind)) $_.Id })
             $steps += New-SetupStep 'admin' 'Step-CreateAdmin' @((T 'plan.admin' $State.Admin.Username))
@@ -1654,6 +2057,7 @@ function Get-SetupPlan {
             $steps += New-SetupStep 'firewall' 'Step-Firewall' (Get-SetupFirewallDetails $State)
             $steps += New-SetupStep 'tasks' 'Step-Tasks' @((T 'plan.tasks.service' $State.Names.ServiceTask), (T 'plan.tasks.maintenance' $State.Names.MaintenanceTask))
             if ($State.Options.AutoStartServices) { $steps += New-SetupStep 'services' 'Step-Services' @((T 'plan.services' $State.Env.Wamp.Apache.Service.Name $State.Database.Service)) }
+            $steps += $longPaths
             $steps += New-SetupStep 'start' 'Step-StartService' @((T 'plan.start' $State.ServicePort))
             if ($access.Mode -eq 'vps') { $steps += New-SetupStep 'bundle' 'Step-VpsBundle' @((T 'plan.bundle' $paths.BundleDir)) }
             if ($State.Options.StartScan) { $steps += New-SetupStep 'scan' 'Step-FirstScan' @((T 'plan.scan')) }
@@ -1664,6 +2068,7 @@ function Get-SetupPlan {
             $steps += New-SetupStep 'config-roots' 'Step-ConfigRoots' @(@($State.Roots) | ForEach-Object { T 'plan.roots.entry' $_.Path (T ('media.kind.' + $_.Kind)) $_.Id })
             $steps += New-SetupStep 'roots' 'Step-RegisterRoots' @((T 'plan.roots.sync'))
             $steps += New-SetupStep 'stop' 'Step-StopService' @((T 'plan.restartService'))
+            $steps += $longPaths
             $steps += New-SetupStep 'start' 'Step-StartService' @((T 'plan.start' $State.ServicePort))
             if ($State.Options.StartScan) { $steps += New-SetupStep 'scan' 'Step-FirstScan' @((T 'plan.scan')) }
             $steps += New-SetupStep 'verify' 'Step-Verify' @((T 'plan.verify'))
@@ -1684,6 +2089,7 @@ function Get-SetupPlan {
             # A new version may bring a new Apache template, new task scripts and new migrations:
             # all of it is laid out again, and the database is copied before anything touches it (audit P3-12).
             $wizardMade = [bool] ($State.SavedState -and $State.SavedState.access)
+            $steps += New-SetupStep 'settings' 'Step-CheckSettings' @((T 'plan.settings' $paths.Config))
             if ($buildStep) { $steps += $buildStep }
             $steps += New-SetupStep 'packages' 'Step-DownloadPackages' @((T 'plan.packages'))
             $steps += New-SetupStep 'stop' 'Step-StopService' @((T 'plan.stop'), (T 'plan.stop.site'))
@@ -1693,12 +2099,16 @@ function Get-SetupPlan {
             if (-not $State.InPlace) { $steps += New-SetupStep 'copy' 'Step-CopyFiles' @((T 'plan.copy.update' $State.SourceRoot $State.TargetRoot), (T 'plan.copy.stale')) }
             $steps += New-SetupStep 'python' 'Step-PythonEnvironment' @((T 'plan.python.update'))
             $steps += New-SetupStep 'db-migrate' 'Step-DatabaseMigrate' @((T 'plan.db.migrate' $State.Database.AdminUser))
+            if ($wizardMade -and $State.SavedState.database -and $State.SavedState.database.created_by_wizard -and ([string] $State.Database.Name).Contains('_')) {
+                $steps += New-SetupStep 'db-rights' 'Step-DatabaseRights' @((T 'plan.db.rights' $State.Database.User $State.Database.Name))
+            }
             if ($wizardMade) {
                 # Only an installation the wizard set up: one made by hand keeps its Apache files.
                 if ($https) { $steps += New-SetupStep 'certificate' 'Step-Certificate' $certificateDetails }
                 $steps += Get-SetupApacheSteps $State
             }
             $steps += New-SetupStep 'tasks' 'Step-Tasks' @((T 'plan.tasks.service' $State.Names.ServiceTask), (T 'plan.tasks.maintenance' $State.Names.MaintenanceTask))
+            $steps += $longPaths
             $steps += New-SetupStep 'start' 'Step-StartService' @((T 'plan.start' $State.ServicePort))
             if ($wizardMade) { $steps += New-SetupStep 'state' 'Step-SaveState' @((T 'plan.state' $paths.StateFile)) }
             $steps += New-SetupStep 'verify' 'Step-Verify' @((T 'plan.verify'))
@@ -1708,6 +2118,7 @@ function Get-SetupPlan {
             # What the installation set up and a move, a restore or an accident can take away (audit P2-9).
             if ($wizardMade -and $State.SavedState.hardened) { $steps += New-SetupStep 'harden' 'Step-HardenFolder' @((T 'plan.harden' $State.TargetRoot)) }
             $steps += New-SetupStep 'secrets' 'Step-ProtectSecrets' @((T 'plan.secrets' (Join-Path $paths.Root 'config')))
+            $steps += New-SetupStep 'settings' 'Step-CheckSettings' @((T 'plan.settings' $paths.Config))
             $steps += New-SetupStep 'packages' 'Step-DownloadPackages' @((T 'plan.packages'))
             $steps += New-SetupStep 'stop' 'Step-StopService' @((T 'plan.stop'))
             $steps += New-SetupStep 'python' 'Step-PythonEnvironment' @((T 'plan.python.update'))
@@ -1720,22 +2131,41 @@ function Get-SetupPlan {
             if ($wizardMade -and @($State.SavedState.services_autostart | Where-Object { $_ }).Count -gt 0) {
                 $steps += New-SetupStep 'services' 'Step-Services' @((T 'plan.services' $State.Env.Wamp.Apache.Service.Name $State.Database.Service))
             }
+            $steps += $longPaths
             $steps += New-SetupStep 'start' 'Step-StartService' @((T 'plan.start' $State.ServicePort))
             # Only an installation the wizard made keeps a record; one set up by hand is not claimed.
             if ($State.SavedState -and $State.SavedState.access) { $steps += New-SetupStep 'state' 'Step-SaveState' @((T 'plan.state' $paths.StateFile)) }
             $steps += New-SetupStep 'verify' 'Step-Verify' @((T 'plan.verify'))
         }
+        'cleanup' {
+            if ($State.Env.Existing.Leftovers.Tasks) { $steps += New-SetupStep 'remove-tasks' 'Step-RemoveTasks' @((T 'plan.remove.tasks' $State.Names.ServiceTask $State.Names.MaintenanceTask)) }
+            $steps += Get-SetupApacheRemoval $State
+            $steps += New-SetupStep 'remove-firewall' 'Step-RemoveFirewall' @((T 'plan.remove.firewallGroup'), (T 'plan.cleanup.lost'))
+            $steps += New-SetupStep 'remove-record' 'Step-RemoveRecord' @((T 'plan.remove.record'))
+        }
         'uninstall' {
             $steps += New-SetupStep 'remove-tasks' 'Step-RemoveTasks' @((T 'plan.remove.tasks' $State.Names.ServiceTask $State.Names.MaintenanceTask))
-            $steps += New-SetupStep 'remove-apache' 'Step-RemoveApache' @((T 'plan.remove.alias' (Get-SetupAliasTarget $State)), (T 'plan.remove.vhosts' $State.Env.Wamp.Apache.VhostsConf))
-            $steps += New-SetupStep 'apache-test' 'Step-ApacheTest' @((T 'plan.apache.test'))
-            $steps += New-SetupStep 'apache-restart' 'Step-ApacheRestart' @((T 'plan.apache.restart' $State.Env.Wamp.Apache.Service.Name))
+            $steps += Get-SetupApacheRemoval $State
             $steps += New-SetupStep 'remove-firewall' 'Step-RemoveFirewall' @((T 'plan.remove.firewall'))
-            if ($State.Uninstall.DropDatabase) { $steps += New-SetupStep 'drop-database' 'Step-DropDatabase' @((T 'plan.remove.database' $State.Database.Name $State.Database.User)) }
-            if ($State.Uninstall.RemoveData) {
-                $what = if ($State.Uninstall.RemoveConfig) { T 'plan.remove.dataAndConfig' $State.TargetRoot } else { T 'plan.remove.data' $State.TargetRoot }
-                $steps += New-SetupStep 'remove-data' 'Step-RemoveData' @($what)
+            $takes = Get-SetupUninstall $State
+            if ($takes.Database) {
+                $steps += New-SetupStep 'drop-database' 'Step-DropDatabase' @((T 'plan.remove.database' $State.Database.Name),
+                    $(if ($takes.Account) { T 'plan.remove.account' $State.Database.User } else { T 'plan.remove.accountStays' $State.Database.User }))
             }
+            $copies = @(Get-SetupDatabaseCopies $State).Count
+            $takesCopies = ($copies -gt 0 -and $State.Uninstall.RemoveCopies)
+            if ($takes.Data -or $takes.Config -or $takesCopies) {
+                $steps += New-SetupStep 'remove-data' 'Step-RemoveData' @(
+                    $(if ($takes.Data) { T 'plan.remove.data' $State.TargetRoot }),
+                    $(if ($takes.Config) { T 'plan.remove.config' $State.TargetRoot }),
+                    $(if ($takesCopies) { T 'plan.remove.copies' $copies (Join-Path $paths.Root 'backups\database') }))
+            }
+            $stays = @(
+                if (-not $takes.Config) { T 'plan.remove.stays.config' }
+                if (-not $takes.Data) { T 'plan.remove.stays.data' }
+                if ($copies -gt 0 -and -not $takesCopies) { T 'plan.remove.stays.copies' $copies }
+            )
+            $steps += New-SetupStep 'remove-record' 'Step-RemoveRecord' @((T 'plan.remove.record'), $(if ($stays.Count -gt 0) { T 'plan.remove.stays' $State.TargetRoot ($stays -join ', ') }))
         }
     }
     return @($steps)
@@ -1780,7 +2210,7 @@ function Complete-SetupFailure {
     # What follows is the way back: the request to stop has already been answered.
     $script:SetupContext.Cancel = $null
     Undo-SetupChanges $State
-    if ($script:SetupContext.DryRun -or $State.Flow -eq 'uninstall') { return $Result }
+    if ($script:SetupContext.DryRun -or @('uninstall', 'cleanup') -contains $State.Flow) { return $Result }
     if ($State.Results.HalfDone -or ($State.Results.ServiceStopped -and $Result.FailedStep -eq 'start')) { $Result.ServiceStopped = $true }
     elseif ($State.Results.ServiceStopped) {
         Write-SetupLog (T 'log.service.back')

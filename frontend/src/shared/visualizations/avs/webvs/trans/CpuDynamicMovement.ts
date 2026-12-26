@@ -28,6 +28,7 @@ import compileExpr from "../expr/compileExpr";
 import Buffer from "../webgl/Buffer";
 import { BlendMode, WebGLVarType } from "../utils";
 import { avsBilinearGlsl, avsBlend4Glsl, HIGH_PRECISION } from "../avsSupport";
+import { movedFrame } from "../avsWindow";
 import ShaderProgram from "../webgl/ShaderProgram";
 import DynamicMovement from "./DynamicMovement";
 import { dmoveGrid, dmoveGridArray, dmovePixels, dmoveResolution, dmoveRows } from "./dmoveTable";
@@ -145,8 +146,9 @@ export default class CpuDynamicMovement extends Component {
         const h = gl.drawingBufferHeight;
         const beat = this.main.getAnalyser().isBeat();
         // Once per frame, as AVS does: w, h, b and alpha = 0.5.
-        code.w = w;
-        code.h = h;
+        const told = movedFrame(this.main);
+        code.w = told.w;
+        code.h = told.h;
         code.b = beat ? 1 : 0;
         code.alpha = 0.5;
         if (!this.inited) {
@@ -283,9 +285,6 @@ export default class CpuDynamicMovement extends Component {
         if (!this.grid || this.grid.length !== xres * yres * 3 + xres * 6 + 6) {
             this.grid = dmoveGridArray(xres, yres);
         }
-        if (!this.pixels || this.pixels.length !== w * h * 4) {
-            this.pixels = new Float32Array(w * h * 4);
-        }
         const grid = this.grid;
         dmoveGrid(code, w, h, xres, yres, subpixel, wrap, rect, Boolean(!code.compiled || code.compiled.perPixel), grid);
         const still = Boolean(this.opts.alphaOnly);
@@ -324,6 +323,9 @@ export default class CpuDynamicMovement extends Component {
                 fromFrame: fromBuffer ? 0 : 1,
             });
             return;
+        }
+        if (!this.pixels || this.pixels.length !== w * h * 4) {
+            this.pixels = new Float32Array(w * h * 4);
         }
         dmovePixels(w, h, xres, yres, grid, subpixel, wrap, still, this.pixels);
         upload(this.table, w, h, this.pixels);

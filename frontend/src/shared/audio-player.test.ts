@@ -110,8 +110,10 @@ class ApiError extends Error {
 const refusals = new Map<number, Error[]>();
 const tickets: number[] = [];
 const plays: string[] = [];
+let signedOut = false;
 const favorites: number[] = [];
 let heldTickets: (() => void)[] | null = null;
+let ticketPath = "/stream/";
 stub(new URL("./api.ts", import.meta.url), {
   ApiError,
   failureText: (_error: unknown, fallback: string) => fallback,
@@ -121,9 +123,12 @@ stub(new URL("./api.ts", import.meta.url), {
     if (heldTickets) await new Promise<void>((resolve) => heldTickets!.push(resolve));
     const refusal = refusals.get(id)?.shift();
     if (refusal) throw refusal;
-    return { url: `/stream/${id}` };
+    return { url: `${ticketPath}${id}` };
   },
-  recordPlayback: async (id: number, event: string) => { plays.push(`${event} ${id}`); },
+  recordPlayback: async (id: number, event: string) => {
+    plays.push(`${event} ${id}`);
+    if (signedOut) throw new ApiError(401);
+  },
   updateRating: async (id: number, change: { favorite?: boolean }) => {
     favorites.push(id);
     return { user_favorite: change.favorite, user_rating: null, avg_rating: 0, rating_count: 0 };
@@ -600,6 +605,59 @@ test("a track repeated three times was listened to three times", async (t) => {
   }
   assert.deepEqual(plays.filter((event) => !event.startsWith("progress")),
     ["start 1", "complete 1", "start 1", "complete 1", "start 1", "complete 1"]);
+});
+
+test("a place the server did not take is sent again at the next pause, and not at every tick", async (t) => {
+  const { player, audio } = await playing(t, 1);
+  t.after(() => { signedOut = false; });
+  signedOut = true;
+  for (const second of [21, 22, 23]) audio.playTo(second);
+  await settled();
+  assert.deepEqual(plays, ["progress 1"]);
+  signedOut = false;
+  player.pause();
+  await settled();
+  assert.deepEqual(plays, ["progress 1", "progress 1"]);
+  press.playPause!();
+  await settled();
+  audio.playTo(24);
+  player.pause();
+  await settled();
+  assert.equal(plays.length, 2);
+});
+
+test("a track this browser does not know comes converted, and the one after it is asked for in advance", async (t) => {
+  const asked: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: string, options: RequestInit) => { asked.push(`${options.method} ${url}`); return new Response(); }) as typeof fetch;
+  ticketPath = "/v1/files/";
+  FakeAudio.foreign.add("audio/x-ms-wma");
+  const settings = (session as { settings: { audio_cache_gb?: number } }).settings;
+  t.after(() => { globalThis.fetch = real; ticketPath = "/stream/"; FakeAudio.foreign.clear(); delete settings.audio_cache_gb; });
+  const wma = (id: number) => ({ ...(track(id) as object), mime_type: "audio/x-ms-wma" }) as never;
+
+  const { player, audio } = await playing(t, 1);
+  for (const id of [1, 2, 3, 4]) FakeAudio.files.set(`/v1/audio/${id}`, { duration: 200 });
+  await player.setQueue([wma(2), wma(3), track(4)]);
+  await settled(12);
+  assert.match(audio.src, /^\/v1\/files\//, "switched off, nothing is converted");
+
+  settings.audio_cache_gb = 10;
+  await player.setQueue([wma(2), wma(3), track(4)]);
+  await settled(6);
+  assert.equal(audio.src, "/v1/audio/2");
+  assert.deepEqual(asked, ["HEAD /v1/audio/3"]);
+
+  // The browser took it for a kind it knows, and could not play it after all.
+  asked.length = 0;
+  await player.setQueue([track(4)]);
+  await settled(12);
+  assert.equal(audio.src, "/v1/audio/4");
+  assert.equal(audio.error, null);
+  FakeAudio.files.set("/v1/files/1", { duration: 200 });
+  await player.setQueue([track(5), track(1)]);
+  await settled(30);
+  assert.equal(player.currentItem()?.id, 1, "nor converted: passed over");
 });
 
 test("a track picked by hand ends the way back through the ones played before", async (t) => {

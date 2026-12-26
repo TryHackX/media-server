@@ -1,0 +1,1634 @@
+@layer pages {
+  /* A film's window is as wide as its picture can be with the header, the bar and the two lists under it still
+     on the screen (`--film-ratio`, media-viewer.ts). */
+  .viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: grid;
+    place-items: center;
+    padding: var(--space-5);
+    --film-room: max(13rem, calc(100dvh - 2 * var(--space-5) - 13.5rem));
+    --dialog-exit: var(--duration-exit);
+    transition: display var(--dialog-exit) allow-discrete;
+  }
+
+  .viewer[aria-hidden="true"] {
+    display: none;
+  }
+
+  .viewer__backdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--color-scrim);
+    cursor: default;
+    transition: opacity var(--duration-normal) var(--ease-standard);
+  }
+
+  /* The body must be allowed to be shorter than what is inside it, or its own `overflow: auto` never fires: a
+     grid item refuses to shrink past its content by default, so it simply grew past the panel, which hides the
+     overflow — and the delivery note under the technical details became unreachable rather than scrollable. */
+  .viewer__panel {
+    position: relative;
+    display: grid;
+    width: min(100%, 82rem);
+    max-height: calc(100dvh - 2 * var(--space-5));
+    overflow: hidden;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    background: var(--color-canvas-raised);
+    box-shadow: var(--shadow-float);
+    grid-template-rows: auto minmax(0, 1fr);
+    transition: opacity var(--duration-normal) var(--ease-out),
+      translate var(--duration-slow) var(--ease-out),
+      scale var(--duration-slow) var(--ease-out);
+  }
+
+  .viewer__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-5);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .viewer__header > div {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  /* Two lines at most. */
+  .viewer__header > h2 {
+    display: -webkit-box;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: break-word;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .viewer__actions {
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .viewer__actions .button {
+    min-width: max-content;
+  }
+
+  @media (max-height: 50rem) {
+    .viewer {
+      --film-room: max(13rem, calc(100dvh - 2 * var(--space-5) - 10rem));
+    }
+  }
+
+  .viewer--film .viewer__panel {
+    width: min(100%, max(46rem, calc(var(--film-room) * var(--film-ratio, 1.778))));
+  }
+
+  /* The frame around the scrolling body. */
+  .viewer__content {
+    position: relative;
+    display: grid;
+    min-width: 0;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .viewer__loading {
+    padding: var(--space-8) var(--space-5);
+    color: var(--color-text-muted);
+    text-align: center;
+  }
+
+  .viewer__body {
+    display: grid;
+    min-height: min(65dvh, 38rem);
+    place-items: center;
+    overflow-y: auto;
+    background: var(--color-video-black);
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-strong) transparent;
+  }
+
+  .viewer__body::-webkit-scrollbar {
+    width: 0.55rem;
+  }
+
+  .viewer__body::-webkit-scrollbar-thumb {
+    border: 0.15rem solid transparent;
+    border-radius: var(--radius-md);
+    background: var(--color-border-strong);
+    background-clip: padding-box;
+  }
+
+  .viewer__body::-webkit-scrollbar-thumb:hover {
+    background: var(--color-text-subtle);
+    background-clip: padding-box;
+  }
+
+  .viewer__video-stage {
+    display: grid;
+    width: 100%;
+    min-width: 0;
+    position: relative;
+  }
+
+  .viewer__compatibility {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5);
+    border-top: 1px solid var(--color-border);
+    background: var(--color-info-soft);
+    color: var(--color-on-info-soft);
+    font-size: 0.82rem;
+  }
+
+  .viewer__compatibility > .icon {
+    margin-top: 0.1rem;
+  }
+
+  .viewer__compatibility.is-working {
+    border-color: var(--color-warning-border);
+    background: rgb(var(--color-warning-rgb) / 10%);
+    color: var(--color-on-warning-soft);
+  }
+
+  .viewer__compatibility.is-ready {
+    border-color: var(--color-accent-border);
+    background: var(--color-accent-soft);
+    color: var(--color-on-accent-soft);
+  }
+
+  .viewer__compatibility.is-error {
+    border-color: var(--color-danger-border);
+    background: var(--color-danger-soft);
+    color: var(--color-on-danger-soft);
+  }
+
+  .viewer__video,
+  .viewer__image {
+    width: 100%;
+    max-height: 78dvh;
+    object-fit: contain;
+  }
+
+  .viewer__text {
+    width: 100%;
+    min-height: 65dvh;
+    margin: 0;
+    padding: var(--space-6);
+    overflow: auto;
+    /* A long text file is read, not glanced at: a shade under full white. The first line is for an engine
+       without color-mix. */
+    color: var(--color-text);
+    color: color-mix(in srgb, var(--color-text) 75%, var(--color-text-muted));
+    font-family: var(--font-mono);
+    white-space: pre-wrap;
+  }
+
+  .file-inspector {
+    display: grid;
+    max-width: 44rem;
+    justify-items: center;
+    gap: var(--space-4);
+    padding: var(--space-8);
+    text-align: center;
+  }
+
+  .file-inspector > .icon {
+    width: 5rem;
+    height: 5rem;
+    color: var(--color-info);
+    font-size: 4rem;
+  }
+
+  @media (max-width: 34rem) {
+    .viewer {
+      padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+    }
+
+    .viewer__panel {
+      width: 100%;
+      max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom));
+      border-radius: 0;
+    }
+  }
+
+  .viewer-controls {
+    display: grid;
+    border-top: 1px solid var(--color-border);
+    background: rgb(var(--color-canvas-rgb) / 98%);
+  }
+
+  /* play, −10 s, +10 s, the bar, time, mute, volume, full screen */
+  .viewer-controls__primary {
+    display: grid;
+    grid-template-columns: auto auto auto minmax(8rem, 1fr) auto auto minmax(5rem, 8rem) auto;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-5);
+  }
+
+  .viewer-controls__progress-wrap,
+  .viewer-controls__progress,
+  .viewer-controls__volume {
+    width: 100%;
+  }
+
+  /* The wrap takes the pointer and the range only shows the position: a mouse points where it goes, a finger
+     lands there and then seeks finer the higher it is lifted (media-viewer.ts, seek-gesture.ts). */
+  .viewer-controls__progress-wrap {
+    position: relative;
+    display: grid;
+    min-height: 1.75rem;
+    align-items: center;
+    cursor: pointer;
+    touch-action: none;
+  }
+
+  .viewer-controls__progress {
+    pointer-events: none;
+  }
+
+  .viewer-controls__seek-preview {
+    position: absolute;
+    bottom: calc(100% + 0.65rem);
+    left: clamp(1.8rem, calc(var(--seek-progress, 0) * 100%), calc(100% - 1.8rem));
+    z-index: 4;
+    padding: 0.35rem 0.55rem;
+    border: 1px solid rgb(var(--color-highlight-rgb) / 14%);
+    border-radius: var(--radius-sm);
+    background: rgb(var(--color-overlay-rgb) / 90%);
+    color: var(--color-white);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 0.25rem);
+    transition: opacity 120ms ease, transform 120ms ease;
+    white-space: nowrap;
+  }
+
+  .viewer-controls__progress-wrap:is(.is-scrubbing, .is-seeking, .is-hovering) .viewer-controls__seek-preview {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  .viewer-controls__time {
+    min-width: 7.5rem;
+    color: var(--color-text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    text-align: center;
+  }
+
+  .viewer-controls__tracks .icon {
+    color: var(--color-text-muted);
+  }
+
+  .viewer-controls__tracks {
+    display: flex;
+    min-height: 3rem;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-3);
+    padding: 0 var(--space-5) var(--space-3);
+  }
+
+  .viewer-controls__tracks label {
+    display: inline-flex;
+    min-width: min(17rem, 42vw);
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .viewer-controls__tracks select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .viewer-tracks__note {
+    flex: 1 1 100%;
+    max-width: 42rem;
+    margin: 0 0 0 auto;
+    color: var(--color-text-muted);
+    font-size: 0.7rem;
+    line-height: 1.4;
+    text-align: right;
+  }
+
+  .viewer-controls__track-status {
+    color: var(--color-text-muted);
+    font-size: 0.78rem;
+  }
+
+  @media (max-width: 46rem) {
+    .viewer__header {
+      align-items: flex-start;
+    }
+
+    .viewer__actions {
+      max-width: 55%;
+    }
+
+    /* Only the words go: the icon is a span too, and hiding every span left two empty buttons beside the close
+       button. */
+    .viewer__actions .button > span:not(.icon) {
+      display: none;
+    }
+
+    .viewer-controls__tracks {
+      align-items: stretch;
+      flex-direction: column;
+      padding-inline: var(--space-3);
+    }
+
+    .viewer-controls__tracks label {
+      width: 100%;
+      min-width: 0;
+    }
+  }
+
+  /* A phone, and any touch screen: the bar gets a row of its own across the whole width (it shared one with
+     the buttons and was some 200 px — half a minute a pixel in a two-hour film), the buttons go under it. */
+  @media (max-width: 46rem), (pointer: coarse) {
+    .viewer-controls__primary {
+      grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
+      grid-template-areas: "bar bar bar bar bar bar"
+        "play back forward time mute fullscreen";
+      gap: var(--space-2) var(--space-1);
+      padding-inline: var(--space-3);
+    }
+
+    .viewer-controls__primary > .player-control--primary {
+      grid-area: play;
+    }
+
+    .viewer-controls__skip--back {
+      grid-area: back;
+    }
+
+    .viewer-controls__skip--forward {
+      grid-area: forward;
+    }
+
+    .viewer-controls__progress-wrap {
+      grid-area: bar;
+      min-height: 2.75rem;
+    }
+
+    .viewer-controls__time {
+      grid-area: time;
+      min-width: 0;
+      padding-inline: var(--space-1);
+      text-align: left;
+      white-space: nowrap;
+    }
+
+    .viewer-controls__mute {
+      grid-area: mute;
+    }
+
+    .viewer-controls__fullscreen,
+    .viewer-controls__tracks-toggle {
+      grid-area: fullscreen;
+    }
+
+    .viewer-controls__volume {
+      display: none;
+    }
+  }
+
+  .viewer__mode-button {
+    max-width: 14rem;
+    min-height: 2.75rem;
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+
+  .viewer__mode-button > .icon {
+    width: 1rem;
+    height: 1rem;
+    flex: 0 0 auto;
+  }
+
+  .viewer__mode-button .button__label {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .viewer__fullscreen-close {
+    display: none;
+  }
+
+  /* "+30 s" on the side a double tap skipped to (media-viewer.ts). */
+  .viewer__skip-flash {
+    position: absolute;
+    top: 50%;
+    z-index: 3;
+    padding: 0.55rem 1rem;
+    border: 1px solid rgb(var(--color-highlight-rgb) / 14%);
+    border-radius: 999px;
+    background: rgb(var(--color-overlay-rgb) / 62%);
+    color: var(--color-white);
+    font-size: 0.95rem;
+    font-weight: 700;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-50%) scale(0.92);
+    transition: opacity 160ms ease, transform 160ms ease;
+    -webkit-backdrop-filter: blur(0.6rem);
+    backdrop-filter: blur(0.6rem);
+  }
+
+  .viewer__skip-flash.is-back {
+    left: 10%;
+  }
+
+  .viewer__skip-flash.is-forward {
+    right: 10%;
+  }
+
+  .viewer__skip-flash.is-shown {
+    opacity: 1;
+    transform: translateY(-50%) scale(1);
+  }
+
+  /* A line over the picture, seen in full screen as well (media-viewer.ts). */
+  .viewer__note {
+    position: absolute;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2) var(--space-4);
+    width: fit-content;
+    max-width: min(36rem, calc(100% - 2rem));
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid rgb(var(--color-highlight-rgb) / 14%);
+    border-radius: var(--radius-lg);
+    background: rgb(var(--color-overlay-rgb) / 74%);
+    color: var(--color-white);
+    text-align: center;
+    -webkit-backdrop-filter: blur(0.6rem);
+    backdrop-filter: blur(0.6rem);
+  }
+
+  .viewer__note p {
+    margin: 0;
+  }
+
+  .viewer__note--resumed {
+    top: clamp(0.75rem, 2vw, 2rem);
+    left: clamp(0.75rem, 2vw, 2rem);
+    padding: 0.4rem 0.4rem 0.4rem var(--space-4);
+    font-size: 0.92rem;
+  }
+
+  /* One word at a time: on a phone the two would lie on each other. */
+  .viewer__video-frame:has(.viewer__note--stopped) .viewer__note--resumed {
+    display: none;
+  }
+
+  .viewer__note--stopped {
+    right: 0;
+    bottom: clamp(1rem, 12%, 9rem);
+    left: 0;
+    margin-inline: auto;
+  }
+
+  .viewer__video-stage:fullscreen {
+    position: relative;
+    display: grid;
+    width: 100vw;
+    height: 100dvh;
+    overflow: hidden;
+    place-items: center;
+    background: var(--color-video-black);
+  }
+
+  .viewer__video-stage:fullscreen .viewer__video {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    object-fit: contain;
+  }
+
+  /* The subtitle overlay has to take the same box as the video, or the two would letterbox differently and the
+     words would drift off the picture. */
+  .viewer__video-stage:fullscreen .viewer__subtitle-picture {
+    top: 50%;
+    right: auto;
+    bottom: auto;
+    left: 50%;
+    width: 100vw;
+    height: 100dvh;
+    transform: translate(-50%, -50%);
+  }
+
+  .viewer__video-stage:fullscreen .viewer-controls {
+    position: absolute;
+    right: clamp(0.75rem, 2vw, 2rem);
+    bottom: clamp(0.75rem, 2vw, 2rem);
+    left: clamp(0.75rem, 2vw, 2rem);
+    display: block;
+    width: auto;
+    border: 1px solid rgb(var(--color-highlight-rgb) / 12%);
+    border-radius: var(--radius-lg);
+    background: rgb(var(--color-overlay-rgb) / 48%);
+    box-shadow: 0 1rem 3rem rgb(var(--color-shadow-rgb) / 30%);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(0.75rem);
+    transition: opacity 220ms ease, transform 220ms ease;
+    -webkit-backdrop-filter: blur(18px) saturate(135%);
+    backdrop-filter: blur(18px) saturate(135%);
+  }
+
+  .viewer__video-stage:fullscreen:is(.is-controls-visible, .is-seeking) .viewer-controls {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+
+  .viewer__video-stage:fullscreen .viewer-controls__primary {
+    display: grid;
+    gap: clamp(0.45rem, 1.2vw, 1rem);
+    padding: clamp(0.55rem, 1.2vw, 0.9rem) clamp(0.7rem, 1.5vw, 1.15rem);
+  }
+
+  .viewer__video-stage:fullscreen .viewer-controls__primary > :is(button, .viewer-controls__progress-wrap, .icon),
+  .viewer__video-stage:fullscreen .viewer-controls__volume {
+    display: inline-grid;
+  }
+
+  .viewer__video-stage:fullscreen .viewer-controls__progress,
+  .viewer__video-stage:fullscreen .viewer-controls__volume {
+    display: block;
+  }
+
+  .viewer__video-stage:fullscreen:not(.is-tracks-open) .viewer-controls__tracks,
+  .viewer__video-stage:fullscreen .viewer__compatibility,
+  .viewer__video-stage:not(:fullscreen) .viewer-controls__tracks-toggle {
+    display: none;
+  }
+
+  .viewer__video-stage:fullscreen .viewer-controls__tracks {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 0.75rem);
+    display: grid;
+    width: min(26rem, 100%);
+    justify-content: stretch;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border: 1px solid rgb(var(--color-highlight-rgb) / 14%);
+    border-radius: var(--radius-lg);
+    background: rgb(var(--color-overlay-rgb) / 88%);
+    color: var(--color-white);
+  }
+
+  .viewer__video-stage:fullscreen .viewer-controls__tracks label {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .viewer__video-stage:fullscreen .viewer-tracks__note {
+    margin: 0;
+    text-align: left;
+  }
+
+  .viewer-controls__tracks-toggle[aria-expanded="true"] {
+    color: var(--color-accent);
+  }
+
+  /* In full screen the button that enters full screen is not offered (the close button in the corner is). */
+  .viewer__video-stage:fullscreen .viewer-controls__fullscreen {
+    display: none !important;
+  }
+
+  .viewer__video-stage:fullscreen .viewer__fullscreen-close {
+    position: absolute;
+    top: clamp(0.75rem, 2vw, 2rem);
+    right: clamp(0.75rem, 2vw, 2rem);
+    z-index: 3;
+    display: grid;
+    width: 3rem;
+    height: 3rem;
+    border-color: rgb(var(--color-highlight-rgb) / 14%);
+    background: rgb(var(--color-overlay-rgb) / 68%);
+    color: var(--color-white);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-0.4rem);
+    transition: opacity 220ms ease, transform 220ms ease;
+    -webkit-backdrop-filter: blur(1rem);
+    backdrop-filter: blur(1rem);
+  }
+
+  .viewer__video-stage:fullscreen.is-controls-visible .viewer__fullscreen-close {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+
+  @media (max-width: 40rem) {
+    .viewer__video-stage:fullscreen .viewer-controls__volume {
+      display: none;
+    }
+  }
+
+  /* Reference material about the file, laid out under the picture across the full width of the player. */
+  .viewer__technical {
+    width: 100%;
+    padding: var(--space-4);
+    background: var(--color-canvas-raised);
+  }
+
+  /* Fullscreen is for watching; the panel would sit on top of the film. */
+  .viewer__video-stage:fullscreen .viewer__technical {
+    display: none;
+  }
+
+  /* The film's stars, under the picture (media-viewer.ts, ratingRow): this account's own, the average, the
+     heart — a row of their own above the technical details, wrapping on a phone. */
+  .viewer__rating {
+    display: grid;
+    width: 100%;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-canvas-raised);
+  }
+
+  .viewer__rating .rating-picker {
+    grid-column: 1;
+    margin: 0;
+  }
+
+  /* The heart keeps its corner: on a phone the average takes a line of its own rather than pushing the heart
+     onto one when the first rating appears. */
+  .viewer__rating .viewer__favorite {
+    grid-row: 1;
+    grid-column: 3;
+  }
+
+  @media (max-width: 34rem) {
+    .viewer__rating-average {
+      grid-row: 2;
+      grid-column: 1 / -1;
+    }
+  }
+
+  .viewer__rating .rating-picker__stars {
+    width: 8.75rem;
+    height: 2.25rem;
+    grid-template-columns: repeat(5, 1.75rem);
+  }
+
+  .viewer__rating .rating-picker__stars > .rating-star-visual {
+    font-size: 1.35rem;
+  }
+
+  .viewer__rating-average {
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+  }
+
+  .viewer__favorite.is-active {
+    color: var(--color-favorite);
+  }
+
+  .viewer__video-stage:fullscreen .viewer__rating {
+    display: none;
+  }
+
+  .viewer__technical-heading {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-3);
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+    font-weight: 700;
+  }
+
+  /* Two columns of facts where there is room, one where there is not. */
+  .viewer__technical-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+    margin: 0;
+    gap: var(--space-2) var(--space-6);
+  }
+
+  .viewer__technical-row {
+    display: grid;
+    grid-template-columns: minmax(4.5rem, 6rem) minmax(0, 1fr);
+    gap: var(--space-3);
+    font-size: 0.82rem;
+  }
+
+  /* The path is the one line that has no business wrapping into four. */
+  .viewer__technical-row--path {
+    grid-column: 1 / -1;
+  }
+
+  .viewer__technical-row--path dd {
+    overflow-wrap: anywhere;
+    color: var(--color-text-muted);
+  }
+
+  .viewer__technical-row dt {
+    color: var(--color-text-subtle);
+  }
+
+  .viewer__technical-row dd {
+    margin: 0;
+    color: var(--color-text);
+  }
+
+  /* Unfolded, the extra rows scroll inside themselves rather than growing the panel. */
+  .viewer__technical-more[open] > .viewer__technical-grid {
+    max-height: min(34dvh, 18rem);
+    overflow-y: auto;
+    margin-top: var(--space-2);
+    padding-right: var(--space-3);
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-strong) transparent;
+    /* Reserved rather than overlaid, so unfolding does not nudge the columns. */
+    scrollbar-gutter: stable;
+  }
+
+  .viewer__technical-more[open] > .viewer__technical-grid::-webkit-scrollbar {
+    width: 0.55rem;
+  }
+
+  .viewer__technical-more[open] > .viewer__technical-grid::-webkit-scrollbar-thumb {
+    border: 0.15rem solid transparent;
+    border-radius: var(--radius-md);
+    background: var(--color-border-strong);
+    background-clip: padding-box;
+  }
+
+  .viewer__technical-more[open] > .viewer__technical-grid::-webkit-scrollbar-thumb:hover {
+    background: var(--color-text-subtle);
+    background-clip: padding-box;
+  }
+
+  .viewer__technical-more > summary {
+    color: var(--color-text-muted);
+    cursor: pointer;
+    font-size: 0.82rem;
+  }
+
+  /* The panel behind the credits. */
+  .viewer__up-next {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    align-content: start;
+    align-content: safe center;
+    gap: var(--space-4);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 clamp(var(--space-4), 3vw, var(--space-8)) clamp(var(--space-4), 3vw, var(--space-8));
+    background: rgb(var(--color-overlay-rgb) / 88%);
+    -webkit-backdrop-filter: blur(0.5rem);
+    backdrop-filter: blur(0.5rem);
+    /* How long it takes to go (shared/motion.ts, `dismiss`). */
+    --dialog-exit: 150ms;
+    transition: opacity var(--dialog-exit) var(--ease-exit);
+  }
+
+  .viewer__up-next[aria-hidden="true"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* What is counting down and how to stop it stays in sight however long the list under it is. */
+  .viewer__up-next-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    margin-inline: calc(-1 * clamp(var(--space-4), 3vw, var(--space-8)));
+    padding: var(--space-4) clamp(var(--space-4), 3vw, var(--space-8)) var(--space-3);
+    background: rgb(var(--color-overlay-rgb) / 92%);
+  }
+
+  .viewer__up-next-head h2,
+  .viewer__up-next-head h3 {
+    margin: 0;
+    font-size: 1.15rem;
+  }
+
+  .viewer__up-next-countdown {
+    margin: 0;
+    margin-right: auto;
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+  }
+
+  /* Cards keep their own height (`align-items: start`) and have one column that may shrink (`minmax(0, 1fr)`):
+     a picture is as wide as its card and as tall as 16:9 makes it. */
+  .viewer__up-next-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    align-items: start;
+    gap: var(--space-3);
+  }
+
+  .viewer__up-next-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    min-width: 0;
+    overflow: hidden;
+    padding: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    cursor: pointer;
+    text-align: left;
+    transition: border-color var(--duration-fast) var(--ease-standard), transform var(--duration-fast) var(--ease-standard);
+  }
+
+  .viewer__up-next-card:hover,
+  .viewer__up-next-card:focus-visible {
+    border-color: var(--color-accent);
+    transform: translateY(-2px);
+  }
+
+  /* The next episode is the one the countdown is for: it stands alone above the suggestions, picture beside
+     the words, and says so in colour. */
+  .viewer__up-next-card.is-primary {
+    width: min(100%, 46rem);
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: center;
+    border-color: var(--color-accent);
+  }
+
+  .viewer__up-next-card.is-primary .viewer__up-next-copy {
+    gap: var(--space-2);
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .viewer__up-next-card.is-primary .viewer__up-next-title {
+    font-size: 1.05rem;
+    font-weight: 700;
+    -webkit-line-clamp: 3;
+  }
+
+  .viewer__up-next-thumb {
+    position: relative;
+    display: grid;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    align-self: start;
+    overflow: hidden;
+    background: var(--color-canvas-raised);
+    color: var(--color-text-subtle);
+  }
+
+  /* The next episode's play disc, in the middle of its still — and around it the countdown: a ring, whole when
+     the panel appears and empty when the episode starts. */
+  .viewer__up-next-play {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    width: clamp(3rem, 24%, 4.5rem);
+    aspect-ratio: 1;
+    place-items: center;
+    margin: auto;
+    border-radius: 50%;
+    background: rgb(var(--color-overlay-rgb) / 62%);
+    color: var(--color-white);
+  }
+
+  .viewer__up-next-play .icon {
+    width: 40%;
+    height: 40%;
+    font-size: clamp(1rem, 2.2vw, 1.5rem);
+  }
+
+  .viewer__up-next-ring {
+    position: absolute;
+    inset: -0.4rem;
+    border: 0.22rem solid var(--color-accent);
+    border-radius: 50%;
+    filter: drop-shadow(0 0 0.35rem rgb(var(--color-accent-rgb) / 55%));
+  }
+
+  .viewer__up-next[data-countdown="none"] .viewer__up-next-ring {
+    display: none;
+  }
+
+  .viewer__up-next[data-countdown="stopped"] .viewer__up-next-ring {
+    opacity: 0.35;
+  }
+
+  .viewer__up-next-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* No still for this film: its place is kept by the film glyph. */
+  .viewer__up-next-thumb > .icon {
+    width: 2rem;
+    height: 2rem;
+    place-self: center;
+    font-size: 1.6rem;
+  }
+
+  .viewer__up-next-copy {
+    display: grid;
+    min-width: 0;
+    gap: 0.15rem;
+    padding: var(--space-2) var(--space-3) var(--space-3);
+  }
+
+  .viewer__up-next-badge {
+    color: var(--color-accent);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+
+  .viewer__up-next-title {
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    color: var(--color-text);
+    font-size: 0.88rem;
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .viewer__up-next-meta {
+    color: var(--color-text-subtle);
+    font-size: 0.78rem;
+  }
+
+  @media (width <= 48rem) {
+    .viewer__up-next-grid {
+      grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+    }
+  }
+
+  /* A phone: the picture above the words, like every card under it. (A tablet keeps them side by side —
+     stacked there the picture alone was 380 px tall.) */
+  @media (width <= 34rem) {
+    .viewer__up-next-card.is-primary {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .viewer__up-next-card.is-primary .viewer__up-next-copy {
+      padding: var(--space-3) var(--space-4) var(--space-4);
+    }
+  }
+
+  @keyframes up-next-fade {
+      from {
+        opacity: 0;
+      }
+    }
+
+  /* --- How the panel arrives --- The backdrop fades in, the episode that follows rises into place, the
+     suggestions follow it one after another — and the ring runs. */
+  @media (prefers-reduced-motion: no-preference) {
+    .viewer__up-next {
+      animation: up-next-fade 300ms var(--ease-standard) backwards;
+    }
+  }
+
+  @keyframes up-next-rise {
+      from {
+        opacity: 0;
+        transform: translateY(1rem);
+      }
+    }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .viewer__up-next-card {
+      animation: up-next-rise 320ms var(--ease-out) backwards;
+      animation-delay: calc(140ms + var(--turn, 0) * 40ms);
+    }
+
+    .viewer__up-next-card.is-primary {
+      animation-duration: 340ms;
+      animation-delay: 60ms;
+    }
+  }
+
+  @keyframes up-next-ring {
+      0% {
+        clip-path: polygon(50% 50%, 50% -10%, 110% -10%, 110% 110%, -10% 110%, -10% -10%, 50% -10%);
+      }
+
+      12.5% {
+        clip-path: polygon(50% 50%, 110% -10%, 110% -10%, 110% 110%, -10% 110%, -10% -10%, 50% -10%);
+      }
+
+      37.5% {
+        clip-path: polygon(50% 50%, 110% 110%, 110% 110%, 110% 110%, -10% 110%, -10% -10%, 50% -10%);
+      }
+
+      62.5% {
+        clip-path: polygon(50% 50%, -10% 110%, -10% 110%, -10% 110%, -10% 110%, -10% -10%, 50% -10%);
+      }
+
+      87.5% {
+        clip-path: polygon(50% 50%, -10% -10%, -10% -10%, -10% -10%, -10% -10%, -10% -10%, 50% -10%);
+      }
+
+      100% {
+        clip-path: polygon(50% 50%, 50% -10%, 50% -10%, 50% -10%, 50% -10%, 50% -10%, 50% -10%);
+      }
+    }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* The ring is uncovered sector by sector: a polygon whose last corner walks round the square the ring
+       stands in. */
+    .viewer__up-next[data-countdown="running"] .viewer__up-next-ring,
+    .viewer__up-next[data-countdown="stopped"] .viewer__up-next-ring {
+      animation: up-next-ring var(--up-next-time, 12s) linear forwards;
+    }
+
+    .viewer__up-next[data-countdown="stopped"] .viewer__up-next-ring {
+      animation-play-state: paused;
+    }
+  }
+
+  /* Whatever did not fit the four lines that matter. */
+  .viewer__technical-more {
+    margin-top: var(--space-3);
+    border-top: 1px solid var(--color-border);
+    padding-top: var(--space-3);
+  }
+
+  .viewer__technical-more .viewer__technical-grid {
+    margin-top: var(--space-3);
+  }
+
+  @starting-style {
+    .viewer__panel {
+      opacity: 0;
+      translate: 0 0.75rem;
+      scale: 0.98;
+    }
+
+    .viewer__backdrop {
+      opacity: 0;
+    }
+  }
+
+  .viewer__video-frame {
+    position: relative;
+    display: grid;
+    width: 100%;
+    max-height: var(--film-room);
+    aspect-ratio: var(--film-ratio, 1.778);
+    place-items: center;
+    overflow: hidden;
+    background: var(--color-video-black);
+  }
+
+  .viewer__video-frame .viewer__video,
+  .viewer__freeze-frame {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    object-fit: contain;
+    background: var(--color-video-black);
+  }
+
+  /* A picture subtitle laid over the film. */
+  .viewer__subtitle-picture {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* Shown outright, with no fade. */
+  .viewer__subtitle-picture.is-visible {
+    opacity: 1;
+  }
+
+  .viewer__freeze-frame {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  /* Centre playback overlay — "Glass Halo". */
+  /* ── 1. Overlay shell ─────────────────────────────────────────────────── */
+  .viewer__playback-state {
+    /* One number drives the whole assembly. Declared here, not on the badge, so the halo (which lives outside
+       the badge) can read it too. */
+    --pbs-size: clamp(4rem, 8vw, 5.4rem);
+    --pbs-rim: rgb(var(--color-highlight-rgb) / 22%);
+    --pbs-shade: rgb(var(--color-overlay-rgb) / 46%);
+    /* The rgb() line in each pair is a fallback from the token's own triplet, kept only so an engine without
+       color-mix does not invalidate the whole conic gradient. */
+    --pbs-glow-soft: rgb(var(--color-accent-rgb) / 12%);
+    --pbs-glow-soft: color-mix(in oklab, var(--color-accent) 12%, transparent);
+    --pbs-glow: rgb(var(--color-accent-rgb) / 34%);
+    --pbs-glow: color-mix(in oklab, var(--color-accent) 34%, transparent);
+    --pbs-glow-hi: rgb(var(--color-focus-rgb) / 46%);
+    --pbs-glow-hi: color-mix(in oklab, var(--color-focus) 46%, transparent);
+    position: absolute;
+    z-index: 4;
+    /* load-bearing: captureFreezeFrame() appends its canvas to the same parent AFTER this node, and that
+       canvas is z-index 2. */
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--color-text);
+    pointer-events: none;
+    /* NO opacity here on purpose. */
+    visibility: hidden;
+    transition: visibility 0s linear 240ms;
+  }
+
+  .viewer__playback-state.is-visible {
+    visibility: visible;
+    transition-delay: 0s;
+  }
+
+  .viewer__video-stage:fullscreen .viewer__playback-state {
+    --pbs-size: clamp(4.8rem, 8vw, 6.8rem);
+  }
+
+  .viewer__playback-state-stack {
+    position: relative;
+    display: grid;
+    place-items: center;
+  }
+
+  /* ── 2. Outer frosted aura + rotating accent band ─────────────────────── */
+  /* Painted BEFORE the badge (first child, both at z-index auto), so the badge's backdrop-filter frosts the
+     inner edge of this band. */
+  .viewer__playback-state-halo {
+    position: absolute;
+    inset: -17%;
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(0.9);
+    transition: opacity 220ms var(--ease-standard),
+      transform 340ms var(--ease-standard);
+  }
+
+  .viewer__playback-state.is-visible .viewer__playback-state-halo {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* Guarded: with no mask support the band would flood the disc and the frost would have a hard 1px edge, so
+     it renders nothing at all instead of wrong. */
+  .viewer__playback-state-halo::before {
+    content: none;
+  }
+
+  @supports (mask-image: none) or (-webkit-mask-image: none) {
+    .viewer__playback-state-halo {
+      -webkit-backdrop-filter: blur(6px) saturate(118%) brightness(0.86);
+      backdrop-filter: blur(6px) saturate(118%) brightness(0.86);
+      -webkit-mask-image: radial-gradient(closest-side, var(--color-black) 0 56%, rgb(var(--color-shadow-rgb) / 55%) 80%, transparent 100%);
+      mask-image: radial-gradient(closest-side, var(--color-black) 0 56%, rgb(var(--color-shadow-rgb) / 55%) 80%, transparent 100%);
+    }
+
+    .viewer__playback-state-halo::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      /* Fades to zero-alpha `transparent`, and the tokenised stops are the only hues — the ramp accent-soft →
+         accent → focus is the colour interest, so no SVG <linearGradient> and therefore no document-unique id
+         anywhere. */
+      background: conic-gradient(
+        from 0deg,
+        transparent 0deg,
+        var(--pbs-glow-soft) 40deg,
+        var(--pbs-glow) 96deg,
+        var(--pbs-glow-hi) 132deg,
+        var(--pbs-glow) 168deg,
+        var(--pbs-glow-soft) 224deg,
+        transparent 300deg,
+        transparent 360deg
+      );
+      /* Band sits at 96%-121% of the badge radius: inner sliver under the glass, outer two-thirds crisp. Do
+         not widen inward or it muddies the arc. */
+      -webkit-mask-image: radial-gradient(closest-side, transparent 0 64%, var(--color-black) 80%, var(--color-black) 92%, transparent 100%);
+      mask-image: radial-gradient(closest-side, transparent 0 64%, var(--color-black) 80%, var(--color-black) 92%, transparent 100%);
+    }
+  }
+
+  /* ── 3. The glass puck ────────────────────────────────────────────────── */
+  .viewer__playback-state-badge {
+    position: relative;
+    display: grid;
+    width: var(--pbs-size);
+    aspect-ratio: 1;
+    place-items: center;
+    border: 1px solid var(--pbs-rim);
+    border-radius: 50%;
+    opacity: 0;
+    background: radial-gradient(112% 112% at 50% 0%, rgb(var(--color-surface-hover-rgb) / 40%) 0%, transparent 58%),
+      radial-gradient(closest-side, rgb(var(--color-overlay-rgb) / 44%) 0%, rgb(var(--color-overlay-rgb) / 62%) 100%);
+    box-shadow: 0 0 0 1px rgb(var(--color-shadow-rgb) / 34%),
+      0 1.1rem 2.6rem rgb(var(--color-shadow-rgb) / 42%),
+      inset 0 1px 0 rgb(var(--color-highlight-rgb) / 26%),
+      inset 0 -0.75rem 1.4rem rgb(var(--color-shadow-rgb) / 26%);
+    transform: scale(0.88);
+    transition: opacity 200ms var(--ease-standard),
+      transform 320ms var(--ease-standard);
+    /* brightness() IS the bright-footage contrast strategy: the glass darkens what it samples instead of
+       tinting it, so the mint arc and the white glyphs never wash out over a blown-out daylight frame. */
+    -webkit-backdrop-filter: blur(20px) saturate(155%) brightness(0.64) contrast(1.06);
+    backdrop-filter: blur(20px) saturate(155%) brightness(0.64) contrast(1.06);
+  }
+
+  .viewer__playback-state.is-visible .viewer__playback-state-badge {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* Every badge child shares one grid cell — no magic top/left/% offsets. */
+  .viewer__playback-state-badge > * {
+    grid-area: 1 / 1;
+  }
+
+  /* The persistent state gets its own energy signature; the transient flashes stay clean. */
+  .viewer__playback-state.is-loading .viewer__playback-state-badge {
+    box-shadow: 0 0 0 1px rgb(var(--color-shadow-rgb) / 34%),
+      0 1.1rem 2.6rem rgb(var(--color-shadow-rgb) / 42%),
+      0 0 2.2rem var(--pbs-glow),
+      inset 0 1px 0 rgb(var(--color-highlight-rgb) / 26%),
+      inset 0 -0.75rem 1.4rem rgb(var(--color-shadow-rgb) / 26%);
+  }
+
+  /* ── 4. Baked highlights + travelling specular ────────────────────────── */
+  .viewer__playback-state-sheen {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: inherit;
+    background: radial-gradient(120% 96% at 26% 4%, rgb(var(--color-highlight-rgb) / 24%) 0%, rgb(var(--color-highlight-rgb) / 5%) 38%, transparent 66%),
+      radial-gradient(88% 70% at 74% 106%, var(--pbs-glow-soft) 0%, transparent 70%);
+    pointer-events: none;
+  }
+
+  .viewer__playback-state-sheen::after {
+    content: "";
+    position: absolute;
+    top: -25%;
+    bottom: -25%;
+    left: 0;
+    width: 38%;
+    background: linear-gradient(
+      100deg,
+      transparent 0%,
+      rgb(var(--color-highlight-rgb) / 10%) 26%,
+      rgb(var(--color-highlight-rgb) / 46%) 50%,
+      rgb(var(--color-highlight-rgb) / 10%) 74%,
+      transparent 100%
+    );
+    opacity: 0;
+    transform: translate3d(-160%, 0, 0) rotate(9deg);
+  }
+
+  /* ── 5. Loading ring ──────────────────────────────────────────────────── */
+  /* Four coplanar circles at r=18 of a 48 viewBox (75% of the badge radius): a dark carrier that gives the arc
+     its own outline everywhere it travels, a faint white rail that anchors the dial, a wide low-alpha bloom
+     that reads as light spilling off the arc, and the lead arc itself. */
+  .viewer__playback-state-ring {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  /* Required for the rotations: the origin must be the viewBox centre, not each shape's own box. Declared
+     explicitly — do not delete as "redundant". */
+  .viewer__playback-state-ring :is(g, circle) {
+    transform-box: view-box;
+    transform-origin: 24px 24px;
+  }
+
+  .viewer__playback-state-ring circle {
+    fill: none;
+  }
+
+  /* Self-contrast: a wider dark stroke under the arc, so when backdrop-filter lifts the badge's luminance over
+     a blown-out frame the arc keeps separation. */
+  .viewer__playback-state-track {
+    stroke: var(--pbs-shade);
+    stroke-width: 5.4;
+  }
+
+  .viewer__playback-state-rail {
+    stroke: rgb(var(--color-highlight-rgb) / 12%);
+    stroke-width: 3.6;
+  }
+
+  .viewer__playback-state-bloom {
+    stroke: var(--color-accent);
+    stroke-width: 8;
+    stroke-linecap: round;
+    opacity: 0.16;
+  }
+
+  .viewer__playback-state-arc {
+    stroke: var(--color-focus);
+    stroke-width: 3.6;
+    stroke-linecap: round;
+  }
+
+  /* ── 8. Keyframes ─────────────────────────────────────────────────────── */
+  @keyframes viewer-pbs-spin {
+    to { transform: rotate(1turn); }
+  }
+
+  /* 1.5s spin against a 1.35s dash: the head precesses and the figure does not visibly repeat for ~13s. Do not
+     "tidy" these into one duration. */
+  .viewer__playback-state.is-loading .viewer__playback-state-orbit {
+    animation: viewer-pbs-spin 1.5s linear infinite;
+    will-change: transform;
+  }
+
+  /* pathLength="100" on the circles normalises the circumference, so every dash value here is a plain
+     percentage of the ring and stays correct if r changes. -100 === 0, so the loop is seamless. */
+  @keyframes viewer-pbs-dash {
+    0%   { stroke-dasharray: 3 97;  stroke-dashoffset: 0; }
+    45%  { stroke-dasharray: 58 42; stroke-dashoffset: -10; }
+    100% { stroke-dasharray: 3 97;  stroke-dashoffset: -100; }
+  }
+
+  /* Bloom shares the arc's EXACT timing, so it reads as glow, not a second ring. */
+  .viewer__playback-state.is-loading .viewer__playback-state-arc,
+  .viewer__playback-state.is-loading .viewer__playback-state-bloom {
+    animation: viewer-pbs-dash 1.35s ease-in-out infinite;
+  }
+
+  @keyframes viewer-pbs-orbit {
+    to { transform: rotate(1turn); }
+  }
+
+  .viewer__playback-state.is-loading .viewer__playback-state-halo::before {
+    animation: viewer-pbs-orbit 5.4s linear infinite;
+    will-change: transform;
+  }
+
+  /* Sweeps for ~2s, then rests ~1.4s. A highlight that never rests reads as a loading skeleton rather than as
+     glass. */
+  @keyframes viewer-pbs-sheen {
+    0%        { opacity: 0;   transform: translate3d(-160%, 0, 0) rotate(9deg); }
+    12%       { opacity: 0.9; }
+    46%       { opacity: 0.9; }
+    58%, 100% { opacity: 0;   transform: translate3d(420%, 0, 0) rotate(9deg); }
+  }
+
+  .viewer__playback-state.is-loading .viewer__playback-state-sheen::after {
+    animation: viewer-pbs-sheen 3.4s cubic-bezier(0.55, 0.05, 0.2, 1) 320ms infinite;
+    will-change: transform, opacity;
+  }
+
+  /* ── 6. Play / pause glyphs ───────────────────────────────────────────── */
+  .viewer__playback-state-glyph {
+    position: relative;
+    z-index: 3;
+    width: 54%;
+    height: 54%;
+    color: var(--color-text);
+    pointer-events: none;
+    filter: drop-shadow(0 0.15rem 0.5rem rgb(var(--color-shadow-rgb) / 45%));
+  }
+
+  /* Rounded corners with no hand-built arcs: same-colour round-joined stroke painted UNDER the fill. */
+  .viewer__playback-state-tri {
+    fill: currentColor;
+    stroke: currentColor;
+    stroke-width: 3;
+    stroke-linejoin: round;
+    paint-order: stroke;
+  }
+
+  .viewer__playback-state-bar {
+    fill: currentColor;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  /* Per-keyframe easing: snap in, hold, drift out. */
+  @keyframes viewer-pbs-flash {
+    0%   { visibility: visible; opacity: 0; transform: scale(0.56); animation-timing-function: cubic-bezier(0.14, 0.9, 0.28, 1); }
+    20%  { opacity: 1; transform: scale(1.06); animation-timing-function: cubic-bezier(0.32, 0, 0.36, 1); }
+    36%  { opacity: 1; transform: scale(1);    animation-timing-function: linear; }
+    60%  { opacity: 1; transform: scale(1);    animation-timing-function: cubic-bezier(0.4, 0, 0.86, 0.58); }
+    99%  { visibility: visible; }
+    100% { visibility: hidden; opacity: 0; transform: scale(1.44); }
+  }
+
+  /* ── 7. Flash choreography ────────────────────────────────────────────── */
+  /* 700ms against the 720ms playbackStateTimer in media-viewer.ts — change one and you must change the other. */
+  .viewer__playback-state:is(.is-play, .is-pause) .viewer__playback-state-badge {
+    animation: viewer-pbs-flash 700ms both;
+    will-change: transform, opacity;
+  }
+
+  @keyframes viewer-pbs-shock {
+    0%   { visibility: visible; opacity: 0;    transform: scale(0.68); }
+    22%  { opacity: 0.95; transform: scale(1); }
+    99%  { visibility: visible; }
+    100% { visibility: hidden; opacity: 0; transform: scale(1.62); }
+  }
+
+  .viewer__playback-state:is(.is-play, .is-pause) .viewer__playback-state-halo {
+    animation: viewer-pbs-shock 700ms cubic-bezier(0.16, 0.8, 0.3, 1) both;
+  }
+
+  @keyframes viewer-pbs-sheen-flash {
+    0%   { opacity: 0;    transform: translate3d(-160%, 0, 0) rotate(9deg); }
+    22%  { opacity: 0.95; }
+    70%  { opacity: 0.55; }
+    100% { opacity: 0;    transform: translate3d(420%, 0, 0) rotate(9deg); }
+  }
+
+  .viewer__playback-state:is(.is-play, .is-pause) .viewer__playback-state-sheen::after {
+    animation: viewer-pbs-sheen-flash 660ms cubic-bezier(0.5, 0.05, 0.25, 1) both;
+  }
+
+  @keyframes viewer-pbs-sweep-cw {
+    from { transform: rotate(-0.14turn); }
+    to   { transform: rotate(0.34turn); }
+  }
+
+  /* Directional grammar: clockwise = going forward, counter-clockwise = stopping. */
+  .viewer__playback-state.is-play .viewer__playback-state-halo::before {
+    animation: viewer-pbs-sweep-cw 700ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+  }
+
+  @keyframes viewer-pbs-sweep-ccw {
+    from { transform: rotate(0.14turn); }
+    to   { transform: rotate(-0.34turn); }
+  }
+
+  .viewer__playback-state.is-pause .viewer__playback-state-halo::before {
+    animation: viewer-pbs-sweep-ccw 700ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+  }
+
+  @keyframes viewer-pbs-glyph-play {
+    0%        { opacity: 0; transform: translateX(-7%) scale(0.66) rotate(-10deg); }
+    26%       { opacity: 1; transform: translateX(1.5%) scale(1.05) rotate(1.5deg); }
+    46%, 100% { opacity: 1; transform: translateX(0) scale(1) rotate(0deg); }
+  }
+
+  .viewer__playback-state-glyph--play {
+    animation: viewer-pbs-glyph-play 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  @keyframes viewer-pbs-glyph-pause {
+    0%        { opacity: 0; transform: scale(0.66) rotate(10deg); }
+    26%       { opacity: 1; transform: scale(1.04) rotate(-1.5deg); }
+    46%, 100% { opacity: 1; transform: scale(1) rotate(0deg); }
+  }
+
+  .viewer__playback-state-glyph--pause {
+    animation: viewer-pbs-glyph-pause 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  @keyframes viewer-pbs-bar-a {
+    from { opacity: 0; transform: translateX(80%) scaleY(0.62); }
+    to   { opacity: 1; transform: translateX(0) scaleY(1); }
+  }
+
+  .viewer__playback-state-bar--a {
+    animation: viewer-pbs-bar-a 340ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+  }
+
+  @keyframes viewer-pbs-bar-b {
+    from { opacity: 0; transform: translateX(-80%) scaleY(0.62); }
+    to   { opacity: 1; transform: translateX(0) scaleY(1); }
+  }
+
+  .viewer__playback-state-bar--b {
+    animation: viewer-pbs-bar-b 340ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+  }
+
+  /* ── 9. Reduced motion ────────────────────────────────────────────────── */
+  /* The blanket reset of public.css would freeze the spinner on its first frame, a dead green comma over a
+     buffering film; here it is replaced by something calm. */
+  @media (prefers-reduced-motion: reduce) {
+    .viewer__playback-state {
+      transition: visibility 0s linear 240ms !important;
+    }
+
+    .viewer__playback-state.is-visible {
+      transition-delay: 0s !important;
+    }
+
+    .viewer__playback-state-halo,
+    .viewer__playback-state-halo::before,
+    .viewer__playback-state-badge,
+    .viewer__playback-state-sheen::after,
+    .viewer__playback-state-orbit,
+    .viewer__playback-state-glyph,
+    .viewer__playback-state-bar,
+    .viewer__playback-state-bloom,
+    .viewer__playback-state-arc {
+      animation: none !important;
+      transform: none !important;
+    }
+
+    .viewer__playback-state-badge,
+    .viewer__playback-state-halo {
+      transition: opacity 220ms linear !important;
+    }
+
+    /* The travelling specular is pure motion — it has no static value worth keeping. The baked top-light and
+       accent underglow on the sheen stay. */
+    .viewer__playback-state-sheen::after {
+      opacity: 0 !important;
+    }
+
+    /* Later than the neutralise block at equal specificity, so it wins on source order and parks the arc at 12
+       o'clock. */
+    .viewer__playback-state-arc,
+    .viewer__playback-state-bloom {
+      stroke-dasharray: 26 74 !important;
+      stroke-dashoffset: -6 !important;
+      transform: rotate(-90deg) !important;
+    }
+  }
+
+  @keyframes viewer-pbs-calm {
+    0%, 100% { opacity: 0.42; }
+    50%      { opacity: 1; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /* 0,2,0 — outranks the `animation: none` above. Opacity only, no movement. */
+    .viewer__playback-state.is-loading .viewer__playback-state-arc {
+      animation: viewer-pbs-calm 2.4s ease-in-out infinite !important;
+    }
+  }
+
+  @keyframes viewer-pbs-calm-flash {
+    0%, 8%   { visibility: visible; opacity: 0; }
+    16%, 68% { opacity: 1; }
+    99%      { visibility: visible; }
+    100%     { visibility: hidden; opacity: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .viewer__playback-state:is(.is-play, .is-pause) .viewer__playback-state-badge {
+      animation: viewer-pbs-calm-flash 700ms linear both !important;
+    }
+
+    .viewer__playback-state:is(.is-play, .is-pause) .viewer__playback-state-halo {
+      opacity: 0.5 !important;
+    }
+  }
+
+  .viewer-controls__mute {
+    display: inline-grid;
+    min-width: 2.5rem;
+    place-items: center;
+  }
+
+  .viewer__video-stage:fullscreen .viewer__video-frame {
+    width: 100vw;
+    height: 100dvh;
+    max-height: none;
+    aspect-ratio: auto;
+  }
+}

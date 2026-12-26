@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+
+import { provideDictionary, setLanguage } from "./i18n.ts";
 
 // The module reads and writes storage only when asked, so a plain map stands in
 // for the browser's (Node's own `localStorage` wants a backing file).
@@ -13,14 +16,20 @@ Object.defineProperty(globalThis, "localStorage", {
   }
 });
 
-const { agentLabel, normaliseDeviceLabel, onDeviceLabelChange, ownDeviceLabel, setDeviceLabel } =
+const { agentLabel, deviceName, normaliseDeviceLabel, onDeviceLabelChange, ownDeviceLabel, setDeviceLabel } =
   await import("./device-label.ts");
 
-test("the name read from the user agent tells the phone from the desktop", () => {
-  assert.equal(agentLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36", "?"), "Windows · Chrome");
-  assert.equal(agentLabel("Mozilla/5.0 (Linux; Android 14) Firefox/131.0", "?"), "Android · Firefox");
-  assert.equal(agentLabel("Mozilla/5.0 (Windows NT 10.0) Chrome/130.0 Edg/130.0", "?"), "Windows · Edge");
-  assert.equal(agentLabel("curl/8.0", "Nieznane urządzenie"), "Nieznane urządzenie");
+test("a device is called what the list of sessions calls it", () => {
+  const names = JSON.parse(readFileSync(new URL("../../../tests/device-names.json", import.meta.url), "utf8")) as [string, boolean, string][];
+  for (const [agent, touch, name] of names) assert.equal(agentLabel(agent, touch), name, agent);
+});
+
+test("the words of ours in a name are said in the reader's language, and nobody else's are", () => {
+  provideDictionary("en", { "Telewizor": "TV", "Nieznane urządzenie": "Unknown device", "Salon": "Living room" });
+  setLanguage("en");
+  assert.deepEqual(["Telewizor", "Nieznane urządzenie · Chrome", "", "Salon", "Telewizor w salonie"].map(deviceName),
+    ["TV", "Unknown device · Chrome", "Unknown device", "Salon", "Telewizor w salonie"]);
+  setLanguage("pl");
 });
 
 test("a name given by hand is kept tidy, and an empty one removes it", () => {

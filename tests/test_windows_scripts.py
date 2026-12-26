@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -149,6 +150,25 @@ def test_a_service_between_two_starts_is_stopped_with_its_task(server: Server) -
     result = server.script("stop-stage-windows.ps1", "-TaskName", "Test service", tasks=_task(server.root))
     assert result.returncode == 0, _text(result)
     assert server.scheduled() == ["stop Test service"]
+
+
+def test_the_files_people_click_start_and_stop_the_service(server: Server) -> None:
+    """The .bat files start the scripts with -File, where a parameter's default cannot use $PSScriptRoot yet."""
+    # A task of a name nobody has: the scheduler of this machine is only asked about it.
+    for script, said, listens in (("start", "dziala na 127.0.0.1", True), ("stop", "jest zatrzymana", False)):
+        file = server.root / "scripts" / f"{script}-stage-windows.bat"
+        result = subprocess.run(f'"{file}" -TaskName "No such task of a test"', shell=True, capture_output=True, timeout=120, check=False)
+        assert result.returncode == 0 and said in _text(result), _text(result)
+        assert _listens(server.port) is listens
+
+
+def test_the_scripts_answer_in_the_language_of_the_wizard(server: Server, monkeypatch) -> None:
+    assert "jest zatrzymana" in _text(server.script("stop-stage-windows.ps1", "-TaskName", "Test service"))
+    monkeypatch.setenv("MEDIA_SERVER_LANGUAGE", "en")
+    assert "is stopped" in _text(server.script("stop-stage-windows.ps1", "-TaskName", "Test service"))
+    for kind in ("start-stage", "stop-stage", "register-stage-task", "register-maintenance-task", "unregister-stage-task", "unregister-maintenance-task"):
+        loose = re.findall(r"^\s*(?:throw|Write-Output) (?!\(Say \").*", (SCRIPTS / f"{kind}-windows.ps1").read_text(encoding="ascii"), re.M)
+        assert loose == [], kind
 
 
 def test_the_task_of_another_installation_is_left_running(server: Server, tmp_path: Path) -> None:

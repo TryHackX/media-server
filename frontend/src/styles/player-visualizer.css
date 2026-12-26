@@ -1,0 +1,289 @@
+@layer pages {
+  .visualizer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgb(var(--color-overlay-rgb) / 54%);
+    cursor: default;
+    transition: opacity var(--duration-normal) var(--ease-standard), display var(--duration-exit) allow-discrete;
+    z-index: 51;
+  }
+
+  .visualizer-backdrop[aria-hidden="true"] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  @starting-style {
+    .visualizer-backdrop {
+      opacity: 0;
+    }
+  }
+
+  /* --- The visualizer panel --- */
+  /* It is uncovered from its bottom edge and covered again the same way. */
+  .visualizer-panel {
+    position: fixed;
+    inset: calc(var(--space-5) + var(--safe-top)) calc(var(--space-5) + var(--safe-right)) calc(var(--dock-height, 6rem) + var(--space-3)) calc(var(--sidebar-width) + var(--space-5));
+    z-index: 52;
+    display: grid;
+    grid-template: 1fr / 1fr;
+    overflow: hidden;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    background: var(--color-video-black);
+    box-shadow: var(--shadow-float);
+    clip-path: inset(-5rem);
+    transition: opacity var(--duration-normal) var(--ease-out),
+      clip-path var(--duration-slow) var(--ease-out),
+      display var(--duration-exit) allow-discrete;
+  }
+
+  .visualizer-panel[aria-hidden="true"] {
+    display: none;
+    clip-path: inset(100% -5rem -5rem);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-exit) var(--ease-exit),
+      clip-path var(--duration-exit) var(--ease-exit),
+      display var(--duration-exit) allow-discrete;
+  }
+
+  @starting-style {
+    .visualizer-panel {
+      clip-path: inset(100% -5rem -5rem);
+      opacity: 0;
+    }
+  }
+
+  /* The panel takes the focus when it opens, so that Tab and Escape start from it. It is a region, not a
+     control: no ring around the whole picture. */
+  .visualizer-panel:focus {
+    outline: 0;
+  }
+
+  .visualizer-panel:fullscreen {
+    inset: 0;
+    border: 0;
+    border-radius: 0;
+    clip-path: none;
+  }
+
+  .visualizer-panel__canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    /* A grid item cannot shrink below its own content by default, and for a canvas that content is its
+       pixel-buffer size. */
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* Nobody is touching the picture: the toolbar fades away and the pointer with it, the way a video player
+     does. */
+  .visualizer-panel__toolbar {
+    position: absolute;
+    top: var(--space-4);
+    right: var(--space-4);
+    /* Above whatever a visualization lays over the picture: its own canvases and layers come before the
+       toolbar but may carry a z-index of their own. */
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2);
+    border-radius: var(--radius-md);
+    background: rgb(var(--color-canvas-rgb) / 80%);
+    transition: opacity 320ms ease, translate 320ms ease;
+  }
+
+  .visualizer-panel__select {
+    width: min(14rem, 36vw);
+    background: rgb(var(--color-canvas-raised-rgb) / 92%);
+  }
+
+  .visualizer-panel__preset {
+    width: min(20rem, 38vw);
+  }
+
+  /* The preset and pack lists are list pickers (list-picker.css): the selects' look belongs on the trigger,
+     not on the box around it, whose square corners would show. */
+  .visualizer-panel__toolbar > .list-picker {
+    background: none;
+  }
+
+  .visualizer-panel__toolbar .list-picker__trigger {
+    background: rgb(var(--color-canvas-raised-rgb) / 92%);
+  }
+
+  /* The pack choice, beside the presets — only in a build that has packs of its own (vendor/milkdrop-presets). */
+  .visualizer-panel__pack {
+    width: min(13rem, 28vw);
+  }
+
+  /* With it the toolbar holds three selects, more than a narrower window has room for: the toolbar stays
+     inside the panel and the selects give up width first (a set width is otherwise also their minimum); on a
+     phone the controls wrap onto a second row. */
+  .visualizer-panel__toolbar > .visualizer-panel__select {
+    min-width: 5.5rem;
+  }
+
+  /* "Random next" (the dice beside ‹ ›) and the calm mode: lit in the accent, and ringed, while on. */
+  :is(.visualizer-panel__random, .visualizer-panel__calm)[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px rgb(var(--color-accent-rgb) / 45%);
+  }
+
+  /* ‹ and › hug the preset list: narrower than the toolbar's buttons and closer to the select (negative
+     margins eat the toolbar's gap), so they read as part of it, not as the big ⏮ ⏭ that change the visualizer. */
+  .visualizer-panel__toolbar > .visualizer-panel__preset-step {
+    inline-size: 1.5rem;
+    min-inline-size: 1.5rem;
+    padding-inline: 0;
+    font-size: 0.8em;
+  }
+
+  .visualizer-panel__toolbar > .visualizer-panel__preset-previous {
+    margin-inline-end: calc(var(--space-3) * -0.6);
+  }
+
+  .visualizer-panel__toolbar > .visualizer-panel__preset-next {
+    margin-inline-start: calc(var(--space-3) * -0.6);
+  }
+
+  .visualizer-panel__toolbar > .visualizer-panel__preset-step:disabled {
+    cursor: default;
+    opacity: 0.35;
+  }
+
+  /* The preset on screen is a favourite: the star lights up like a rating star. */
+  .visualizer-panel__favorite.is-active {
+    color: var(--color-warning);
+  }
+
+  .visualizer-panel.is-idle {
+    cursor: none;
+  }
+
+  .visualizer-panel.is-idle:not([data-input="keyboard"]) .visualizer-panel__toolbar {
+    opacity: 0;
+    pointer-events: none;
+    translate: 0 -0.5rem;
+  }
+
+  /* Why nothing plays, over the empty picture. */
+  .visualizer-panel__notice {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: var(--space-4);
+    padding: var(--space-6, 2rem);
+    color: var(--color-text-muted);
+    text-align: center;
+  }
+
+  .visualizer-panel__notice p {
+    max-width: 34rem;
+    margin: 0;
+    line-height: 1.5;
+    text-wrap: balance;
+  }
+
+  .visualizer-panel__answers {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-3);
+  }
+
+  /* A visualization's own controls over the picture (VoltViz's overlays, Geiss's presets) rest with the
+     toolbar; a double click on them is not one on the picture (visualizer-panel.ts). */
+  .visualizer-panel__overlay {
+    transition: opacity 320ms ease, translate 320ms ease;
+  }
+
+  .visualizer-panel.is-idle:not([data-input="keyboard"]) .visualizer-panel__overlay {
+    opacity: 0;
+    pointer-events: none;
+    translate: 0 0.5rem;
+  }
+
+  /* Presets that each draw on an element of their own: the next one fades in over the one on screen
+     (shared/visualizations/stage.ts, which sets --fade) — also for who asks the system for less motion, whom a
+     cut from dark to bright would serve worse. */
+  .fading-stage {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .fading-stage__layer {
+    opacity: 0;
+    transition: opacity var(--fade, 1s) ease;
+  }
+
+  /* The calm mode's picture lies over the canvas it follows (calm-picture.ts). */
+  .fading-stage__layer,
+  .fading-stage__layer > *,
+  .calm-picture {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .calm-picture {
+    pointer-events: none;
+  }
+
+  .fading-stage__layer.is-visible {
+    opacity: 1;
+  }
+
+  .favorites-stage {
+    background: var(--color-black);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .visualizer-panel__toolbar,
+    .visualizer-panel__overlay {
+      transition: none;
+    }
+  }
+
+  @media (min-width: 46.0625rem) {
+    .visualizer-panel__toolbar {
+      max-width: calc(100% - 2 * var(--space-4));
+    }
+  }
+
+  @media (max-width: 64rem) {
+    .visualizer-panel {
+      left: calc(var(--space-5) + var(--safe-left));
+    }
+  }
+
+  @media (max-width: 46rem) {
+    .visualizer-panel {
+      inset: calc(var(--space-2) + var(--safe-top)) calc(var(--space-2) + var(--safe-right)) calc(var(--dock-height, 4rem) + var(--space-2)) calc(var(--space-2) + var(--safe-left));
+    }
+
+    /* Centred so it does not collide with the panel's edge. */
+    .visualizer-panel__toolbar {
+      top: var(--space-2);
+      right: auto;
+      left: 50%;
+      width: max-content;
+      max-width: calc(100% - 2 * var(--space-3));
+      flex-wrap: wrap;
+      justify-content: center;
+      transform: translateX(-50%);
+    }
+
+    .visualizer-panel__select {
+      width: min(11rem, 46vw);
+    }
+  }
+}

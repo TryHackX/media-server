@@ -132,9 +132,8 @@
     color: var(--color-star-empty);
   }
 
-  /* The filled star lies over the empty one, cut off where the rating ends:
-     `clip-path`, so a star that fills can be animated without laying anything
-     out (the cut used to be the pseudo-element's width). */
+  /* The filled star lies over the empty one, cut off where the rating ends: `clip-path`, so a star that fills can
+     be animated without laying anything out. */
   .rating-star-visual::after {
     clip-path: inset(0 100% 0 0);
     color: var(--color-warning);
@@ -204,10 +203,7 @@
     padding-right: var(--safe-right);
   }
 
-  /* Frosted rather than tinted. At a flat 94% the white, bold text of whatever
-     scrolled underneath stayed legible as a ghost — "Pobierz folder" printed
-     faintly behind the page title on every phone. The blur turns it into colour
-     instead of words; where blur is not available the bar is simply opaque. */
+  /* Frosted, so that what scrolls underneath turns into colour instead of ghostly words; opaque where a browser has no blur. */
   .topbar {
     position: sticky;
     top: 0;
@@ -236,10 +232,7 @@
     min-width: 0;
   }
 
-  /* The small line above a heading: in the header, over a section, on a
-     playlist card, in a dialog. `.eyebrow` was written into the markup in a
-     dozen places and had no rule at all, so it came out as body text standing
-     on the heading it was meant to introduce. */
+  /* The small line above a heading: in the header, over a section, on a playlist card, in a dialog. */
   .topbar__eyebrow,
   .eyebrow {
     display: block;
@@ -261,8 +254,6 @@
      screen's edge and back (a shelf scrolled sideways on a phone). */
   .page-content {
     --page-gutter: clamp(var(--space-5), 3vw, var(--space-10));
-    width: min(100%, var(--content-max));
-    margin-inline: auto;
     padding: var(--page-gutter);
   }
 
@@ -301,9 +292,7 @@
     place-items: center;
   }
 
-  /* The lift is a hover effect, so it only exists where hovering does. On a
-     touch screen the last tapped button stays "hovered" until something else is
-     touched, which left it floating a pixel above its neighbours. */
+  /* Only where hovering exists: a touch screen leaves the last tapped button "hovered". */
   @media (hover: hover) and (pointer: fine) {
     .button:hover:not(:disabled),
     .icon-button:hover:not(:disabled) {
@@ -365,10 +354,10 @@
     gap: var(--space-2);
     width: max-content;
     padding: 0.35rem 0.65rem;
-    border: 1px solid var(--color-accent-border);
+    border: 1px solid var(--color-border-strong);
     border-radius: 999px;
-    background: var(--color-accent-soft);
-    color: var(--color-accent);
+    background: var(--color-surface-strong);
+    color: var(--color-text-muted);
     font-size: 0.75rem;
     font-weight: 750;
   }
@@ -379,6 +368,24 @@
     border-radius: 50%;
     background: currentColor;
     content: "";
+  }
+
+  .status-pill--success {
+    border-color: var(--color-accent-border);
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+
+  .status-pill--warning {
+    border-color: var(--color-warning-border);
+    background: var(--color-warning-soft);
+    color: var(--color-warning);
+  }
+
+  .status-pill--danger {
+    border-color: var(--color-danger);
+    background: var(--color-danger-soft);
+    color: var(--color-danger);
   }
 
   .notice {
@@ -466,10 +473,9 @@
     display: none;
   }
 
-  /* A panel of filters that folds away on a phone (shared/filter-panel.ts).
-     Open by default everywhere; the fold only takes effect on narrow screens,
-     or on short ones — a phone held sideways has the width of a tablet and the
-     height of a letterbox. */
+  /* A panel of filters that folds away on a phone (shared/filter-panel.ts). Open by default everywhere; the fold
+     only takes effect on narrow screens, or on short ones — a phone held sideways has the width of a tablet and
+     the height of a letterbox. */
   .filter-fold {
     display: grid;
     grid-template-rows: 1fr;
@@ -521,20 +527,15 @@
       grid-template-rows: 0fr;
     }
 
-    /* Hidden only once the fold has finished closing, and visible at once when
-       it opens. `visibility` also takes the selects out of the tab order, so the
-       keyboard never lands on a control nobody can see. */
+    /* Hidden only once the fold has finished closing, and visible at once when it opens. */
     .filter-fold[data-collapsed="true"] > .filter-fold__inner {
       visibility: hidden;
       transition: visibility 0s linear var(--duration-slow);
     }
   }
 
-  /* --- Under a finger ------------------------------------------------------
-     A fingertip covers about 44 CSS pixels (2.75rem); buttons were 42.4 and
-     compact fields 37.6. And a field whose text is smaller than 16 px makes
-     iOS zoom the whole page in when it is focused — and leave it zoomed. Both
-     only where the pointer is coarse: a mouse keeps the denser layout. */
+  /* --- Under a finger --- A fingertip covers about 44 CSS pixels (2.75rem), and a field whose text is smaller
+     than 16 px makes iOS zoom the whole page in. */
   @media (pointer: coarse) {
     .button,
     .icon-button,
@@ -552,8 +553,8 @@
     }
   }
 
-  /* --- Past the navigation, into the page -----------------------------------
-     The first thing Tab reaches (shell.ts). Off screen until it has the focus. */
+  /* --- Past the navigation, into the page --- The first thing Tab reaches (shell.ts). Off screen until it has the
+     focus. */
   .skip-link {
     position: fixed;
     top: var(--space-2);
@@ -580,7 +581,7 @@
     outline: 0;
   }
 
-  /* --- No session to draw the page from (shell.ts) --------------------------- */
+  /* --- No session to draw the page from (shell.ts) --- */
   .unreachable {
     display: grid;
     min-height: 100dvh;
@@ -606,9 +607,8 @@
     max-width: 32rem;
   }
 
-  /* --- Short messages (shared/toast.ts) --------------------------------------
-     At the top, where neither the player's dock nor a phone's keyboard covers
-     them, and above every dialog. */
+  /* --- Short messages (shared/toast.ts) --- At the top, where neither the player's dock nor a phone's keyboard
+     covers them, and above every dialog. */
   .toast-region {
     position: fixed;
     top: calc(var(--safe-top) + var(--space-4));
@@ -692,6 +692,16 @@
     color: var(--color-on-accent-soft);
   }
 
+  .toast:has(.toast__action) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+  }
+
+  .toast__action {
+    min-height: 2.1rem;
+    padding: 0.35rem 0.8rem;
+  }
+
   .toast__close {
     display: grid;
     width: 1.75rem;
@@ -721,9 +731,8 @@
     }
   }
 
-  /* --- Placeholders in the shape of what is coming ----------------------------
-     A block of the surface colour with a faint band of light crossing it; under
-     reduced motion, the block alone. */
+  /* --- Placeholders in the shape of what is coming --- A block of the surface colour with a faint band of light
+     crossing it; under reduced motion, the block alone. */
   @keyframes skeleton-sweep {
     to {
       translate: 100% 0;
@@ -766,5 +775,54 @@
       display: none;
     }
   }
-}
 
+  :is(p, small) > a {
+    color: var(--color-accent);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  /* Beside a button: how it went. */
+  .form-status {
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+  }
+
+  [role="status"].is-success {
+    color: var(--color-accent);
+  }
+
+  [role="status"].is-error {
+    color: var(--color-danger);
+  }
+
+  /* Genres to tick (shared/genre-picker.ts). */
+  .genre-picker {
+    display: grid;
+    width: 100%;
+    min-width: 0;
+    gap: var(--space-2);
+    margin: 0;
+    padding: var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-canvas-raised);
+  }
+
+  .genre-picker__list {
+    display: grid;
+    max-height: 17rem;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+    gap: var(--space-2) var(--space-3);
+    overflow-y: auto;
+  }
+
+  .genre-picker__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+}

@@ -32,7 +32,7 @@ final class AccountGateway
     private const DEVICE_ATTEMPT_LIMIT = 10;
     /** How long a device stays known to an account after its last sign-in there. */
     public const DEVICE_COOKIE_TTL_SECONDS = 31536000;
-    /** Wrong second-factor codes (or passwords in the 2FA settings) per client and per account in the window. */
+    /** Wrong second-factor codes, or wrong current passwords, in the window: per client, and per account, device or session. */
     private const SECOND_FACTOR_LIMIT = 10;
     /** Sign-ups allowed from one client per day; deliberately strict. */
     private const REGISTER_ATTEMPT_LIMIT = 5;
@@ -52,7 +52,8 @@ final class AccountGateway
         private readonly Mailer $mailer,
         private readonly string $baseUrl = '/',
         private readonly ?string $deviceKey = null,
-        private readonly int $resendFloorMilliseconds = 1200
+        private readonly int $answerFloorMilliseconds = 1200,
+        private readonly string $digestKey = ''
     ) {
     }
 
@@ -66,7 +67,11 @@ final class AccountGateway
      * that account (deviceCookieFor). The second is kept under the account the
      * typed name resolves to — or under the name, when there is no such account.
      *
+     * The state of the account is said only to whoever knew its password; anybody
+     * else hears the same as about an account that does not exist.
+     *
      * @return array<string, mixed>
+     * @throws BridgeAccountStateException when the password is right and the account is closed
      */
     public function checkPassword(
         string $username,
@@ -74,56 +79,73 @@ final class AccountGateway
         string $clientAddress,
         ?string $deviceCookie = null
     ): array {
-        $client = self::clientHash($clientAddress);
-        if ($this->recentAttempts('login', $client) >= self::LOGIN_ATTEMPT_LIMIT) {
-            throw new BridgeRateLimitException('Zbyt wiele prób logowania. Spróbuj ponownie później.');
+        $client = $this->clientDigest($clientAddress);
+        $row = null;
+        if (self::couldBeAName($username)) {
+            $statement = $this->database->prepare(
+                'SELECT id, username, password_hash, role, is_guest, is_active, disabled_at, email, email_verified_at
+                 FROM users WHERE username = :username LIMIT 1'
+            );
+            $statement->execute(['username' => $username]);
+            $row = $statement->fetch(PDO::FETCH_ASSOC) ?: null;
         }
-
-        $statement = $this->database->prepare(
-            'SELECT id, username, password_hash, role, is_guest, is_active, disabled_at, email, email_verified_at
-             FROM users WHERE username = :username LIMIT 1'
-        );
-        $statement->execute(['username' => $username]);
-        $row = $statement->fetch(PDO::FETCH_ASSOC);
-
-        $account = self::accountSubject($username, is_array($row) ? (int) $row['id'] : null);
-        $device = $this->knownDevice($deviceCookie, is_array($row) ? (int) $row['id'] : null);
+        $userId = $row === null ? null : (int) $row['id'];
+        $device = $this->knownDevice($deviceCookie, $userId);
         if ($device !== null && $this->recentAttempts('login_device', $device) >= self::DEVICE_ATTEMPT_LIMIT) {
             $device = null;
         }
-        if ($device === null && $this->recentAttempts('login_account', $account, true) >= self::ACCOUNT_ATTEMPT_LIMIT) {
-            throw new BridgeRateLimitException(
-                'Zbyt wiele nieudanych prób logowania na to konto. Spróbuj ponownie za kwadrans '
-                . 'albo zaloguj się z urządzenia, na którym już się logowałeś.'
-            );
+        $guess = [
+            ...$this->enterGuess('login', $client, $username, 'Zbyt wiele nieudanych prób logowania z tego adresu.', perClient: self::LOGIN_ATTEMPT_LIMIT),
+        ];
+        try {
+            array_push($guess, ...($device === null
+                ? $this->enterGuess(
+                    'login_account',
+                    $client,
+                    self::accountSubject($username, $userId),
+                    'Zbyt wiele nieudanych prób logowania na to konto. Możesz zalogować się z urządzenia, na którym już się logowałeś.',
+                    perIdentifier: self::ACCOUNT_ATTEMPT_LIMIT
+                )
+                : $this->enterGuess('login_device', $device, $username, 'Zbyt wiele nieudanych prób logowania.', perClient: self::DEVICE_ATTEMPT_LIMIT)));
+        } catch (BridgeRateLimitException $limited) {
+            $this->withdrawGuess($guess);
+            throw $limited;
         }
 
-        $hash = is_array($row) ? (string) $row['password_hash'] : '';
-        // Always run a verification so a missing account costs the same time as a
-        // wrong password and cannot be told apart by timing.
-        $verified = password_verify($password, $hash !== '' ? $hash : '$2y$12$'
-            . str_repeat('.', 53));
-
-        if (!is_array($row) || !$verified) {
-            $this->recordLoginFailure($client, $username, $account, $device);
+        $hash = $row === null ? '' : (string) $row['password_hash'];
+        $verified = password_verify($password, $hash !== '' ? $hash : self::placeholderHash(PASSWORD_BCRYPT_DEFAULT_COST));
+        // Every answer takes one verification at today's cost, or its time says whether the account exists.
+        for ($cost = password_get_info($hash)['options']['cost'] ?? PASSWORD_BCRYPT_DEFAULT_COST; $cost < PASSWORD_BCRYPT_DEFAULT_COST; $cost++) {
+            password_verify($password, self::placeholderHash($cost));
+        }
+        if ($row === null || !$verified) {
             throw new BridgeAuthenticationException('Nieprawidłowy login lub hasło.');
         }
-        if ((int) $row['is_active'] !== 1 || $row['disabled_at'] !== null) {
-            $this->recordLoginFailure($client, $username, $account, $device);
-            throw new BridgeAuthenticationException('Konto jest nieaktywne.');
-        }
-        if ($this->activationRequired() && $row['email_verified_at'] === null) {
-            $this->recordLoginFailure($client, $username, $account, $device);
-            throw new BridgeAuthenticationException('Konto nie zostało jeszcze potwierdzone. Sprawdź pocztę.');
-        }
+        $this->acceptGuess($guess);
+        $this->assertOpen($row);
 
         if (password_needs_rehash($hash, PASSWORD_DEFAULT)) {
             $rehash = $this->database->prepare('UPDATE users SET password_hash = :hash WHERE id = :id');
             $rehash->execute(['hash' => password_hash($password, PASSWORD_DEFAULT), 'id' => (int) $row['id']]);
         }
-
-        $this->recordAttempt('login', $client, $username, true);
         return $row;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @throws BridgeAccountStateException
+     */
+    private function assertOpen(array $row): void
+    {
+        if ($row['disabled_at'] !== null) {
+            throw new BridgeAccountStateException('To konto jest wyłączone. Włączyć je może administrator.', 'account_disabled');
+        }
+        if ($this->activationRequired() && $row['email_verified_at'] === null) {
+            throw new BridgeAccountStateException('Konto nie zostało jeszcze potwierdzone. Otwórz link z listu, który wysłaliśmy.', 'account_pending');
+        }
+        if ((int) $row['is_active'] !== 1) {
+            throw new BridgeAccountStateException('To konto jest wyłączone. Włączyć je może administrator.', 'account_disabled');
+        }
     }
 
     /**
@@ -140,10 +162,10 @@ final class AccountGateway
         );
         $statement->execute(['id' => $userId]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($row) || (int) $row['is_active'] !== 1 || $row['disabled_at'] !== null
-            || ($this->activationRequired() && $row['email_verified_at'] === null)) {
-            throw new BridgeAuthenticationException('Konto jest nieaktywne.');
+        if (!is_array($row)) {
+            throw new BridgeAuthenticationException('Konto nie istnieje.');
         }
+        $this->assertOpen($row);
         return $row;
     }
 
@@ -191,10 +213,6 @@ final class AccountGateway
         if (!$this->registrationEnabled()) {
             throw new BridgeRequestException('Rejestracja jest wyłączona.');
         }
-        $client = self::clientHash($clientAddress);
-        if ($this->recentAttempts('register', $client) >= self::REGISTER_ATTEMPT_LIMIT) {
-            throw new BridgeRateLimitException('Zbyt wiele rejestracji z tego adresu. Spróbuj jutro.');
-        }
         self::assertUsername($username);
         $email = trim($email);
         if (filter_var($email, FILTER_VALIDATE_EMAIL) === false || strlen($email) > 254) {
@@ -202,7 +220,7 @@ final class AccountGateway
         }
         self::assertPassword($password);
 
-        $this->recordAttempt('register', $client, $email, false);
+        $this->enterGuess('register', $this->clientDigest($clientAddress), $email, 'Zbyt wiele rejestracji z tego adresu.', perClient: self::REGISTER_ATTEMPT_LIMIT);
         $requiresActivation = $this->activationRequired();
         $hash = password_hash($password, PASSWORD_DEFAULT);
 
@@ -226,11 +244,6 @@ final class AccountGateway
             return ['status' => 'pending', 'spooled' => $this->mailer->usesSpool()];
         }
 
-        $role = $this->settingValue('registration_default_role', 'user');
-        if (!in_array($role, ['user', 'admin', 'super_admin'], true)) {
-            $role = 'user';
-        }
-
         $this->database->beginTransaction();
         try {
             // Self-registered accounts join the system user group outright, so the
@@ -239,7 +252,7 @@ final class AccountGateway
             // other timestamp it is later compared with.
             $insert = $this->database->prepare(
                 'INSERT INTO users (username, email, password_hash, role, is_guest, is_active, permission_group_id, email_verified_at)
-                 VALUES (:username, :email, :hash, :role, 0, :active,
+                 VALUES (:username, :email, :hash, \'user\', 0, :active,
                          (SELECT id FROM permission_groups WHERE slug = \'user\' AND is_system = 1 LIMIT 1),
                          IF(:verified = 1, CURRENT_TIMESTAMP(6), NULL))'
             );
@@ -247,7 +260,6 @@ final class AccountGateway
                 'username' => $username,
                 'email' => $email,
                 'hash' => $hash,
-                'role' => $role,
                 'active' => $requiresActivation ? 0 : 1,
                 'verified' => $requiresActivation ? 0 : 1,
             ]);
@@ -338,20 +350,9 @@ final class AccountGateway
     /** Issue a fresh activation link, without revealing whether the address exists. */
     public function resendActivation(string $email, string $clientAddress): bool
     {
-        $client = self::clientHash($clientAddress);
-        if ($this->recentAttempts('resend', $client) >= self::REGISTER_ATTEMPT_LIMIT) {
-            throw new BridgeRateLimitException('Zbyt wiele żądań. Spróbuj później.');
-        }
-        $this->recordAttempt('resend', $client, $email, false);
+        $this->enterGuess('resend', $this->clientDigest($clientAddress), $email, 'Zbyt wiele próśb o link z tego adresu.', perClient: self::REGISTER_ATTEMPT_LIMIT);
 
-        // The answer is the same success whether or not the address is waiting
-        // for a link — and it has to take the same time, too: a link was sent
-        // only for a pending account, synchronously, so "slow" said "there is
-        // one". Mail cannot be sent after the answer here (no FPM), so the
-        // answer waits out a fixed floor either way. A mail server slower than
-        // the floor still shows; one that fails is logged, not reported.
-        $started = hrtime(true);
-        try {
+        return $this->takingAsLong(function () use ($email): bool {
             // Pending only: a disabled account gets no new link.
             $statement = $this->database->prepare(
                 'SELECT id, username, email FROM users
@@ -370,8 +371,24 @@ final class AccountGateway
             return $this->deliver(
                 fn () => $this->sendActivation((string) $row['email'], (string) $row['username'], $token)
             );
+        });
+    }
+
+    /**
+     * An answer that is the same whether or not somebody has the address has to take the same time too: a message is
+     * sent before the answer. A mail server slower than the floor still shows; one that fails is logged, not reported.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @return T
+     */
+    private function takingAsLong(callable $work): mixed
+    {
+        $started = hrtime(true);
+        try {
+            return $work();
         } finally {
-            $remaining = $this->resendFloorMilliseconds * 1000 - intdiv(hrtime(true) - $started, 1000);
+            $remaining = $this->answerFloorMilliseconds * 1000 - intdiv(hrtime(true) - $started, 1000);
             if ($remaining > 0) {
                 usleep($remaining);
             }
@@ -381,21 +398,33 @@ final class AccountGateway
     /**
      * Change the caller's password after re-verifying the current one.
      *
-     * Through verifyPassword(), so wrong guesses are counted like wrong codes:
-     * ten per quarter of an hour, per client and per account. This form used to
-     * count nothing — whoever held a session could try the current password as
-     * often as they liked (administrators are exempt from the request ladder).
+     * Every link mailed to the account dies with the old password. Whoever had it could
+     * have asked for a change of address, and that link used to work for a day after the
+     * owner had done exactly what the warning about it advises.
      *
      * @throws BridgeRateLimitException after too many wrong guesses
      */
-    public function changePassword(int $userId, string $currentPassword, string $newPassword, string $clientAddress): void
+    public function changePassword(int $userId, string $currentPassword, string $newPassword, string $clientAddress, string $session): void
     {
-        if (!$this->verifyPassword($userId, $currentPassword, $clientAddress)) {
-            throw new BridgeRequestException('Obecne hasło jest nieprawidłowe.');
-        }
+        $this->requirePassword($userId, $currentPassword, $clientAddress, $session);
         self::assertPassword($newPassword);
-        $this->database->prepare('UPDATE users SET password_hash = :hash WHERE id = :id')
-            ->execute(['hash' => password_hash($newPassword, PASSWORD_DEFAULT), 'id' => $userId]);
+        $hash = password_hash($newPassword, PASSWORD_DEFAULT);
+        $this->database->beginTransaction();
+        try {
+            $this->database->prepare('UPDATE users SET password_hash = :hash WHERE id = :id')->execute(['hash' => $hash, 'id' => $userId]);
+            self::voidMailedLinks($this->database, $userId);
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
+        }
+    }
+
+    public static function voidMailedLinks(PDO $database, int $userId): void
+    {
+        $database->prepare(
+            'UPDATE user_activation_tokens SET consumed_at = CURRENT_TIMESTAMP(6) WHERE user_id = :id AND consumed_at IS NULL'
+        )->execute(['id' => $userId]);
     }
 
     /**
@@ -407,34 +436,40 @@ final class AccountGateway
      *
      * @return array{spooled: bool, sent: bool}
      */
-    public function requestEmailChange(int $userId, string $newEmail, string $currentPassword): array
+    public function requestEmailChange(int $userId, string $newEmail, string $currentPassword, string $clientAddress, string $session): array
     {
-        // Throttle per account so this endpoint cannot be turned into a mail
-        // relay firing confirmation messages at arbitrary addresses.
-        $client = self::clientHash('user:' . $userId);
-        if ($this->recentAttempts('email_change', $client) >= self::REGISTER_ATTEMPT_LIMIT) {
-            throw new BridgeRateLimitException('Zbyt wiele prób zmiany adresu. Spróbuj później.');
-        }
-        $this->recordAttempt('email_change', $client, (string) $userId, false);
         $newEmail = trim($newEmail);
         if (filter_var($newEmail, FILTER_VALIDATE_EMAIL) === false || strlen($newEmail) > 254) {
             throw new BridgeRequestException('Nieprawidłowy adres e-mail.');
         }
-        $statement = $this->database->prepare(
-            'SELECT username, password_hash, email FROM users WHERE id = :id LIMIT 1'
-        );
+        $this->requirePassword($userId, $currentPassword, $clientAddress, $session);
+        $statement = $this->database->prepare('SELECT username, email FROM users WHERE id = :id LIMIT 1');
         $statement->execute(['id' => $userId]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($row) || !password_verify($currentPassword, (string) $row['password_hash'])) {
-            throw new BridgeRequestException('Obecne hasło jest nieprawidłowe.');
-        }
         if (strcasecmp((string) $row['email'], $newEmail) === 0) {
             throw new BridgeRequestException('To jest już Twój obecny adres e-mail.');
         }
-        $taken = $this->database->prepare('SELECT 1 FROM users WHERE email = :email LIMIT 1');
+        // Throttle per account so this endpoint cannot be turned into a mail relay firing
+        // confirmation messages at arbitrary addresses. A taken address counts too: a limit
+        // that is never reached would say that it is taken.
+        $this->enterGuess('email_change', $this->clientDigest('user:' . $userId), (string) $userId, 'Zbyt wiele zmian adresu w ciągu doby.', perClient: self::REGISTER_ATTEMPT_LIMIT);
+        $this->takingAsLong(fn () => $this->mailAboutNewAddress($userId, $row, $newEmail));
+        return ['spooled' => $this->mailer->usesSpool()];
+    }
+
+    /** @param array<string, mixed> $row the account that asked */
+    private function mailAboutNewAddress(int $userId, array $row, string $newEmail): void
+    {
+        $taken = $this->database->prepare('SELECT username FROM users WHERE email = :email LIMIT 1');
         $taken->execute(['email' => $newEmail]);
-        if ($taken->fetchColumn() !== false) {
-            return ['spooled' => false, 'sent' => false];
+        $owner = $taken->fetchColumn();
+        if ($owner !== false) {
+            $this->deliver(fn () => $this->mailer->send($newEmail, 'Ten adres ma już konto', "Cześć {$owner},\n\n"
+                . "Ktoś chciał podpiąć ten adres e-mail do innego konta w bibliotece TryHackX Media,\n"
+                . "ale należy on już do Twojego konta, więc nic się nie zmieniło.\n\n"
+                . "Jeżeli to Ty, zaloguj się na to konto albo najpierw zmień w nim adres.\n"
+                . "Jeżeli to nie Ty, zignoruj tę wiadomość.\n"));
+            return;
         }
         $this->database->prepare(
             'UPDATE user_activation_tokens SET consumed_at = CURRENT_TIMESTAMP(6)
@@ -462,7 +497,6 @@ final class AccountGateway
                 . "ktoś zna Twoje obecne hasło.\n";
             $this->deliver(fn () => $this->mailer->send($oldEmail, 'Prośba o zmianę adresu e-mail', $notice));
         }
-        return ['spooled' => $this->mailer->usesSpool(), 'sent' => $sent];
     }
 
     /** Consume an e-mail-change token and apply the new address. */
@@ -473,7 +507,7 @@ final class AccountGateway
         }
         $statement = $this->database->prepare(
             'SELECT t.id, t.user_id, t.payload, t.consumed_at, t.expires_at > CURRENT_TIMESTAMP(6) AS is_current,
-                    u.username
+                    u.username, u.disabled_at, u.is_active
              FROM user_activation_tokens t
              INNER JOIN users u ON u.id = t.user_id
              WHERE t.token_hash = :hash AND t.purpose = :purpose
@@ -481,7 +515,9 @@ final class AccountGateway
         );
         $statement->execute(['hash' => hash('sha256', $token), 'purpose' => 'email_change']);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($row) || !is_string($row['payload']) || $row['payload'] === '') {
+        // An account that is switched off answers like an unknown link, as activate() does.
+        if (!is_array($row) || !is_string($row['payload']) || $row['payload'] === ''
+            || $row['disabled_at'] !== null || (int) $row['is_active'] !== 1) {
             throw new CatalogItemNotFoundException('Link potwierdzający jest nieprawidłowy.');
         }
         if ($row['consumed_at'] !== null) {
@@ -686,15 +722,69 @@ final class AccountGateway
         return self::base64Url(hash_hmac('sha256', "device|v1|{$userId}|{$issued}|{$nonce}", (string) $this->deviceKey, true));
     }
 
-    /** One failed sign-in: always per address, and per account or per device cookie. */
-    private function recordLoginFailure(string $client, string $username, string $account, ?string $device): void
+    /**
+     * Counted before it is checked: guesses sent at one moment would otherwise all see the count from before them.
+     *
+     * @return list<int> for acceptGuess() once it proved right
+     * @throws BridgeRateLimitException
+     */
+    private function enterGuess(string $kind, string $client, string $identifier, string $refusal, ?int $perClient = null, ?int $perIdentifier = null): array
     {
-        $this->recordAttempt('login', $client, $username, false);
-        if ($device === null) {
-            $this->recordAttempt('login_account', $client, $account, false);
-        } else {
-            $this->recordAttempt('login_device', $device, $username, false);
+        $identifier = mb_substr(mb_scrub($identifier, 'UTF-8'), 0, 191, 'UTF-8');
+        $this->database->prepare('INSERT INTO auth_attempts (kind, client_hash, identifier, succeeded) VALUES (:kind, :client, :identifier, 0)')
+            ->execute(['kind' => $kind, 'client' => $client, 'identifier' => $identifier]);
+        $guess = [(int) $this->database->lastInsertId()];
+        $wait = max(
+            $perClient === null ? 0 : $this->secondsOver($kind, 'client_hash', $client, $perClient),
+            $perIdentifier === null ? 0 : $this->secondsOver($kind, 'identifier', $identifier, $perIdentifier)
+        );
+        if ($wait > 0) {
+            $this->withdrawGuess($guess);
+            throw new BridgeRateLimitException($refusal, $wait);
         }
+        return $guess;
+    }
+
+    /** @param list<int> $guess */
+    private function acceptGuess(array $guess): void
+    {
+        $this->database->exec('UPDATE auth_attempts SET succeeded = 1 WHERE id IN (' . implode(', ', $guess) . ')');
+    }
+
+    /** @param list<int> $guess */
+    private function withdrawGuess(array $guess): void
+    {
+        $this->database->exec('DELETE FROM auth_attempts WHERE id IN (' . implode(', ', $guess) . ')');
+    }
+
+    private function secondsOver(string $kind, string $column, string $value, int $limit): int
+    {
+        $statement = $this->database->prepare(
+            "SELECT TIMESTAMPDIFF(SECOND, CURRENT_TIMESTAMP(6), DATE_ADD(created_at, INTERVAL :window SECOND)) FROM auth_attempts
+              WHERE kind = :kind AND {$column} = :value AND succeeded = 0
+                AND created_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL :window_again SECOND)
+              ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET {$limit}"
+        );
+        $window = self::window($kind);
+        $statement->execute(['window' => $window, 'kind' => $kind, 'value' => $value, 'window_again' => $window]);
+        $left = $statement->fetchColumn();
+        return $left === false ? 0 : max(1, (int) $left + 1);
+    }
+
+    private static function window(string $kind): int
+    {
+        return str_starts_with($kind, 'login') ? self::LOGIN_WINDOW_SECONDS : self::REGISTER_WINDOW_SECONDS;
+    }
+
+    private static function placeholderHash(int $cost): string
+    {
+        return sprintf('$2y$%02d$', $cost) . str_repeat('.', 53);
+    }
+
+    /** The database ignores invisible characters in a name, so "ola" with a hundred of them would find the account "ola". */
+    private static function couldBeAName(string $username): bool
+    {
+        return mb_check_encoding($username, 'UTF-8') && mb_strlen($username, 'UTF-8') <= 191 && preg_match('/\p{C}/u', $username) !== 1;
     }
 
     /**
@@ -711,25 +801,28 @@ final class AccountGateway
     {
         return $userId !== null
             ? 'user:' . $userId
-            : mb_substr(mb_strtolower(trim($username), 'UTF-8'), 0, 191, 'UTF-8');
+            : mb_strtolower(trim(mb_scrub($username, 'UTF-8')), 'UTF-8');
     }
 
     /** One password policy for every form that sets one (sign-up, "Moje konto", the panel). */
     public const MAXIMUM_PASSWORD_BYTES = 4096;
 
     /**
-     * Length is measured in bytes, as PHP and the installer measure it. bcrypt
-     * itself reads the first 72 bytes only; longer passwords are accepted (and
-     * verified the same way), they are just no stronger for it. The ceiling is
-     * there so a megabyte of "password" cannot be handed to the hash.
+     * The least is counted in characters, here, in accounts.py and in the installers: in bytes, six
+     * letters "ż" passed for twelve. bcrypt itself reads the first 72 bytes only; longer passwords are
+     * accepted (and verified the same way), they are just no stronger for it. The ceiling is there so
+     * a megabyte of "password" cannot be handed to the hash, and it cannot take a NUL at all.
      */
     public static function assertPassword(string $password): void
     {
-        if (strlen($password) < self::MINIMUM_PASSWORD_LENGTH) {
-            throw new BridgeRequestException('Hasło musi mieć co najmniej ' . self::MINIMUM_PASSWORD_LENGTH . ' znaków.');
+        if (str_contains($password, "\0")) {
+            throw new BridgeRequestException('Hasło zawiera znak, którego nie można użyć.');
+        }
+        if (mb_strlen($password, 'UTF-8') < self::MINIMUM_PASSWORD_LENGTH) {
+            throw new BridgeRequestException('Hasło musi mieć co najmniej 12 znaków.');
         }
         if (strlen($password) > self::MAXIMUM_PASSWORD_BYTES) {
-            throw new BridgeRequestException('Hasło może mieć najwyżej ' . self::MAXIMUM_PASSWORD_BYTES . ' bajtów.');
+            throw new BridgeRequestException('Hasło jest za długie.');
         }
     }
 
@@ -744,7 +837,6 @@ final class AccountGateway
      */
     private function recentAttempts(string $kind, string $clientHash, bool $byIdentifier = false): int
     {
-        $window = str_starts_with($kind, 'login') ? self::LOGIN_WINDOW_SECONDS : self::REGISTER_WINDOW_SECONDS;
         $column = $byIdentifier ? 'identifier' : 'client_hash';
         $statement = $this->database->prepare(
             "SELECT COUNT(*) FROM auth_attempts
@@ -753,62 +845,60 @@ final class AccountGateway
         );
         $statement->bindValue(':kind', $kind, PDO::PARAM_STR);
         $statement->bindValue(':client', $clientHash, PDO::PARAM_STR);
-        $statement->bindValue(':window', $window, PDO::PARAM_INT);
+        $statement->bindValue(':window', self::window($kind), PDO::PARAM_INT);
         $statement->execute();
         return (int) $statement->fetchColumn();
     }
 
-    private function recordAttempt(string $kind, string $clientHash, string $identifier, bool $succeeded): void
+    /**
+     * A device the account knows is counted by itself, or whoever learned the password could keep the owner out with wrong codes.
+     *
+     * @template T
+     * @param callable(): (T|null) $check null when the code is wrong
+     * @return T|null
+     * @throws BridgeRateLimitException
+     */
+    public function checkCode(int $userId, string $clientAddress, ?string $deviceCookie, callable $check): mixed
     {
-        $this->database->prepare(
-            'INSERT INTO auth_attempts (kind, client_hash, identifier, succeeded)
-             VALUES (:kind, :client, :identifier, :succeeded)'
-        )->execute([
-            'kind' => $kind,
-            'client' => $clientHash,
-            'identifier' => substr($identifier, 0, 191),
-            'succeeded' => $succeeded ? 1 : 0,
-        ]);
-        // Opportunistic cleanup keeps the table from growing without bound.
-        if (random_int(1, 50) === 1) {
-            $this->database->exec(
-                'DELETE FROM auth_attempts WHERE created_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 30 DAY)'
-            );
+        $device = $this->knownDevice($deviceCookie, $userId);
+        $guess = $this->enterGuess(
+            'login_2fa',
+            $this->clientDigest($clientAddress),
+            $device === null ? 'user:' . $userId : 'device:' . $device,
+            'Zbyt wiele złych kodów.',
+            perClient: self::SECOND_FACTOR_LIMIT,
+            perIdentifier: self::SECOND_FACTOR_LIMIT
+        );
+        $accepted = $check();
+        if ($accepted !== null) {
+            $this->acceptGuess($guess);
         }
+        return $accepted;
     }
 
     /**
-     * Second-factor codes and the password checks of the 2FA settings share one
-     * limit, per client and per account, as tight as the sign-in itself: six
-     * digits are a million guesses, which ten per quarter of an hour make years.
+     * Never counted for the whole account: somebody else's guesses must not keep the owner from changing the password.
      *
+     * @throws BridgeRequestException when it is wrong
      * @throws BridgeRateLimitException
      */
-    public function assertSecondFactorAllowed(string $clientAddress, int $userId): void
+    public function requirePassword(int $userId, string $password, string $clientAddress, string $session): void
     {
-        if ($this->recentAttempts('login_2fa', self::clientHash($clientAddress)) >= self::SECOND_FACTOR_LIMIT
-            || $this->recentAttempts('login_2fa', 'user:' . $userId, true) >= self::SECOND_FACTOR_LIMIT) {
-            throw new BridgeRateLimitException('Zbyt wiele nieudanych prób. Spróbuj ponownie za kwadrans.');
-        }
-    }
-
-    public function recordSecondFactor(string $clientAddress, int $userId, bool $succeeded): void
-    {
-        $this->recordAttempt('login_2fa', self::clientHash($clientAddress), 'user:' . $userId, $succeeded);
-    }
-
-    /** The account's own password, for changes that need it (2FA on and off); failures count as above. */
-    public function verifyPassword(int $userId, string $password, string $clientAddress): bool
-    {
-        $this->assertSecondFactorAllowed($clientAddress, $userId);
+        $guess = $this->enterGuess(
+            'login_password',
+            $this->clientDigest($clientAddress),
+            'session:' . $session,
+            'Zbyt wiele razy podano złe hasło.',
+            perClient: self::SECOND_FACTOR_LIMIT,
+            perIdentifier: self::SECOND_FACTOR_LIMIT
+        );
         $statement = $this->database->prepare('SELECT password_hash FROM users WHERE id = :id LIMIT 1');
         $statement->execute(['id' => $userId]);
         $hash = $statement->fetchColumn();
-        $valid = is_string($hash) && $password !== '' && password_verify($password, $hash);
-        if (!$valid) {
-            $this->recordSecondFactor($clientAddress, $userId, false);
+        if (!is_string($hash) || $password === '' || !password_verify($password, $hash)) {
+            throw new BridgeRequestException('Obecne hasło jest nieprawidłowe.');
         }
-        return $valid;
+        $this->acceptGuess($guess);
     }
 
     /**
@@ -816,9 +906,9 @@ final class AccountGateway
      * of the IPv4 address, or of the IPv6 /64 the address belongs to
      * (TrustedProxy::limitKey says why).
      */
-    public static function clientHash(string $address): string
+    public function clientDigest(string $address): string
     {
-        return hash('sha256', 'auth|' . TrustedProxy::limitKey($address));
+        return hash_hmac('sha256', 'auth|' . TrustedProxy::limitKey($address), $this->digestKey);
     }
 
     /**
@@ -845,12 +935,15 @@ final class AccountGateway
      */
     public function loginChallengeDue(string $username, string $clientAddress, ?string $deviceCookie, int $threshold): bool
     {
-        if ($this->recentAttempts('login', self::clientHash($clientAddress)) >= $threshold) {
+        if ($this->recentAttempts('login', $this->clientDigest($clientAddress)) >= $threshold) {
             return true;
         }
-        $statement = $this->database->prepare('SELECT id FROM users WHERE username = :username LIMIT 1');
-        $statement->execute(['username' => $username]);
-        $userId = $statement->fetchColumn();
+        $userId = false;
+        if (self::couldBeAName($username)) {
+            $statement = $this->database->prepare('SELECT id FROM users WHERE username = :username LIMIT 1');
+            $statement->execute(['username' => $username]);
+            $userId = $statement->fetchColumn();
+        }
         $resolved = $userId === false ? null : (int) $userId;
         if ($this->knownDevice($deviceCookie, $resolved) !== null) {
             return false;

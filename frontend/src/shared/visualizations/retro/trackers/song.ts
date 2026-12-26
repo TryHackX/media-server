@@ -639,9 +639,9 @@ export class Song {
     return this.current & (ROWS - 1);
   }
 
-  /** The song position playing, and the pattern it plays. */
+  /** The song position playing, and the pattern it plays; past the last one the song begins again, as a module does. */
   get position(): number {
-    return Math.min(this.spec.positions - 1, this.firstPosition + Math.floor(this.current / ROWS));
+    return (this.firstPosition + Math.floor(this.current / ROWS)) % this.spec.positions;
   }
 
   get pattern(): number {
@@ -813,9 +813,10 @@ export class Song {
   /** A new track, or a jump within one: the song begins again where the track is. */
   private follow(track: RetroTrack): void {
     const jumped = this.lastTrackPosition >= 0 && track.position > 0 && Math.abs(track.position - this.lastTrackPosition) > 4;
-    if (track.title !== this.title || jumped) {
+    const same = track.title === this.title;
+    if (!same || jumped) {
       this.title = track.title;
-      this.restart(track.position);
+      this.restart(track.position, same);
     }
     if (track.position > 0) {
       this.lastTrackPosition = track.position;
@@ -823,8 +824,8 @@ export class Song {
     }
   }
 
-  private restart(position: number): void {
-    this.tempo.reset();
+  private restart(position: number, keepTempo = false): void {
+    if (!keepTempo) this.tempo.reset();
     for (const detector of this.detectors) detector.reset();
     this.stamps.fill(-1);
     this.heard.length = 0;
@@ -837,7 +838,7 @@ export class Song {
     this.candidateLooks = 0;
     // Mid-track: the position and row the track has got to at the default tempo.
     const rows = Math.max(0, Math.floor((position * this.tempo.bpm) / 15));
-    this.firstPosition = Math.min(this.spec.positions - 1, Math.floor(rows / ROWS));
+    this.firstPosition = Math.floor(rows / ROWS) % this.spec.positions;
     this.current = rows % ROWS;
     this.rowPosition = this.current;
     this.lookedEarly = this.lookedLate = -1;

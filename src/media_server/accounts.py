@@ -4,7 +4,8 @@ A fresh installation has no account, and registration comes switched off, so the
 login page under the server's address opens for nobody. Until now the way in was
 three rounds of SQL: open registration, sign up in a browser, promote the account
 by hand, close registration again. ``media-server account-create`` does it in one
-step and never opens the door to anybody else.
+step and never opens the door to anybody else; ``account-password`` is the way back
+in for an owner who forgot the password.
 
 The password is hashed by PHP, not here. The bridge checks it with
 ``password_verify()``, and what that accepts is whatever its own
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pymysql
 
@@ -33,7 +35,6 @@ from .database import _connect
 USERNAME_PATTERN = re.compile(r"[A-Za-z0-9._-]{3,32}")
 USERNAME_RULE = "Nazwa użytkownika może mieć 3-32 znaki: litery, cyfry, kropka, podkreślenie lub myślnik."
 MINIMUM_PASSWORD_LENGTH = 12
-# PHP measures both in bytes (strlen), so they are measured in bytes here too.
 MAXIMUM_PASSWORD_BYTES = 4096
 ROLES = ("super_admin", "admin", "user")
 
@@ -71,10 +72,11 @@ def validate_email(email: str | None) -> str | None:
 
 
 def validate_password(password: str) -> str:
-    size = len(password.encode("utf-8"))
-    if size < MINIMUM_PASSWORD_LENGTH:
+    if "\0" in password:
+        raise AccountError("Hasło zawiera znak, którego nie można użyć.")
+    if len(password) < MINIMUM_PASSWORD_LENGTH:
         raise AccountError(f"Hasło musi mieć co najmniej {MINIMUM_PASSWORD_LENGTH} znaków.")
-    if size > MAXIMUM_PASSWORD_BYTES:
+    if len(password.encode("utf-8")) > MAXIMUM_PASSWORD_BYTES:
         raise AccountError("Hasło jest za długie.")
     return password
 
@@ -163,19 +165,7 @@ def create_account(
                         (username, email, password_hash, role, group_id),
                     )
                     user_id = int(cursor.lastrowid)
-                    # The same trail the panel leaves when an administrator creates
-                    # an account, with nobody as the actor: nobody was signed in.
-                    cursor.execute(
-                        "INSERT INTO audit_log (actor_user_id, action, target_type, target_id, details_json)"
-                        " VALUES (NULL, 'user.create', 'user', %s, %s)",
-                        (
-                            str(user_id),
-                            json.dumps(
-                                {"username": username, "role": role, "permission_group_id": group_id, "via": "cli"},
-                                ensure_ascii=False,
-                            ),
-                        ),
-                    )
+                    _audit(cursor, "user.create", user_id, {"username": username, "role": role, "permission_group_id": group_id})
                     connection.commit()
                 except BaseException:
                     connection.rollback()
@@ -185,3 +175,42 @@ def create_account(
     except pymysql.MySQLError as exc:
         raise AccountError(f"Nie udało się zapisać konta: {exc}") from exc
     return user_id
+
+
+def change_password(database: DatabaseConfig, *, username: str, password_hash: str) -> int:
+    """Set a new password the way the panel does it for somebody else's account: links already mailed
+    stop working and every open session ends."""
+    validate_username(username)
+    try:
+        with _connect(database) as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT id FROM users WHERE username = %s", (username,))
+            row = cursor.fetchone()
+            if row is None:
+                raise AccountError(f"Nie ma konta „{username}”.")
+            user_id = int(row[0])
+            connection.begin()
+            try:
+                cursor.execute("UPDATE users SET password_hash = %s WHERE id = %s", (password_hash, user_id))
+                cursor.execute(
+                    "UPDATE user_activation_tokens SET consumed_at = CURRENT_TIMESTAMP(6) WHERE user_id = %s AND consumed_at IS NULL",
+                    (user_id,),
+                )
+                cursor.execute(
+                    "UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP(6) WHERE user_id = %s AND revoked_at IS NULL", (user_id,)
+                )
+                _audit(cursor, "user.update", user_id, {"username": username, "password_changed": True})
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+    except pymysql.MySQLError as exc:
+        raise AccountError(f"Nie udało się zmienić hasła: {exc}") from exc
+    return user_id
+
+
+def _audit(cursor: Any, action: str, user_id: int, details: dict[str, object]) -> None:
+    """The same trail the panel leaves, with nobody as the actor: nobody was signed in."""
+    cursor.execute(
+        "INSERT INTO audit_log (actor_user_id, action, target_type, target_id, details_json) VALUES (NULL, %s, 'user', %s, %s)",
+        (action, str(user_id), json.dumps({**details, "via": "cli"}, ensure_ascii=False)),
+    )

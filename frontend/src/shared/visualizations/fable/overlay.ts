@@ -13,7 +13,7 @@ import { t } from "../../i18n";
 export interface FablePicture {
   /** Whether one is chosen. */
   chosen(): boolean;
-  /** A file picked here; false when the browser cannot show it (nothing changes then). */
+  /** A file picked here; false when the browser cannot show it (nothing changes then). Another picked meanwhile is no failure. */
   choose(file: File): Promise<boolean>;
   /** Back to the track's cover. */
   clear(): void;
@@ -51,15 +51,21 @@ export function pictureOverlay(container: HTMLElement, picture: FablePicture): M
   cover.type = "button";
   cover.className = "fable-overlay__round";
   cover.append(icon(ImageOff, "image-off"));
+  // The pill's words change back after a moment; this says the failure aloud.
+  const spoken = document.createElement("span");
+  spoken.className = "sr-only";
+  spoken.setAttribute("role", "status");
   let unreadable = false;
   let timer = 0;
   const render = (): void => {
     const chosen = picture.chosen();
+    spoken.textContent = unreadable ? t("Tego pliku nie da się wyświetlić") : "";
     text.data = unreadable ? t("Tego pliku nie da się wyświetlić") : chosen ? t("Zmień obraz lub wideo") : t("Wybierz obraz lub wideo");
     pill.title = t("Twój obraz lub wideo zamiast okładki: zostaje w przeglądarce, nigdzie nie jest wysyłany");
     cover.title = t("Wróć do okładki");
     cover.setAttribute("aria-label", cover.title);
-    root.replaceChildren(pill, ...(chosen ? [cover] : []));
+    if (!chosen && document.activeElement === cover) pill.focus({ preventScroll: true });
+    cover.hidden = !chosen;
   };
   input.addEventListener("change", () => {
     const file = input.files?.[0];
@@ -82,6 +88,7 @@ export function pictureOverlay(container: HTMLElement, picture: FablePicture): M
     picture.clear();
     render();
   });
+  root.append(pill, cover, spoken);
   render();
   container.append(root);
   return {

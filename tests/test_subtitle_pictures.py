@@ -572,6 +572,61 @@ def test_one_track_that_renders_nothing_does_not_end_the_film(tmp_path: Path, mo
     assert status["processed_files"] == status["total_files"] == 3 and status["skipped_files"] == 0
 
 
+def test_doing_one_film_again_forgets_nothing_about_the_others(tmp_path: Path, monkeypatch) -> None:
+    """The record of 6617 films was replaced with one of a single film, and the next run read them all again."""
+    from media_server import subtitle_jobs
+
+    films = {}
+    for name in ("A.mkv", "B.mkv", "C.mkv"):
+        (tmp_path / name).write_bytes(name.encode())
+        films[name] = _resolved(tmp_path / name)
+    walked: list[str] = []
+
+    async def probe(item, _config):
+        walked.append(item.path.name)
+        return {"subtitle_tracks": []}, ("not today" if item.path.name == "C.mkv" else None)
+
+    asked: list[tuple[str, str]] = []
+    monkeypatch.setattr(subtitle_jobs, "_catalog_videos", lambda *_args: list(asked))
+    monkeypatch.setattr(subtitle_jobs, "_resolved", lambda _config, _root, name: films[name])
+    monkeypatch.setattr(subtitle_jobs, "probe_media_info_patiently", probe)
+    config = _warm_config(tmp_path)
+
+    def run(names: list[str], *, refresh: bool) -> dict[str, str]:
+        asked[:] = [("movies", name) for name in names]
+        walked.clear()
+        asyncio.run(subtitle_jobs.warm_subtitle_cache(config, {}, asyncio.Semaphore(1), root_slug=None, item_ids=[], refresh=refresh))
+        return subtitle_jobs._load_state(config)
+
+    subtitle_jobs._save_state(config, {f"movies/{name}": "an earlier look" for name in films})
+    before = run(["A.mkv"], refresh=True)
+    assert walked == ["A.mkv"]
+    assert before["movies/B.mkv"] == before["movies/C.mkv"] == "an earlier look" != before["movies/A.mkv"]
+    # A film that could not be done again is not left standing as done.
+    assert "movies/C.mkv" not in run(["C.mkv"], refresh=True)
+    assert run(["A.mkv"], refresh=False) and walked == []
+
+
+def test_a_broken_track_stops_being_drawn_long_before_it_fills_the_disk(tmp_path: Path, monkeypatch) -> None:
+    """The limit was looked at after half an hour of drawing, when every picture had been written."""
+    from media_server import subtitle_pictures
+
+    film = tmp_path / "film.mkv"
+    film.write_bytes(b"film")
+    config = StereoConfig(ffmpeg_path="ffmpeg", subtitle_cache_path=tmp_path)
+    for command in (subtitle_pictures.subtitle_frames_command(_resolved(film), config, 0, tmp_path),
+                    subtitle_pictures.extracted_frames_command(config, film, tmp_path)):
+        assert command[command.index("-frames:v") + 1] == "40000"
+
+    async def endless(*_args, **_kwargs):
+        return 0, "\n".join(f"[Parsed_showinfo_0] n:{number:4d} pts:{number} pts_time:{number}" for number in range(12))
+
+    monkeypatch.setattr(subtitle_pictures, "_run_ffmpeg", endless)
+    monkeypatch.setattr(subtitle_pictures, "_FRAME_LIMIT", ("-frames:v", "12"))
+    result = asyncio.run(subtitle_pictures._draw([], tmp_path / "work", tmp_path / "made", None, config, background=False))
+    assert (result.state, result.error) == ("failed", "Subtitle track has implausibly many cues")
+
+
 def test_every_failure_of_a_run_is_logged_with_its_film_track_and_reason(
     tmp_path: Path, monkeypatch, caplog
 ) -> None:

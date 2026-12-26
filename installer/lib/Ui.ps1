@@ -405,7 +405,7 @@ function New-SetupWindow {
     $buttonTop = $footerTop + (S 17)
     $cancel = New-UiButton -Text (T 'button.cancel') -Kind 'Secondary' -Width 104
     $cancel.Location = New-UiPoint ($left + $width - $pad - $cancel.Width) $buttonTop
-    $cancel.Add_Click({ $script:Ui.Form.Close() })
+    $cancel.Add_Click({ if (Test-SetupAction) { Exit-MaintainFlow } else { $script:Ui.Form.Close() } })
     $form.Controls.Add($cancel)
     $script:Ui.Cancel = $cancel
     $next = New-UiButton -Text (T 'button.next') -Kind 'Primary' -Width 124
@@ -429,8 +429,7 @@ function New-SetupWindow {
             if ($script:Ui.Preview -or $script:Ui.Closing) { return }
             $job = $script:Ui.Job
             if ($job -and $job.Kind -eq 'plan') {
-                $answer = [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, (T 'close.running'), (T 'app.title'), 'YesNo', 'Warning')
-                if ($answer -ne 'Yes') { $_.Cancel = $true; return }
+                if ((Show-UiMessage (T 'close.running') 'YesNo' 'Warning') -ne 'Yes') { $_.Cancel = $true; return }
                 $job.Cancel.Requested = $true
                 $_.Cancel = $true
                 $script:Ui.CloseWhenDone = $true
@@ -438,9 +437,8 @@ function New-SetupWindow {
             }
             if ($script:Ui.Page -and $script:Ui.Page.ConfirmClose) {
                 # A page after a run says something else than "nothing has been changed yet".
-                $question = if ($script:Ui.Page.CloseText) { [string] $script:Ui.Page.CloseText } else { T 'close.confirm' }
-                $answer = [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, $question, (T 'app.title'), 'YesNo', 'Question')
-                if ($answer -ne 'Yes') { $_.Cancel = $true }
+                $question = if ($script:Ui.Page.CloseText) { [string] $script:Ui.Page.CloseText } elseif (Test-SetupAction) { T 'close.action' } else { T 'close.confirm' }
+                if ((Show-UiMessage $question 'YesNo' 'Question') -ne 'Yes') { $_.Cancel = $true }
             }
         })
     return $form
@@ -457,6 +455,12 @@ function Open-SetupTarget {
     try { Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList ('"' + $Target + '"') } catch { Set-SetupMessage ([string] $_.Exception.Message) }
 }
 
+function Show-UiMessage {
+    <# A message box over the window; answers Yes, No or OK. #>
+    param([string] $Text, [string] $Buttons = 'OK', [string] $Icon = 'Information')
+    return [string] [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, $Text, (T 'app.title'), $Buttons, $Icon)
+}
+
 function Set-SetupMessage {
     <# The line beside the buttons: why Next did nothing. Empty clears it. #>
     param([string] $Text = '', [string] $Kind = 'error')
@@ -468,7 +472,13 @@ function Set-SetupBusy {
     param([bool] $Busy)
     $page = $script:Ui.Page
     $script:Ui.Next.Enabled = (-not $Busy) -and (-not ($page -and $page.NextDisabled))
-    $script:Ui.Back.Enabled = (-not $Busy) -and ($script:Ui.Index -gt 0) -and (-not ($page -and $page.BackDisabled))
+    $script:Ui.Back.Enabled = (-not $Busy) -and ($script:Ui.Index -gt 0 -or (Test-SetupAction)) -and (-not ($page -and $page.BackDisabled))
+}
+
+function Test-SetupAction {
+    <# Whether the page belongs to an action started from the status page and not carried out yet: Back and Cancel return there. #>
+    $state = $script:Ui.State
+    return ($state -and $state.Mode -eq 'maintain' -and $state.Flow -ne 'status' -and $script:Ui.Page -and $script:Ui.Page.ConfirmClose -and -not $script:Ui.Job)
 }
 
 # -- pages and flows ---------------------------------------------------------------------------
@@ -523,7 +533,7 @@ function Show-SetupPage {
         $ui.HeaderControl = $extra
         $ui.Title.Width = $bounds.Width - $extra.Width - (S 12)
     }
-    if ($ui.Page.HideBack -or $Index -eq 0) { $ui.Back.Visible = $false }
+    if ($ui.Page.HideBack -or ($Index -eq 0 -and -not (Test-SetupAction))) { $ui.Back.Visible = $false }
     Set-SetupBusy $false
     $content.ResumeLayout()
     $ui.Next.Invalidate()
@@ -556,9 +566,9 @@ function Move-SetupPage {
         }
         Show-SetupPage ($ui.Index + 1)
     } elseif ($ui.Index -gt 0) {
-        if ($page.Keep) { & $page.Keep $ui.State $page }
+        if ($page.Keep) { $null = & $page.Keep $ui.State $page }
         Show-SetupPage ($ui.Index - 1)
-    }
+    } elseif (Test-SetupAction) { Exit-MaintainFlow }
 }
 
 # -- work off the user-interface thread ---------------------------------------------------------

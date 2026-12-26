@@ -29,12 +29,9 @@
     pointer-events: none;
   }
 
-  /* While a dialog is open the page behind it stays still (shared/modal.ts).
-     The page is inert then, but inert stops no scrolling: a wheel turned or a
-     finger dragged over a dialog's header, its backdrop or a body already at
-     its end scrolled the page under it. `none` also keeps a pull on a sheet
-     from reloading the page. Where the page has a scrollbar its place is kept,
-     so nothing behind the scrim shifts sideways. */
+  /* While a dialog is open the page behind it stays still (shared/modal.ts): `inert` stops no scrolling. `none`
+     also keeps a pull on a sheet from reloading the page, and the scrollbar's place is kept, so nothing shifts
+     sideways. */
   html.has-open-dialog {
     overflow: hidden;
     overscroll-behavior: none;
@@ -42,6 +39,11 @@
 
   html.has-open-dialog[data-scrollbar] {
     scrollbar-gutter: stable;
+  }
+
+  /* Full screen the kept place would be a strip of the page beside the film. */
+  html.has-open-dialog[data-scrollbar]:has(:fullscreen) {
+    scrollbar-gutter: auto;
   }
 
   a {

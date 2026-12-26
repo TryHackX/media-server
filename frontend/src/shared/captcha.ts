@@ -1,30 +1,13 @@
 /**
- * Renders whichever challenge the server asks for and hands back its token.
- *
- * Providers:
- *  - reCAPTCHA v2, hCaptcha and Turnstile share one shape from the page's side:
- *    load one script, render a widget into an element, read the solved token back
- *    by widget id;
- *  - reCAPTCHA v3 shows no widget (Google's badge only) and makes a scored token
- *    on demand — `token(action)` runs it on submit, with the action name the
- *    server checks;
- *  - `pow` is our own proof of work: it fetches a puzzle from the bridge and
- *    solves it in a worker while the person types, showing a quiet line of
- *    progress. It needs no third-party script, which is why it is the only
- *    provider that works inside the application pages (their CSP allows our own
- *    scripts alone); the others work on the sign-in page.
- *
- * `token()` is asynchronous for all of them. A token is spent by the request
- * that carries it, so callers `reset()` after every attempt.
- *
- * Rendering of the widget providers is explicit (`render=explicit` plus an
- * `onload` callback), not the providers' default: the default scans the page
- * once, when the script loads — and the script loads once, while the sign-in
- * page draws a fresh form whenever it switches between signing in and
- * registering.
+ * Renders whichever challenge the server asks for and hands back its token, which is spent by the request that
+ * carries it: callers `reset()` after every attempt. Only `pow`, our own proof of work, needs no third-party
+ * script, so only it works inside the application's pages (their CSP). Widgets are rendered explicitly: by default
+ * a provider scans the page once, and the sign-in page draws its form again.
  */
 import { apiBase } from "./config";
+import { el } from "./dom";
 import { t } from "./i18n";
+import { icon } from "./icons";
 import { encodeSolution, solveChallenge, type PowChallenge } from "./pow";
 
 interface WidgetProvider {
@@ -72,6 +55,42 @@ export interface CaptchaWidget {
   reset(): void;
   /** Whether the person has to do something (tick, pick pictures); false for v3 and proof of work. */
   interactive: boolean;
+  trouble(): string;
+}
+
+const SCRIPT_SECONDS = 10;
+/** The bridge takes a solved puzzle for ten minutes from the moment it gave it. */
+const PUZZLE_GOOD_MS = 8 * 60_000;
+
+function loadInto(element: HTMLElement, load: () => Promise<unknown>, loaded: (api: unknown) => void): { trouble(): string } {
+  let trouble = "";
+  const begin = (): void => {
+    trouble = "";
+    element.replaceChildren();
+    element.classList.remove("captcha-widget--missing");
+    const late = window.setTimeout(missing, SCRIPT_SECONDS * 1000);
+    void load()
+      .then((api) => {
+        window.clearTimeout(late);
+        if (trouble) element.replaceChildren();
+        trouble = "";
+        element.classList.remove("captcha-widget--missing");
+        loaded(api);
+      })
+      .catch(() => {
+        window.clearTimeout(late);
+        missing();
+      });
+  };
+  const missing = (): void => {
+    trouble = t("Nie udało się wczytać sprawdzenia antybotowego. Wyłącz blokowanie reklam dla tej strony i spróbuj ponownie.");
+    const again = el("button", { className: "button button--secondary", attrs: { type: "button" } }, icon("refresh"), t("Spróbuj ponownie"));
+    again.addEventListener("click", begin);
+    element.classList.add("captcha-widget--missing");
+    element.replaceChildren(el("p", { text: trouble }), again);
+  };
+  begin();
+  return { trouble: () => trouble };
 }
 
 const scripts = new Map<string, Promise<unknown>>();
@@ -120,24 +139,23 @@ function mountWidget(name: string, definition: WidgetProvider, siteKey: string):
   const renderInto = (loaded: WidgetApi): void => {
     if (widgetId === null) widgetId = loaded.render(element, { sitekey: siteKey, theme: "dark" });
   };
-  void loadScript(name, definition.script, definition.global, true)
-    .then((loaded) => {
-      api = loaded as WidgetApi;
-      if (element.isConnected) {
-        renderInto(api);
-        return;
-      }
-      const observer = new MutationObserver(() => {
-        if (!element.isConnected || !api) return;
-        observer.disconnect();
-        renderInto(api);
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-    })
-    .catch(() => undefined);
+  const script = loadInto(element, () => loadScript(name, definition.script, definition.global, true), (loaded) => {
+    api = loaded as WidgetApi;
+    if (element.isConnected) {
+      renderInto(api);
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      if (!element.isConnected || !api) return;
+      observer.disconnect();
+      renderInto(api);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   return {
     element,
     interactive: true,
+    trouble: script.trouble,
     token(): Promise<string> {
       if (!api || widgetId === null) return Promise.resolve("");
       try {
@@ -161,13 +179,16 @@ function mountRecaptchaV3(siteKey: string): CaptchaWidget {
   // Nothing to draw: Google's badge appears by itself and says what protects the form.
   const element = document.createElement("div");
   element.className = "captcha-widget captcha-widget--invisible";
-  const ready = loadScript(`recaptcha_v3:${siteKey}`, `https://www.google.com/recaptcha/api.js?render=${encodeURIComponent(siteKey)}`, "grecaptcha", false);
+  const load = (): Promise<unknown> =>
+    loadScript(`recaptcha_v3:${siteKey}`, `https://www.google.com/recaptcha/api.js?render=${encodeURIComponent(siteKey)}`, "grecaptcha", false);
+  const script = loadInto(element, load, () => undefined);
   return {
     element,
     interactive: false,
+    trouble: script.trouble,
     async token(action: string): Promise<string> {
       try {
-        const api = (await ready) as RecaptchaV3Api;
+        const api = (await load()) as RecaptchaV3Api;
         await new Promise<void>((resolve) => api.ready(resolve));
         return (await api.execute(siteKey, { action })) ?? "";
       } catch {
@@ -247,6 +268,7 @@ function mountProofOfWork(): CaptchaWidget {
   element.append(bar, label);
 
   let attempt: Promise<string> = Promise.resolve("");
+  let givenAt = 0;
   let cancel: () => void = () => undefined;
   const paint = (state: "working" | "done" | "failed", fraction = 0): void => {
     element.dataset.state = state;
@@ -266,6 +288,7 @@ function mountProofOfWork(): CaptchaWidget {
     attempt = (async () => {
       try {
         const challenge = await fetchPowChallenge();
+        givenAt = performance.now();
         if (stop) return "";
         // The search ends somewhere in the range; the bar shows how far it has looked.
         const search = solveInBackground(challenge, (fraction) => { if (!stop) paint("working", fraction); });
@@ -288,7 +311,9 @@ function mountProofOfWork(): CaptchaWidget {
   return {
     element,
     interactive: false,
+    trouble: () => element.dataset.state === "failed" ? t("Nie udało się sprawdzić przeglądarki. Spróbuj ponownie.") : "",
     token(): Promise<string> {
+      if (givenAt > 0 && performance.now() - givenAt > PUZZLE_GOOD_MS) start();
       // A failed attempt (network, a 429) is tried once more before giving up.
       return attempt.then((token) => {
         if (token !== "" || element.dataset.state !== "failed") return token;

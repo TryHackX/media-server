@@ -42,7 +42,7 @@ const fragmentShader = `
     float densityAcc = 0.0;
     vec3 anchor = pos;
 
-    float animTime = uTime * uInternalAnim;
+    float animTime = uInternalAnim;
     float s = sin(animTime);
     float c = cos(animTime);
     mat2 rotAnim = mat2(c, s, -s, c);
@@ -240,7 +240,7 @@ const FractalOrb: VisualizerFactory = ({ container, width: w, height: h, dpr }) 
     uFractalIters: { value: 4 },
     uFractalScale: { value: 0.97 },
     uFractalDecay: { value: -16.7 },
-    uInternalAnim: { value: BASE_INTERNAL_ANIM },
+    uInternalAnim: { value: 0 },
     uSmoothness: { value: 0.031 },
     uAsymmetry: { value: 0.55 },
   };
@@ -339,9 +339,11 @@ const FractalOrb: VisualizerFactory = ({ container, width: w, height: h, dpr }) 
       kickEnergy *= 0.88;
 
       const delta = dt;
-      orbUniforms.uTime.value += delta * (0.5 + smoothedMids * 0.6) * s.speed;
+      const flow = delta * (0.5 + smoothedMids * 0.6) * s.speed;
+      orbUniforms.uTime.value += flow;
       orbUniforms.uDensity.value = BASE_DENSITY * (1.0 + smoothedBass * 0.8 + kickEnergy * 1.5);
-      orbUniforms.uInternalAnim.value = BASE_INTERNAL_ANIM * (1.0 + smoothedMids * 1.2);
+      // Fork: added up. Upstream multiplied the whole time since the start by the loudness, and jumped more the longer it ran.
+      orbUniforms.uInternalAnim.value += flow * BASE_INTERNAL_ANIM * (1.0 + smoothedMids * 1.2);
       atmosphereUniforms.uGlow.value = BASE_GLOW + smoothedBass * 0.6 + kickEnergy * 0.8;
       caPass.uniforms.uAmount.value = BASE_CA + smoothedHighs * 0.04 + kickEnergy * 0.06;
 

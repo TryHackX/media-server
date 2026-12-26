@@ -1,4 +1,4 @@
-import type { PixelImage, RetroFrame, RetroScene } from "../types";
+import type { PixelImage, RetroFrame, RetroScene, RetroTrack } from "../types";
 import { VGA } from "./fonts";
 import { VGA_669 } from "./fonts-8bit";
 import { decimal, hex } from "./notation";
@@ -165,15 +165,14 @@ function drawChrome(): Surface {
 }
 
 /** A DOS name for the track: its first words, upper case, eight letters at most. */
-function fileName(title: string): string {
-  const name = printable(title.split(/\s[—–-]\s/)[0] ?? "", font).toUpperCase().replace(/[^A-Z0-9_]+/g, "").slice(0, 8);
-  return name || "UNTITLED";
+function fileName(name: string): string {
+  const file = printable(name, font).toUpperCase().replace(/[^A-Z0-9_]+/g, "").slice(0, 8);
+  return file || "UNTITLED";
 }
 
 /** The song's message: the title and the artist, each in the middle of its line. */
-function message(title: string): string[] {
-  const [name = "", ...rest] = title.split(/\s[—–]\s/);
-  return [name, rest.join(" — "), ""].map((line) => {
+function message({ name, artist }: RetroTrack): string[] {
+  return [name, artist, ""].map((line) => {
     const text = printable(line, font).replace(/\s+/g, " ").trim().slice(0, MESSAGE_WIDTH);
     return " ".repeat(Math.floor((MESSAGE_WIDTH - text.length) / 2)) + text;
   });
@@ -273,8 +272,8 @@ export function createComposer669(): RetroScene {
   const drawFields = (s: Surface, frame: RetroFrame): void => {
     const speed = speedOf(song.bpm);
     const length = song.length(frame.track.duration);
-    put(s, 64, 0, fileName(frame.track.title), TITLE);
-    message(frame.track.title).forEach((line, index) => put(s, MESSAGE_LEFT, 2 + index, line, TEAL));
+    put(s, 64, 0, fileName(frame.track.name), TITLE);
+    message(frame.track).forEach((line, index) => put(s, MESSAGE_LEFT, 2 + index, line, TEAL));
     put(s, 49, INFO_TOP + 1, hex(song.position, 2), BRIGHT);
     put(s, 49, INFO_TOP + 2, hex(song.pattern, 2), BRIGHT);
     put(s, 49, INFO_TOP + 3, hex(song.row, 2), BRIGHT);

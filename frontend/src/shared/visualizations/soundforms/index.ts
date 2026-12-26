@@ -1,4 +1,5 @@
 import { t } from "../../i18n";
+import { calmMode } from "../calm";
 import { PresetChoice } from "../choice";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup } from "../types";
 import { AudioFeed } from "./audio";
@@ -124,7 +125,9 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
 
   /** One frame of one preset: the scene, then the finish into its next output. */
   const paint = (layer: Layer, now: number): boolean => {
-    const dt = layer.previous ? Math.min(0.1, Math.max(0, (now - layer.previous) / 1000)) : 1 / 60;
+    // The calm mode here is slow motion: none of these scenes flashes.
+    const calm = calmMode();
+    const dt = (layer.previous ? Math.min(0.1, Math.max(0, (now - layer.previous) / 1000)) : 1 / 60) * (calm ? 0.5 : 1);
     layer.previous = now;
     layer.clock += dt;
     // A 1920×1080 picture is 1; a phone held upright, whose scenes are seen wider, gets thinner
@@ -132,13 +135,14 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
     const px = Math.max(0.5, Math.sqrt(pipeline.width * pipeline.height) / 1440);
     const frame: FrameInfo = {
       gl, width: pipeline.width, height: pipeline.height, aspect: pipeline.width / Math.max(1, pipeline.height),
-      time: layer.clock, dt, audio: feed, px, maxPoint
+      time: layer.clock, dt, audio: feed, px, maxPoint, calm
     };
     try {
       pipeline.resizeOutputs(layer.outputs);
       pipeline.begin(layer.preset.background, layer.preset.pattern ?? false, px);
       layer.scene.draw(frame);
-      pipeline.finish(layer.preset.post ?? {}, layer.preset.background, layer.outputs);
+      const post = layer.preset.post ?? {};
+      pipeline.finish(calm ? { ...post, zoomBlur: Math.min(0.05, post.zoomBlur ?? 0) } : post, layer.preset.background, layer.outputs, dt);
       layer.bad = 0;
       return true;
     } catch (error) {
@@ -151,6 +155,7 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
 
   return {
     canvas,
+    calmsItself: true,
     presets: () => choice.list(),
     presetGroups: (): readonly PresetGroup[] => soundformsPresetGroups((id) => choice.offers(id), t),
     chosen: () => choice.chosen,

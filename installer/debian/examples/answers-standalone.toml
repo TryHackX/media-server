@@ -1,5 +1,4 @@
-# Plik odpowiedzi: wersja S — samodzielny serwer publiczny (ten komputer ma
-# publiczny adres i własną domenę).
+# Plik odpowiedzi: „Własna domena” (S), ten komputer ma publiczny adres i własną nazwę.
 #
 #   sudo bash zainstaluj-debian.sh --answers installer/debian/examples/answers-standalone.toml
 #        bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-standalone.toml
@@ -40,3 +39,4 @@ manage = true                         # ufw: SSH, 80 i 443 otwarte, reszta zamkn
 [options]
 fail2ban = true                       # ban w zaporze po serii nieudanych logowań
 start_scan = true
+title_lookup = true                   # pytaj filmweb.pl o gatunki i lata filmów: raz na dobę wysyła tytuły z nazw plików, nic o osobach

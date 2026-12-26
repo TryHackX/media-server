@@ -14,11 +14,11 @@ function plugin(directory) {
   return made;
 }
 
-/** What the list module offers: id, name and the file each entry loads. */
+/** What the list module offers: id, name, the file each entry loads, and whether it moves by the frame. */
 function offered(made) {
   const code = made.load("\0virtual:voltviz-extra");
-  return [...code.matchAll(/\{ id: ("[^"]*"), name: ("[^"]*"), load: \(\) => import\(("[^"]*")\) \}/g)]
-    .map((match) => match.slice(1).map((text) => JSON.parse(text)));
+  return [...code.matchAll(/\{ id: ("[^"]*"), name: ("[^"]*"), load: \(\) => import\(("[^"]*")\)(, perFrame: true)? \}/g)]
+    .map(([, ...parts]) => [...parts.slice(0, 3).map((text) => JSON.parse(text)), parts[3] !== undefined]);
 }
 
 test("the owner's files are offered under the ids favourites and remembered choices know, and nothing else is", () => {
@@ -33,6 +33,7 @@ test("the owner's files are offered under the ids favourites and remembered choi
       ["glowsphere", "Glow Sphere"], ["particlesstream", "Particles Stream"], ["insidequantum", "Inside Quantum"]
     ]));
     assert.ok(list.every(([, , file]) => file.startsWith(folder.replaceAll("\\", "/"))));
+    assert.deepEqual(list.filter(([, , , perFrame]) => perFrame).map(([id]) => id).sort(), ["aurorawaves", "insidequantum", "particlesstream"]);
     rmSync(join(folder, "GlowSphere.ts"));
     assert.ok(!offered(plugin(folder)).some(([id]) => id === "glowsphere"));
   } finally {

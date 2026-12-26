@@ -21,9 +21,10 @@ namespace TryHackX.Setup
         public static Color SidebarRaised = Color.FromArgb(22, 32, 54);
         public static Color SidebarText = Color.FromArgb(232, 238, 247);
         public static Color SidebarMuted = Color.FromArgb(132, 150, 184);
-        public static Color Accent = Color.FromArgb(31, 127, 240);
-        public static Color AccentHover = Color.FromArgb(58, 146, 245);
-        public static Color AccentPressed = Color.FromArgb(22, 103, 199);
+        // Every one of these carries small text or is small text: 4.5 to 1 at least against its ground.
+        public static Color Accent = Color.FromArgb(22, 103, 199);
+        public static Color AccentHover = Color.FromArgb(18, 90, 176);
+        public static Color AccentPressed = Color.FromArgb(14, 74, 148);
         public static Color AccentSoft = Color.FromArgb(235, 244, 255);
         public static Color Window = Color.White;
         public static Color Surface = Color.FromArgb(246, 248, 251);
@@ -31,11 +32,12 @@ namespace TryHackX.Setup
         public static Color Muted = Color.FromArgb(91, 104, 119);
         public static Color Border = Color.FromArgb(214, 221, 230);
         public static Color BorderStrong = Color.FromArgb(160, 172, 188);
-        public static Color Success = Color.FromArgb(22, 148, 98);
+        public static Color Success = Color.FromArgb(15, 118, 78);
         public static Color SuccessSoft = Color.FromArgb(232, 247, 240);
-        public static Color Warning = Color.FromArgb(190, 124, 14);
+        public static Color Warning = Color.FromArgb(146, 92, 6);
         public static Color WarningSoft = Color.FromArgb(255, 246, 224);
         public static Color Danger = Color.FromArgb(204, 61, 74);
+        public static Color DangerHover = Color.FromArgb(184, 50, 63);
         public static Color DangerSoft = Color.FromArgb(253, 236, 238);
         public static Color Disabled = Color.FromArgb(170, 180, 192);
 
@@ -59,6 +61,18 @@ namespace TryHackX.Setup
             path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
             return path;
+        }
+
+        /// <summary>Where the keyboard stands: a dotted line just inside the edge.</summary>
+        public static void FocusRing(Graphics g, int width, int height, float radius, Color color)
+        {
+            RectangleF ring = new RectangleF(3.5f, 3.5f, width - 7.5f, height - 7.5f);
+            using (GraphicsPath path = RoundedRectangle(ring, Math.Max(1f, radius - 3f)))
+            using (Pen pen = new Pen(color))
+            {
+                pen.DashStyle = DashStyle.Dot;
+                g.DrawPath(pen, path);
+            }
         }
 
         public static void Quality(Graphics g)
@@ -294,7 +308,7 @@ namespace TryHackX.Setup
                     text = Color.White;
                     break;
                 case ButtonKind.Danger:
-                    fill = pressed ? Color.FromArgb(170, 44, 56) : (hover ? Color.FromArgb(218, 84, 96) : Theme.Danger);
+                    fill = pressed ? Color.FromArgb(170, 44, 56) : (hover ? Theme.DangerHover : Theme.Danger);
                     text = Color.White;
                     break;
                 case ButtonKind.Ghost:
@@ -336,15 +350,9 @@ namespace TryHackX.Setup
                     using (Pen pen = new Pen(stroke)) { g.DrawPath(pen, path); }
                 }
             }
-            if (Focused && ShowFocusCues && Kind != ButtonKind.Chrome)
+            if (Focused && ShowFocusCues)
             {
-                RectangleF ring = new RectangleF(2.5f, 2.5f, Width - 5.5f, Height - 5.5f);
-                using (GraphicsPath path = Theme.RoundedRectangle(ring, Math.Max(1f, radius - 2f)))
-                using (Pen pen = new Pen(Kind == ButtonKind.Primary || Kind == ButtonKind.Danger ? Color.White : Theme.Accent))
-                {
-                    pen.DashStyle = DashStyle.Dot;
-                    g.DrawPath(pen, path);
-                }
+                Theme.FocusRing(g, Width, Height, radius, Kind == ButtonKind.Primary || Kind == ButtonKind.Danger ? Color.White : Theme.Accent);
             }
 
             TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
@@ -679,6 +687,8 @@ namespace TryHackX.Setup
         {
             Keys key = keyData & Keys.KeyCode;
             if (key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right) { return true; }
+            // Enter chooses a card that is not chosen yet; on the chosen one it is the window's "Next".
+            if (key == Keys.Enter && !isChecked) { return true; }
             return base.IsInputKey(keyData);
         }
 
@@ -755,6 +765,7 @@ namespace TryHackX.Setup
                     g.DrawPath(pen, path);
                 }
             }
+            if (Focused && ShowFocusCues) { Theme.FocusRing(g, Width, Height, Theme.S(8), Theme.Accent); }
             // The radio mark.
             float r = Theme.S(16);
             RectangleF radio = new RectangleF(Theme.S(15), Pad + Theme.S(2), r, r);

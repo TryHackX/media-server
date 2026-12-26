@@ -32,18 +32,32 @@ final class TrustedProxy
      */
     public static function parseList(mixed $configured): array
     {
-        if (!is_string($configured) || trim($configured) === '') {
-            return [];
-        }
-        $parsed = [];
-        foreach (preg_split('/[\s,]+/', trim($configured)) ?: [] as $entry) {
-            $packed = self::normalise($entry);
-            if ($packed !== null && !in_array($packed, $parsed, true)) {
-                $parsed[] = $packed;
-            }
-        }
+        return array_values(array_unique(array_filter(array_map(self::single(...), self::entries($configured)), 'is_string')));
+    }
 
-        return $parsed;
+    /** @return list<string> the entries that name no single address: with one of them everybody behind that proxy counts as one visitor */
+    public static function unreadable(mixed $configured): array
+    {
+        return array_values(array_filter(self::entries($configured), static fn (string $entry): bool => self::single($entry) === null));
+    }
+
+    /** @param list<string> $trusted packed addresses from parseList() */
+    public static function isTrusted(string $remoteAddress, array $trusted): bool
+    {
+        $peer = self::normalise($remoteAddress);
+        return $peer !== null && in_array($peer, $trusted, true);
+    }
+
+    /** @return list<string> */
+    private static function entries(mixed $configured): array
+    {
+        return is_string($configured) ? preg_split('/[\s,]+/', $configured, -1, PREG_SPLIT_NO_EMPTY) ?: [] : [];
+    }
+
+    /** An address written as a range of one (203.0.113.10/32) is that address. */
+    private static function single(string $entry): ?string
+    {
+        return self::normalise((string) preg_replace(str_contains($entry, ':') ? '#/128$#' : '#/32$#', '', $entry));
     }
 
     /**
@@ -51,11 +65,7 @@ final class TrustedProxy
      */
     public static function clientAddress(string $remoteAddress, ?string $forwardedFor, array $trusted): string
     {
-        if ($trusted === []) {
-            return $remoteAddress;
-        }
-        $peer = self::normalise($remoteAddress);
-        if ($peer === null || !in_array($peer, $trusted, true)) {
+        if (!self::isTrusted($remoteAddress, $trusted)) {
             // The request did not come through a proxy we know, so whatever the
             // header says about earlier hops is the client's own claim.
             return $remoteAddress;
@@ -100,11 +110,7 @@ final class TrustedProxy
         if ($directlyHttps) {
             return true;
         }
-        if ($trusted === []) {
-            return false;
-        }
-        $peer = self::normalise($remoteAddress);
-        if ($peer === null || !in_array($peer, $trusted, true)) {
+        if (!self::isTrusted($remoteAddress, $trusted)) {
             return false;
         }
         // The last entry is the one our own peer wrote. Whatever stands to its

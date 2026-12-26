@@ -37,6 +37,9 @@ interface Layer extends StartedLayer<ExternalVisualizer> {
   wanted: Entry;
 }
 
+/** The visualizers whose layers calm themselves inside; the stage does it for the others. */
+const calmsItself = (layer: Layer): boolean => layer.made?.calmsItself === true;
+
 /** The visualizer inside lost the graphics card. */
 class CardLost extends Error {}
 
@@ -65,7 +68,6 @@ export async function createFavorites(analyser: AnalyserNode, options: ExternalO
   let listener: (() => void) | null = null;
   let width = 0;
   let height = 0;
-  let announced = "";
   let destroyed = false;
   const choice = new PresetChoice({
     visualizer: "favorites", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, members, doubtful: true, changed: () => listener?.()
@@ -77,7 +79,7 @@ export async function createFavorites(analyser: AnalyserNode, options: ExternalO
       // The visualizer itself did not start: its other favourites would not either.
       for (const entry of entries) if (entry.visualizer === byId.get(id)?.visualizer) choice.miss(entry.id);
     } else choice.fail(id);
-  });
+  }, 0, (layer) => !calmsItself(layer));
 
   const emptyText = el("p");
   const retry = el("button", { className: "button button--secondary", attrs: { type: "button" } }, t("Spróbuj ponownie"));
@@ -130,7 +132,7 @@ export async function createFavorites(analyser: AnalyserNode, options: ExternalO
     const plugin = sources.find((candidate) => candidate.id === entry.visualizer)!;
     const element = el("div");
     const opened = plugin.external!(analyser, {
-      preset: entry.preset, persist: false, autoFilter: null, ...(options.playback ? { playback: options.playback } : {})
+      preset: entry.preset, persist: false, autoFilter: null, ...(options.playback ? { playback: options.playback } : {}), ...(options.track ? { track: options.track } : {})
     }).catch((error: unknown) => {
       throw new Unavailable(String(error));
     }).then((renderer) => {
@@ -143,16 +145,15 @@ export async function createFavorites(analyser: AnalyserNode, options: ExternalO
         if (!refused(layer, renderer)) listener?.();
       });
       if (width) renderer.resize(width, height);
-      if (announced) renderer.announce(announced);
       return renderer;
     });
     const layer: Layer = Object.assign(startedLayer(id, element, opened, {
-      paint(renderer: ExternalVisualizer, time: number): boolean {
-        renderer.render(time);
+      paint(renderer: ExternalVisualizer, time: number): boolean | "same" {
+        const drew = renderer.render(time) !== false;
         if (renderer.lost?.()) throw new CardLost(plugin.id);
         if (renderer.current() !== layer.wanted.preset) return false;
         layer.id = layer.wanted.id;
-        return true;
+        return drew || "same";
       },
       close: (renderer: ExternalVisualizer) => renderer.destroy()
     }), { plugin, wanted: entry });
@@ -161,6 +162,7 @@ export async function createFavorites(analyser: AnalyserNode, options: ExternalO
 
   return {
     canvas: stage.element,
+    calmsItself: true,
     presets: () => choice.list(),
     presetGroups: (): readonly PresetGroup[] => {
       const offered = new Set(choice.list());
@@ -183,9 +185,8 @@ export async function createFavorites(analyser: AnalyserNode, options: ExternalO
     },
     choose: (id) => choice.choose(id),
     next: () => choice.next(),
-    announce(text: string): void {
-      announced = text;
-      for (const { made } of stage.layers) made?.announce(text);
+    announce(track): void {
+      for (const { made } of stage.layers) made?.announce(track);
     },
     render(time: number): void {
       if (destroyed || !width) return;

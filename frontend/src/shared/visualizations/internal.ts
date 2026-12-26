@@ -7,6 +7,7 @@ import type { FableHost } from "./fable/host";
 import type { MountedOverlay } from "./fable/overlay";
 import { fableSupported } from "./fable/support";
 import { fieldVisualizers } from "./fields";
+import { FrameLimit } from "./frame-limit";
 import { INTERNAL_ORDER } from "./internal-plugin";
 import { psychedelicVisualizers } from "./psychedelic";
 import { radialVisualizers } from "./radial";
@@ -86,7 +87,8 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
   const stage = new FadingStage<Layer>("internal-stage", FADE_MS, (id, error) => {
     console.warn("Internal visualization failed", id, error);
     choice.fail(id);
-  });
+    // The Fable presets have a calm mode of their own (fable/core/post.ts).
+  }, 0, (layer) => layer.element !== host?.canvas);
   let host: FableHost | null = null;
   let overlay: MountedOverlay | null = null;
   let width = 0;
@@ -109,13 +111,15 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
     const waveform = new Uint8Array(new ArrayBuffer(samples));
     const rawFrequency = new Uint8Array(new ArrayBuffer(node.frequencyBinCount));
     const rawWaveform = new Uint8Array(new ArrayBuffer(node.fftSize));
+    const limit = plugin.perFrame ? new FrameLimit() : null;
     let previous = 0;
     plugin.reset?.();
     return {
       id: plugin.id,
       element: canvas,
-      paint(time): boolean {
+      paint(time): boolean | "same" {
         if (!context) throw new Error("Canvas 2D is not available");
+        if (limit?.passes(time) === false) return "same";
         const pixelWidth = Math.max(1, Math.floor(width * scale));
         const pixelHeight = Math.max(1, Math.floor(height * scale));
         if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -209,6 +213,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
 
   return {
     canvas: stage.element,
+    calmsItself: true,
     presets: () => choice.list(),
     presetGroups: (): readonly PresetGroup[] => {
       const offered = new Set(choice.list());
@@ -232,6 +237,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
       stage.play(choice, time, show);
       followOverlay();
     },
+    pause: () => host?.pause(),
     resize(nextWidth: number, nextHeight: number): void {
       const nextScale = Math.min(window.devicePixelRatio || 1, MAX_SCALE);
       if (nextWidth === width && nextHeight === height && nextScale === scale) return;

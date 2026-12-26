@@ -1,15 +1,15 @@
+import { openLayer } from "./places";
+
 /**
- * Modal behaviour shared by every dialog that lives on document.body: while a
- * dialog is open the rest of the page is `inert` (unfocusable, unclickable, hidden
- * from assistive tech), focus moves into the dialog and returns to the invoking
- * element on close, and Escape closes it. Dialogs opt in with `openModal()` and
- * release with the returned function.
+ * Modal behaviour shared by every dialog that lives on document.body: while a dialog is open the rest of the page
+ * is `inert` (unfocusable, unclickable, hidden from assistive tech), focus moves into the dialog and returns to
+ * the invoking element on close, and Escape or the browser's Back closes it.
  */
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export interface ModalOptions {
-  /** Called on Escape (after leaving fullscreen, if any). */
+interface ModalOptions {
+  /** Called on Escape (after leaving fullscreen, if any), on Back, and when the page under the dialog changes. */
   onEscape?: () => void;
   /** Element to focus first; defaults to the first focusable control, then the dialog itself. */
   initialFocus?: HTMLElement | null;
@@ -25,9 +25,7 @@ export interface ModalOptions {
 const openDialogs = new Map<HTMLElement, HTMLElement[]>();
 
 /**
- * The page under an open dialog does not scroll (styles: base.css). Inert as it
- * is, it used to: a wheel or a finger over the dialog's header, its backdrop or
- * a body at its end went on to the page. `data-scrollbar` says the page showed a
+ * The page under an open dialog does not scroll (styles: base.css). `data-scrollbar` says the page showed a
  * scrollbar when the first dialog opened, whose place is then kept.
  */
 function holdPage(held: boolean): void {
@@ -51,11 +49,7 @@ export function openModal(dialog: HTMLElement, options: ModalOptions = {}): () =
   for (const node of madeInert) node.inert = true;
   openDialogs.set(dialog, madeInert);
   holdPage(true);
-  // A dialog opened from inside another one may have been made inert by it,
-  // along with the rest of the page: every dialog that lives on <body> from the
-  // start (the tag editor, the playlist picker, the film viewer) was, the moment
-  // the queue panel opened — and then appeared on top of it deaf to every click
-  // and key. The one being opened is the one thing that must not be inert.
+  // A dialog opened from inside another one may have been made inert by it, along with the rest of the page.
   dialog.inert = false;
   if (!dialog.hasAttribute("tabindex")) dialog.setAttribute("tabindex", "-1");
 
@@ -77,10 +71,7 @@ export function openModal(dialog: HTMLElement, options: ModalOptions = {}): () =
   // Capture phase: nothing inside the dialog (or a stray stopPropagation) can eat it.
   document.addEventListener("keydown", keydown, true);
 
-  // Never a backdrop. Every dialog here opens with its full-screen backdrop as the
-  // first button, so "the first focusable control" was that backdrop — and Space,
-  // the key everyone presses to pause a film, "clicked" it and closed the viewer.
-  // An element with a negative tabindex is not meant to be tabbed to either.
+  // Never the backdrop, which comes first: Space, pressed to pause a film, would close the viewer.
   const target = options.initialFocus
     ?? Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).find(
       (candidate) => candidate.tabIndex >= 0 && !/(^|\s|__)backdrop(\s|$)/.test(candidate.className)
@@ -91,10 +82,12 @@ export function openModal(dialog: HTMLElement, options: ModalOptions = {}): () =
   target.focus({ preventScroll: true });
   window.setTimeout(() => { if (!dialog.contains(document.activeElement)) target.focus({ preventScroll: true }); }, 0);
 
+  const leaveLayer = openLayer(() => options.onEscape?.());
   let released = false;
   return () => {
     if (released) return;
     released = true;
+    leaveLayer();
     document.removeEventListener("keydown", keydown, true);
     openDialogs.delete(dialog);
     if (openDialogs.size === 0) holdPage(false);
@@ -104,12 +97,8 @@ export function openModal(dialog: HTMLElement, options: ModalOptions = {}): () =
     }
     // Closed again under a dialog that is still open: back among what that one holds.
     if (stillHeld.has(dialog)) dialog.inert = true;
-    // Back to whatever had the focus when this dialog opened — also when another
-    // dialog is still open underneath, where that element lives: a question
-    // asked from inside the tag editor returns to the button that asked it. It
-    // used to be restored only after the last dialog closed, so closing an inner
-    // one dropped the focus on <body> and the outer dialog lost the keyboard.
-    // An element that is gone, or inert under a dialog still open, is left alone.
+    // Back to whatever had the focus when this dialog opened, also inside another one still open underneath. An
+    // element that is gone, or inert under that one, is left alone.
     if (previouslyFocused?.isConnected && previouslyFocused.closest("[inert]") === null) {
       previouslyFocused.focus({ preventScroll: true });
     }

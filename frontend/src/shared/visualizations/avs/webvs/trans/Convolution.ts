@@ -7,7 +7,7 @@ import { glslFloatRepr, WebGLVarType } from "../utils";
 import RenderingContext from "../webgl/RenderingContext";
 import ShaderProgram from "../webgl/ShaderProgram";
 import { cpuFrameRun } from "../cpuFrameRun";
-import { convolutionGlsl, convolutionRecursive, convolveAvs, planConvolution } from "./convolutionCpu";
+import { convolutionGlsl, convolutionRecursive, convolveAvs, planConvolution, powerOfTwo } from "./convolutionCpu";
 import { ConvolutionEdges, ConvolutionEdgesGpu, FrameTransfer } from "./convolutionEdges";
 import { ConvolutionWasm } from "./convolutionWasm";
 
@@ -293,13 +293,9 @@ export default class Convolution extends Component {
             return [positive.join(" + ") || "vec3(0.0)", negative.join(" + ") || "vec3(0.0)"];
         };
         const mode = opts.absolute ? "ABSOLUTE" : opts.wrap ? "WRAP" : "SATURATE";
-        let power = 0;
-        while ((1 << power) < divisor) {
-            power++;
-        }
         const division = divisor === 1
             ? "vec3 y = x;"
-            : (1 << power) === divisor
+            : powerOfTwo(divisor) > 0
                 ? "vec3 y = floor(x / " + glslFloatRepr(divisor) + ");"
                 // mul dx by 65536/scale, the high word; split so that float32 stays exact.
                 : "vec3 hi = floor(x / 256.0); vec3 lo = x - hi * 256.0;" +

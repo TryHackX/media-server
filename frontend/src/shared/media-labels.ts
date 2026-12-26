@@ -1,8 +1,4 @@
-/**
- * Names for things a file says about itself in machine words.
- *
- * No imports on purpose, so `node --test` can load it as it is.
- */
+/** Names for things a file says about itself in machine words. */
 
 /** ffprobe's name of a container family, as the three letters people call it. */
 const FAMILY: Record<string, string> = {
@@ -21,13 +17,9 @@ const EXTENSIONS: Record<string, readonly string[]> = {
 };
 
 /**
- * What to call a file's container.
- *
- * ffprobe names the demuxer, and one demuxer reads several formats, so it
- * answers with the whole list: `matroska,webm`, `mov,mp4,m4a,3gp,3g2,mj2`. That
- * list was printed as it came. The file's own extension settles which member of
- * the family this is ("MKV", "MP4"); without a usable extension the family's
- * usual name does.
+ * What to call a file's container. ffprobe names the demuxer, and one demuxer reads several formats, so it answers
+ * with the whole list: `matroska,webm`, `mov,mp4,m4a,3gp,3g2,mj2`. The file's own extension settles which member
+ * of the family this is ("MKV", "MP4"); without a usable extension the family's usual name does.
  */
 export function containerLabel(container: string | null | undefined, extension: string | null | undefined): string | null {
   const ext = (extension ?? "").trim().toLowerCase().replace(/^\./, "");

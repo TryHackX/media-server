@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from media_server import stats
-from media_server.stats import RETENTION_SAMPLES, TRIM_AT, StatsSampler, directory_size, summarise
+from media_server.stats import RETENTION_SAMPLES, TRIM_AT, StatsSampler, directory_size, summarise, thinned
 
 
 def snapshot(**counters: int) -> dict[str, int]:
@@ -193,3 +193,18 @@ def test_the_diary_is_not_read_back_on_every_line(tmp_path: Path, monkeypatch) -
     assert trims == []
     sampler.append({"at": stamp, "n": 201})
     assert trims == [1]
+
+
+def test_a_week_is_drawn_with_a_point_for_every_quarter_of_an_hour_and_loses_nothing() -> None:
+    rows = [
+        {"at": "2026-01-01T00:00:00+00:00", "active": number % 7, "requests": 3, "transfers": 1, "bytes": 10**9 + number,
+         "errors": 0, "restarted": number == 5000, "cache": {"thumbnails": {"bytes": 1, "files": 1}}}
+        for number in range(7 * 24 * 60)
+    ]
+    drawn = thinned(rows)
+    assert len(drawn) <= 720 and sum(row["minutes"] for row in drawn) == len(rows)
+    for name in ("requests", "transfers", "bytes"):
+        assert sum(row[name] for row in drawn) == sum(row[name] for row in rows)
+    assert max(row["active"] for row in drawn) == 6 and sum(row["restarted"] for row in drawn) == 1
+    assert len(json.dumps(drawn)) < 150_000
+    assert [row["minutes"] for row in thinned(rows[:60])] == [1] * 60 and thinned([]) == []

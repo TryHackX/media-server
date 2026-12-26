@@ -4,8 +4,7 @@
  *
  * - A frame a component keeps between frames (Water's previous frame, Video
  *   Delay's queue) lives in the shared temporary texture set under a name lent
- *   from a pool: textures there are never removed (see misc/BufferSave.ts), so
- *   names are reused instead of a new texture for every preset that is loaded.
+ *   from a pool, so the next preset's effects take over the textures of the last.
  * - AVS blends by name; these effects do it in their own shader.
  * - Grain and Scatter roll new dice every frame, as AVS's rand() did.
  */
@@ -62,6 +61,19 @@ export function keepFrame(main): IKeptFrame {
             }
         },
     };
+}
+
+/** How many frames of this size an effect may keep on the graphics card: 128 MB of them. */
+export function keptFrames(w: number, h: number): number {
+    return Math.max(2, Math.floor((128 * 1024 * 1024) / Math.max(1, w * h * 4)));
+}
+
+/** Of the textures nobody keeps a frame in, all but `spare` go: a preset of delays left 373 MB of them. */
+export function trimKept(main, spare: number) {
+    const pool = pools.get(main);
+    while (pool && pool.free.length > spare) {
+        main.getTempTSM().freeTexture(pool.free.pop());
+    }
 }
 
 /** "REPLACE", "ADDITIVE" or "AVERAGE" for an AVS blend name. */

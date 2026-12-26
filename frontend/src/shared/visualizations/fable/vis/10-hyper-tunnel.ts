@@ -627,7 +627,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         uLine: [look.lineWidth, look.lineGain, look.lead, look.paletteRate],
         uFace: [look.faceGain, look.sparkle * (0.12 + 0.9 * f.high + 0.8 * f.hat), look.fill, look.picGain],
         uGain: gentle ? [2.6, 4.0, 0.03, 0.55] : [3.6, 4.6, 0.04, 0.55], uDepth: [1.1, 0.01, 5, 0.18],
-        uFilmSet: look.film, uPane: [look.parity, 0, 0, 0], uEcho: [0.012 + 0.02 * surge, 0.004 * sections[0].turn, 0.7, look.echo],
+        uFilmSet: look.film, uPane: [look.parity, 0, 0, 0], uEcho: [(0.012 + 0.02 * surge) * dt * 60, 0.004 * sections[0].turn * dt * 60, 0.7, look.echo ** (dt * 60)],
         uPicMap: [Math.cos(pictureAngle) * pictureScale, Math.sin(pictureAngle) * pictureScale, 0.12 * Math.sin(f.flow * 0.041), 0.12 * Math.cos(f.flow * 0.033)],
         uStops: look.stops, uCore: look.core
       });

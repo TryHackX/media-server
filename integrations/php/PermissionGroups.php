@@ -209,15 +209,18 @@ final class PermissionGroups
                 ['options' => ['min_range' => $minimum, 'max_range' => $maximum]]
             );
             if ($number === false) {
-                throw new BridgeRequestException("Limit {$limit} musi być liczbą od {$minimum} do {$maximum}.");
+                throw new BridgeRequestException('Jeden z limitów jest poza dozwolonym zakresem.');
             }
             $values[$limit] = $number;
         }
         foreach (self::TEXTS as $text) {
             $values[$text] = self::normalizeExtensions($payload[$text] ?? '');
         }
-        $sortOrder = filter_var($payload['sort_order'] ?? 100, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 9999]]);
-        $values['sort_order'] = $sortOrder === false ? 100 : $sortOrder;
+        // The panel does not send it: a group that is only edited stays where it stood.
+        if ($id === 0 || isset($payload['sort_order'])) {
+            $sortOrder = filter_var($payload['sort_order'] ?? 100, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 9999]]);
+            $values['sort_order'] = $sortOrder === false ? 100 : $sortOrder;
+        }
 
         if ($id > 0) {
             $existing = $this->requireGroup($id);
