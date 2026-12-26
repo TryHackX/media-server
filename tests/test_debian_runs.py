@@ -1444,6 +1444,31 @@ def test_an_answers_file_without_a_language_leaves_the_one_of_the_system(tmp_pat
     assert "nieznany klucz „access.host”" in machine.install("--answers", file).stdout
 
 
+@pytest.mark.parametrize(("system", "asked", "expected", "foreign"), [
+    ("pl_PL.UTF-8", "en", ["Checking this computer", "The private configuration: ", "== Copying the program", "Done. The server is installed."],
+     r".*[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ].*|== (?:Kopia bazy|Migracje|Gotowe)|Sprawdzenie komputera|Pakiety"),
+    ("en_US.UTF-8", "pl", ["Sprawdzenie komputera", "Prywatna konfiguracja: ", "== Kopiowanie drzewa", "Gotowe. Serwer jest zainstalowany."],
+     r"Checking this computer|== (?:Copying|Migrations|Done)|Packages|Done\."),
+], ids=["en", "pl"])
+def test_one_language_from_the_beginning_of_an_installation_to_its_end(
+    tmp_path: Path, system: str, asked: str, expected: list[str], foreign: str
+) -> None:
+    machine = Machine(tmp_path)
+    release, languages = machine.base / "release.sh", machine.base / "languages.txt"
+    release.write_text(f'bash "{(PROJECT_ROOT / "scripts" / "release-debian.sh").as_posix()}" --dry-run "$@" || exit 1\n'
+                       f'exec bash "{(STUBS / "release-stub.sh").as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
+    (machine.bin / "python3").write_text("#!/bin/sh\nexit 0\n", encoding="ascii", newline="\n")
+    (machine.bin / "python3").chmod(0o755)
+    result = _install(machine, "P", "--lang", asked, env={
+        "LANG": system, "TRYHACKX_RELEASE_SCRIPT": release.as_posix(), "THX_STUB_LANGUAGES": languages.as_posix()})
+    said = _said(result)
+    assert result.returncode == 0, said
+    places = [said.index(sentence) for sentence in expected]
+    assert places == sorted(places) and re.findall(foreign, said) == []
+    started = [line.split() for line in languages.read_text(encoding="utf-8").splitlines()]
+    assert {language for _name, language in started} == {asked} and {"apt-get", "mariadb", "systemctl", "runuser", "ufw"} <= {name for name, _language in started}
+
+
 def test_the_polish_options_of_older_notes_still_work(tmp_path: Path) -> None:
     machine = Machine(tmp_path)
     assert "the installer for Debian" in _said(machine.install("--jezyk", "en", "--pomoc"))

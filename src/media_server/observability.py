@@ -14,6 +14,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+from .texts import Sentence
+
 _EXTRA_FIELDS = (
     "event",
     "method",
@@ -73,7 +75,7 @@ def default_log_dir(config_path: Path) -> Path:
     if configured:
         selected = Path(configured).expanduser()
         if not selected.is_absolute():
-            raise ValueError("MEDIA_SERVER_LOG_DIR musi być pełną ścieżką")
+            raise ValueError(Sentence("MEDIA_SERVER_LOG_DIR musi być pełną ścieżką", "MEDIA_SERVER_LOG_DIR must be a full path"))
         return selected.resolve()
     return (config_path.parent.parent / "logs").resolve()
 

@@ -19,11 +19,18 @@ def _known(*parts: str) -> set[str]:
 def test_every_message_is_a_sentence_the_dictionary_knows() -> None:
     known = _known("app", "server", "genres")
     unknown, put_together, count = [], [], 0
-    for file in sorted((ROOT / "integrations/php").rglob("*.php")):
-        source = file.read_text(encoding="utf-8")
+    sources = {file: file.read_text(encoding="utf-8") for file in sorted((ROOT / "integrations/php").rglob("*.php"))}
+    constants = dict(re.findall(r"const (\w+) = '((?:[^'\\]|\\.)*)';", "\n".join(sources.values())))
+    for file, source in sources.items():
         for match in re.finditer(r"new (" + "|".join(SAID) + r")\(\s*(.)", source):
             place = f"{file.name}:{source[: match.start()].count(chr(10)) + 1}"
             words = re.match(r"\(\s*'((?:[^'\\]|\\.)*)'\s*([,)])", source[match.end(1):])
+            named = re.match(r"\(\s*\w+::([A-Z_]+)\s*[,)]", source[match.end(1):])
+            if named:
+                count += 1
+                if constants[named.group(1)] not in known:
+                    unknown.append(f"{place} {constants[named.group(1)]}")
+                continue
             if words is None:
                 # Nothing said (the class has its own words), or a message made elsewhere: a constant, a variable.
                 if match.group(2) in "'\"":

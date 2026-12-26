@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
+from .texts import Sentence
+
 
 class ConfigError(RuntimeError):
     """Raised when the private runtime configuration is unsafe or incomplete."""
@@ -110,28 +112,28 @@ class _Section:
         for part in name.split("."):
             table = table.get(part, {}) if isinstance(table, dict) else None
         if not isinstance(table, dict):
-            raise ConfigError(f"Sekcja [{name}] musi być tabelą TOML")
+            raise ConfigError(Sentence(f"Sekcja [{name}] musi być tabelą TOML", f"The section [{name}] must be a TOML table"))
         self.values = table
         self.name = name
         self.source = source
 
-    def problem(self, name: str, reason: str) -> str:
-        section = ""
+    def problem(self, name: str, polish: str, english: str) -> Sentence:
+        section, setting = "", f"{self.name}.{name}"
         for number, line in enumerate(self.source.splitlines(), 1):
             header = re.fullmatch(r"\s*\[\s*([^\[\]]+?)\s*\]\s*(?:#.*)?", line)
             if header:
                 section = re.sub(r"\s*\.\s*", ".", header[1]).replace('"', "").replace("'", "")
             elif section == self.name and re.match(rf"\s*[\"']?{re.escape(name)}[\"']?\s*=", line):
-                return f"{self.name}.{name} {reason} (linia {number})"
-        return f"{self.name}.{name} {reason}"
+                return Sentence(f"{setting} {polish} (linia {number})", f"{setting} {english} (line {number})")
+        return Sentence(f"{setting} {polish}", f"{setting} {english}")
 
-    def refuse(self, name: str, reason: str) -> NoReturn:
-        raise ConfigError(self.problem(name, reason))
+    def refuse(self, name: str, polish: str, english: str) -> NoReturn:
+        raise ConfigError(self.problem(name, polish, english))
 
     def text(self, name: str, default: str = "") -> str:
         value = self.values.get(name, default)
         if isinstance(value, bool) or not isinstance(value, (str, int)):
-            self.refuse(name, "musi być tekstem w cudzysłowie")
+            self.refuse(name, "musi być tekstem w cudzysłowie", "must be text in quotes")
         return str(value).strip()
 
     def integer(self, name: str, default: int, minimum: int, maximum: int) -> int:
@@ -141,9 +143,9 @@ class _Section:
         except ValueError:
             parsed = None
         if parsed is None:
-            self.refuse(name, "musi być liczbą całkowitą, bez jednostki i cudzysłowu")
+            self.refuse(name, "musi być liczbą całkowitą, bez jednostki i cudzysłowu", "must be a whole number, without a unit or quotes")
         if not minimum <= parsed <= maximum:
-            self.refuse(name, f"musi mieścić się w zakresie {minimum}..{maximum}")
+            self.refuse(name, f"musi mieścić się w zakresie {minimum}..{maximum}", f"must be between {minimum} and {maximum}")
         return parsed
 
     def number(self, name: str, default: float, minimum: float, maximum: float) -> float:
@@ -153,15 +155,15 @@ class _Section:
         except ValueError:
             parsed = None
         if parsed is None:
-            self.refuse(name, "musi być liczbą, bez jednostki i cudzysłowu")
+            self.refuse(name, "musi być liczbą, bez jednostki i cudzysłowu", "must be a number, without a unit or quotes")
         if not minimum <= parsed <= maximum:
-            self.refuse(name, f"musi mieścić się w zakresie {minimum:g}..{maximum:g}")
+            self.refuse(name, f"musi mieścić się w zakresie {minimum:g}..{maximum:g}", f"must be between {minimum:g} and {maximum:g}")
         return parsed
 
     def boolean(self, name: str, default: bool) -> bool:
         value = self.values.get(name, default)
         if not isinstance(value, bool):
-            self.refuse(name, "musi być słowem true albo false, bez cudzysłowu")
+            self.refuse(name, "musi być słowem true albo false, bez cudzysłowu", "must be the word true or false, without quotes")
         return value
 
     def project_path(self, name: str) -> Path | None:
@@ -169,21 +171,23 @@ class _Section:
         if value is None or value == "":
             return None
         if not isinstance(value, str) or any(mark in value for mark in "\0\r\n"):
-            self.refuse(name, "musi być ścieżką w cudzysłowie")
+            self.refuse(name, "musi być ścieżką w cudzysłowie", "must be a path in quotes")
         path = Path(value).expanduser()
         return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
 
 
 def _decode_transfer_key(value: str) -> bytes:
     if value == "GENERATE_WITH_INSTALLER":
-        raise ConfigError("Klucz transferowy nie został wygenerowany")
+        raise ConfigError(Sentence("Klucz transferowy nie został wygenerowany", "The transfer key has not been generated"))
     try:
         padding = "=" * (-len(value) % 4)
         key = base64.urlsafe_b64decode(value + padding)
     except Exception as exc:
-        raise ConfigError("security.transfer_key nie jest poprawnym base64url") from exc
+        raise ConfigError(Sentence("security.transfer_key nie jest poprawnym base64url", "security.transfer_key is not valid base64url")) from exc
     if len(key) != 32:
-        raise ConfigError("security.transfer_key musi kodować dokładnie 32 losowe bajty")
+        raise ConfigError(Sentence(
+            "security.transfer_key musi kodować dokładnie 32 losowe bajty", "security.transfer_key must encode exactly 32 random bytes"
+        ))
     return key
 
 
@@ -208,9 +212,12 @@ def _read(path: Path) -> str:
         return path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         line = path.read_bytes()[: exc.start].count(b"\n") + 1
-        raise ConfigError(f"Plik ustawień {path} nie jest zapisany jako UTF-8 (linia {line}). Zapisz go jeszcze raz z kodowaniem UTF-8.") from exc
+        raise ConfigError(Sentence(
+            f"Plik ustawień {path} nie jest zapisany jako UTF-8 (linia {line}). Zapisz go jeszcze raz z kodowaniem UTF-8.",
+            f"The settings file {path} is not saved as UTF-8 (line {line}). Save it again in UTF-8.",
+        )) from exc
     except OSError as exc:
-        raise ConfigError(f"Nie można odczytać pliku ustawień: {exc}") from exc
+        raise ConfigError(Sentence(f"Nie można odczytać pliku ustawień: {exc}", f"The settings file cannot be read: {exc}")) from exc
 
 
 def _bridge_problems(raw: Mapping[str, object], source: str) -> tuple[list[str], list[str]]:
@@ -222,33 +229,46 @@ def _bridge_problems(raw: Mapping[str, object], source: str) -> tuple[list[str],
         try:
             question()
         except ConfigError as exc:
-            into.append(str(exc))
+            into.append(exc.args[0])
 
     session, proxy, mail, app = (_Section(raw, name, source) for name in ("session", "proxy", "mail", "app"))
     name = session.values.get("name")
     if name is not None and (not isinstance(name, str) or re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", name) is None):
-        errors.append(session.problem("name", "może mieć tylko litery i cyfry i zaczyna się od litery"))
+        errors.append(session.problem("name", "może mieć tylko litery i cyfry i zaczyna się od litery", "may have only letters and digits and begins with a letter"))
     helo = mail.values.get("helo_name")
     label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
     if helo and (not isinstance(helo, str) or len(helo) > 253 or re.fullmatch(rf"{label}(?:\.{label})*", helo) is None):
-        errors.append(mail.problem("helo_name", "musi być nazwą komputera albo adresem IPv4"))
+        errors.append(mail.problem("helo_name", "musi być nazwą komputera albo adresem IPv4", "must be the name of a computer or an IPv4 address"))
     ask(warnings, lambda: session.boolean("require_https", True))
     ask(warnings, lambda: session.project_path("path"))
     ask(warnings, lambda: mail.integer("port", 587, 1, 65535))
     ask(warnings, lambda: mail.project_path("spool_path"))
     ask(warnings, lambda: mail.integer("spool_days", 14, 1, 3650))
     if str(mail.values.get("security") or "starttls").strip().lower() not in _MAIL_SECURITY:
-        warnings.append(mail.problem("security", "ma nieznaną wartość, więc poczta nie zostanie wysłana: przy porcie 587 wpisz starttls, przy 465 tls"))
+        warnings.append(mail.problem(
+            "security",
+            "ma nieznaną wartość, więc poczta nie zostanie wysłana: przy porcie 587 wpisz starttls, przy 465 tls",
+            "has an unknown value, so no mail will be sent: with port 587 enter starttls, with 465 tls",
+        ))
     base_url = app.values.get("base_url")
     if base_url and (not isinstance(base_url, str) or not base_url.startswith(("https://", "http://", "/"))):
-        warnings.append(app.problem("base_url", "musi być pełnym adresem albo ścieżką zaczynającą się od /"))
+        warnings.append(app.problem(
+            "base_url", "musi być pełnym adresem albo ścieżką zaczynającą się od /", "must be a full address or a path that starts with /"
+        ))
     trusted = proxy.values.get("trusted")
     if trusted is not None and not isinstance(trusted, str):
-        warnings.append(proxy.problem("trusted", "musi być jednym tekstem w cudzysłowie, z adresami po przecinku"))
+        warnings.append(proxy.problem(
+            "trusted", "musi być jednym tekstem w cudzysłowie, z adresami po przecinku", "must be one text in quotes, with commas between the addresses"
+        ))
     else:
         unreadable = [entry for entry in re.split(r"[\s,]+", trusted or "") if entry and not _is_single_address(entry)]
         if unreadable:
-            warnings.append(proxy.problem("trusted", f"ma nieczytelny adres {', '.join(unreadable)}, więc wszyscy goście za tym pośrednikiem liczą się jako jeden"))
+            addresses = ", ".join(unreadable)
+            warnings.append(proxy.problem(
+                "trusted",
+                f"ma nieczytelny adres {addresses}, więc wszyscy goście za tym pośrednikiem liczą się jako jeden",
+                f"has an address that cannot be read: {addresses}, so all visitors behind that proxy count as one",
+            ))
     return errors, warnings
 
 
@@ -263,12 +283,12 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
     selected = Path(path or os.environ.get("MEDIA_SERVER_CONFIG", "config/config.local.toml"))
     selected = selected.expanduser().resolve()
     if not selected.is_file():
-        raise ConfigError(f"Brak konfiguracji: {selected}")
+        raise ConfigError(Sentence(f"Brak konfiguracji: {selected}", f"There is no settings file: {selected}"))
     source = _read(selected)
     try:
         raw = tomllib.loads(source)
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"Plik ustawień {selected} ma błąd zapisu: {exc}") from exc
+        raise ConfigError(Sentence(f"Plik ustawień {selected} ma błąd zapisu: {exc}", f"The settings file {selected} has a mistake in it: {exc}")) from exc
 
     def section(name: str) -> _Section:
         return _Section(raw, name, source)
@@ -280,7 +300,11 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
         allow_remote_bind=values.boolean("allow_remote_bind", False),
     )
     if not _is_loopback(server.host) and not server.allow_remote_bind:
-        values.refuse("host", "wychodzi poza ten komputer; jeśli tak ma być, dopisz allow_remote_bind = true")
+        values.refuse(
+            "host",
+            "wychodzi poza ten komputer; jeśli tak ma być, dopisz allow_remote_bind = true",
+            "reaches beyond this computer; if that is what you want, add allow_remote_bind = true",
+        )
 
     values = section("security")
     security = SecurityConfig(
@@ -298,7 +322,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
     values = section("database")
     password = values.values.get("password", "")
     if isinstance(password, bool) or not isinstance(password, (str, int)):
-        values.refuse("password", "musi być tekstem w cudzysłowie")
+        values.refuse("password", "musi być tekstem w cudzysłowie", "must be text in quotes")
     database = DatabaseConfig(
         host=values.text("host", "127.0.0.1"),
         port=values.integer("port", 3306, 1, 65535),
@@ -307,9 +331,9 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
         password=os.environ.get("MEDIA_SERVER_DB_PASSWORD", str(password)),
     )
     if not _DATABASE_NAME.fullmatch(database.name):
-        values.refuse("name", "może zawierać tylko litery, cyfry i podkreślenia")
+        values.refuse("name", "może zawierać tylko litery, cyfry i podkreślenia", "may have only letters, digits and underscores")
     if not database.user:
-        values.refuse("user", "nie może być pusty")
+        values.refuse("user", "nie może być pusty", "must not be empty")
 
     values = section("backup")
     backup = BackupConfig(folder=values.project_path("folder"), passphrase_file=values.project_path("passphrase_file"))
@@ -333,19 +357,19 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
         subtitle_render_timeout_seconds=values.integer("subtitle_render_timeout_seconds", 1800, 60, 21600),
     )
     if stereo.video_encoder not in {"libx264", "h264_nvenc"}:
-        values.refuse("video_encoder", "może być tylko libx264 albo h264_nvenc")
+        values.refuse("video_encoder", "może być tylko libx264 albo h264_nvenc", "may only be libx264 or h264_nvenc")
 
     roots: dict[str, Path] = {}
     for root_id in section("roots").values:
         if not _ROOT_ID.fullmatch(root_id):
-            raise ConfigError(f"Niepoprawny identyfikator źródła: {root_id!r}")
+            raise ConfigError(Sentence(f"Niepoprawny identyfikator źródła: {root_id!r}", f"Not a valid identifier of a media folder: {root_id!r}"))
         values = section(f"roots.{root_id}")
         folder = values.values.get("path")
         if not isinstance(folder, str) or not Path(folder).expanduser().is_absolute():
-            values.refuse("path", "musi być pełną ścieżką w cudzysłowie")
+            values.refuse("path", "musi być pełną ścieżką w cudzysłowie", "must be a full path in quotes")
         roots[root_id] = Path(folder).expanduser()
     if not roots:
-        raise ConfigError("Należy skonfigurować co najmniej jedno źródło mediów")
+        raise ConfigError(Sentence("Należy skonfigurować co najmniej jedno źródło mediów", "At least one media folder has to be configured"))
 
     errors, warnings = _bridge_problems(raw, source)
     return AppConfig(

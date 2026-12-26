@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -20,6 +21,7 @@ SYSTEMD = PROJECT_ROOT / "deploy" / "systemd"
 UNIT_FILE = SYSTEMD / "tryhackx-media-transfer.service"
 INSTALL_DOC = PROJECT_ROOT / "docs" / "INSTALL-DEBIAN.md"
 
+POLISH = re.compile("[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]")
 SHELL_SCRIPTS = sorted((PROJECT_ROOT / "scripts").glob("*.sh"))
 POWERSHELL_SCRIPTS = sorted((PROJECT_ROOT / "scripts").glob("*.ps1"))
 UNITS = sorted(SYSTEMD.glob("*.service"))
@@ -179,6 +181,60 @@ def test_keep_is_read_as_a_decimal_number(value: str, expected: int) -> None:
     if expected:
         # Only ASCII is compared: on Windows the script's UTF-8 comes back through the console code page.
         assert "--keep" in result.stderr
+
+
+def test_every_sentence_of_the_release_script_has_its_english() -> None:
+    source = re.sub(r"<<'USAGE'.*?^USAGE$", "", RELEASE_SCRIPT.read_text(encoding="utf-8"), flags=re.DOTALL | re.MULTILINE)
+    said, alone = 0, set()
+    for line in source.replace("\\\n", " ").splitlines():
+        if line.lstrip().startswith("#") or re.match(r"(?:say|die|note|step)\(\)", line):
+            continue
+        if not re.search(r"\b(?:say|die|note|step) ", line):
+            assert not POLISH.search(line), line
+            continue
+        words = shlex.shlex(line, posix=True, punctuation_chars=";|&()")
+        words.whitespace_split, words.commenters = True, ""
+        tokens, rest = list(words), []
+        while tokens:
+            token = tokens.pop(0)
+            if token not in {"say", "die", "note", "step"}:
+                rest.append(token)
+                continue
+            sentences = []
+            while tokens and not re.fullmatch(r"[;|&()]+", tokens[0]):
+                sentences.append(tokens.pop(0))
+            said += 1
+            if len(sentences) == 1:
+                alone.update(sentences)
+                continue
+            polish, english = sentences
+            assert polish != english and not POLISH.search(english), line
+            assert sorted(re.findall(r"\$\(.*?\)|\$\w+", polish)) == sorted(re.findall(r"\$\(.*?\)|\$\w+", english)), line
+        assert not POLISH.search(" ".join(rest)), line
+    assert said > 55
+    assert alone == {"  health: $HEALTH_URL", "  $release/runtime -> $STATE_DIR", "  $release/logs    -> $LOG_DIR",
+                     "  current  -> $(link_target $CURRENT_LINK)", "  previous -> $(link_target $PREVIOUS_LINK)"}
+
+
+def test_a_dry_run_and_the_help_are_wholly_in_one_language(tmp_path: Path) -> None:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "python3").write_text("#!/bin/sh\nexit 0\n", encoding="ascii", newline="\n")
+    (tmp_path / "bin" / "python3").chmod(0o755)
+    (tmp_path / "config.toml").write_text("[server]\n", encoding="ascii")
+    options = ["--config", "config.toml", "--prefix", "opt", "--state-dir", "lib", "--log-dir", "log"]
+    said: dict[str, list[str]] = {}
+    for language in ("pl", "en"):
+        said[language] = [subprocess.run(
+            [find_bash(), RELEASE_SCRIPT.as_posix(), *arguments], capture_output=True, cwd=tmp_path, check=code == 0,
+            env={**os.environ, "MEDIA_SERVER_LANGUAGE": language, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"},
+        ).stdout.decode("utf-8") for code, arguments in (
+            (0, ["--help"]), (0, ["--dry-run", "--migrate", "--build-frontend", *options]), (0, ["--dry-run", "--no-venv", "--no-service", *options]), (0, ["--list", *options]))]
+    for polish, english in zip(said["pl"], said["en"], strict=True):
+        assert not POLISH.search(english), english
+        same = set(polish.splitlines()) & set(english.splitlines())
+        assert [line for line in same if line and not re.match(r"  \(dry-run\) |  (?:health:|current|previous|\S+/runtime|\S+/logs) ", line)] == []
+    options = [re.findall(r"^ +(--?[a-z-]+)", said[language][0], re.MULTILINE) for language in ("pl", "en")]
+    assert options[0] == options[1] and len(options[0]) > 20
 
 
 def test_release_script_refuses_to_prune_below_a_rollback() -> None:

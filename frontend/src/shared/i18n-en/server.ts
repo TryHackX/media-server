@@ -124,6 +124,7 @@ export default {
   "Obecne hasło jest nieprawidłowe.": "The current password is wrong.",
   "Potwierdzenie hasła nie pasuje.": "The password confirmation does not match.",
   "Ta nazwa użytkownika jest już zajęta.": "That username is already taken.",
+  "Nazwa użytkownika może mieć 3-32 znaki: litery, cyfry, kropka, podkreślenie lub myślnik.": "A username may have 3-32 characters: letters, digits, a dot, an underscore or a hyphen.",
   "Ten adres e-mail jest już zajęty.": "That e-mail address is already taken.",
   "To jest już Twój obecny adres e-mail.": "That is already your current address.",
   "Nieprawidłowy adres e-mail.": "Invalid e-mail address.",

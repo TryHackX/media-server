@@ -134,10 +134,11 @@ def job_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         status: dict[str, Any] = app.state.backup_status
         if payload.get("operation") == "start" and ready(config) and status["state"] != "running":
             status.update(state="running", reason=None)
+            language = "en" if payload.get("language") == "en" else "pl"
 
             def work() -> None:
                 try:
-                    make_backup(config)
+                    make_backup(config, language)
                 except Exception as error:
                     status.update(state="failed", reason=error.note if isinstance(error, BackupError) else f"Kopia się nie udała\t{error}")
                     raise

@@ -26,6 +26,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from media_server.texts import Sentence, say
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND = PROJECT_ROOT / "frontend"
 LOCAL_CONFIG = PROJECT_ROOT / "config" / "config.local.toml"
@@ -41,7 +45,7 @@ TEXT_SUFFIXES = {
     ".env", ".htaccess", ".editorconfig", ".gitattributes", ".gitignore",
 }
 SECRET_PATTERNS = (
-    ("klucz prywatny PEM", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----")),
+    (Sentence("klucz prywatny PEM", "a private PEM key"), re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP |DSA )?PRIVATE KEY-----")),
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
@@ -98,24 +102,24 @@ def step_pip_check(python: Path) -> None:
 def step_php_lint() -> None:
     php = _which("php")
     if php is None:
-        raise StepSkipped("php nie jest dostępne w PATH")
+        raise StepSkipped(say("php nie jest dostępne w PATH", "php is not in PATH"))
     files = sorted((PROJECT_ROOT / "integrations" / "php").rglob("*.php"))
     if not files:
-        raise RuntimeError("Nie znaleziono plików PHP do sprawdzenia")
+        raise RuntimeError(say("Nie znaleziono plików PHP do sprawdzenia", "There are no PHP files to check"))
     for file in files:
         result = subprocess.run([php, "-l", str(file)], capture_output=True, text=True, encoding="utf-8")
         if result.returncode != 0:
             print(result.stdout, result.stderr, sep="", end="")
             raise RuntimeError(f"php -l: {file.relative_to(PROJECT_ROOT)}")
-    print(f"php -l: {len(files)} plików bez błędów składni")
+    print(say(f"php -l: {len(files)} plików bez błędów składni", f"php -l: {len(files)} files without syntax errors"))
 
 
 def _npm() -> str:
     npm = _which("npm.cmd", "npm")
     if npm is None:
-        raise StepSkipped("npm nie jest dostępne w PATH")
+        raise StepSkipped(say("npm nie jest dostępne w PATH", "npm is not in PATH"))
     if not (FRONTEND / "node_modules").is_dir():
-        raise StepSkipped("brak frontend/node_modules — uruchom najpierw npm ci")
+        raise StepSkipped(say("brak frontend/node_modules — uruchom najpierw npm ci", "frontend/node_modules is missing; run npm ci first"))
     return npm
 
 
@@ -181,13 +185,16 @@ def _private_values() -> list[tuple[str, str]]:
 
 def step_secrets() -> None:
     files = _git_visible_files()
-    source = "git (pliki nieignorowane)"
+    source = say("git (pliki nieignorowane)", "git, without the files it ignores")
     if files is None:
         files = _fallback_files()
-        source = "przegląd katalogu (poza git)"
+        source = say("przegląd katalogu (poza git)", "the folder itself, without git")
     for private in PRIVATE_FILES:
         if private in files:
-            raise RuntimeError(f"Prywatny plik jest widoczny dla git — dopisz do .gitignore: {private.relative_to(PROJECT_ROOT)}")
+            name = private.relative_to(PROJECT_ROOT)
+            raise RuntimeError(say(
+                f"Prywatny plik jest widoczny dla git — dopisz do .gitignore: {name}", f"git can see a private file; add it to .gitignore: {name}"
+            ))
     private_values = _private_values()
     findings: list[str] = []
     scanned = 0
@@ -202,25 +209,28 @@ def step_secrets() -> None:
         relative = file.relative_to(PROJECT_ROOT)
         for label, pattern in SECRET_PATTERNS:
             if pattern.search(text):
-                findings.append(f"{relative}: {label}")
+                findings.append(f"{relative}: {say(label)}")
         for label, value in private_values:
             if value in text:
-                findings.append(f"{relative}: zawiera wartość {label} z config.local.toml")
+                findings.append(say(f"{relative}: zawiera wartość {label} z config.local.toml", f"{relative}: holds the value of {label} from config.local.toml"))
     if findings:
-        raise RuntimeError("Możliwe sekrety w repozytorium:\n  " + "\n  ".join(findings))
-    print(f"skan sekretów: {scanned} plików tekstowych ({source}), {len(private_values)} prywatnych wartości porównanych")
+        raise RuntimeError(say("Możliwe sekrety w repozytorium:", "There may be secrets in the repository:") + "\n  " + "\n  ".join(findings))
+    print(say(
+        f"skan sekretów: {scanned} plików tekstowych ({source}), {len(private_values)} prywatnych wartości porównanych",
+        f"scan for secrets: {scanned} text files ({source}), {len(private_values)} private values compared",
+    ))
 
 
 def step_pip_audit(python: Path) -> None:
     lock = PROJECT_ROOT / "requirements-dev.lock"
     if not lock.is_file():
-        raise RuntimeError("Brak requirements-dev.lock")
+        raise RuntimeError(say("Brak requirements-dev.lock", "requirements-dev.lock is missing"))
     if _which("pip-audit"):
         command = ["pip-audit"]
     elif _which("uvx"):
         command = ["uvx", "pip-audit"]
     else:
-        raise StepSkipped("brak pip-audit i uvx — zainstaluj uv albo pip-audit")
+        raise StepSkipped(say("brak pip-audit i uvx — zainstaluj uv albo pip-audit", "pip-audit and uvx are missing; install uv or pip-audit"))
     _run(command + ["--require-hashes", "--progress-spinner", "off", "-r", str(lock)])
 
 
@@ -251,11 +261,15 @@ def main(argv: list[str] | None = None) -> int:
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--audit", action="store_true", help="Uruchom również audyty zależności (wymagają sieci)")
-    parser.add_argument("--fast", action="store_true", help="Pomiń wolne testy instalatorów (przed wydaniem potrzebne są wszystkie)")
-    parser.add_argument("--only", help="Lista kroków rozdzielona przecinkami, np. ruff,pytest")
-    parser.add_argument("--strict", action="store_true", help="Traktuj pominięte kroki jako błąd (CI)")
-    parser.add_argument("--list", action="store_true", help="Wypisz dostępne kroki i zakończ")
+    parser.add_argument("--audit", action="store_true", help=say(
+        "Uruchom również audyty zależności (wymagają sieci)", "Also audit the dependencies (this needs the network)"
+    ))
+    parser.add_argument("--fast", action="store_true", help=say(
+        "Pomiń wolne testy instalatorów (przed wydaniem potrzebne są wszystkie)", "Leave out the slow tests of the installers (a release needs them all)"
+    ))
+    parser.add_argument("--only", help=say("Lista kroków rozdzielona przecinkami, np. ruff,pytest", "Steps separated by commas, for example ruff,pytest"))
+    parser.add_argument("--strict", action="store_true", help=say("Traktuj pominięte kroki jako błąd (CI)", "Count a skipped step as a failure (CI)"))
+    parser.add_argument("--list", action="store_true", help=say("Wypisz dostępne kroki i zakończ", "List the steps and end"))
     args = parser.parse_args(argv)
 
     python = _venv_python()
@@ -270,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
         wanted = [name.strip() for name in args.only.split(",") if name.strip()]
         unknown = sorted(set(wanted) - {step.name for step in steps})
         if unknown:
-            print("Nieznane kroki: " + ", ".join(unknown), file=sys.stderr)
+            print(say("Nieznane kroki: ", "Unknown steps: ") + ", ".join(unknown), file=sys.stderr)
             return 2
         selected = [step for step in steps if step.name in wanted]
     elif not args.audit:
@@ -285,21 +299,23 @@ def main(argv: list[str] | None = None) -> int:
         except StepSkipped as skipped:
             outcomes.append(Outcome(step.name, "FAIL" if args.strict else "SKIP", time.perf_counter() - started, str(skipped)))
         except (subprocess.CalledProcessError, RuntimeError, OSError) as failure:
-            detail = str(failure) if not isinstance(failure, subprocess.CalledProcessError) else f"kod wyjścia {failure.returncode}"
+            detail = str(failure)
+            if isinstance(failure, subprocess.CalledProcessError):
+                detail = say(f"kod wyjścia {failure.returncode}", f"exit code {failure.returncode}")
             outcomes.append(Outcome(step.name, "FAIL", time.perf_counter() - started, detail))
         else:
             outcomes.append(Outcome(step.name, "OK", time.perf_counter() - started))
 
-    print("\n=== podsumowanie ===")
+    print(say("\n=== podsumowanie ===", "\n=== summary ==="))
     width = max(len(outcome.name) for outcome in outcomes)
     for outcome in outcomes:
         suffix = f"  {outcome.detail}" if outcome.detail else ""
         print(f"[{outcome.status:4}] {outcome.name:<{width}}  {outcome.seconds:6.1f}s{suffix}")
     failed = [outcome for outcome in outcomes if outcome.status == "FAIL"]
     if failed:
-        print(f"\nNiepowodzenie: {len(failed)} z {len(outcomes)} kroków", file=sys.stderr)
+        print(say(f"\nNiepowodzenie: {len(failed)} z {len(outcomes)} kroków", f"\nFailed: {len(failed)} of {len(outcomes)} steps"), file=sys.stderr)
         return 1
-    print(f"\nWszystkie kroki zaliczone ({len(outcomes)}).")
+    print(say(f"\nWszystkie kroki zaliczone ({len(outcomes)}).", f"\nAll steps passed ({len(outcomes)})."))
     return 0
 
 

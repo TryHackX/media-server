@@ -60,7 +60,9 @@ final class AdminActions
         if ($start) {
             $this->context->requireConfirmed($identity);
         }
-        $said = $this->context->service()->post('/v1/stats/backup', ['operation' => $start ? 'start' : 'status']);
+        $said = $this->context->service()->post('/v1/stats/backup', $start
+            ? ['operation' => 'start', 'language' => (new Preferences($this->context->database))->preferences($identity)['language']]
+            : ['operation' => 'status']);
         if ($start && $said['ready'] === true) {
             (new AuditLog($this->context->database))->audit($identity->userId, 'backup.start', 'settings', null);
         }

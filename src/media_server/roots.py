@@ -7,6 +7,7 @@ from typing import Any
 from .catalog import _ROOT_KINDS, CatalogError, _register_root, _validate_schema
 from .config import AppConfig
 from .database import connect_rows
+from .texts import Sentence
 
 
 def _recorded(connection: Any) -> dict[str, dict[str, Any]]:
@@ -47,13 +48,18 @@ def sync_roots(
     """Record the kind of the named roots and, when asked, switch off the ones no longer configured."""
     unknown = sorted(set(kinds) - set(config.roots))
     if unknown:
-        raise CatalogError("Źródła nie ma w konfiguracji: " + ", ".join(unknown))
+        names = ", ".join(unknown)
+        raise CatalogError(Sentence(f"Źródła nie ma w konfiguracji: {names}", f"No such media folder in the settings file: {names}"))
     invalid = sorted(f"{slug}={kind}" for slug, kind in kinds.items() if kind not in _ROOT_KINDS)
     if invalid:
-        raise CatalogError("Nieznany rodzaj źródła (music, movies albo mixed): " + ", ".join(invalid))
+        names = ", ".join(invalid)
+        raise CatalogError(Sentence(
+            f"Nieznany rodzaj źródła (music, movies albo mixed): {names}", f"Unknown kind of media folder (music, movies or mixed): {names}"
+        ))
     missing = sorted(slug for slug in kinds if not config.roots[slug].is_dir())
     if missing:
-        raise CatalogError("Katalog źródła nie istnieje: " + ", ".join(missing))
+        names = ", ".join(missing)
+        raise CatalogError(Sentence(f"Katalog źródła nie istnieje: {names}", f"The folder does not exist: {names}"))
 
     registered: list[dict[str, Any]] = []
     disabled: list[str] = []

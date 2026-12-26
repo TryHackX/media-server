@@ -36,6 +36,10 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from media_server.texts import say
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MAGIC = b"THXBAK1\n"
 MINIMUM_PASSPHRASE = 12
@@ -64,9 +68,10 @@ def _crypto():
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
     except ImportError as exc:
-        raise BackupError(
-            "Brak pakietu cryptography — uruchom ten skrypt Pythonem z .venv (np. .venv\\Scripts\\python.exe)."
-        ) from exc
+        raise BackupError(say(
+            "Brak pakietu cryptography — uruchom ten skrypt Pythonem z .venv (np. .venv\\Scripts\\python.exe).",
+            "The package cryptography is missing. Run this script with the Python from .venv (for example .venv\\Scripts\\python.exe).",
+        )) from exc
     return AESGCM, Scrypt, InvalidTag
 
 
@@ -75,14 +80,16 @@ def _derive(passphrase: str, salt: bytes, parameters: dict[str, int]) -> bytes:
     n, r, p = int(parameters["n"]), int(parameters["r"]), int(parameters["p"])
     # Parameters come from the file being opened: refuse ones that would exhaust memory or protect nothing.
     if n < 2**14 or n > 2**20 or n & (n - 1) or not 1 <= r <= 16 or not 1 <= p <= 4:
-        raise BackupError("Plik ma nieprawidłowe parametry wyprowadzania klucza.")
+        raise BackupError(say("Plik ma nieprawidłowe parametry wyprowadzania klucza.", "The file has invalid parameters for deriving the key."))
     return scrypt(salt=salt, length=32, n=n, r=r, p=p).derive(passphrase.encode("utf-8"))
 
 
 def encrypt_bytes(plaintext: bytes, passphrase: str) -> bytes:
     """Seal ``plaintext`` under ``passphrase``: header line, then AES-256-GCM ciphertext."""
     if len(passphrase) < MINIMUM_PASSPHRASE:
-        raise BackupError(f"Hasło kopii musi mieć co najmniej {MINIMUM_PASSPHRASE} znaków.")
+        raise BackupError(say(
+            f"Hasło kopii musi mieć co najmniej {MINIMUM_PASSPHRASE} znaków.", f"The password of a copy must be at least {MINIMUM_PASSPHRASE} characters long."
+        ))
     aesgcm, _scrypt, _invalid = _crypto()
     salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
     header = json.dumps(
@@ -100,27 +107,35 @@ def encrypt_bytes(plaintext: bytes, passphrase: str) -> bytes:
     return MAGIC + header + aesgcm(key).encrypt(nonce, plaintext, MAGIC + header)
 
 
+def _damaged() -> str:
+    return say("Plik kopii jest uszkodzony (nagłówek).", "The file of the copy is damaged (its header).")
+
+
 def decrypt_bytes(blob: bytes, passphrase: str) -> bytes:
     if not blob.startswith(MAGIC):
-        raise BackupError("To nie jest plik kopii sekretów (brak nagłówka THXBAK1).")
+        raise BackupError(say(
+            "To nie jest plik kopii sekretów (brak nagłówka THXBAK1).", "This is not an encrypted copy (the header THXBAK1 is missing)."
+        ))
     header_end = blob.find(b"\n", len(MAGIC))
     if header_end < 0 or header_end > 4096:
-        raise BackupError("Plik kopii jest uszkodzony (nagłówek).")
+        raise BackupError(_damaged())
     header_line = blob[len(MAGIC):header_end + 1]
     try:
         header = json.loads(header_line)
         if header.get("format") != 1 or header.get("cipher") != "AES-256-GCM" or header.get("kdf") != "scrypt":
-            raise BackupError("Nieobsługiwana wersja formatu kopii.")
+            raise BackupError(say("Nieobsługiwana wersja formatu kopii.", "The copy is in a version of the format that is not supported."))
         salt, nonce = base64.b64decode(header["salt"]), base64.b64decode(header["nonce"])
         parameters = {name: int(header[name]) for name in ("n", "r", "p")}
     except (ValueError, KeyError, TypeError) as exc:
-        raise BackupError("Plik kopii jest uszkodzony (nagłówek).") from exc
+        raise BackupError(_damaged()) from exc
     aesgcm, _scrypt, invalid = _crypto()
     key = _derive(passphrase, salt, parameters)
     try:
         return aesgcm(key).decrypt(nonce, blob[header_end + 1:], MAGIC + header_line)
     except invalid as exc:
-        raise BackupError("Nie udało się odszyfrować: złe hasło albo plik został zmieniony.") from exc
+        raise BackupError(say(
+            "Nie udało się odszyfrować: złe hasło albo plik został zmieniony.", "The copy could not be opened: the password is wrong, or the file was changed."
+        )) from exc
 
 
 # -- what goes in ---------------------------------------------------------------------------
@@ -129,7 +144,9 @@ def decrypt_bytes(blob: bytes, passphrase: str) -> bytes:
 def find_config(explicit: Path | None = None) -> Path:
     if explicit is not None:
         if not os.path.isfile(explicit):
-            raise BackupError(f"Nie ma takiego pliku konfiguracji albo brak prawa odczytu: {explicit}")
+            raise BackupError(say(
+                f"Nie ma takiego pliku konfiguracji albo brak prawa odczytu: {explicit}", f"There is no such settings file, or it may not be read: {explicit}"
+            ))
         return explicit.resolve()
     own = PROJECT_ROOT / "config" / "config.local.toml"
     return SYSTEM_CONFIG if not own.is_file() and os.path.isfile(SYSTEM_CONFIG) else own
@@ -167,7 +184,7 @@ def collect_files(root: Path, config: Path, extra: Sequence[str] = ()) -> list[t
     for named in extra:
         path = (Path(named) if Path(named).is_absolute() else root / named).resolve()
         if not path.exists():
-            raise BackupError(f"Nie ma takiego pliku ani katalogu: {named}")
+            raise BackupError(say(f"Nie ma takiego pliku ani katalogu: {named}", f"There is no such file or folder: {named}"))
         folder = path if path.is_dir() else path.parent
         for file in files_of(path):
             if file in found.values():
@@ -183,9 +200,12 @@ def _database_settings(config: Path) -> dict[str, Any]:
     try:
         settings = tomllib.loads(config.read_text(encoding="utf-8")).get("database", {})
     except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise BackupError(f"Nie można odczytać {config}: {exc}") from exc
+        raise BackupError(say(f"Nie można odczytać {config}: {exc}", f"{config} cannot be read: {exc}")) from exc
     if not settings.get("name") or not settings.get("user"):
-        raise BackupError("W konfiguracji brakuje [database] name albo user — nie ma czego zrzucać.")
+        raise BackupError(say(
+            "W konfiguracji brakuje [database] name albo user — nie ma czego zrzucać.",
+            "The settings file has no [database] name or user, so it is not known what to copy.",
+        ))
     return settings
 
 
@@ -211,7 +231,7 @@ def find_mysqldump(explicit: str | None = None, server: str = "") -> str | None:
     if explicit:
         if Path(explicit).is_file():
             return explicit
-        raise BackupError(f"Nie znaleziono mysqldump: {explicit}")
+        raise BackupError(say(f"Nie znaleziono mysqldump: {explicit}", f"mysqldump was not found: {explicit}"))
     version = server.split("-")[0]
 
     def preference(path: Path) -> tuple[bool, list[int]]:
@@ -260,11 +280,14 @@ def dump_database(config_path: Path, mysqldump: str, sink: BinaryIO) -> None:
     finally:
         options_file.unlink(missing_ok=True)
     if code != 0:
-        detail = (said.strip().splitlines() or ["brak komunikatu"])[-1]
-        message = f"mysqldump zakończył się kodem {code}: {detail}"
+        detail = (said.strip().splitlines() or [say("brak komunikatu", "it said nothing")])[-1]
+        message = say(f"mysqldump zakończył się kodem {code}: {detail}", f"mysqldump ended with code {code}: {detail}")
         if "column_statistics" in said:
             fitting = find_mysqldump(server="MariaDB")
-            message += ". To narzędzie MySQL-a, a baza to MariaDB: podaj jej własne przez --mysqldump"
+            message += say(
+                ". To narzędzie MySQL-a, a baza to MariaDB: podaj jej własne przez --mysqldump",
+                ". This is the tool of MySQL, and the database is MariaDB: name its own with --mysqldump",
+            )
             if fitting and Path(fitting) != Path(mysqldump):
                 message += f' "{fitting}"'
         raise BackupError(message)
@@ -276,7 +299,7 @@ def _run_into(command: list[str], sink: BinaryIO) -> tuple[int, str]:
         try:
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
         except OSError as exc:
-            raise BackupError(f"Nie udało się uruchomić mysqldump: {exc}") from exc
+            raise BackupError(say(f"Nie udało się uruchomić mysqldump: {exc}", f"mysqldump could not be started: {exc}")) from exc
         with process:
             assert process.stdout is not None
             try:
@@ -339,7 +362,7 @@ def _safe_members(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
     for member in archive.getmembers():
         name = PurePosixPath(member.name)
         if not member.isfile() or name.is_absolute() or ".." in name.parts or ":" in member.name or "\\" in member.name:
-            raise BackupError(f"Kopia zawiera niedozwolony wpis: {member.name!r}")
+            raise BackupError(say(f"Kopia zawiera niedozwolony wpis: {member.name!r}", f"The copy holds an entry that is not allowed: {member.name!r}"))
         members.append(member)
     return members
 
@@ -356,7 +379,9 @@ def extract_archive(payload: bytes, output_dir: Path) -> list[Path]:
         members = _safe_members(archive)
         clashes = [member.name for member in members if (output_dir / member.name).exists()]
         if clashes:
-            raise BackupError("Katalog docelowy ma już takie pliki (nic nie zostało nadpisane): " + ", ".join(clashes[:5]))
+            raise BackupError(say(
+                "Katalog docelowy ma już takie pliki (nic nie zostało nadpisane): ", "The folder has these files already (nothing was overwritten): "
+            ) + ", ".join(clashes[:5]))
         for member in members:
             target = output_dir / member.name
             source = archive.extractfile(member)
@@ -376,54 +401,73 @@ def read_passphrase(args: argparse.Namespace, *, confirm: bool) -> str:
         try:
             lines = Path(args.passphrase_file).read_text(encoding="utf-8-sig").splitlines()
         except OSError as exc:
-            raise BackupError(f"Nie można odczytać pliku z hasłem: {exc}") from exc
+            raise BackupError(say(f"Nie można odczytać pliku z hasłem: {exc}", f"The file with the password cannot be read: {exc}")) from exc
         return lines[0] if lines else ""
     from_environment = os.environ.get("SECRET_BACKUP_PASSPHRASE")
     if from_environment is not None:
         return from_environment
     if not sys.stdin.isatty():
-        raise BackupError("Brak terminala do zapytania o hasło — użyj --passphrase-file albo SECRET_BACKUP_PASSPHRASE.")
-    first = getpass.getpass("Hasło kopii (co najmniej 12 znaków): ")
-    if confirm and getpass.getpass("Powtórz hasło: ") != first:
-        raise BackupError("Hasła nie są identyczne.")
+        raise BackupError(say(
+            "Brak terminala do zapytania o hasło — użyj --passphrase-file albo SECRET_BACKUP_PASSPHRASE.",
+            "There is no terminal to ask for the password in. Use --passphrase-file or SECRET_BACKUP_PASSPHRASE.",
+        ))
+    first = getpass.getpass(say("Hasło kopii (co najmniej 12 znaków): ", "Password of the copy (at least 12 characters): "))
+    if confirm and getpass.getpass(say("Powtórz hasło: ", "Repeat the password: ")) != first:
+        raise BackupError(say("Hasła nie są identyczne.", "The passwords do not match."))
     return first
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Zaszyfrowana kopia sekretów instalacji (konfiguracja, klucze, zrzut bazy)")
+    parser = argparse.ArgumentParser(description=say(
+        "Zaszyfrowana kopia sekretów instalacji (konfiguracja, klucze, zrzut bazy)", "An encrypted copy of the settings, the keys and the database"
+    ))
     commands = parser.add_subparsers(dest="command", required=True)
 
     def passphrase_options(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("--passphrase-file", help="Plik, którego pierwsza linia jest hasłem (zamiast pytania)")
+        sub.add_argument("--passphrase-file", help=say(
+            "Plik, którego pierwsza linia jest hasłem (zamiast pytania)", "File whose first line is the password (instead of a question)"
+        ))
 
     def source_options(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("--config", type=Path, metavar="PLIK",
-                         help="Prywatna konfiguracja (domyślnie config/config.local.toml,"
-                              f" na Debianie {SYSTEM_CONFIG.as_posix()})")
-        sub.add_argument("--mysqldump", help="Ścieżka do mysqldump (domyślnie pasujący do serwera: PATH albo WampServer)")
+        sub.add_argument("--config", type=Path, metavar=say("PLIK", "FILE"), help=say(
+            f"Prywatna konfiguracja (domyślnie config/config.local.toml, na Debianie {SYSTEM_CONFIG.as_posix()})",
+            f"The settings file (config/config.local.toml unless given, on Debian {SYSTEM_CONFIG.as_posix()})",
+        ))
+        sub.add_argument("--mysqldump", help=say(
+            "Ścieżka do mysqldump (domyślnie pasujący do serwera: PATH albo WampServer)",
+            "Path of mysqldump (unless given, the one that fits the database server, from PATH or WampServer)",
+        ))
 
-    encrypt = commands.add_parser("encrypt", help="Zrób zaszyfrowaną kopię")
-    encrypt.add_argument("--output", type=Path,
-                         help="Plik wynikowy (domyślnie backups/secrets-<data>.thxbak,"
-                              f" na Debianie w {SYSTEM_BACKUPS.as_posix()})")
-    encrypt.add_argument("--include", action="append", default=[], metavar="ŚCIEŻKA", help="Dodatkowy plik lub katalog")
-    encrypt.add_argument("--no-database", action="store_true", help="Bez zrzutu bazy danych")
+    encrypt = commands.add_parser("encrypt", help=say("Zrób zaszyfrowaną kopię", "Make an encrypted copy"))
+    encrypt.add_argument("--output", type=Path, help=say(
+        f"Plik wynikowy (domyślnie backups/secrets-<data>.thxbak, na Debianie w {SYSTEM_BACKUPS.as_posix()})",
+        f"The file to make (backups/secrets-<date>.thxbak unless given, on Debian in {SYSTEM_BACKUPS.as_posix()})",
+    ))
+    encrypt.add_argument("--include", action="append", default=[], metavar=say("ŚCIEŻKA", "PATH"),
+                         help=say("Dodatkowy plik lub katalog", "Another file or folder to take"))
+    encrypt.add_argument("--no-database", action="store_true", help=say("Bez zrzutu bazy danych", "Without the database"))
     source_options(encrypt)
     passphrase_options(encrypt)
 
-    database = commands.add_parser("database", help="Zrzuć samą bazę do pliku .sql.gz, bez szyfrowania")
-    database.add_argument("--output-dir", type=Path,
-                          help="Folder na zrzuty (domyślnie backups/database,"
-                               f" na Debianie {SYSTEM_BACKUPS.as_posix()}/database)")
-    database.add_argument("--keep", type=int, default=5, metavar="N", help="Ile najnowszych zrzutów zostawić (domyślnie 5)")
+    database = commands.add_parser("database", help=say(
+        "Zrzuć samą bazę do pliku .sql.gz, bez szyfrowania", "Save the database alone in a .sql.gz file, not encrypted"
+    ))
+    database.add_argument("--output-dir", type=Path, help=say(
+        f"Folder na zrzuty (domyślnie backups/database, na Debianie {SYSTEM_BACKUPS.as_posix()}/database)",
+        f"Folder for these copies (backups/database unless given, on Debian {SYSTEM_BACKUPS.as_posix()}/database)",
+    ))
+    database.add_argument("--keep", type=int, default=5, metavar="N",
+                          help=say("Ile najnowszych zrzutów zostawić (domyślnie 5)", "How many of the newest copies to keep (5 unless given)"))
     source_options(database)
 
-    for name, text in (("list", "Pokaż, co jest w kopii"), ("decrypt", "Odtwórz pliki z kopii")):
+    for name, text in (("list", say("Pokaż, co jest w kopii", "Show what is in a copy")), ("decrypt", say("Odtwórz pliki z kopii", "Restore the files of a copy"))):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("file", type=Path)
         passphrase_options(sub)
         if name == "decrypt":
-            sub.add_argument("--output-dir", type=Path, required=True, help="Katalog, do którego trafią pliki (pusty albo nowy)")
+            sub.add_argument("--output-dir", type=Path, required=True, help=say(
+                "Katalog, do którego trafią pliki (pusty albo nowy)", "Folder for the files (empty or new)"
+            ))
     return parser
 
 
@@ -440,18 +484,24 @@ def main(argv: list[str] | None = None) -> int:
             mysqldump = None
             if args.command == "database" or not args.no_database:
                 if not config.is_file():
-                    raise BackupError(
+                    raise BackupError(say(
                         f"Nie widać prywatnej konfiguracji ({config}), więc nie wiadomo, którą bazę zrzucić. Wskaż ją przez"
-                        " --config, a na Debianie uruchom polecenie przez sudo."
-                    )
+                        " --config, a na Debianie uruchom polecenie przez sudo.",
+                        f"The settings file cannot be seen ({config}), so it is not known which database to copy. Name it with"
+                        " --config, and on Debian run the command with sudo.",
+                    ))
                 mysqldump = find_mysqldump(args.mysqldump, server_version(config))
                 if mysqldump is None:
-                    raise BackupError("Nie znaleziono mysqldump — wskaż go przez --mysqldump albo użyj --no-database.")
+                    raise BackupError(say(
+                        "Nie znaleziono mysqldump — wskaż go przez --mysqldump albo użyj --no-database.",
+                        "mysqldump was not found. Name it with --mysqldump or use --no-database.",
+                    ))
         if args.command == "database":
             if args.keep < 1:
-                raise BackupError("--keep musi wynosić co najmniej 1.")
+                raise BackupError(say("--keep musi wynosić co najmniej 1.", "--keep must be at least 1."))
             written_dump = dump_to_folder(config, mysqldump, args.output_dir or backups / "database", args.keep)
-            print(f"Kopia bazy: {written_dump}  ({written_dump.stat().st_size / 1048576:.2f} MiB, bez szyfrowania)")
+            size = f"{written_dump.stat().st_size / 1048576:.2f} MiB"
+            print(say(f"Kopia bazy: {written_dump}  ({size}, bez szyfrowania)", f"Copy of the database: {written_dump}  ({size}, not encrypted)"))
             return 0
         if args.command == "encrypt":
             files = collect_files(PROJECT_ROOT, config, args.include)
@@ -461,20 +511,29 @@ def main(argv: list[str] | None = None) -> int:
                 dump_database(config, mysqldump, buffer)
                 dump = buffer.getvalue()
             if not files and dump is None:
-                raise BackupError("Nie ma czego kopiować: brak prywatnej konfiguracji i brak zrzutu bazy.")
+                raise BackupError(say(
+                    "Nie ma czego kopiować: brak prywatnej konfiguracji i brak zrzutu bazy.", "There is nothing to copy: no settings file and no database."
+                ))
             passphrase = read_passphrase(args, confirm=True)
             sealed = encrypt_bytes(build_archive(files, dump), passphrase)
             target = args.output or backups / f"secrets-{time.strftime('%Y%m%d-%H%M%S')}.thxbak"
             if target.exists():
-                raise BackupError(f"Plik już istnieje i nie zostanie nadpisany: {target}")
+                raise BackupError(say(
+                    f"Plik już istnieje i nie zostanie nadpisany: {target}", f"This file is there already and will not be overwritten: {target}"
+                ))
             with _private_file(target) as handle:
                 handle.write(sealed)
             for name, _path in files:
                 print(f"  + {name}")
             if dump is not None:
-                print(f"  + {DUMP_NAME}  ({len(dump) / 1048576:.1f} MiB przed kompresją)")
-            print(f"Zaszyfrowana kopia: {target}  ({len(sealed) / 1048576:.2f} MiB)")
-            print("Bez hasła tego pliku nie da się odczytać — i bez hasła nie odczytasz go także Ty.")
+                size = f"{len(dump) / 1048576:.1f} MiB"
+                print(say(f"  + {DUMP_NAME}  ({size} przed kompresją)", f"  + {DUMP_NAME}  ({size} before compression)"))
+            size = f"{len(sealed) / 1048576:.2f} MiB"
+            print(say(f"Zaszyfrowana kopia: {target}  ({size})", f"Encrypted copy: {target}  ({size})"))
+            print(say(
+                "Bez hasła tego pliku nie da się odczytać — i bez hasła nie odczytasz go także Ty.",
+                "Without the password nobody can open this file, and neither can you.",
+            ))
             return 0
         blob = args.file.read_bytes()
         payload = decrypt_bytes(blob, read_passphrase(args, confirm=False))
@@ -485,13 +544,16 @@ def main(argv: list[str] | None = None) -> int:
         written = extract_archive(payload, args.output_dir)
         for path in written:
             print(f"  {path}")
-        print(f"Odtworzono {len(written)} plików do {args.output_dir}. To są sekrety w czystej postaci — usuń je po użyciu.")
+        print(say(
+            f"Odtworzono {len(written)} plików do {args.output_dir}. To są sekrety w czystej postaci — usuń je po użyciu.",
+            f"Files restored to {args.output_dir}: {len(written)}. They are secrets anybody can read, so delete them after use.",
+        ))
         return 0
     except BackupError as failure:
-        print(f"Błąd: {failure}", file=sys.stderr)
+        print(say(f"Błąd: {failure}", f"Error: {failure}"), file=sys.stderr)
         return 1
     except OSError as failure:
-        print(f"Błąd: {failure}", file=sys.stderr)
+        print(say(f"Błąd: {failure}", f"Error: {failure}"), file=sys.stderr)
         return 1
 
 

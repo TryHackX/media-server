@@ -18,6 +18,7 @@ from .paths import PathAccessError, resolve_item
 from .security import GrantItem
 from .stats import directory_size
 from .subtitle_pictures import picture_cache_dir
+from .texts import Sentence
 from .webvtt import MAX_SUBTITLE_TRACKS, embedded_subtitle_cache_names
 
 __all__ = ["CACHES", "PruneError", "prune_caches"]
@@ -298,9 +299,10 @@ def prune_caches(
     """Report — and with ``apply`` remove — cache entries no catalogued file would ask for."""
     unknown = sorted(set(only) - set(CACHES))
     if unknown:
-        raise PruneError("Nieznane pamięci podręczne: " + ", ".join(unknown))
+        names = ", ".join(unknown)
+        raise PruneError(Sentence(f"Nieznane pamięci podręczne: {names}", f"Unknown caches: {names}"))
     if not 0 <= grace_days <= 3650:
-        raise PruneError("Okres karencji musi mieścić się w zakresie 0..3650 dni")
+        raise PruneError(Sentence("Okres karencji musi mieścić się w zakresie 0..3650 dni", "The days of grace must be between 0 and 3650"))
     started = time.monotonic()
     moment = time.time() if now is None else now
     report: dict[str, Any] = {"mode": "apply" if apply else "dry-run", "status": "ok", "grace_days": grace_days}

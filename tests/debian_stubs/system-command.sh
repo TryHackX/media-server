@@ -23,6 +23,7 @@ if [[ -n "${THX_STUB_LOG:-}" ]]; then
     for argument in "$@"; do printf ' %s' "$argument" >> "$THX_STUB_LOG"; done
     printf '\n' >> "$THX_STUB_LOG"
 fi
+if [[ -n "${THX_STUB_LANGUAGES:-}" ]]; then printf '%s %s\n' "$name" "${MEDIA_SERVER_LANGUAGE:--}" >> "$THX_STUB_LANGUAGES"; fi
 
 listed() {
     # listed WORD LIST - whether WORD is one of the space-separated words of LIST.

@@ -4,6 +4,10 @@ A dozen lines or so for each release: what a user will notice, and what has to b
 
 ## Unreleased
 
+## 1.8.0 (26.12.2026)
+
+- The commands `media-server …`, the scripts for copies and for installing by hand, and the release script on Debian speak Polish on a Polish system and English on any other, as the installers do; reports in JSON stay as they were. When a copy asked for in the panel fails, the panel says why in the language of the account.
+
 ## 1.7.0 (26.12.2026)
 
 **Guests and accounts**

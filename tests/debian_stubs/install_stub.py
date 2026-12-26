@@ -40,7 +40,7 @@ def main() -> int:
         return 1
     config = Path(args.config)
     if config.exists():
-        print(f"Konfiguracja już istnieje i nie zostanie nadpisana: {config}")
+        print(install._say("Konfiguracja już istnieje i zostaje bez zmian: {path}", path=config))
         return 0
     config.parent.mkdir(parents=True, exist_ok=True)
     text = install._build_config(
@@ -51,7 +51,7 @@ def main() -> int:
     for identifier, path in roots.items():
         text = text.replace(f"path = {install._toml_string(str(Path(path)))}", f"path = {install._toml_string(path)}")
     install._write_private_config(config, text)
-    print(f"Utworzenie prywatnej konfiguracji: {config}")
+    print(install._say("Prywatna konfiguracja: {path}", path=config))
     return 0
 
 

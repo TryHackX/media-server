@@ -57,7 +57,8 @@ with a real library.** Two runs at once need two names.
 - **Every fix has a test** that fails without it.
 - **Dependencies** are pinned. Python: `python scripts/lock-deps.py --upgrade-package NAME`. The page: `package-lock.json`.
 - **Texts for people** are in Polish and English. The page has its dictionaries (`FRONTEND.md`), the installers have files in
-  `installer/lang/` and `installer/debian/lang/`, and the tests say when something is missing.
+  `installer/lang/` and `installer/debian/lang/`, the commands and scripts have both sentences side by side in the code (`say()` in
+  `src/media_server/texts.py` and in `scripts/release-debian.sh`), and the tests say when something is missing.
 - **Secrets** never go into the repository; the `secrets` step of `scripts/check.py` watches over it. The private configuration and
   `frontend/vendor/` are outside git.
 - **The documents say what is true now,** in English. History is in `CHANGELOG.md` and in git. `tests/test_docs.py` checks the links, the names

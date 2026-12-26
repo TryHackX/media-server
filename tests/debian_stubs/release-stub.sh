@@ -13,7 +13,7 @@ if [[ -n "${THX_STUB_LOG:-}" ]]; then
     printf '\n' >> "$THX_STUB_LOG"
 fi
 if [[ "${THX_STUB_RELEASE_FAILS:-0}" != "0" ]]; then
-    printf 'Wydanie odrzucone (atrapa)\n' >&2
+    printf 'release-stub: 1\n' >&2
     exit 1
 fi
 
@@ -23,4 +23,4 @@ mkdir -p "$current/.venv/bin"
 # The interpreter of the release: the same stand-in the system commands use.
 cp "$(dirname -- "${BASH_SOURCE[0]}")/system-command.sh" "$current/.venv/bin/python"
 chmod 0755 "$current/.venv/bin/python"
-printf 'Gotowe: current (atrapa)\n'
+printf 'release-stub: 0\n'

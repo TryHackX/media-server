@@ -1,6 +1,7 @@
 """The bridge with the real service behind it: the key of the panel's jobs, the addresses of files, and the first account."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 import urllib.error
@@ -16,17 +17,18 @@ from bridge_harness import TEST_PASSWORD, BridgeServer
 from php_runner import php_binary
 
 from media_server import accounts, app, routes_jobs
-from media_server.config import SecurityConfig, ThumbnailConfig, TransferConfig
+from media_server.config import BackupConfig, SecurityConfig, ThumbnailConfig, TransferConfig
 
 
 @pytest.fixture
-def together(bridge_db, bridge_php, bridge_library, app_config, tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+def together(bridge_db, bridge_php, bridge_library, app_config, tmp_path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[SimpleNamespace]:
     # The service writes its diary beside the program, and looks for films only where it is told: here is nothing to ask Filmweb about.
     for module in (app, routes_jobs):
         monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
     bridge_library.scan("music", "music", [f"Album {number // 20:02}/{number:03} - Bardzo długa nazwa utworu, żeby lista była duża.mp3" for number in range(300)])
     config = replace(app_config, security=SecurityConfig(transfer_key=bridge_php.transfer_key), transfer=TransferConfig(), database=bridge_db.config,
-                     thumbnails=ThumbnailConfig(cache_path=tmp_path / "thumbnails"), roots={"music": bridge_library.root_path("music")})
+                     thumbnails=ThumbnailConfig(cache_path=tmp_path / "thumbnails"), roots={"music": bridge_library.root_path("music")},
+                     backup=BackupConfig(tmp_path, tmp_path / "haslo.txt") if getattr(request, "param", "") == "copies" else BackupConfig())
     service = uvicorn.Server(uvicorn.Config(app.create_app(config), host="127.0.0.1", port=0, log_config=None, access_log=False))
     thread = threading.Thread(target=service.run, daemon=True)
     thread.start()
@@ -142,3 +144,17 @@ def test_a_copy_is_asked_for_with_the_password_and_says_what_it_lacks(together, 
     # Nothing in the settings file says where copies go, so none is begun, and none is written down as begun.
     assert client.post("admin_backup", {"operation": "start"}).json["backup"]["state"] == "idle"
     assert bridge_db.value("SELECT COUNT(*) FROM audit_log WHERE action = 'backup.start'") == 0
+
+
+@pytest.mark.parametrize("together", ["copies"], indirect=True)
+@pytest.mark.parametrize(("language", "said"), [("pl", "Nie ma takiego pliku konfiguracji"), ("en", "There is no such settings file")])
+def test_why_a_copy_failed_is_said_in_the_language_of_the_account(together, bridge_db, language: str, said: str) -> None:
+    owner = bridge_db.user("owner", role="super_admin")
+    bridge_db.execute("UPDATE users SET preferences_json = %s WHERE id = %s", (json.dumps({"language": language}), owner))
+    client = together.bridge.client()
+    assert client.sign_in("owner").status == 200 and client.confirm().status == 200
+    now, deadline = client.post("admin_backup", {"operation": "start"}).json["backup"], time.monotonic() + 30
+    while now["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.1)
+        now = client.post("admin_backup").json["backup"]
+    assert now["state"] == "failed" and now["reason"]["text"] == "Kopia się nie udała" and now["reason"]["detail"].startswith(said)

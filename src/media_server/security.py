@@ -13,6 +13,8 @@ from typing import Any, Iterable
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .texts import Sentence
+
 _AAD = b"tryhackx-media-transfer:v1"
 _TOKEN_PREFIX = "v1."
 
@@ -130,20 +132,20 @@ def seal_grant(
     manifest: ManifestRef | None = None,
 ) -> str:
     if len(key) != 32:
-        raise ValueError("Klucz transferowy musi mieć 32 bajty")
+        raise ValueError(Sentence("Klucz transferowy musi mieć 32 bajty", "The transfer key must have 32 bytes"))
     if kind not in {"file", "archive"}:
-        raise ValueError("Nieznany rodzaj transferu")
+        raise ValueError(Sentence("Nieznany rodzaj transferu", "Unknown kind of transfer"))
     if disposition not in {"attachment", "inline"}:
-        raise ValueError("Niepoprawny Content-Disposition")
+        raise ValueError(Sentence("Niepoprawny Content-Disposition", "Not a valid Content-Disposition"))
     if not 1 <= ttl_seconds <= 604800:
-        raise ValueError("TTL musi mieścić się w zakresie 1..604800")
+        raise ValueError(Sentence("TTL musi mieścić się w zakresie 1..604800", "The TTL must be between 1 and 604800"))
     purpose = default_purpose(kind, disposition) if purpose is None else purpose
     if purpose not in PURPOSES or not _purpose_fits(purpose, kind, disposition):
-        raise ValueError("Cel transferu nie pasuje do jego rodzaju")
+        raise ValueError(Sentence("Cel transferu nie pasuje do jego rodzaju", "The purpose of the transfer does not fit its kind"))
     if max_streams > 0 and purpose != "compat":
         # The cap is enforced by the compatibility routes only; on any other
         # grant it would read as a limit while limiting nothing.
-        raise ValueError("Limit strumieni dotyczy wyłącznie trybu zgodnego")
+        raise ValueError(Sentence("Limit strumieni dotyczy wyłącznie trybu zgodnego", "The limit of streams is for compatibility mode only"))
 
     issued_at = int(time.time() if now is None else now)
     serialized_items = []
@@ -154,9 +156,11 @@ def seal_grant(
         serialized_items.append(row)
     if manifest is not None:
         if kind != "archive" or serialized_items:
-            raise ValueError("Lista w bazie zastępuje pozycje archiwum, nie pliku")
+            raise ValueError(Sentence("Lista w bazie zastępuje pozycje archiwum, nie pliku", "A list in the database stands for the files of an archive, not for one file"))
     elif not serialized_items or (kind == "file" and len(serialized_items) != 1):
-        raise ValueError("Transfer pliku wymaga jednej pozycji, archiwum co najmniej jednej")
+        raise ValueError(Sentence(
+            "Transfer pliku wymaga jednej pozycji, archiwum co najmniej jednej", "The transfer of a file needs one path, of an archive at least one"
+        ))
 
     payload: dict[str, Any] = {
         "v": 1,
@@ -175,11 +179,13 @@ def seal_grant(
     if subject is not None:
         payload["sub"] = subject
     if not 0 <= max_streams <= 10000:
-        raise ValueError("Limit strumieni musi mieścić się w zakresie 0..10000")
+        raise ValueError(Sentence("Limit strumieni musi mieścić się w zakresie 0..10000", "The limit of streams must be between 0 and 10000"))
     if max_streams > 0:
         payload["max_streams"] = max_streams
     if not 0 <= max_downloads <= 10000:
-        raise ValueError("Limit równoczesnych pobrań musi mieścić się w zakresie 0..10000")
+        raise ValueError(Sentence(
+            "Limit równoczesnych pobrań musi mieścić się w zakresie 0..10000", "The limit of downloads at once must be between 0 and 10000"
+        ))
     if max_downloads > 0 and disposition == "attachment":
         payload["max_downloads"] = max_downloads
     if any(rate) and disposition == "attachment":

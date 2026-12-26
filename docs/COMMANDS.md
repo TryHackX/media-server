@@ -33,7 +33,7 @@ The table gives what follows `media-server`.
 | `token file music "Artist/Album/track.flac" --inline` | a ticket for one file, for finding faults |
 | `token archive --item "music=Artist/Album"` | a ticket for a ZIP archive |
 
-Every command lists its options with `--help`.
+Every command lists its options with `--help`. They speak Polish on a Polish system and English on any other; the JSON of a report is the same on both.
 
 - **A password** never goes on the command line: the program asks for it, and a script passes it on the first line of standard input with
   `--password-stdin`.

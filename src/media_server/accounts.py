@@ -12,14 +12,19 @@ import pymysql
 
 from .config import DatabaseConfig
 from .database import _connect
+from .texts import Sentence
 
 # Mirrors of AccountGateway::USERNAME_PATTERN and ::MINIMUM_PASSWORD_LENGTH — one
 # policy for every way an account comes to be (tests/test_accounts.py compares).
 USERNAME_PATTERN = re.compile(r"[A-Za-z0-9._-]{3,32}")
-USERNAME_RULE = "Nazwa użytkownika może mieć 3-32 znaki: litery, cyfry, kropka, podkreślenie lub myślnik."
+USERNAME_RULE = Sentence(
+    "Nazwa użytkownika może mieć 3-32 znaki: litery, cyfry, kropka, podkreślenie lub myślnik.",
+    "A username may have 3-32 characters: letters, digits, a dot, an underscore or a hyphen.",
+)
 MINIMUM_PASSWORD_LENGTH = 12
 MAXIMUM_PASSWORD_BYTES = 4096
 ROLES = ("super_admin", "admin", "user")
+TAKEN = Sentence("Konto o tej nazwie albo z tym adresem e-mail już istnieje.", "An account with this name or e-mail address already exists.")
 
 # Hashes, verifies its own result and prints nothing else; warnings go to stderr.
 _PHP_HASH = (
@@ -50,17 +55,19 @@ def validate_email(email: str | None) -> str | None:
         return None
     local, separator, domain = email.rpartition("@")
     if not separator or not local or "." not in domain or len(email) > 254 or any(ch.isspace() for ch in email):
-        raise AccountError("Nieprawidłowy adres e-mail.")
+        raise AccountError(Sentence("Nieprawidłowy adres e-mail.", "Invalid e-mail address."))
     return email
 
 
 def validate_password(password: str) -> str:
     if "\0" in password:
-        raise AccountError("Hasło zawiera znak, którego nie można użyć.")
+        raise AccountError(Sentence("Hasło zawiera znak, którego nie można użyć.", "The password contains a character that cannot be used."))
     if len(password) < MINIMUM_PASSWORD_LENGTH:
-        raise AccountError(f"Hasło musi mieć co najmniej {MINIMUM_PASSWORD_LENGTH} znaków.")
+        raise AccountError(Sentence(
+            f"Hasło musi mieć co najmniej {MINIMUM_PASSWORD_LENGTH} znaków.", f"The password must be at least {MINIMUM_PASSWORD_LENGTH} characters long."
+        ))
     if len(password.encode("utf-8")) > MAXIMUM_PASSWORD_BYTES:
-        raise AccountError("Hasło jest za długie.")
+        raise AccountError(Sentence("Hasło jest za długie.", "The password is too long."))
     return password
 
 
@@ -73,12 +80,13 @@ def resolve_php(explicit: str | None) -> str:
         found = shutil.which(explicit)
         if found:
             return found
-        raise AccountError(f"Nie znaleziono PHP: {explicit}")
+        raise AccountError(Sentence(f"Nie znaleziono PHP: {explicit}", f"PHP was not found: {explicit}"))
     found = shutil.which("php")
     if found is None:
-        raise AccountError(
-            "Nie znaleziono PHP w PATH — hasło liczy password_hash() mostu. Wskaż je przez --php."
-        )
+        raise AccountError(Sentence(
+            "Nie znaleziono PHP w PATH — hasło liczy password_hash() mostu. Wskaż je przez --php.",
+            "PHP was not found in PATH, and it makes the hash of the password. Name it with --php.",
+        ))
     return found
 
 
@@ -93,12 +101,15 @@ def php_password_hash(password: str, php: str) -> str:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise AccountError(f"Nie udało się uruchomić PHP ({php}): {exc}") from exc
+        raise AccountError(Sentence(f"Nie udało się uruchomić PHP ({php}): {exc}", f"PHP could not be started ({php}): {exc}")) from exc
     lines = result.stdout.decode("ascii", errors="replace").strip().splitlines()
     hashed = lines[-1].strip() if lines else ""
     if result.returncode != 0 or _HASH_SHAPE.fullmatch(hashed) is None:
         detail = result.stderr.decode("utf-8", errors="replace").strip()[-400:]
-        raise AccountError(f"PHP nie wydało skrótu hasła (kod {result.returncode}). {detail}".strip())
+        raise AccountError(Sentence(
+            f"PHP nie wydało skrótu hasła (kod {result.returncode}). {detail}".strip(),
+            f"PHP did not give the hash of the password (code {result.returncode}). {detail}".strip(),
+        ))
     return hashed
 
 
@@ -113,7 +124,7 @@ def create_account(
     """Insert one active, confirmed account into the system user group."""
     validate_username(username)
     if role not in ROLES:
-        raise AccountError("Nieznana rola.")
+        raise AccountError(Sentence("Nieznana rola.", "Unknown role."))
     try:
         with _connect(database) as connection:
             with connection.cursor() as cursor:
@@ -122,13 +133,16 @@ def create_account(
                     " WHERE table_schema = DATABASE() AND table_name IN ('users', 'permission_groups', 'audit_log')"
                 )
                 if int(cursor.fetchone()[0]) != 3:
-                    raise AccountError("Baza nie ma jeszcze tabel kont — najpierw media-server migrate.")
+                    raise AccountError(Sentence(
+                        "Baza nie ma jeszcze tabel kont — najpierw media-server migrate.",
+                        "The database has no tables for accounts yet. Run media-server migrate first.",
+                    ))
                 cursor.execute(
                     "SELECT 1 FROM users WHERE username = %s OR (%s IS NOT NULL AND email = %s) LIMIT 1",
                     (username, email, email),
                 )
                 if cursor.fetchone() is not None:
-                    raise AccountError("Konto o tej nazwie albo z tym adresem e-mail już istnieje.")
+                    raise AccountError(TAKEN)
                 cursor.execute("SELECT id FROM permission_groups WHERE slug = 'user' AND is_system = 1 LIMIT 1")
                 group = cursor.fetchone()
                 group_id = int(group[0]) if group is not None else None
@@ -147,9 +161,9 @@ def create_account(
                     connection.rollback()
                     raise
     except pymysql.err.IntegrityError as exc:
-        raise AccountError("Konto o tej nazwie albo z tym adresem e-mail już istnieje.") from exc
+        raise AccountError(TAKEN) from exc
     except pymysql.MySQLError as exc:
-        raise AccountError(f"Nie udało się zapisać konta: {exc}") from exc
+        raise AccountError(Sentence(f"Nie udało się zapisać konta: {exc}", f"The account could not be saved: {exc}")) from exc
     return user_id
 
 
@@ -162,7 +176,7 @@ def change_password(database: DatabaseConfig, *, username: str, password_hash: s
             cursor.execute("SELECT id FROM users WHERE username = %s", (username,))
             row = cursor.fetchone()
             if row is None:
-                raise AccountError(f"Nie ma konta „{username}”.")
+                raise AccountError(Sentence(f"Nie ma konta „{username}”.", f'There is no account "{username}".'))
             user_id = int(row[0])
             connection.begin()
             try:
@@ -180,7 +194,7 @@ def change_password(database: DatabaseConfig, *, username: str, password_hash: s
                 connection.rollback()
                 raise
     except pymysql.MySQLError as exc:
-        raise AccountError(f"Nie udało się zmienić hasła: {exc}") from exc
+        raise AccountError(Sentence(f"Nie udało się zmienić hasła: {exc}", f"The password could not be changed: {exc}")) from exc
     return user_id
 
 

@@ -42,9 +42,15 @@ UNPROVEN=".unproven"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-die() { printf 'Błąd: %s\n' "$*" >&2; exit 1; }
-note() { printf '%s\n' "$*"; }
-step() { printf '\n== %s\n' "$*"; }
+case "${MEDIA_SERVER_LANGUAGE:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in
+    pl|pl_*) export MEDIA_SERVER_LANGUAGE="pl" ;;
+    *) export MEDIA_SERVER_LANGUAGE="en" ;;
+esac
+
+say() { if [[ "$MEDIA_SERVER_LANGUAGE" == "pl" ]]; then printf '%s\n' "$1"; else printf '%s\n' "${2-$1}"; fi; }
+die() { printf '%s: ' "$(say 'Błąd' 'Error')" >&2; say "$@" >&2; exit 1; }
+note() { say "$@"; }
+step() { printf '\n== '; say "$@"; }
 
 run() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -57,6 +63,39 @@ run() {
 is_root() { [[ "${EUID:-$(id -u)}" -eq 0 ]]; }
 
 usage() {
+    if [[ "$MEDIA_SERVER_LANGUAGE" != "pl" ]]; then
+        cat <<'USAGE'
+Usage: release-debian.sh [OPTIONS]
+
+  --source FOLDER      the program to release (this repository's folder unless given)
+  --prefix FOLDER      the folder of releases (/opt/tryhackx-media-server unless given)
+  --config FILE        the private configuration of the service
+  --state-dir FOLDER   what stays between releases: the cache and the statistics (linked in as runtime/)
+  --log-dir FOLDER     the logs (linked in as logs/)
+  --service NAME       the systemd unit to restart
+  --user / --group     the account of the service (www-data unless given)
+  --build-frontend     run npm ci and the production build in the new release
+  --migrate            copy the database and apply the migrations before the switch
+  --migrate-config F   the configuration with an account that may change tables (--config unless given)
+  --backup-dir FOLDER  where the copy of the database goes (unless given
+                       /var/backups/tryhackx-media-server/database, the five newest)
+  --no-backup          migrations without a copy of the database, because somebody else made one
+  --keep N             how many releases stay on the disk (3 unless given, at least 2:
+                       current and previous are counted in)
+  --health-url URL     the address that says whether the release works (from the port in the configuration unless given)
+  --timeout SECONDS    how long to wait for health/ready after the restart (60 unless given)
+  --no-service         leave systemd alone (a first installation, before the unit is there)
+  --no-health          do not check whether the release answers
+  --no-venv            skip the installer; the release must already hold its own .venv
+                       (a folder prepared elsewhere). The script checks that.
+  --switch RELEASE     switch `current` to the named release from releases/
+  --rollback           switch `current` to the release that `previous` points at
+  --list               list the releases and end
+  --dry-run            print the steps, change nothing
+  -h, --help           this help
+USAGE
+        return
+    fi
     cat <<'USAGE'
 Użycie: release-debian.sh [OPCJE]
 
@@ -90,7 +129,7 @@ USAGE
 }
 
 require_value() {
-    [[ $# -ge 2 && -n "${2:-}" ]] || die "Opcja $1 wymaga wartości"
+    [[ $# -ge 2 && -n "${2:-}" ]] || die "Opcja $1 wymaga wartości" "The option $1 needs a value"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -119,17 +158,17 @@ while [[ $# -gt 0 ]]; do
         --list) MODE="list"; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
-        *) usage >&2; die "Nieznana opcja: $1" ;;
+        *) usage >&2; die "Nieznana opcja: $1" "Unknown option: $1" ;;
     esac
 done
 
-[[ "$KEEP" =~ ^[0-9]+$ ]] || die "--keep musi być liczbą"
-[[ "$HEALTH_TIMEOUT" =~ ^[0-9]+$ ]] || die "--timeout musi być liczbą sekund"
+[[ "$KEEP" =~ ^[0-9]+$ ]] || die "--keep musi być liczbą" "--keep must be a number"
+[[ "$HEALTH_TIMEOUT" =~ ^[0-9]+$ ]] || die "--timeout musi być liczbą sekund" "--timeout must be a number of seconds"
 # Decimal on purpose: in [[ ]] and (( )) a leading zero means octal.
 KEEP=$((10#$KEEP))
 HEALTH_TIMEOUT=$((10#$HEALTH_TIMEOUT))
 # Pruning never takes the release that --rollback goes back to.
-[[ "$KEEP" -ge 2 ]] || die "--keep musi wynosić co najmniej 2 (current i previous)"
+[[ "$KEEP" -ge 2 ]] || die "--keep musi wynosić co najmniej 2 (current i previous)" "--keep must be at least 2 (current and previous)"
 
 # Without a restart the old process still holds the port and would answer for the new release.
 if [[ "$USE_SERVICE" -ne 1 && -z "$HEALTH_URL" ]]; then
@@ -189,7 +228,7 @@ list_releases() {
     current="$(link_name "$CURRENT_LINK")"
     previous="$(link_name "$PREVIOUS_LINK")"
     if [[ ! -d "$RELEASES" ]]; then
-        note "Brak wydań w $RELEASES"
+        note "Brak wydań w $RELEASES" "There are no releases in $RELEASES"
         return 0
     fi
     for path in "$RELEASES"/*; do
@@ -212,7 +251,8 @@ atomic_link() {
     local target="$1" link="$2" temporary
     # rename(2) does not replace a folder with a link, and `mv` would leave a temporary file behind.
     if [[ -d "$link" && ! -L "$link" ]]; then
-        die "$link jest katalogiem, a ma być dowiązaniem — usuń go albo przenieś, zanim uruchomisz wydanie"
+        die "$link jest katalogiem, a ma być dowiązaniem — usuń go albo przenieś, zanim uruchomisz wydanie" \
+            "$link is a folder and should be a link. Remove it or move it before you make a release"
     fi
     temporary="$(dirname -- "$link")/.$(basename -- "$link").$$"
     # One run can use the same name twice, and `ln` would refuse to overwrite what an interrupted try left.
@@ -224,7 +264,7 @@ atomic_link() {
 service_action() {
     local action="$1"
     if [[ "$USE_SERVICE" -ne 1 ]]; then
-        note "  pominięto systemctl $action $SERVICE (--no-service)"
+        note "  pominięto systemctl $action $SERVICE (--no-service)" "  skipped: systemctl $action $SERVICE (--no-service)"
         return 0
     fi
     run systemctl "$action" "$SERVICE"
@@ -278,21 +318,22 @@ only_missing_roots() {
     for root in $unavailable; do
         [[ "$missing" == *" $root "* ]] || return 1
     done
-    note "  bez folderów, których teraz nie ma: $unavailable"
+    note "  bez folderów, których teraz nie ma: $unavailable" "  without the folders that are not there now: $unavailable"
     return 0
 }
 
 wait_for_health() {
     if [[ "$USE_HEALTH" -ne 1 ]]; then
         if [[ "$USE_SERVICE" -ne 1 ]]; then
-            note "  smoke test pominięty: bez restartu usługi odpowiedziałby stary proces"
+            note "  smoke test pominięty: bez restartu usługi odpowiedziałby stary proces" \
+                "  whether the release answers was not checked: without a restart of the service the old process would answer"
         else
-            note "  pominięto smoke test (--no-health)"
+            note "  pominięto smoke test (--no-health)" "  whether the release answers was not checked (--no-health)"
         fi
         return 0
     fi
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        printf '  (dry-run) czekanie na %s\n' "$HEALTH_URL"
+        note "  (dry-run) czekanie na $HEALTH_URL" "  (dry-run) waiting for $HEALTH_URL"
         return 0
     fi
     # A clock, not a count of turns: a turn takes up to six seconds, and the last one gets only the time that is left.
@@ -306,7 +347,7 @@ wait_for_health() {
         fi
         if curl --fail --silent --max-time "$attempt" "$HEALTH_URL" >/dev/null 2>&1 \
            || only_missing_roots "$(curl --silent --max-time "$attempt" "$HEALTH_URL" 2>/dev/null || true)"; then
-            note "  $HEALTH_URL odpowiada po $((SECONDS - started))s"
+            note "  $HEALTH_URL odpowiada po $((SECONDS - started))s" "  $HEALTH_URL answers after $((SECONDS - started))s"
             return 0
         fi
         [[ "$SECONDS" -lt "$deadline" ]] || return 1
@@ -342,11 +383,11 @@ prune_releases() {
             continue
         fi
         if [[ ! "$name" =~ $RELEASE_NAME_RE ]]; then
-            note "  pominięto obcy katalog: $name"
+            note "  pominięto obcy katalog: $name" "  left alone, not a release: $name"
             continue
         fi
         if [[ -e "$path/$UNPROVEN" ]]; then
-            note "  usuwanie wydania, które nie zadziałało: $name"
+            note "  usuwanie wydania, które nie zadziałało: $name" "  removing a release that never worked: $name"
             run rm -rf -- "$path"
             continue
         fi
@@ -354,7 +395,7 @@ prune_releases() {
             kept=$((kept + 1))
             continue
         fi
-        note "  usuwanie starego wydania: $name"
+        note "  usuwanie starego wydania: $name" "  removing an old release: $name"
         run rm -rf -- "$path"
     done < <(find "$RELEASES" -mindepth 1 -maxdepth 1 -type d | sort -r)
     return 0
@@ -366,54 +407,60 @@ if [[ "$MODE" == "list" ]]; then
 fi
 
 if [[ "$USE_SERVICE" -eq 1 && "$DRY_RUN" -eq 0 ]] && ! is_root; then
-    die "Restart usługi wymaga roota — uruchom przez sudo albo dodaj --no-service"
+    die "Restart usługi wymaga roota — uruchom przez sudo albo dodaj --no-service" \
+        "Restarting the service needs root. Run this with sudo or add --no-service"
 fi
 
 if [[ "$MODE" == "rollback" || "$MODE" == "switch" ]]; then
     # One spelling of the path, `$RELEASES/name`: a link written otherwise would not match when cleaning.
     if [[ "$MODE" == "rollback" ]]; then
         name="$(link_name "$PREVIOUS_LINK")"
-        [[ -n "$name" ]] || die "Brak dowiązania $PREVIOUS_LINK — nie ma dokąd wracać"
+        [[ -n "$name" ]] || die "Brak dowiązania $PREVIOUS_LINK — nie ma dokąd wracać" \
+            "There is no link $PREVIOUS_LINK, so there is nothing to go back to"
     else
         name="$(basename -- "$SWITCH_TO")"
     fi
     target="$RELEASES/$name"
-    [[ -d "$target" ]] || die "Wydanie nie istnieje: $target"
+    [[ -d "$target" ]] || die "Wydanie nie istnieje: $target" "There is no such release: $target"
     if [[ "$USE_HEALTH" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
-        command -v curl >/dev/null 2>&1 || die "Do smoke testu potrzebny jest curl (albo --no-health)"
+        command -v curl >/dev/null 2>&1 || die "Do smoke testu potrzebny jest curl (albo --no-health)" \
+            "Checking whether the release answers needs curl (or --no-health)"
     fi
     previous_name="$(link_name "$CURRENT_LINK")"
     previous=""
     if [[ -n "$previous_name" ]]; then
         previous="$RELEASES/$previous_name"
     fi
-    [[ "$target" != "$previous" ]] || die "To wydanie jest już aktywne: $target"
+    [[ "$target" != "$previous" ]] || die "To wydanie jest już aktywne: $target" "This release is active already: $target"
 
-    step "Przełączenie na $(basename -- "$target")"
+    step "Przełączenie na $(basename -- "$target")" "Switching to $(basename -- "$target")"
     resolve_health_url "$target/.venv/bin/python"
     if [[ -n "$previous" ]]; then
         atomic_link "$previous" "$PREVIOUS_LINK"
     fi
     if ! activate "$target"; then
-        die "Wydanie $(basename -- "$target") nie odpowiada; \`current\` wskazuje na nie — sprawdź journalctl -u $SERVICE"
+        die "Wydanie $(basename -- "$target") nie odpowiada; \`current\` wskazuje na nie — sprawdź journalctl -u $SERVICE" \
+            "The release $(basename -- "$target") does not answer, and \`current\` points at it. Check: journalctl -u $SERVICE"
     fi
     run rm -f -- "$target/$UNPROVEN"
-    note "Gotowe: current -> $(basename -- "$target")"
+    note "Gotowe: current -> $(basename -- "$target")" "Done: current -> $(basename -- "$target")"
     exit 0
 fi
 
 # ---------------------------------------------------------------- nowe wydanie
 [[ -f "$SOURCE/pyproject.toml" && -d "$SOURCE/src/media_server" ]] \
-    || die "To nie wygląda na drzewo projektu: $SOURCE"
-[[ -f "$CONFIG" ]] || die "Brak prywatnej konfiguracji: $CONFIG (utwórz ją instalatorem, docs/INSTALL-DEBIAN.md)"
+    || die "To nie wygląda na drzewo projektu: $SOURCE" "This does not look like the folder of the project: $SOURCE"
+[[ -f "$CONFIG" ]] || die "Brak prywatnej konfiguracji: $CONFIG (utwórz ją instalatorem, docs/INSTALL-DEBIAN.md)" \
+    "There is no private configuration: $CONFIG (make it with the installer, docs/INSTALL-DEBIAN.md)"
 if [[ "$DO_MIGRATE" -eq 1 && ! -r "$MIGRATE_CONFIG" ]]; then
-    die "Nie można odczytać konfiguracji do migracji: $MIGRATE_CONFIG"
+    die "Nie można odczytać konfiguracji do migracji: $MIGRATE_CONFIG" "The configuration for migrations cannot be read: $MIGRATE_CONFIG"
 fi
-command -v python3 >/dev/null 2>&1 || die "Brak python3"
-command -v tar >/dev/null 2>&1 || die "Brak tar"
+command -v python3 >/dev/null 2>&1 || die "Brak python3" "python3 is missing"
+command -v tar >/dev/null 2>&1 || die "Brak tar" "tar is missing"
 # A missing tool stops the release here, and not in `activate`, when `current` already points at the new one.
 if [[ "$USE_HEALTH" -eq 1 && "$DRY_RUN" -eq 0 ]]; then
-    command -v curl >/dev/null 2>&1 || die "Do smoke testu potrzebny jest curl (albo --no-health)"
+    command -v curl >/dev/null 2>&1 || die "Do smoke testu potrzebny jest curl (albo --no-health)" \
+            "Checking whether the release answers needs curl (or --no-health)"
 fi
 
 # Names have to grow with time, because cleaning goes by them: the suffix follows the highest there is, padded with zeros.
@@ -433,15 +480,15 @@ if [[ -e "$release" || "$highest" -gt 0 ]]; then
     release="$RELEASES/$stamp-$(printf '%02d' "$((highest + 1))")"
 fi
 
-step "Nowe wydanie: $release"
-note "  źródło: $SOURCE"
+step "Nowe wydanie: $release" "New release: $release"
+note "  źródło: $SOURCE" "  from: $SOURCE"
 run install -d -m 0755 "$RELEASES"
 make_dir 0750 "$STATE_DIR"
 make_dir 0750 "$STATE_DIR/thumbnails"
 make_dir 0750 "$LOG_DIR"
 run install -d -m 0750 "$release"
 
-step "Kopiowanie drzewa"
+step "Kopiowanie drzewa" "Copying the program"
 # No .git, no environments and no private files; the state comes in through the links below.
 copy_excludes=(
     --exclude=./.git
@@ -478,7 +525,7 @@ else
 fi
 
 if [[ "$USE_VENV" -eq 1 ]]; then
-    step "Środowisko Pythona z requirements.lock"
+    step "Środowisko Pythona z requirements.lock" "The Python environment from requirements.lock"
     install_args=(--config "$CONFIG")
     if [[ "$BUILD_FRONTEND" -eq 1 ]]; then
         install_args+=(--build-frontend)
@@ -489,54 +536,58 @@ if [[ "$USE_VENV" -eq 1 ]]; then
         for family in milkdrop-presets avs-presets shader-visualizers; do
             skipped="$MEDIA_BUILD_CACHE/$family/failed.txt"
             if [[ -s "$skipped" ]]; then
-                note "  pominięte pliki z paczki $family: $(wc -l < "$skipped"), całość w $skipped"
+                note "  pominięte pliki z paczki $family: $(wc -l < "$skipped"), całość w $skipped" \
+                    "  files of the pack $family left out: $(wc -l < "$skipped"), all of them in $skipped"
                 head -n 20 -- "$skipped" | sed 's/^/    /'
             fi
         done
-        step "Sprzątanie po budowaniu interfejsu"
+        step "Sprzątanie po budowaniu interfejsu" "Cleaning up after building the interface"
         run rm -rf -- "$release/frontend/node_modules" "$release/frontend/vendor"
     fi
 elif [[ "$BUILD_FRONTEND" -eq 1 ]]; then
-    die "--build-frontend wymaga instalatora; nie łącz go z --no-venv"
+    die "--build-frontend wymaga instalatora; nie łącz go z --no-venv" "--build-frontend needs the installer; do not use it with --no-venv"
 fi
 
 # The unit names current/.venv/bin/python, so a release without it may not become `current`; --no-venv is for whoever puts it there.
 if [[ "$DRY_RUN" -eq 0 && ! -x "$release/.venv/bin/python" ]]; then
     if [[ "$USE_SERVICE" -eq 1 ]]; then
-        die "Wydanie nie ma $release/.venv/bin/python, a jednostka $SERVICE właśnie tego pliku szuka — nie przełączam na nie \`current\`"
+        die "Wydanie nie ma $release/.venv/bin/python, a jednostka $SERVICE właśnie tego pliku szuka — nie przełączam na nie \`current\`" \
+            "The release has no $release/.venv/bin/python, and the unit $SERVICE starts just that file, so \`current\` stays where it was"
     fi
-    note "  UWAGA: wydanie nie ma .venv/bin/python; z --no-service nikt go teraz nie uruchomi,"
-    note "         ale jednostka systemd na takim wydaniu nie wstanie"
+    note "  UWAGA: wydanie nie ma .venv/bin/python; z --no-service nikt go teraz nie uruchomi," \
+        "  NOTE: the release has no .venv/bin/python; with --no-service nobody starts it now,"
+    note "         ale jednostka systemd na takim wydaniu nie wstanie" "        but the systemd unit will not start on such a release"
 fi
 
-step "Prawa dostępu"
+step "Prawa dostępu" "Permissions"
 # The service and PHP read the code and may not write in it; they write only to the linked state.
 run chmod -R u=rwX,g=rX,o= "$release"
 if is_root; then
     run chown -R "root:$SERVICE_GROUP" "$release"
     if command -v sudo >/dev/null 2>&1 && [[ "$DRY_RUN" -eq 0 ]] \
        && ! sudo -n -u "$SERVICE_USER" test -r "$CONFIG" 2>/dev/null; then
-        note "  UWAGA: $SERVICE_USER może nie mieć prawa odczytu $CONFIG"
-        note "         (oczekiwane: chown root:$SERVICE_GROUP i chmod 0640)"
+        note "  UWAGA: $SERVICE_USER może nie mieć prawa odczytu $CONFIG" "  NOTE: $SERVICE_USER may not be allowed to read $CONFIG"
+        note "         (oczekiwane: chown root:$SERVICE_GROUP i chmod 0640)" "        (expected: chown root:$SERVICE_GROUP and chmod 0640)"
     fi
 fi
 
-step "Dowiązania do trwałego stanu"
+step "Dowiązania do trwałego stanu" "Links to what stays between releases"
 note "  $release/runtime -> $STATE_DIR"
 note "  $release/logs    -> $LOG_DIR"
 run ln -sfn -- "$STATE_DIR" "$release/runtime"
 run ln -sfn -- "$LOG_DIR" "$release/logs"
 
 if [[ "$DO_MIGRATE" -eq 1 && "$USE_BACKUP" -eq 1 ]]; then
-    step "Kopia bazy"
+    step "Kopia bazy" "Copy of the database"
     run "$release/.venv/bin/python" "$release/scripts/secret-backup.py" database \
         --config "$MIGRATE_CONFIG" --output-dir "$BACKUP_DIR" \
-        || die "Kopia bazy się nie udała. Baza i działające wydanie są bez zmian; popraw przyczynę albo zrób kopię sam i dodaj --no-backup"
+        || die "Kopia bazy się nie udała. Baza i działające wydanie są bez zmian; popraw przyczynę albo zrób kopię sam i dodaj --no-backup" \
+            "The copy of the database failed. The database and the running release are unchanged. Remove the cause, or make a copy yourself and add --no-backup"
 fi
 
 if [[ "$DO_MIGRATE" -eq 1 ]]; then
-    step "Migracje"
-    note "  konfiguracja: $MIGRATE_CONFIG"
+    step "Migracje" "Migrations"
+    note "  konfiguracja: $MIGRATE_CONFIG" "  configuration: $MIGRATE_CONFIG"
     run "$release/.venv/bin/python" -m media_server --config "$MIGRATE_CONFIG" migrate
 fi
 
@@ -547,7 +598,7 @@ if [[ -n "$previous_name" ]]; then
 fi
 resolve_health_url "$release/.venv/bin/python"
 
-step "Przełączenie i smoke test"
+step "Przełączenie i smoke test" "Switching, and checking that the new release answers"
 if [[ -n "$HEALTH_URL" ]]; then
     note "  health: $HEALTH_URL"
 fi
@@ -558,24 +609,26 @@ if activate "$release"; then
     fi
 else
     if [[ -n "$previous" ]]; then
-        note "Nowe wydanie nie odpowiada — powrót do $(basename -- "$previous")"
+        note "Nowe wydanie nie odpowiada — powrót do $(basename -- "$previous")" "The new release does not answer. Going back to $(basename -- "$previous")"
         atomic_link "$previous" "$CURRENT_LINK" || true
         service_action restart || true
-        wait_for_health || note "UWAGA: poprzednie wydanie też nie odpowiada"
+        wait_for_health || note "UWAGA: poprzednie wydanie też nie odpowiada" "NOTE: the previous release does not answer either"
     else
-        note "Nowe wydanie nie odpowiada, a nie ma poprzedniego, do którego można wrócić"
+        note "Nowe wydanie nie odpowiada, a nie ma poprzedniego, do którego można wrócić" \
+            "The new release does not answer, and there is no previous one to go back to"
     fi
-    die "Wydanie $(basename -- "$release") odrzucone; katalog zostaje do wglądu"
+    die "Wydanie $(basename -- "$release") odrzucone; katalog zostaje do wglądu" \
+        "The release $(basename -- "$release") was rejected; its folder stays so that you can look into it"
 fi
 
-step "Sprzątanie starych wydań (--keep $KEEP)"
+step "Sprzątanie starych wydań (--keep $KEEP)" "Removing old releases (--keep $KEEP)"
 prune_releases
 
-step "Gotowe"
+step "Gotowe" "Done"
 note "  current  -> $(link_target "$CURRENT_LINK")"
 note "  previous -> $(link_target "$PREVIOUS_LINK")"
 if [[ "$USE_SERVICE" -ne 1 ]]; then
-    note "  UWAGA: usługa nie była restartowana (--no-service), więc ruch nadal"
-    note "         obsługuje poprzednie wydanie — zrestartuj ją sam:"
-    note "         systemctl restart $SERVICE"
+    note "  UWAGA: usługa nie była restartowana (--no-service), więc ruch nadal" "  NOTE: the service was not restarted (--no-service), so the previous"
+    note "         obsługuje poprzednie wydanie — zrestartuj ją sam:" "        release still answers. Restart it yourself:"
+    note "         systemctl restart $SERVICE" "        systemctl restart $SERVICE"
 fi

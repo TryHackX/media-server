@@ -55,7 +55,7 @@ def test_a_copy_that_cannot_be_opened_leaves_the_one_before(set_up, bridge_db, m
     before = set_up.backup.folder / "panel-20200101-000000.thxbak"
     before.write_bytes(b"the one before")
     real = backup._tool
-    monkeypatch.setattr(backup, "_tool", lambda arguments: "config.local.toml" if arguments[0] == "list" else real(arguments))
+    monkeypatch.setattr(backup, "_tool", lambda arguments, language: "config.local.toml" if arguments[0] == "list" else real(arguments, language))
     with pytest.raises(BackupError, match="poprzednia zostaje"):
         make_backup(set_up)
     assert _kept(set_up) == [before.name] and bridge_db.value("SELECT COUNT(*) FROM app_settings WHERE setting_key = 'backup_last'") == 0

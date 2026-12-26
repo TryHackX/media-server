@@ -6,6 +6,7 @@ write over the disk of the server.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -33,18 +34,18 @@ def ready(config: AppConfig) -> bool:
     return config.backup.folder is not None and config.backup.passphrase_file is not None
 
 
-def _tool(arguments: Sequence[str]) -> str:
+def _tool(arguments: Sequence[str], language: str) -> str:
     try:
         done = subprocess.run([sys.executable, "-X", "utf8", str(_TOOL), *arguments], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=_SECONDS, check=False)
+                              errors="replace", timeout=_SECONDS, check=False, env={**os.environ, "MEDIA_SERVER_LANGUAGE": language})
     except subprocess.TimeoutExpired as exc:
         raise BackupError("Kopia trwała ponad godzinę, więc została przerwana") from exc
     if done.returncode != 0:
-        raise BackupError("Kopia się nie udała", done.stderr.strip().removeprefix("Błąd: ")[-600:])
+        raise BackupError("Kopia się nie udała", done.stderr.strip().removeprefix("Błąd: ").removeprefix("Error: ")[-600:])
     return done.stdout
 
 
-def make_backup(config: AppConfig) -> dict[str, Any]:
+def make_backup(config: AppConfig, language: str = "pl") -> dict[str, Any]:
     """The copy before this one goes away only when the new one was opened with the passphrase and holds the database."""
     folder, passphrase = config.backup.folder, config.backup.passphrase_file
     if folder is None or passphrase is None:
@@ -54,8 +55,8 @@ def make_backup(config: AppConfig) -> dict[str, Any]:
     target = folder / f"{_NAME}{time.strftime('%Y%m%d-%H%M%S')}{_SUFFIX}"
     lock = ["--passphrase-file", str(passphrase)]
     try:
-        _tool(["encrypt", "--output", str(target), "--config", str(config.source_path), *lock])
-        if _DUMP not in _tool(["list", str(target), *lock]):
+        _tool(["encrypt", "--output", str(target), "--config", str(config.source_path), *lock], language)
+        if _DUMP not in _tool(["list", str(target), *lock], language):
             raise BackupError("W nowej kopii nie ma bazy, więc poprzednia zostaje", target.name)
     except BaseException:
         target.unlink(missing_ok=True)

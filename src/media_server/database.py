@@ -11,6 +11,7 @@ import pymysql
 from pymysql.cursors import Cursor, DictCursor
 
 from .config import DatabaseConfig
+from .texts import Sentence
 
 
 class MigrationError(RuntimeError):
@@ -88,7 +89,7 @@ def check_database(config: DatabaseConfig) -> None:
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
             if cursor.fetchone() != (1,):
-                raise MigrationError("Baza nie odpowiedziała poprawnie")
+                raise MigrationError(Sentence("Baza nie odpowiedziała poprawnie", "The database did not answer as it should"))
 
 
 def apply_migrations(config: DatabaseConfig, migration_dir: Path) -> list[str]:
@@ -100,7 +101,7 @@ def apply_migrations(config: DatabaseConfig, migration_dir: Path) -> list[str]:
             migrations.append((int(match.group(1)), path))
     migrations.sort(key=lambda row: row[0])
     if not migrations:
-        raise MigrationError(f"Brak migracji w {migration_dir}")
+        raise MigrationError(Sentence(f"Brak migracji w {migration_dir}", f"There are no migrations in {migration_dir}"))
 
     applied_now: list[str] = []
     lock = lock_name(config, "schema")
@@ -108,7 +109,10 @@ def apply_migrations(config: DatabaseConfig, migration_dir: Path) -> list[str]:
         cursor.execute("SET SESSION lock_wait_timeout = %s", (_BUSY_TABLE_SECONDS,))
         cursor.execute("SELECT GET_LOCK(%s, %s)", (lock, _OTHER_RUN_SECONDS))
         if cursor.fetchone() != (1,):
-            raise MigrationError("Inna aktualizacja bazy jeszcze trwa. Poczekaj, aż się skończy, i spróbuj ponownie.")
+            raise MigrationError(Sentence(
+                "Inna aktualizacja bazy jeszcze trwa. Poczekaj, aż się skończy, i spróbuj ponownie.",
+                "Another update of the database is still running. Wait until it ends and try again.",
+            ))
         try:
             cursor.execute(
                 """
@@ -135,16 +139,20 @@ def apply_migrations(config: DatabaseConfig, migration_dir: Path) -> list[str]:
             applied = {int(version): str(checksum) for version, checksum in cursor.fetchall()}
             newest = migrations[-1][0]
             if applied and max(applied) > newest:
-                raise MigrationError(
+                raise MigrationError(Sentence(
                     f"Baza jest w wersji {max(applied)}, a ten pakiet zna tylko wersje do {newest}. Pakiet jest starszy"
-                    " niż zainstalowany program. Użyj nowszego albo najpierw przywróć kopię bazy sprzed aktualizacji."
-                )
+                    " niż zainstalowany program. Użyj nowszego albo najpierw przywróć kopię bazy sprzed aktualizacji.",
+                    f"The database is at version {max(applied)}, and this package knows only versions up to {newest}. The package is older"
+                    " than the installed program. Use a newer one, or first restore the copy of the database from before the update.",
+                ))
 
             for version, path in migrations:
                 source = path.read_text(encoding="utf-8")
                 if version in applied:
                     if applied[version] != _checksum(source):
-                        raise MigrationError(f"Zmieniono zastosowaną migrację {path.name}")
+                        raise MigrationError(Sentence(
+                            f"Zmieniono zastosowaną migrację {path.name}", f"The migration {path.name} was changed after it had been applied"
+                        ))
                     continue
                 _apply_migration(connection, version, path.name, source)
                 applied_now.append(path.name)
@@ -167,7 +175,10 @@ def _apply_migration(connection, version: int, name: str, source: str) -> None:
         recorded = {int(step): (str(checksum), bool(finished)) for step, checksum, finished in cursor.fetchall()}
         for step, (checksum, finished) in sorted(recorded.items()):
             if finished and (step > len(statements) or _checksum(statements[step - 1]) != checksum):
-                raise MigrationError(f"Zmieniono polecenie {step} migracji {name}, które baza już wykonała")
+                raise MigrationError(Sentence(
+                    f"Zmieniono polecenie {step} migracji {name}, które baza już wykonała",
+                    f"Statement {step} of the migration {name} was changed after the database had run it",
+                ))
         for step, statement in enumerate(statements, start=1):
             checksum, finished = recorded.get(step, ("", False))
             if finished:
@@ -179,9 +190,11 @@ def _apply_migration(connection, version: int, name: str, source: str) -> None:
                 else:
                     _change_schema(connection, version, step, statement, resumed=checksum == _checksum(statement))
             except pymysql.MySQLError as exc:
-                raise MigrationError(
-                    f"Migracja {name}, polecenie {step} z {len(statements)}: {_failure_text(exc)}"
-                ) from exc
+                failure = _failure_text(exc)
+                raise MigrationError(Sentence(
+                    f"Migracja {name}, polecenie {step} z {len(statements)}: {failure}",
+                    f"Migration {name}, statement {step} of {len(statements)}: {failure.english}",
+                )) from exc
         connection.begin()
         cursor.execute(
             "INSERT INTO schema_migrations (version, filename, checksum) VALUES (%s, %s, %s)",
@@ -243,16 +256,21 @@ def _already_done(error: pymysql.MySQLError, statement: str) -> bool:
     )
 
 
-def _failure_text(error: pymysql.MySQLError) -> str:
+def _failure_text(error: pymysql.MySQLError) -> Sentence:
     code, text = _error_parts(error)
     if code == 1205:
-        return (
+        return Sentence(
             "tabela jest zajęta przez inny program, na przykład skan albo kopię bazy."
-            " Poczekaj, aż skończy, i uruchom aktualizację jeszcze raz."
+            " Poczekaj, aż skończy, i uruchom aktualizację jeszcze raz.",
+            "the table is in use by another program, for example a scan or a copy of the database."
+            " Wait until it ends and run the update again.",
         )
     if code == 0 or 2000 <= code < 3000:
-        return "połączenie z bazą zostało przerwane. Uruchom aktualizację jeszcze raz, zacznie od tego polecenia."
-    return f"{text} (błąd {code})"
+        return Sentence(
+            "połączenie z bazą zostało przerwane. Uruchom aktualizację jeszcze raz, zacznie od tego polecenia.",
+            "the connection to the database was lost. Run the update again, and it starts from this statement.",
+        )
+    return Sentence(f"{text} (błąd {code})", f"{text} (error {code})")
 
 
 def _error_parts(error: pymysql.MySQLError) -> tuple[int, str]:

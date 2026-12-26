@@ -10,6 +10,7 @@ import pymysql
 
 from .config import DatabaseConfig
 from .database import connect_rows, in_transaction
+from .texts import Sentence
 
 
 class MovedError(RuntimeError):
@@ -171,7 +172,7 @@ def join_earlier_moves(*, database: DatabaseConfig, apply: bool = False) -> dict
                 report["joined"] += 1
                 moves[(folder(by_id[old.id]), folder(new))] += 1
     except pymysql.MySQLError as exc:
-        raise MovedError(f"Baza odrzuciła łączenie wpisów: {exc}") from exc
+        raise MovedError(Sentence(f"Baza odrzuciła łączenie wpisów: {exc}", f"The database refused to join the entries: {exc}")) from exc
     report["folders"] = [{"from": old, "to": new, "files": count} for (old, new), count in moves.items()]
     return report
 

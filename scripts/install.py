@@ -15,6 +15,10 @@ import sys
 import venv
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from media_server.texts import say
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG = PROJECT_ROOT / "config" / "config.local.toml"
 # The same rule as media_server.config: a name it refuses would make a file nobody can read.
@@ -25,21 +29,8 @@ class InstallError(RuntimeError):
     """Something the person can act on; the message is the whole output."""
 
 
-def _language() -> str:
-    """That of the installer that started this; by hand that of the system, Polish or English."""
-    chosen = os.environ.get("MEDIA_SERVER_LANGUAGE")
-    if chosen:
-        return chosen
-    if os.name == "nt":
-        import ctypes
-
-        return "pl" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x15 else "en"
-    spoken = next((os.environ[name] for name in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(name)), "")
-    return "pl" if spoken.startswith("pl") else "en"
-
-
 def _say(text: str, /, **values: object) -> str:
-    template = text if _language() == "pl" else ENGLISH[text]
+    template = say(text, ENGLISH[text])
     return template.format(**values) if values else template
 
 
@@ -164,8 +155,10 @@ def _build_config(
         "max_concurrent_transfers = 8",
         "queue_timeout_seconds = 10",
         "",
-        "# Ścieżki wewnątrz drzewa projektu są zapisywane względnie (rozwiązywane względem",
-        "# katalogu projektu), więc przeniesienie całego katalogu nie wymaga edycji.",
+        _say(
+            "# Ścieżki wewnątrz drzewa projektu są zapisywane względnie (rozwiązywane względem\n"
+            "# katalogu projektu), więc przeniesienie całego katalogu nie wymaga edycji."
+        ),
         "[thumbnails]",
         f"cache_path = {_toml_string(_portable_path(thumbnail_cache))}",
         "seek_seconds = 120",
@@ -189,25 +182,29 @@ def _build_config(
     if args.base_url:
         lines.extend([
             "",
-            "# Publiczny adres aplikacji — stąd biorą się linki aktywacyjne, gościnne",
-            "# i przegląd nowości. Musi zgadzać się z bazą, dla której zbudowano front",
-            "# (MEDIA_APP_BASE); rozjazd wskaże `media-server check`.",
+            _say(
+                "# Publiczny adres aplikacji — stąd biorą się linki aktywacyjne, gościnne\n"
+                "# i przegląd nowości. Musi zgadzać się z bazą, dla której zbudowano front\n"
+                "# (MEDIA_APP_BASE); rozjazd wskaże `media-server check`."
+            ),
             "[app]",
             f"base_url = {_toml_string(args.base_url)}",
         ])
     if args.proxy_trusted:
         lines.extend([
             "",
-            "# Adresy proxy, którym wolno powiedzieć, kto jest klientem i czym przyszedł.",
-            "# Bez tego wpisu limit prób logowania i CAPTCHA widzą wszystkich gości jako",
-            "# jeden adres, a most odrzuca ruch z proxy kończącego TLS jako niezabezpieczony.",
+            _say(
+                "# Adresy proxy, którym wolno powiedzieć, kto jest klientem i czym przyszedł.\n"
+                "# Bez tego wpisu limit prób logowania i CAPTCHA widzą wszystkich gości jako\n"
+                "# jeden adres, a most odrzuca ruch z proxy kończącego TLS jako niezabezpieczony."
+            ),
             "[proxy]",
             f"trusted = {_toml_string(args.proxy_trusted)}",
         ])
     if args.no_title_lookup:
         lines.extend([
             "",
-            "# Serwer nie pyta filmweb.pl o gatunki i lata filmów, więc nie wysyła tam ich tytułów.",
+            _say("# Serwer nie pyta filmweb.pl o gatunki i lata filmów, więc nie wysyła tam ich tytułów."),
             "[titles]",
             "enabled = false",
         ])
@@ -310,8 +307,8 @@ def _validate_existing_config(config_path: Path) -> str | None:
     try:
         config = load_config(config_path)
     except ConfigError as failure:
-        return str(failure)
-    return "; ".join(config.bridge_errors) or None
+        return say(failure)
+    return "; ".join(say(problem) for problem in config.bridge_errors) or None
 
 
 def _build_frontend() -> None:
@@ -385,6 +382,26 @@ ENGLISH = {
     "Uwaga: część folderów z mediami jest teraz niedostępna (odłączony dysk?). Środowisko jest\ngotowe; podłącz dysk albo zmień foldery, a serwer zobaczy je przy następnym skanie.":
         "Note: some of the media folders are out of reach now (a drive unplugged?). The environment is\nready; connect the drive or change the folders, and the server sees them at its next scan.",
     "Kod {code}.": "Code {code}.",
+    "ADRESY": "ADDRESSES",
+    "KATALOG": "FOLDER",
+    "# Ścieżki wewnątrz drzewa projektu są zapisywane względnie (rozwiązywane względem\n"
+    "# katalogu projektu), więc przeniesienie całego katalogu nie wymaga edycji.":
+        "# Paths inside the folder of the project are written relative to it, so the whole\n"
+        "# folder can be moved without changing this file.",
+    "# Publiczny adres aplikacji — stąd biorą się linki aktywacyjne, gościnne\n"
+    "# i przegląd nowości. Musi zgadzać się z bazą, dla której zbudowano front\n"
+    "# (MEDIA_APP_BASE); rozjazd wskaże `media-server check`.":
+        "# Public address of the site. The links in letters and for guests begin with it. It has to\n"
+        "# match the base the page was built for (MEDIA_APP_BASE); `media-server check` says when\n"
+        "# it does not.",
+    "# Adresy proxy, którym wolno powiedzieć, kto jest klientem i czym przyszedł.\n"
+    "# Bez tego wpisu limit prób logowania i CAPTCHA widzą wszystkich gości jako\n"
+    "# jeden adres, a most odrzuca ruch z proxy kończącego TLS jako niezabezpieczony.":
+        "# Addresses of the proxies that may say who the visitor is and how they came. Without\n"
+        "# this the limit of sign-in attempts and the CAPTCHA see all visitors as one address,\n"
+        "# and the bridge refuses what comes from a proxy that ends TLS, as not secured.",
+    "# Serwer nie pyta filmweb.pl o gatunki i lata filmów, więc nie wysyła tam ich tytułów.":
+        "# The server does not ask filmweb.pl for genres and years of films, so it does not send their titles there.",
     "Konfiguracja nie przeszła sprawdzenia. {reason}": "The configuration did not pass the check. {reason}",
     "Budowanie strony z frontend/package-lock.json": "Building the site from frontend/package-lock.json",
     "Gotowe. Co dalej (baza, Apache, start usługi): docs/{guide}": "Ready. What comes next (the database, Apache, starting the service): docs/{guide}",
@@ -417,7 +434,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--proxy-trusted",
         type=_proxy_trusted_argument,
-        metavar="ADRESY",
+        metavar=_say("ADRESY"),
         help=_say("Adresy reverse proxy przed serwerem, po przecinku (patrz docs/PUBLIC-EXPOSURE.md)"),
     )
     parser.add_argument("--no-title-lookup", action="store_true", help=_say("Nie pytaj filmweb.pl o gatunki i lata filmów"))
@@ -443,7 +460,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--packages",
         type=Path,
-        metavar="KATALOG",
+        metavar=_say("KATALOG"),
         help=_say("Instaluj z paczek pobranych wcześniej przez pip download, bez łączenia się z internetem"),
     )
     parser.add_argument("--migrate", action="store_true", help=_say("Zastosuj migracje po instalacji"))

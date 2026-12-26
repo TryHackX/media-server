@@ -31,6 +31,7 @@ from .priority import io_priority
 from .probe import ProbeError, ffprobe_for
 from .roots import list_roots, sync_roots
 from .security import MAX_TOKEN_BYTES, GrantItem, seal_grant
+from .texts import say
 from .title_worker import TitleWorkerError, clear_episode_years, enqueue_only, lookups_stopped, run_title_lookups
 
 
@@ -43,172 +44,243 @@ class _Parser(argparse.ArgumentParser):
 
 class _NoPassword(argparse.Action):
     def __call__(self, parser: argparse.ArgumentParser, *_: Any) -> None:
-        parser.error("Hasła nie podaje się w wierszu polecenia. Użyj pytania albo --password-stdin.")
+        parser.error(say(
+            "Hasła nie podaje się w wierszu polecenia. Użyj pytania albo --password-stdin.",
+            "A password is not given on the command line. Answer the question or use --password-stdin.",
+        ))
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="media-server", description="TryHackX Media Server")
-    parser.add_argument("--config", help="Ścieżka do config.local.toml")
+    parser.add_argument("--config", help=say("Ścieżka do config.local.toml", "Path of config.local.toml"))
     commands = parser.add_subparsers(dest="command")
 
-    commands.add_parser("serve", help="Uruchom usługę transferową")
-    check = commands.add_parser("check", help="Sprawdź konfigurację i źródła")
-    check.add_argument("--database", action="store_true", help="Sprawdź również połączenie z bazą")
+    commands.add_parser("serve", help=say("Uruchom usługę transferową", "Run the transfer service"))
+    check = commands.add_parser("check", help=say("Sprawdź konfigurację i źródła", "Check the settings and the media folders"))
+    check.add_argument("--database", action="store_true", help=say("Sprawdź również połączenie z bazą", "Also check the connection to the database"))
 
-    migrate = commands.add_parser("migrate", help="Zastosuj oczekujące migracje jednej bazy")
-    migrate.add_argument("--dir", type=Path, help="Katalog migracji")
+    migrate = commands.add_parser("migrate", help=say("Zastosuj oczekujące migracje jednej bazy", "Apply the migrations a database is still waiting for"))
+    migrate.add_argument("--dir", type=Path, help=say("Katalog migracji", "Folder with the migrations"))
     migrate.add_argument(
         "--as-user",
-        metavar="KONTO",
-        help=(
+        metavar=say("KONTO", "ACCOUNT"),
+        help=say(
             "Konto bazy z prawem DDL, którym wykonać migracje (np. root) — konto aplikacji ma tylko DML."
-            " Hasło: pytanie bez echa albo --password-stdin"
+            " Hasło: pytanie bez echa albo --password-stdin",
+            "Database account that may change tables, for example root; the program's own account may only change data."
+            " Password: a question that does not show it, or --password-stdin",
         ),
     )
     migrate.add_argument(
         "--password-stdin",
         action="store_true",
-        help="Czytaj hasło konta --as-user z pierwszej linii standardowego wejścia (może być puste)",
+        help=say(
+            "Czytaj hasło konta --as-user z pierwszej linii standardowego wejścia (może być puste)",
+            "Read the password of the --as-user account from the first line of standard input (it may be empty)",
+        ),
     )
 
-    scan = commands.add_parser("scan", help="Sprawdź, co się zmieniło w źródle, albo zapisz to w katalogu")
-    scan.add_argument("--root", required=True, help="Źródło z pliku ustawień, np. music")
+    scan = commands.add_parser("scan", help=say(
+        "Sprawdź, co się zmieniło w źródle, albo zapisz to w katalogu", "Show what changed in a media folder, or save it in the catalogue"
+    ))
+    scan.add_argument("--root", required=True, help=say("Źródło z pliku ustawień, np. music", "Media folder from the settings file, for example music"))
     scan.add_argument("--kind", required=True, choices=("music", "movies", "mixed"))
-    scan.add_argument("--metadata", action="store_true", help="Dodaj nowe i zmienione pliki do kolejki odczytu tagów")
+    scan.add_argument("--metadata", action="store_true", help=say(
+        "Dodaj nowe i zmienione pliki do kolejki odczytu tagów", "Put new and changed files in the queue for reading tags"
+    ))
     scan.add_argument("--batch-size", type=int, default=500)
-    scan.add_argument("--apply", action="store_true", help="Zapisz zmiany (bez tego tylko raport)")
-    scan.add_argument("--allow-mass-missing", action="store_true", help="Potwierdź, że zniknęła większość plików")
+    scan.add_argument("--apply", action="store_true", help=say("Zapisz zmiany (bez tego tylko raport)", "Save the changes (without it only a report)"))
+    scan.add_argument("--allow-mass-missing", action="store_true", help=say(
+        "Potwierdź, że zniknęła większość plików", "Confirm that most of the files are gone"
+    ))
     scan.add_argument(
         "--fingerprint-limit",
         type=int,
         default=2000,
-        help="Dla ilu plików bez odcisku treści policzyć go w tym przebiegu (0..100000, domyślnie 2000)",
+        help=say(
+            "Dla ilu plików bez odcisku treści policzyć go w tym przebiegu (0..100000, domyślnie 2000)",
+            "How many files without a fingerprint of their content get one in this run (0..100000, 2000 unless given)",
+        ),
     )
 
     join = commands.add_parser(
         "join-moved",
-        help="Połącz oceny i postęp z plikami, którym dawniej zmieniono nazwę",
-        description=(
+        help=say("Połącz oceny i postęp z plikami, którym dawniej zmieniono nazwę", "Join ratings and progress to files renamed in the past"),
+        description=say(
             "Skan sam rozpoznaje plik pod nową nazwą. To polecenie szuka tego, co zostało po zmianach nazw i po bibliotekach"
             " dodanych od nowa, zanim skany to umiały. Bez --apply niczego nie zapisuje, tylko wypisuje, co z czym połączy"
-            " i czego nie ruszy. Przed --apply zrób kopię bazy: cofa je tylko kopia."
+            " i czego nie ruszy. Przed --apply zrób kopię bazy: cofa je tylko kopia.",
+            "A scan knows a file under a new name by itself. This command looks for what renames, and libraries added anew,"
+            " left behind before scans could do that. Without --apply it saves nothing and only lists what it would join to what"
+            " and what it would leave alone. Before --apply make a copy of the database: nothing else takes the joining back.",
         ),
     )
-    join.add_argument("--apply", action="store_true", help="Połącz (bez tego tylko lista)")
+    join.add_argument("--apply", action="store_true", help=say("Połącz (bez tego tylko lista)", "Join them (without it only a list)"))
 
     years = commands.add_parser(
         "clear-episode-years",
-        help="Zdejmij odcinkom seriali rok, w którym serial się zaczął",
-        description=(
+        help=say("Zdejmij odcinkom seriali rok, w którym serial się zaczął", "Take the year a series began in off its episodes"),
+        description=say(
             "Dawniej każdy odcinek dostawał z Filmwebu rok pierwszego sezonu. To polecenie zostawia rok zapisany w nazwie pliku"
-            " albo folderu, a bez niego żaden. Lat wpisanych ręcznie nie rusza. Bez --apply tylko liczy. Przed --apply zrób kopię bazy."
+            " albo folderu, a bez niego żaden. Lat wpisanych ręcznie nie rusza. Bez --apply tylko liczy. Przed --apply zrób kopię bazy.",
+            "Every episode used to get the year of the first season from Filmweb. This command keeps a year written in the name of the file"
+            " or the folder, and without one leaves none. It does not touch years entered by hand. Without --apply it only counts."
+            " Before --apply make a copy of the database.",
         ),
     )
-    years.add_argument("--apply", action="store_true", help="Zapisz (bez tego tylko liczba)")
+    years.add_argument("--apply", action="store_true", help=say("Zapisz (bez tego tylko liczba)", "Save it (without it only the number)"))
 
     roots = commands.add_parser(
         "roots",
-        help="Źródła mediów: lista oraz zapisanie rodzaju bez skanowania",
-        description=(
+        help=say("Źródła mediów: lista oraz zapisanie rodzaju bez skanowania", "Media folders: list them, or record their kinds without a scan"),
+        description=say(
             "Rodzaj źródła (music, movies, mixed) zapisuje zwykle pierwszy skan. `roots sync` zapisuje go"
             " bez skanowania — przebieg okresowy zajmie się resztą w tle — a z --disable-unconfigured"
-            " wyłącza źródła, których nie ma już w konfiguracji (niczego nie usuwa)."
+            " wyłącza źródła, których nie ma już w konfiguracji (niczego nie usuwa).",
+            "The kind of a media folder (music, movies, mixed) is usually recorded by its first scan. `roots sync` records it"
+            " without a scan, and the nightly run does the rest in the background. With --disable-unconfigured it switches off"
+            " the folders that are no longer in the settings file (it deletes nothing).",
         ),
     )
     roots_commands = roots.add_subparsers(dest="roots_command", required=True)
-    roots_commands.add_parser("list", help="Źródła z konfiguracji i z katalogu, z rodzajem")
-    roots_sync = roots_commands.add_parser("sync", help="Zapisz rodzaj źródeł bez skanowania")
-    roots_sync.add_argument("--kind", action="append", default=[], metavar="ID=RODZAJ")
+    roots_commands.add_parser("list", help=say(
+        "Źródła z konfiguracji i z katalogu, z rodzajem", "The media folders of the settings file and of the catalogue, with their kinds"
+    ))
+    roots_sync = roots_commands.add_parser("sync", help=say("Zapisz rodzaj źródeł bez skanowania", "Record the kinds of media folders without a scan"))
+    roots_sync.add_argument("--kind", action="append", default=[], metavar=say("ID=RODZAJ", "ID=KIND"))
     roots_sync.add_argument(
         "--disable-unconfigured",
         action="store_true",
-        help="Wyłącz źródła zapisane w katalogu, których nie ma już w konfiguracji",
+        help=say(
+            "Wyłącz źródła zapisane w katalogu, których nie ma już w konfiguracji",
+            "Switch off the folders of the catalogue that are no longer in the settings file",
+        ),
     )
 
     metadata_worker = commands.add_parser(
-        "metadata-worker", help="Odczytaj tagi muzyki i dane filmów z kolejki"
+        "metadata-worker", help=say("Odczytaj tagi muzyki i dane filmów z kolejki", "Read music tags and film details from the queue")
     )
     metadata_worker.add_argument("--limit", type=int, default=100)
     metadata_worker.add_argument("--timeout-seconds", type=float, default=15.0)
-    metadata_worker.add_argument("--minutes", type=float, help="Stop after this many minutes; the rest waits for the next run")
+    metadata_worker.add_argument("--minutes", type=float, help=say(
+        "Skończ po tylu minutach; reszta poczeka na następny przebieg", "Stop after this many minutes; the rest waits for the next run"
+    ))
 
     title_worker = commands.add_parser(
-        "title-worker", help="Znajdź gatunek i rok filmów i seriali w Filmwebie"
+        "title-worker", help=say("Znajdź gatunek i rok filmów i seriali w Filmwebie", "Look up genres and years of films and series on Filmweb")
     )
-    title_worker.add_argument("--root", required=True, help="Źródło z pliku ustawień, np. movies")
-    title_worker.add_argument("--limit", type=int, default=50, help="Ile tytułów sprawdzić w tym przebiegu")
+    title_worker.add_argument("--root", required=True, help=say(
+        "Źródło z pliku ustawień, np. movies", "Media folder from the settings file, for example movies"
+    ))
+    title_worker.add_argument("--limit", type=int, default=50, help=say("Ile tytułów sprawdzić w tym przebiegu", "How many titles to look up in this run"))
     title_worker.add_argument(
-        "--min-interval", type=float, default=1.2, help="Ile sekund czekać między zapytaniami"
+        "--min-interval", type=float, default=1.2, help=say("Ile sekund czekać między zapytaniami", "How many seconds to wait between questions")
     )
-    title_worker.add_argument("--enqueue-only", action="store_true", help="Dodaj tytuły do kolejki i zakończ")
+    title_worker.add_argument("--enqueue-only", action="store_true", help=say(
+        "Dodaj tytuły do kolejki i zakończ", "Put the titles in the queue and end"
+    ))
 
     maintenance = commands.add_parser(
-        "maintenance", help="Jeden przebieg okresowy: skan, kolejka metadanych, gatunki filmów"
+        "maintenance", help=say(
+            "Jeden przebieg okresowy: skan, kolejka metadanych, gatunki filmów", "The whole nightly run: a scan, the queue of files to read, genres of films"
+        )
     )
     maintenance.add_argument(
         "--only",
-        help=(
+        help=say(
             f"Lista kroków rozdzielona przecinkami spośród: {', '.join(STEPS)}"
-            f" (domyślnie wszystkie te) oraz na życzenie: {', '.join(OPTIONAL_STEPS)}"
+            f" (domyślnie wszystkie te) oraz na życzenie: {', '.join(OPTIONAL_STEPS)}",
+            f"Steps separated by commas, out of: {', '.join(STEPS)}"
+            f" (all of these unless given), and only when asked for: {', '.join(OPTIONAL_STEPS)}",
         ),
     )
     maintenance.add_argument("--scan-batch", type=int, default=500)
-    maintenance.add_argument("--metadata-limit", type=int, default=100000, help="Ile plików odczytać najwyżej (domyślnie cała kolejka)")
-    maintenance.add_argument("--metadata-minutes", type=float, default=120, help="Po ilu minutach zostawić resztę następnej nocy")
+    maintenance.add_argument("--metadata-limit", type=int, default=100000, help=say(
+        "Ile plików odczytać najwyżej (domyślnie cała kolejka)", "How many files to read at most (the whole queue unless given)"
+    ))
+    maintenance.add_argument("--metadata-minutes", type=float, default=120, help=say(
+        "Po ilu minutach zostawić resztę następnej nocy", "After how many minutes to leave the rest for the next night"
+    ))
     maintenance.add_argument("--metadata-timeout-seconds", type=float, default=15.0)
     maintenance.add_argument("--titles-limit", type=int, default=50)
     maintenance.add_argument(
-        "--titles-min-interval", type=float, default=1.2, help="Odstęp między zapytaniami do Filmwebu"
+        "--titles-min-interval", type=float, default=1.2, help=say("Odstęp między zapytaniami do Filmwebu", "Seconds between questions to Filmweb")
     )
-    maintenance.add_argument("--thumbnail-minutes", type=float, default=30, help="Przez ile minut robić brakujące miniatury (0: wcale)")
-    maintenance.add_argument("--loudness-minutes", type=float, default=60, help="Przez ile minut mierzyć głośność utworów (0: wcale)")
+    maintenance.add_argument("--thumbnail-minutes", type=float, default=30, help=say(
+        "Przez ile minut robić brakujące miniatury (0: wcale)", "For how many minutes to make missing thumbnails (0: not at all)"
+    ))
+    maintenance.add_argument("--loudness-minutes", type=float, default=60, help=say(
+        "Przez ile minut mierzyć głośność utworów (0: wcale)", "For how many minutes to measure how loud tracks are (0: not at all)"
+    ))
 
     prune = commands.add_parser(
         "cache-prune",
-        help="Pokaż (a z --apply usuń) wpisy pamięci podręcznych, o które nie zapyta już żaden plik",
-        description=(
+        help=say(
+            "Pokaż (a z --apply usuń) wpisy pamięci podręcznych, o które nie zapyta już żaden plik",
+            "List (and with --apply remove) what the caches keep for files that are gone",
+        ),
+        description=say(
             "Miniatury, napisy obrazkowe i napisy WebVTT są nazwane skrótem pliku, z którego powstały."
             " Po zmianie, przeniesieniu albo skasowaniu pliku stary wpis zostaje na zawsze. Bez --apply"
-            " polecenie niczego nie usuwa: liczy i pokazuje przykłady."
+            " polecenie niczego nie usuwa: liczy i pokazuje przykłady.",
+            "Thumbnails, picture subtitles and WebVTT subtitles are named after the file they were made from."
+            " When that file is changed, moved or deleted, the old entry stays for ever. Without --apply"
+            " the command removes nothing: it counts and shows examples.",
         ),
     )
-    prune.add_argument("--apply", action="store_true", help="Usuń zbędne wpisy (bez tego tylko raport)")
+    prune.add_argument("--apply", action="store_true", help=say("Usuń zbędne wpisy (bez tego tylko raport)", "Remove what nothing needs (without it only a report)"))
     prune.add_argument(
-        "--grace-days", type=float, default=7.0, help="Wpisy młodsze niż tyle dni zostają (domyślnie 7)"
+        "--grace-days", type=float, default=7.0,
+        help=say("Wpisy młodsze niż tyle dni zostają (domyślnie 7)", "What is younger than this many days stays (7 unless given)"),
     )
-    prune.add_argument("--only", help=f"Lista rozdzielona przecinkami spośród: {', '.join(CACHES)}")
+    prune.add_argument("--only", help=say(
+        f"Lista rozdzielona przecinkami spośród: {', '.join(CACHES)}", f"Only some of the caches, separated by commas: {', '.join(CACHES)}"
+    ))
     prune.add_argument(
         "--allow-mass-delete",
         action="store_true",
-        help="Potwierdź usunięcie ponad połowy wpisów jednej pamięci podręcznej",
+        help=say("Potwierdź usunięcie ponad połowy wpisów jednej pamięci podręcznej", "Confirm removing more than half of one cache"),
     )
 
     account = commands.add_parser(
         "account-create",
-        help="Załóż konto — na świeżej instalacji pierwsze, z rolą super_admin",
-        description=(
+        help=say(
+            "Załóż konto — na świeżej instalacji pierwsze, z rolą super_admin",
+            "Create an account; on a new installation the first one, with the role super_admin",
+        ),
+        description=say(
             "Zakłada aktywne, potwierdzone konto w systemowej grupie user. Hasło nigdy nie idzie"
-            " w wierszu polecenia: pytanie bez echa albo --password-stdin (pierwsza linia wejścia)."
+            " w wierszu polecenia: pytanie bez echa albo --password-stdin (pierwsza linia wejścia).",
+            "Creates an active, confirmed account in the system's group user. The password never goes"
+            " on the command line: a question that does not show it, or --password-stdin (the first line of input).",
         ),
     )
-    account.add_argument("--username", required=True, help="3-32 znaki: litery, cyfry, . _ -")
-    account.add_argument("--email", help="Adres e-mail (opcjonalny)")
+    account.add_argument("--username", required=True, help=say("3-32 znaki: litery, cyfry, . _ -", "3-32 characters: letters, digits, . _ -"))
+    account.add_argument("--email", help=say("Adres e-mail (opcjonalny)", "E-mail address (optional)"))
     account.add_argument("--role", choices=accounts.ROLES, default="super_admin")
     password = commands.add_parser(
         "account-password",
-        help="Ustaw nowe hasło istniejącego konta, na przykład po zapomnianym",
-        description="Ustawia nowe hasło, wylogowuje konto ze wszystkich urządzeń i unieważnia wysłane do niego linki.",
+        help=say(
+            "Ustaw nowe hasło istniejącego konta, na przykład po zapomnianym", "Set a new password for an account, for example when the old one is forgotten"
+        ),
+        description=say(
+            "Ustawia nowe hasło, wylogowuje konto ze wszystkich urządzeń i unieważnia wysłane do niego linki.",
+            "Sets a new password, signs the account out everywhere and voids the links mailed to it.",
+        ),
     )
     password.add_argument("--username", required=True)
     for command in (account, password):
         command.add_argument(
-            "--password-stdin", action="store_true", help="Czytaj hasło z pierwszej linii standardowego wejścia"
+            "--password-stdin", action="store_true",
+            help=say("Czytaj hasło z pierwszej linii standardowego wejścia", "Read the password from the first line of standard input"),
         )
         # What is typed after this name would stay in the shell's history and in the list of processes.
         command.add_argument("--password", action=_NoPassword, nargs="?", help=argparse.SUPPRESS)
-        command.add_argument("--php", help="Plik wykonywalny PHP, który liczy skrót hasła (domyślnie php z PATH)")
+        command.add_argument("--php", help=say(
+            "Plik wykonywalny PHP, który liczy skrót hasła (domyślnie php z PATH)", "The PHP program that makes the hash of the password (php from PATH unless given)"
+        ))
 
-    token = commands.add_parser("token", help="Wygeneruj token diagnostyczny")
+    token = commands.add_parser("token", help=say("Wygeneruj token diagnostyczny", "Make a ticket for finding faults"))
     token_commands = token.add_subparsers(dest="token_kind", required=True)
     file_token = token_commands.add_parser("file")
     file_token.add_argument("root")
@@ -219,18 +291,23 @@ def _parser() -> argparse.ArgumentParser:
     file_token.add_argument(
         "--purpose",
         choices=("play", "thumb", "compat"),
-        help="Cel tokenu inline (domyślnie play); bez --inline token jest zawsze pobraniem (download)",
+        help=say(
+            "Cel tokenu inline (domyślnie play); bez --inline token jest zawsze pobraniem (download)",
+            "What an inline ticket is for (play unless given); without --inline a ticket is always for a download",
+        ),
     )
     file_token.add_argument("--subject")
-    file_token.add_argument("--max-streams", type=int, default=0, help="Limit równoczesnych strumieni trybu zgodnego")
-    file_token.add_argument("--max-downloads", type=int, default=0, help="Limit równoczesnych pobrań konta")
+    file_token.add_argument("--max-streams", type=int, default=0, help=say(
+        "Limit równoczesnych strumieni trybu zgodnego", "How many streams of compatibility mode at once"
+    ))
+    file_token.add_argument("--max-downloads", type=int, default=0, help=say("Limit równoczesnych pobrań konta", "How many downloads of the account at once"))
 
     archive_token = token_commands.add_parser("archive")
     archive_token.add_argument("--item", action="append", required=True, metavar="ROOT=RELATIVE_PATH")
     archive_token.add_argument("--name", default="media.zip")
     archive_token.add_argument("--ttl", type=int, default=300)
     archive_token.add_argument("--subject")
-    archive_token.add_argument("--max-downloads", type=int, default=0, help="Limit równoczesnych pobrań konta")
+    archive_token.add_argument("--max-downloads", type=int, default=0, help=say("Limit równoczesnych pobrań konta", "How many downloads of the account at once"))
     return parser
 
 
@@ -310,45 +387,53 @@ def _check(config: AppConfig, with_database: bool) -> int:
         indent=2,
     ))
     for problem in config.bridge_errors:
-        print(f"Błąd: {problem}. Strona nie ruszy, dopóki to stoi w {config.source_path}.", file=sys.stderr)
+        print(say(
+            f"Błąd: {problem}. Strona nie ruszy, dopóki to stoi w {config.source_path}.",
+            f"Error: {say(problem)}. The site will not start as long as this is in {config.source_path}.",
+        ), file=sys.stderr)
     for problem in config.bridge_warnings:
-        print(f"Uwaga: {problem}.", file=sys.stderr)
+        print(say(f"Uwaga: {problem}.", f"Note: {say(problem)}."), file=sys.stderr)
     if long_paths is False:
-        print(
+        print(say(
             "Uwaga: Windows na tym komputerze nie otwiera ścieżek dłuższych niż 260 znaków, więc części albumów\n"
             "o długich nazwach nie będzie widać albo nie zagrają. Włącza to jedno polecenie w PowerShellu\n"
-            "uruchomionym jako administrator, a potem ponowne uruchomienie serwera:\n"
-            f"  Set-ItemProperty 'HKLM:\\{_LONG_PATHS_KEY}' LongPathsEnabled 1",
-            file=sys.stderr,
-        )
+            "uruchomionym jako administrator, a potem ponowne uruchomienie serwera:",
+            "Note: Windows on this computer does not open paths longer than 260 characters, so some albums with\n"
+            "long names will not be seen or will not play. One command in a PowerShell run as administrator\n"
+            "switches this on, and then the server has to be started again:",
+        ), f"  Set-ItemProperty 'HKLM:\\{_LONG_PATHS_KEY}' LongPathsEnabled 1", sep="\n", file=sys.stderr)
     # A warning, not a failure: a catalogue-only installation is a legitimate state, and refusing to start over a
     # missing optional binary would be worse than saying plainly what stops working.
     if ffmpeg["ffmpeg"] is None or ffmpeg["ffprobe"] is None:
-        print(
+        print(say(
             "Uwaga: nie znaleziono FFmpeg/ffprobe — bez nich nie ma miniatur, danych o ścieżkach\n"
             "wideo, napisów obrazkowych ani trybu zgodnego. Wskaż je przez stereo.ffmpeg_path\n"
             "albo dopisz do PATH.",
-            file=sys.stderr,
-        )
+            "Note: FFmpeg or ffprobe was not found. Without them there are no thumbnails, no details of\n"
+            "films, no picture subtitles and no compatibility mode. Name FFmpeg in stereo.ffmpeg_path\n"
+            "or add its folder to PATH.",
+        ), file=sys.stderr)
     if thumbnails["ready"] is False:
-        print(
+        print(say(
             f"Uwaga: folder na miniatury nie istnieje albo nie da się w nim pisać: {thumbnails['path']}\n"
             "Usługa spróbuje go założyć przy pierwszej miniaturze.",
-            file=sys.stderr,
-        )
+            f"Note: the folder for thumbnails does not exist or cannot be written to: {thumbnails['path']}\n"
+            "The service will try to make it with the first thumbnail.",
+        ), file=sys.stderr)
     if config.retired:
-        print(
-            f"Uwaga: te ustawienia nic już nie robią, można je usunąć z {config.source_path}:\n"
-            f"{', '.join(config.retired)}.",
-            file=sys.stderr,
-        )
+        print(say(
+            f"Uwaga: te ustawienia nic już nie robią, można je usunąć z {config.source_path}:",
+            f"Note: these settings do nothing any more and can be removed from {config.source_path}:",
+        ), f"{', '.join(config.retired)}.", sep="\n", file=sys.stderr)
     if app_base["agree"] is False:
-        print(
+        print(say(
             f"Uwaga: front zbudowany dla {app_base['built']}, a [app] base_url wskazuje\n"
             f"{app_base['configured']} — linki aktywacyjne i gościnne prowadzą obok aplikacji.\n"
             "Zbuduj front z tą samą ścieżką (MEDIA_APP_BASE) albo popraw base_url.",
-            file=sys.stderr,
-        )
+            f"Note: the page was built for {app_base['built']}, and [app] base_url says\n"
+            f"{app_base['configured']}, so the links in letters and for guests lead somewhere else.\n"
+            "Build the page with the same path (MEDIA_APP_BASE) or correct base_url.",
+        ), file=sys.stderr)
     return 0 if ready and not config.bridge_errors else 2
 
 
@@ -389,7 +474,7 @@ def _title_worker(args: argparse.Namespace, config: AppConfig) -> int:
 
 def _bounded(value: float, name: str, minimum: float, maximum: float) -> None:
     if not minimum <= value <= maximum:
-        raise ValueError(f"{name} musi mieścić się w zakresie {minimum:g}..{maximum:g}")
+        raise ValueError(say(f"{name} musi mieścić się w zakresie {minimum:g}..{maximum:g}", f"{name} must be between {minimum:g} and {maximum:g}"))
 
 
 def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
@@ -399,7 +484,7 @@ def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
         steps = tuple(name.strip() for name in args.only.split(",") if name.strip())
         unknown = sorted(set(steps) - set(STEPS) - set(OPTIONAL_STEPS))
         if unknown:
-            raise ValueError("Nieznane kroki: " + ", ".join(unknown))
+            raise ValueError(say("Nieznane kroki: ", "Unknown steps: ") + ", ".join(unknown))
     # Sprawdzane tutaj, a nie w środku przebiegu: workery mają własne zakresy i odrzucają złą wartość dopiero, gdy do
     # nich dojdzie — czyli po skanie i kolejce metadanych, które zdążyły już zrobić swoje.
     _bounded(args.scan_batch, "--scan-batch", 10, 5000)
@@ -428,6 +513,17 @@ def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
     return 0 if report["status"] == "ok" else 1
 
 
+def _not_utf8() -> str:
+    return say("Hasło na wejściu nie jest poprawnym UTF-8.", "The password on standard input is not valid UTF-8.")
+
+
+def _no_terminal() -> str:
+    return say(
+        "Brak terminala do zapytania o hasło — podaj je przez --password-stdin.",
+        "There is no terminal to ask for the password in. Give it with --password-stdin.",
+    )
+
+
 def _read_password(from_stdin: bool) -> str:
     """The new password, from a prompt without echo or from the first line of stdin."""
     if from_stdin:
@@ -436,17 +532,19 @@ def _read_password(from_stdin: bool) -> str:
             # A pipe from PowerShell may open with a byte-order mark.
             password = raw.decode("utf-8").removeprefix("\ufeff").rstrip("\r\n")
         except UnicodeDecodeError as exc:
-            raise accounts.AccountError("Hasło na wejściu nie jest poprawnym UTF-8.") from exc
+            raise accounts.AccountError(_not_utf8()) from exc
         return accounts.validate_password(password)
     if not sys.stdin.isatty():
-        raise accounts.AccountError("Brak terminala do zapytania o hasło — podaj je przez --password-stdin.")
+        raise accounts.AccountError(_no_terminal())
     try:
-        first = getpass.getpass(f"Hasło (co najmniej {accounts.MINIMUM_PASSWORD_LENGTH} znaków): ")
+        first = getpass.getpass(say(
+            f"Hasło (co najmniej {accounts.MINIMUM_PASSWORD_LENGTH} znaków): ", f"Password (at least {accounts.MINIMUM_PASSWORD_LENGTH} characters): "
+        ))
         accounts.validate_password(first)
-        if getpass.getpass("Powtórz hasło: ") != first:
-            raise accounts.AccountError("Hasła nie są identyczne.")
+        if getpass.getpass(say("Powtórz hasło: ", "Repeat the password: ")) != first:
+            raise accounts.AccountError(say("Hasła nie są identyczne.", "The passwords do not match."))
     except EOFError as exc:
-        raise accounts.AccountError("Przerwano, niczego nie zapisano.") from exc
+        raise accounts.AccountError(say("Przerwano, niczego nie zapisano.", "Stopped, nothing was saved.")) from exc
     return first
 
 
@@ -454,18 +552,20 @@ def _migration_account(args: argparse.Namespace, config: AppConfig):
     """The account migrations run as: the application's own, or the one named with --as-user."""
     if not args.as_user:
         if args.password_stdin:
-            raise ValueError("--password-stdin dotyczy konta podanego przez --as-user")
+            raise ValueError(say("--password-stdin dotyczy konta podanego przez --as-user", "--password-stdin is for the account given with --as-user"))
         return config.database
     if args.password_stdin:
         raw = sys.stdin.buffer.readline()
         try:
             password = raw.decode("utf-8").removeprefix("\ufeff").rstrip("\r\n")
         except UnicodeDecodeError as exc:
-            raise ValueError("Hasło na wejściu nie jest poprawnym UTF-8.") from exc
+            raise ValueError(_not_utf8()) from exc
     elif sys.stdin.isatty():
-        password = getpass.getpass(f"Hasło konta {args.as_user} (puste = brak hasła): ")
+        password = getpass.getpass(say(
+            f"Hasło konta {args.as_user} (puste = brak hasła): ", f"Password of the account {args.as_user} (empty = no password): "
+        ))
     else:
-        raise ValueError("Brak terminala do zapytania o hasło — podaj je przez --password-stdin.")
+        raise ValueError(_no_terminal())
     return dataclasses.replace(config.database, user=args.as_user, password=password)
 
 
@@ -477,7 +577,7 @@ def _roots(args: argparse.Namespace, config: AppConfig) -> int:
         for raw in args.kind:
             root_id, separator, kind = raw.partition("=")
             if not separator or not root_id or not kind:
-                raise ValueError("--kind wymaga formatu ID=RODZAJ, np. music=music")
+                raise ValueError(say("--kind wymaga formatu ID=RODZAJ, np. music=music", "--kind is given as ID=KIND, for example music=music"))
             kinds[root_id.strip().lower()] = kind.strip().lower()
         report = sync_roots(config, kinds, disable_unconfigured=args.disable_unconfigured)
     print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -515,14 +615,16 @@ def _diagnostic_token(args: argparse.Namespace, config: AppConfig) -> int:
         disposition = "inline" if args.inline else "attachment"
         if args.purpose is not None:
             if not args.inline:
-                raise ValueError("--purpose dotyczy tokenu inline; pobranie ma zawsze cel download")
+                raise ValueError(say(
+                    "--purpose dotyczy tokenu inline; pobranie ma zawsze cel download", "--purpose is for an inline ticket; a download always has the purpose download"
+                ))
             purpose = args.purpose
     else:
         items = []
         for raw in args.item:
             root, separator, relative = raw.partition("=")
             if not separator or not root or not relative:
-                raise ValueError("--item wymaga formatu ROOT=RELATIVE_PATH")
+                raise ValueError(say("--item wymaga formatu ROOT=RELATIVE_PATH", "--item is given as ROOT=RELATIVE_PATH"))
             items.append(GrantItem(root=root, path=relative))
         name = args.name
         kind = "archive"
@@ -540,7 +642,7 @@ def _diagnostic_token(args: argparse.Namespace, config: AppConfig) -> int:
         purpose=purpose,
     )
     if len(token.encode("utf-8")) > MAX_TOKEN_BYTES:
-        raise ValueError("Token przekracza skonfigurowany limit; użyj mniejszego zestawu")
+        raise ValueError(say("Token przekracza skonfigurowany limit; użyj mniejszego zestawu", "The ticket is longer than allowed; name fewer files"))
     print(token)
     return 0
 
@@ -587,7 +689,7 @@ def main(argv: list[str] | None = None) -> int:
         if command == "scan":
             root_path = config.roots.get(args.root)
             if root_path is None:
-                raise ValueError("Folder tego źródła nie istnieje")
+                raise ValueError(say("Folder tego źródła nie istnieje", "There is no such media folder in the settings file"))
             # Two reads per file (the first and last 64 KiB), about 30 ms each on
             # a spinning disk: a backlog of thousands is minutes, not a night.
             _bounded(args.fingerprint_limit, "--fingerprint-limit", 0, 100000)
@@ -648,7 +750,7 @@ def main(argv: list[str] | None = None) -> int:
             return _account_create(args, config)
         if command == "account-password":
             return _account_password(args, config)
-        parser.error("Nieznane polecenie")
+        parser.error(say("Nieznane polecenie", "Unknown command"))
     except (
         CatalogError,
         ConfigError,
@@ -661,12 +763,12 @@ def main(argv: list[str] | None = None) -> int:
         ProbeError,
         ValueError,
     ) as exc:
-        print(f"Błąd: {exc}", file=sys.stderr)
+        print(say(f"Błąd: {exc}", f"Error: {say(exc)}"), file=sys.stderr)
         return 1
     except pymysql.MySQLError as exc:
         # A database that is down, or an account it refuses: said in one line.
         # It used to leave as a traceback, which reads like a bug in the program.
-        print(f"Błąd bazy danych: {exc}", file=sys.stderr)
+        print(say(f"Błąd bazy danych: {exc}", f"Database error: {exc}"), file=sys.stderr)
         return 1
     return 1
 
