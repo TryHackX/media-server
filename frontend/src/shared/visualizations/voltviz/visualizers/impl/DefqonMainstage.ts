@@ -141,14 +141,14 @@ const DefqonMainstage: VisualizerFactory = ({ container, width: w, height: h, dp
   for (let i = 0; i < laserCount; i++) {
     let x, y, z, rx, ry, rz, bank;
 
-    if (i < 80) {
+    if (i < laserCount * 0.4) {
       // Center Idol Lasers (shooting out in a starburst)
       x = 0; y = 60; z = -20;
       rx = (Math.random() - 0.5) * Math.PI;
       ry = (Math.random() - 0.5) * Math.PI;
       rz = 0;
       bank = 0;
-    } else if (i < 200) {
+    } else if (i < laserCount * 0.7) {
       // Left Wing Lasers (Fan)
       x = -60 - Math.random() * 40; y = 10 + Math.random() * 60; z = -10;
       rx = -0.2 + (Math.random() - 0.5) * 0.4;
@@ -275,8 +275,9 @@ const DefqonMainstage: VisualizerFactory = ({ container, width: w, height: h, dp
       const isBassDrop = beatStrength(audio) >= STRONG_BEAT && bassNorm > 0.25 * (1.5 - currentSettings.sensitivity) && bassDominant;
 
       // 1. Camera Shake (Heavy impact on kicks)
-      if (bassNorm > 0.85 * (1.5 - currentSettings.sensitivity)) {
-        const shakeAmt = (bassNorm - 0.8) * 10;
+      // Fork: from where it is loud; below 0.8 the shake grew the quieter the bass was.
+      const shakeAmt = (bassNorm * currentSettings.sensitivity - 0.8) * 10;
+      if (shakeAmt > 0) {
         camera.position.x = (Math.random() - 0.5) * shakeAmt;
         camera.position.y = 8 + (Math.random() - 0.5) * shakeAmt;
       } else {

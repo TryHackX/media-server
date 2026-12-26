@@ -71,7 +71,7 @@ case "$name" in
 
     a2query)
         if [[ "$*" == *"-m"* && $# -ge 2 && "$(last_argument "$@")" != "-m" ]]; then
-            listed "$(last_argument "$@")" "${THX_STUB_MODULES:-alias authz_core authz_host dir env mime}"
+            listed "$(last_argument "$@")" "${THX_STUB_MODULES:-alias authz_core authz_host dir env mime setenvif}"
             exit $?
         fi
         # An Apache without the PHP module (PHP-FPM, or somebody switched it off) lists none.
@@ -106,6 +106,11 @@ case "$name" in
         if [[ "${THX_STUB_CONFIGTEST:-0}" != "0" ]]; then
             printf 'AH00526: Syntax error on line 12 of /etc/apache2/sites-enabled/tryhackx-media-ssl.conf:\n' >&2
             printf 'SSLCertificateFile: file does not exist or is empty\n' >&2
+            exit 1
+        fi
+        # THX_STUB_OLD_APACHE: one that does not know the parameter addressttl.
+        if [[ "${THX_STUB_OLD_APACHE:-0}" == "1" ]] && grep -rq "addressttl" "$root/etc/apache2/sites-available"; then
+            printf 'ProxyPass unknown Worker parameter\n' >&2
             exit 1
         fi
         printf 'Syntax OK\n' >&2
@@ -146,12 +151,17 @@ case "$name" in
         done
         if [[ -z "$query" ]]; then
             # Statements on standard input: read them all, as the client would.
-            cat > /dev/null
+            if [[ -n "${THX_STUB_LOG:-}" ]]; then cat >> "$THX_STUB_LOG.sql"; else cat > /dev/null; fi
             exit "${THX_STUB_DB_FAILS:-0}"
         fi
         case "$query" in
             *schemata*) printf '%s\n' "${THX_STUB_DB_EXISTS:-0}" ;;
+            *"table_name = 'media_roots'"*) if [[ -n "${THX_STUB_DB_ROOTS:-}" ]]; then printf '1\n'; else printf '0\n'; fi ;;
+            *".media_roots"*) printf '%b\n' "${THX_STUB_DB_ROOTS:-}" ;;
             *tables*) printf '%s\n' "${THX_STUB_DB_TABLES:-0}" ;;
+            *mysql.user*) printf '%s\n' "${THX_STUB_DB_ACCOUNT:-0}" ;;
+            *mysql.db*) printf '%s\n' "${THX_STUB_DB_OLD_RIGHTS:-0}" ;;
+            *partial_revokes*) printf '%s' "${THX_STUB_DB_LITERAL:-}" ;;
             *".users WHERE username"*) printf '%s\n' "${THX_STUB_DB_USERS:-0}" ;;
         esac
         exit 0 ;;
@@ -164,7 +174,7 @@ case "$name" in
     runuser)
         # runuser -u USER -- COMMAND...: the command is not run; what would read standard input reads it.
         if [[ "$*" == *"--password-stdin"* ]]; then cat > /dev/null; fi
-        if [[ "$*" == *"roots list"* ]]; then exit 1; fi
+        if [[ "$*" == *"roots list"* ]]; then exit "${THX_STUB_ROOTS_LIST:-1}"; fi
         exit "${THX_STUB_RUNUSER:-0}" ;;
 
     curl)
@@ -172,6 +182,7 @@ case "$name" in
         code="${THX_STUB_HTTP:-200}"
         case "$url" in
             *"/media-transfer/health/ready") code="${THX_STUB_HTTP_INTERNAL:-403}" ;;
+            *"/health/ready") if [[ "${THX_STUB_HEALTH:-0}" != "0" ]]; then code=503; fi ;;
         esac
         if [[ "$*" == *"http_code"* ]]; then
             # THX_STUB_HTTP_QUEUE: a file of status codes, one used up by each request -
@@ -214,9 +225,11 @@ case "$name" in
                 printf 'LISTEN 0 511 *:443 *:* users:(("%s",pid=812,fd=6))\n' "$THX_STUB_PORT443"
             fi
         elif [[ "$*" == *"sport = :"* ]]; then
-            # THX_STUB_BUSY: ports another program holds.
+            # THX_STUB_BUSY: ports another program holds. A service that runs holds its own.
             port="${*##*:}"
-            if listed "$port" "${THX_STUB_BUSY:-}"; then printf 'LISTEN 0 100 127.0.0.1:%s 0.0.0.0:* users:(("python",pid=900,fd=7))\n' "$port"; fi
+            busy="${THX_STUB_BUSY:-}"
+            if listed tryhackx-media-transfer "${THX_STUB_ACTIVE:-}"; then busy="$busy 8765"; fi
+            if listed "$port" "$busy"; then printf 'LISTEN 0 100 127.0.0.1:%s 0.0.0.0:* users:(("python",pid=900,fd=7))\n' "$port"; fi
         elif [[ "$*" == *"-uln"* ]]; then
             for port in ${THX_STUB_UDP_LISTENERS:-}; do
                 printf 'UNCONN 0 0 0.0.0.0:%s 0.0.0.0:*\n' "$port"
@@ -252,6 +265,7 @@ case "$name" in
         exit 0 ;;
 
     getent)
+        if [[ "${1:-}" == "passwd" ]]; then printf '%s:x:1000:1000::/home/%s:/bin/bash\n' "$2" "$2"; exit 0; fi
         if [[ "${THX_STUB_OFFLINE:-0}" != "0" ]]; then exit 2; fi
         printf '203.0.113.80 %s\n' "$(last_argument "$@")"
         exit 0 ;;

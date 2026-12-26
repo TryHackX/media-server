@@ -69,7 +69,8 @@ export function createParticles(pipeline: Pipeline, settings: ParticleSettings):
     draw(frame): void {
       const audio = frame.audio;
       // Faster with the music, a burst on a kick; slow drifting in silence.
-      const wanted = settings.speed + settings.boost * (audio.level * 0.7 + audio.bass * 0.5) + settings.boost * 0.8 * audio.beat;
+      const boost = settings.boost * (frame.calm ? 0.3 : 1);
+      const wanted = settings.speed + boost * (audio.level * 0.7 + audio.bass * 0.5) + boost * 0.8 * audio.beat;
       speed += (wanted - speed) * (1 - Math.exp(-frame.dt / 0.25));
       travel = (travel + (speed * frame.dt) / settings.depth) % 1000;
       const view = cameraView(settings.camera, frame.aspect, frame.time, audio.bass);

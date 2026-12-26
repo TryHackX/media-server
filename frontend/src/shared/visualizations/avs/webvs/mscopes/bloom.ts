@@ -147,9 +147,9 @@ void main() {
     float taps = clamp(floor(u_p.y), 1.0, 63.0);
     vec3 acc = vec3(0.0);
     float wsum = 0.0;
-    for (int k = -63; k <= 63; k++) {
-        float i = float(k);
-        if (abs(i) > taps) continue;
+    for (int k = 0; k <= 126; k++) {
+        float i = float(k) - taps;
+        if (i > taps) break;
         vec2 q = clamp(g + u_p.zw * i, vec2(0.0), u_size - 1.0);
         float w = exp(-0.5 * i * i / (sigma * sigma));
         acc += texture2D(u_src, (q + 0.5) / u_size).rgb * w;

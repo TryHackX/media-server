@@ -1,61 +1,41 @@
-# PRZYKŁAD — nie włączaj przed utworzeniem prywatnej konfiguracji i smoke testem.
-# Drzewo repozytorium ma leżeć **poza** DocumentRoot; serwowany jest wyłącznie
-# zbudowany frontend (`public/assets/build`) i jeden plik mostu.
-#
-# Aplikacja stoi pod **głównym adresem** — tak, jak spodziewa się ktoś, kto
-# wpisze samą nazwę serwera. Odpowiada za to `DocumentRoot` hosta wirtualnego,
-# a nie alias: `Alias "/"` przykryłby wszystkie pozostałe aliasy na tym serwerze.
+# Strona i jej most PHP. Fragment dla hosta, który ma nazwę, certyfikat i DocumentRoot, na przykład
+# media-vhost.conf.example. Drzewo programu leży poza DocumentRoot, a serwowana jest tylko zbudowana strona:
 #
 #   DocumentRoot "/opt/tryhackx-media-server/current/public/assets/build"
 #
-# Żeby postawić ją pod podkatalogiem (np. gdy host serwuje też coś innego),
-# zbuduj front z tą samą ścieżką i dodaj alias zamiast DocumentRoot:
+# Host musi przedtem podać obie ścieżki:
 #
-#   MEDIA_APP_BASE=/media-next/ npm run build
-#   Alias "/media-next/" "${TRYHACKX_MEDIA_ROOT}/public/assets/build/"
+#   Define TRYHACKX_MEDIA_ROOT "/opt/tryhackx-media-server/current"
+#   Define TRYHACKX_BRIDGE_CONFIG "/etc/tryhackx-media-server/config.local.toml"
 #
-# Ustaw obie ścieżki niżej — bez nich nic nie zadziała, a Apache **nie** zgłosi
-# błędu sam z siebie: nierozwinięte `${…}` trafiłoby do ścieżek jako zwykły
-# tekst, `configtest` powiedziałby „Syntax OK", a aplikacja oddawałaby 404.
-# Dlatego stoi tu jawna asercja.
-#
-# Windows, przykład:
-# Define TRYHACKX_MEDIA_ROOT "C:/ProgramData/TryHackX/media-server"
-# Define TRYHACKX_BRIDGE_CONFIG "C:/ProgramData/TryHackX/config/bridge.local.php"
-# Debian, przykład (docs/INSTALL-DEBIAN.md):
-# Define TRYHACKX_MEDIA_ROOT "/opt/tryhackx-media-server/current"
-# Define TRYHACKX_BRIDGE_CONFIG "/etc/tryhackx-media-server/config.local.toml"
-#
-# Na Debianie plik trafia do /etc/apache2/conf-available/media-next.conf i włącza
-# go `a2enconf media-next`. `current` jest dowiązaniem przełączanym przez
-# scripts/release-debian.sh, więc aktualizacja aplikacji nie dotyka Apache.
+# Kto może wejść, mówią dwie reguły `Require` niżej i trzecia w media-transfer.conf. Wszystkie trzy mają być
+# takie same: docs/PUBLIC-EXPOSURE.md. Druga część, media-transfer.conf, jest potrzebna zawsze: bez niej
+# biblioteka się wyświetla, ale nic nie gra.
 
-# Komunikaty po angielsku i bez znakow spoza ASCII: Apache wypisuje je bajt
-# w bajt, wiec polskie litery zamienilyby sie w krzaki dokladnie w chwili,
-# w ktorej ktos musi je przeczytac.
+# Bez tego nierozwinięte ${…} trafiłoby do ścieżek, a `configtest` powiedziałby „Syntax OK”.
 <IfDefine !TRYHACKX_MEDIA_ROOT>
-    Error "media-next.conf: TRYHACKX_MEDIA_ROOT is not set. Uncomment the Define above and point it at the application tree."
+    Error "media-next.conf: TRYHACKX_MEDIA_ROOT is not set. Define it in the host, before this file, as the application tree."
 </IfDefine>
 <IfDefine !TRYHACKX_BRIDGE_CONFIG>
-    Error "media-next.conf: TRYHACKX_BRIDGE_CONFIG is not set. Uncomment the Define above and point it at the private configuration."
+    Error "media-next.conf: TRYHACKX_BRIDGE_CONFIG is not set. Define it in the host, before this file, as the private configuration."
 </IfDefine>
 
-# Publiczny profil konta ma własny adres (`/account/ktos/`), a to jedna strona
-# z jednym plikiem index.html — bez tej reguły wejście prosto pod taki adres
-# kończy się 404 (nawigacja wewnątrz aplikacji działa i bez niej).
+# Profil konta (/account/ktos/) to jedna strona z jednym plikiem.
 AliasMatch "^/account/[^/]+/?$" "${TRYHACKX_MEDIA_ROOT}/public/assets/build/account/index.html"
 
 Alias "/media-next-api" "${TRYHACKX_MEDIA_ROOT}/integrations/php/stage/bridge.php"
 
 SetEnv TRYHACKX_BRIDGE_CONFIG "${TRYHACKX_BRIDGE_CONFIG}"
 
-# Nagłówki bezpieczeństwa przy **katalogu**, nie przy ścieżce URL: aplikacja stoi
-# pod `/`, więc `<Location "/">` objęłoby wszystko, co ten serwer wystawia —
-# łącznie z cudzymi aplikacjami, którym `default-src 'self'` popsułoby działanie.
+# Nagłówki są przy katalogu, a nie przy adresie `/`, żeby nie objęły innych stron tego serwera.
 <Directory "${TRYHACKX_MEDIA_ROOT}/public/assets/build">
     Options -Indexes -ExecCGI -Includes
     AllowOverride None
     DirectoryIndex index.html
+
+    # WYBIERZ JEDNO, tak samo tutaj, przy bridge.php i w media-transfer.conf:
+    #   Require local          tylko ten komputer
+    #   Require all granted    wszyscy, którzy dosięgną tego serwera
     Require all granted
 
     Header always set X-Content-Type-Options "nosniff"
@@ -68,9 +48,7 @@ SetEnv TRYHACKX_BRIDGE_CONFIG "${TRYHACKX_BRIDGE_CONFIG}"
         Require all denied
     </FilesMatch>
 
-    # Nazwy plików JS/CSS niosą skrót zawartości, więc mogą leżeć w cache
-    # dowolnie długo; HTML wskazuje na te nazwy i musi być sprawdzany przy każdym
-    # wejściu, inaczej po wydaniu przeglądarka dalej ładuje poprzednią wersję.
+    # Nazwy plików JS i CSS niosą skrót zawartości, więc mogą leżeć w pamięci przeglądarki; HTML musi być sprawdzany.
     <FilesMatch "\.html$">
         Header always set Cache-Control "no-cache"
     </FilesMatch>
@@ -79,20 +57,27 @@ SetEnv TRYHACKX_BRIDGE_CONFIG "${TRYHACKX_BRIDGE_CONFIG}"
         Header always set Cache-Control "public, max-age=31536000, immutable"
     </FilesMatch>
 
-    # Aplikacja instalowalna (PWA). Manifest musi mieć własny typ MIME, bo
-    # nagłówek nosniff nie pozwala przeglądarce go zgadnąć.
-    AddType application/manifest+json .webmanifest
+    # Ikony zawsze nazywają się tak samo, więc przeglądarka ma pytać, czy się zmieniły.
+    <FilesMatch "^icon-">
+        Header always set Cache-Control "no-cache"
+    </FilesMatch>
 
-    # Service worker jest wyjątkiem od reguły powyżej: jego nazwa się nie zmienia,
-    # więc roczny cache zamroziłby wersję, która zna nieistniejące już paczki.
+    # Tylko pliki strony. Odpowiedzi mostu niosą tajny znacznik formularzy (atak BREACH), a filmy i muzyka
+    # są już skompresowane.
+    <IfModule mod_deflate.c>
+        <IfModule mod_filter.c>
+            AddOutputFilterByType DEFLATE text/html text/css text/javascript application/javascript application/json application/manifest+json image/svg+xml application/wasm
+        </IfModule>
+    </IfModule>
+
+    # Nazwa tego pliku się nie zmienia, więc przeglądarka ma o niego pytać.
     <Files "sw.js">
         Header always set Cache-Control "no-cache"
     </Files>
 </Directory>
 
-# Strona logowania jako jedyna dociąga skrypt dostawcy CAPTCHA wybranego w panelu
-# (reCAPTCHA / hCaptcha / Turnstile), więc tylko tu polityka dopuszcza te źródła.
-# Bez tego bloku włączenie CAPTCHA w panelu blokuje logowanie wszystkim.
+# Tylko strona logowania wczytuje skrypt wyzwania (reCAPTCHA, hCaptcha, Turnstile). Bez tego bloku jego
+# włączenie w panelu blokuje logowanie wszystkim.
 <Directory "${TRYHACKX_MEDIA_ROOT}/public/assets/build/login">
     Header always set Content-Security-Policy "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'; script-src 'self' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://hcaptcha.com https://*.hcaptcha.com https://challenges.cloudflare.com; style-src 'self' https://hcaptcha.com https://*.hcaptcha.com; connect-src 'self' https://hcaptcha.com https://*.hcaptcha.com; frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/ https://hcaptcha.com https://*.hcaptcha.com https://challenges.cloudflare.com; img-src 'self' data: blob:; media-src 'self' blob:"
 </Directory>
@@ -104,37 +89,14 @@ SetEnv TRYHACKX_BRIDGE_CONFIG "${TRYHACKX_BRIDGE_CONFIG}"
 
     <Files "bridge.php">
         AcceptPathInfo Off
+        # Ta sama reguła co wyżej.
         Require all granted
     </Files>
 </Directory>
 
 <Location "/media-next-api">
-    # Most sam nazywa swoje cache („no-store” dla JSON, godzina dla okładki,
-    # kilkanaście minut dla przekierowania do miniatury). Bezwarunkowe `always set`
-    # dokładało drugi nagłówek „no-store” i przeglądarka nie zachowywała żadnej
-    # okładki. Z warunkiem Apache dopisuje go tylko odpowiedzi bez własnego
-    # `Cache-Control` — także własnej odmowie — i tak samo z modułem PHP, jak
-    # z PHP-FPM (zmierzone na Apache 2.4.65).
+    # Tylko dla odpowiedzi, które same nic o tym nie mówią: okładki mają własny, dłuższy czas.
     Header always set Cache-Control "no-store" "expr=-z %{resp:Cache-Control}"
     Header always set X-Content-Type-Options "nosniff"
     Header always set X-Frame-Options "DENY"
 </Location>
-
-# Osobny deploy/apache/media-transfer.conf.example dodaje /media-transfer/ —
-# **jest wymagany**, inaczej biblioteka się wyświetla, ale nic nie zagra ani
-# się nie pobierze. Żaden z tych plików nie zwiększa Timeout Apache ani limitu
-# czasu PHP.
-
-# ————— Wystawienie publiczne —————
-# Ten plik jest fragmentem konfiguracji, nie hostem wirtualnym: TLS, nazwę
-# serwera, DocumentRoot i przekierowanie z HTTP na HTTPS zapewnia host, do
-# którego go włączysz. Trzy rzeczy, bez których publiczna instalacja jest gorsza
-# niż lokalna — szczegóły w docs/PUBLIC-EXPOSURE.md:
-#
-# 1. **HTTPS**, bo most odrzuca logowanie po zwykłym HTTP (422).
-# 2. **HSTS** na hoście serwującym TLS.
-# 3. **`[proxy] trusted`**, jeśli przed serwerem stoi reverse proxy.
-#
-# I jedna, o której łatwo zapomnieć: **`[app] base_url` musi być pełnym
-# adresem**, inaczej link aktywacyjny w mailu jest ścieżką względną, w której
-# nikt nie kliknie — a bez aktywacji nie da się dokończyć rejestracji.

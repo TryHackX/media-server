@@ -122,13 +122,13 @@ final class HomeShelves
     {
         $ceiling = $shelf === null ? self::MAX_LIMIT : self::MAX_SHELF_LIMIT;
         if ($limit < 1 || $limit > $ceiling) {
-            throw new BridgeRequestException('Nieprawidłowy limit półki.');
+            throw new BridgeRequestException();
         }
         if ($shelf !== null && $shelf !== 'surprise' && !in_array($shelf, self::SHELVES, true)) {
-            throw new BridgeRequestException('Nieznana półka.');
+            throw new BridgeRequestException();
         }
         if ($seed !== null && preg_match('/\A[A-Za-z0-9_-]{8,64}\z/D', $seed) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowe ziarno losowania.');
+            throw new BridgeRequestException();
         }
         $home = [
             'generated_at' => BridgeTime::now(),
@@ -210,7 +210,7 @@ final class HomeShelves
         $hidden = $payload['hidden'] ?? true;
         if (!is_string($key) || !is_bool($hidden)
             || preg_match('/\A(item|folder):([1-9][0-9]{0,17})\z/D', $key, $parts) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowa propozycja.');
+            throw new BridgeRequestException();
         }
         $kind = $parts[1];
         $id = (int) $parts[2];
@@ -218,7 +218,7 @@ final class HomeShelves
         // would be a way to ask "does file 123 exist?" about a library the
         // group does not open.
         if (!$this->reachable($kind, $id)) {
-            throw new BridgeRequestException('Nieprawidłowa propozycja.');
+            throw new BridgeRequestException();
         }
         if ($hidden) {
             if ($this->dismissedCount() >= self::MAX_DISMISSALS) {
@@ -784,14 +784,11 @@ final class HomeShelves
                     COUNT(*) AS added_count,
                     UNIX_TIMESTAMP(MAX(mi.created_at)) AS added_unix,
                     SUBSTRING_INDEX(GROUP_CONCAT(mi.id ORDER BY mi.relative_path SEPARATOR ','), ',', 1) AS first_id
-               FROM media_items mi
-               INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
+               FROM (SELECT mi.id, mi.root_id, mi.directory_hash, mi.relative_path, mi.created_at
+                       FROM media_items mi
+                      WHERE " . $this->recentSql('music') . ") mi
                LEFT JOIN media_directories md
                       ON md.root_id = mi.root_id AND md.path_hash = mi.directory_hash AND md.deleted_at IS NULL
-              WHERE " . self::librarySql('music') . "
-                AND mi.deleted_at IS NULL
-                AND mi.catalog_status = 'ready'
-                AND mi.created_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL " . self::RECENT_DAYS . " DAY)
               GROUP BY mi.root_id, mi.directory_hash, md.parent_path_hash,
                        CASE WHEN md.parent_path_hash IS NULL THEN mi.id ELSE 0 END
               ORDER BY MAX(mi.created_at) DESC, MAX(mi.id) DESC
@@ -856,15 +853,9 @@ final class HomeShelves
                     md.id AS directory_id, (md.parent_path_hash IS NULL) AS at_top,
                     UNIX_TIMESTAMP(mi.created_at) AS added_unix
                FROM media_items mi
-               INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
                LEFT JOIN media_directories md
                       ON md.root_id = mi.root_id AND md.path_hash = mi.directory_hash AND md.deleted_at IS NULL
-              WHERE " . self::librarySql('movies') . "
-                AND mi.deleted_at IS NULL
-                AND mi.catalog_status = 'ready'
-                AND mi.created_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL " . self::RECENT_DAYS . ' DAY)
-              ORDER BY mi.created_at DESC, mi.id DESC
-              LIMIT ' . self::RECENT_SCAN_ROWS
+              WHERE " . $this->recentSql('movies')
         );
         $statement->execute();
         // By folder. Films loose at the top of the library share no folder
@@ -1179,7 +1170,7 @@ final class HomeShelves
                  SELECT ps.media_item_id, COUNT(DISTINCT ps.user_id) AS listeners
                    FROM playback_stats ps
                   WHERE ps.last_played_at >= DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL ' . self::POPULAR_DAYS . ' DAY)
-                    AND ps.user_id <> :other_than
+                    AND ps.user_id <> :other_than AND ps.user_id NOT IN (' . CatalogActions::UNCOUNTED_LISTENERS_SQL . ')
                   GROUP BY ps.media_item_id
                ) recent
                INNER JOIN media_items mi ON mi.id = recent.media_item_id
@@ -1779,6 +1770,24 @@ final class HomeShelves
     }
 
     /** A library is a source: the music side's audio, the film side's video (a mixed source counts for both). */
+    /**
+     * The newest files of a library, as many as "recently added" reads. The
+     * sources are named by number: joined, they cost the index its order, and
+     * every new file of a large library was sorted to show twelve.
+     */
+    private function recentSql(string $library): string
+    {
+        $kinds = $library === 'movies' ? "'movies', 'mixed'" : "'music', 'mixed'";
+        $roots = $this->database->query("SELECT id FROM media_roots WHERE is_enabled = 1 AND media_kind IN ({$kinds})")->fetchAll(PDO::FETCH_COLUMN);
+        return "mi.media_kind = '" . ($library === 'movies' ? 'video' : 'audio') . "'
+            AND mi.root_id IN (" . implode(', ', array_map('intval', [0, ...$roots])) . ")
+            AND mi.deleted_at IS NULL
+            AND mi.catalog_status = 'ready'
+            AND mi.created_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL " . self::RECENT_DAYS . ' DAY)
+            ORDER BY mi.created_at DESC, mi.id DESC
+            LIMIT ' . self::RECENT_SCAN_ROWS;
+    }
+
     private static function librarySql(string $library): string
     {
         return $library === 'movies'

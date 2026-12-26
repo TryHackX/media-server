@@ -10,7 +10,7 @@ import type { ScenePreset } from "./types";
  * GAIN apart lets HOLE and RING cut one channel's diamond out of the other's.
  */
 function avm(id: string, name: string, settings: AvmSettings, translate = false): ScenePreset {
-  return { id, name, translate, load: () => import("./avm").then(({ createAvm }) => () => createAvm(settings)) };
+  return { id, name, translate, flashing: true, load: () => import("./avm").then(({ createAvm }) => () => createAvm(settings)) };
 }
 
 export const AVM_PRESETS = [

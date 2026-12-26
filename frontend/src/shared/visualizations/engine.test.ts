@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
-import { card, clock, FakeCanvas, fakeAnalyser, FakeNode, forget, storage } from "../../../scripts/test-fakes.mjs";
+import { askForCalm, card, clock, FakeCanvas, fakeAnalyser, FakeNode, forget, storage } from "../../../scripts/test-fakes.mjs";
 import { stub } from "../../../scripts/test-hooks.mjs";
 import type { PresetState } from "./engine";
 import type { ExternalOptions, VisualizerPlugin } from "./types";
@@ -30,11 +30,17 @@ interface Fake {
   /** Taken away whenever one of these is drawn. */
   deadly: Set<string>;
   lost: boolean;
+  /** Its frames come too soon for it: it draws none. */
+  skips: boolean;
+  /** The titles it was told of. */
+  told: string[];
+  /** How many times it was let rest. */
+  rests: number;
 }
 
 /** A visualizer that shows what its choice asks for `load` ms later. */
 function fake(id: string, presets: string[], { load = 0, packs, badDestroy = false }: { load?: number; packs?: Record<string, string[]>; badDestroy?: boolean } = {}): Fake {
-  const made: Fake = { mounts: [], refusals: [], deadly: new Set(), lost: false, playing: () => playing, plugin: null as never };
+  const made: Fake = { mounts: [], refusals: [], deadly: new Set(), lost: false, skips: false, told: [], rests: 0, playing: () => playing, plugin: null as never };
   let playing: ReturnType<Fake["playing"]> = null;
   let pack = packs ? Object.keys(packs)[0]! : "";
   const list = (): string[] => packs?.[pack] ?? presets;
@@ -51,7 +57,7 @@ function fake(id: string, presets: string[], { load = 0, packs, badDestroy = fal
       const choice = new PresetChoice({
         visualizer: id, key: `media-visualizer-preset:${id}`, options, seconds: 30, members: list, lost: () => made.lost, changed: () => listener?.()
       });
-      const canvas = new FakeNode("canvas");
+      const canvas = new FakeCanvas();
       playing = { choice, canvas };
       return {
         canvas: canvas as never,
@@ -70,14 +76,17 @@ function fake(id: string, presets: string[], { load = 0, packs, badDestroy = fal
         setListener(next) { listener = next; },
         setAutoFilter: (ids) => choice.setFavorites(ids),
         lost: () => made.lost,
-        announce: () => undefined,
+        announce: ({ title }) => { made.told.push(title); },
+        pause: () => { made.rests += 1; },
         resize: () => undefined,
         render(time) {
+          if (made.skips) return false;
           const next = choice.due(time);
           if (next !== null) due = { id: next, at: time + load };
           if (due && !choice.wants(due.id)) due = null;
           if (due && time >= due.at) { choice.shown(due.id); due = null; }
           if (made.deadly.has(choice.current)) made.lost = true;
+          return undefined;
         },
         destroy() {
           choice.dispose();
@@ -91,7 +100,7 @@ function fake(id: string, presets: string[], { load = 0, packs, badDestroy = fal
   return made;
 }
 
-function panel(...fakes: Fake[]) {
+function closedPanel(...fakes: Fake[]) {
   const box = new FakeNode();
   Object.assign(box, { clientWidth: 800, clientHeight: 400 });
   const canvas = new FakeCanvas();
@@ -100,8 +109,13 @@ function panel(...fakes: Fake[]) {
   const engine = new VisualizerEngine(canvas as never, fakeAnalyser() as never, fakes.map((each) => each.plugin));
   let state: PresetState | null = null;
   engine.onPresets((next) => { state = next; });
-  engine.start();
   return { engine, box, canvas, state: () => state! };
+}
+
+function panel(...fakes: Fake[]) {
+  const made = closedPanel(...fakes);
+  made.engine.start();
+  return made;
 }
 
 const names = (count: number, prefix = "P"): string[] => Array.from({ length: count }, (_, index) => `${prefix}${index}`);
@@ -283,4 +297,74 @@ test("the lock and the star take the preset on screen, not the one on its way", 
   assert.deepEqual([state().current, state().chosen], [playing, playing]);
   assert.deepEqual(starred, [playing]);
   failedPresets("fake").clear();
+});
+
+test("nothing is fetched or drawn before the panel is started, whatever its size does", async () => {
+  const only = fake(`waiting-${round}`, names(3));
+  const { engine, box } = closedPanel(only);
+  engine.resize(true);
+  await clock.pass(500);
+  assert.deepEqual([only.mounts.length, box.children.length], [0, 1]);
+  engine.start();
+  await clock.pass(500);
+  assert.equal(only.mounts.length, 1);
+});
+
+test("a visualizer rests while the panel is closed or the tab hidden", async () => {
+  const only = fake(`rests-${round}`, names(3));
+  const { engine } = panel(only);
+  await clock.pass(500);
+  assert.equal(only.rests, 0);
+  Object.assign(document, { hidden: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Object.assign(document, { hidden: false });
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(only.rests, 1);
+  await clock.pass(500);
+  engine.stop();
+  assert.equal(only.rests, 2);
+});
+
+test("the calm mode puts a slow picture in the place of the visualizer's own, and takes it away", async () => {
+  const only = fake(`calm-${round}`, names(3));
+  const { box } = panel(only);
+  await clock.pass(500);
+  const slow = (): FakeNode | null => box.querySelector(".calm-picture");
+  Object.assign(only.playing()!.canvas, { width: 800, height: 400 });
+  assert.equal(slow(), null);
+  only.skips = true;
+  askForCalm(true);
+  await clock.pass(100);
+  assert.equal(slow(), null, "a frame that was not drawn has nothing to follow");
+  only.skips = false;
+  await clock.pass(100);
+  assert.ok(slow());
+  assert.equal(only.playing()!.canvas.style.visibility, "hidden");
+  askForCalm(false);
+  await clock.pass(100);
+  assert.deepEqual([slow(), only.playing()!.canvas.style.visibility], [null, ""]);
+});
+
+test("a track that began while the panel was closed is told when it opens, and the one playing is known from the start", async () => {
+  const only = fake(`titles-${round}`, names(3));
+  const { engine } = closedPanel(only);
+  let track = { title: "First", artist: "" };
+  engine.setPlayer({ track: () => track });
+  engine.start();
+  await clock.pass(500);
+  assert.deepEqual([only.mounts[0]!.track!(), only.told], [track, []], "it may ask, and no title flies over a track that is well on its way");
+  const next = (title: string): void => { track = { title, artist: "" }; engine.announce(); };
+  next("Second");
+  engine.stop();
+  next("Third");
+  next("Fourth");
+  await clock.pass(500);
+  assert.deepEqual(only.told, ["Second"]);
+  engine.start();
+  await clock.pass(500);
+  assert.deepEqual(only.told, ["Second", "Fourth"]);
+  engine.stop();
+  engine.start();
+  await clock.pass(500);
+  assert.equal(only.told.length, 2, "once each");
 });

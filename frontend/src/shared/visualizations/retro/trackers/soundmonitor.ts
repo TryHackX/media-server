@@ -142,9 +142,9 @@ function drawChrome(): Surface {
 }
 
 /** The track's name as a file name on the disk: lower case, sixteen characters, dots for the rest. */
-function fileName(title: string): string {
-  const name = printable(title.split(/\s[—–-]\s/)[0] ?? "", c64Font).toLowerCase().replace(/\s+/g, " ").trim().slice(0, 16);
-  return name.padEnd(16, ".");
+function fileName(name: string): string {
+  const file = printable(name, c64Font).toLowerCase().replace(/\s+/g, " ").trim().slice(0, 16);
+  return file.padEnd(16, ".");
 }
 
 export function createSoundMonitor(): RetroScene {
@@ -307,7 +307,7 @@ export function createSoundMonitor(): RetroScene {
       t.put(5, 12, song.playing ? "*" : ".", black);
       t.put(14, 16, hexLower(current & 0xff, 2), yellow);
       t.put(14, 18, hexLower(Math.max(last, current) & 0xff, 2), yellow);
-      t.put(21, 16, `"${fileName(frame.track.title)}"`, grey);
+      t.put(21, 16, `"${fileName(frame.track.name)}"`, grey);
       // The sprite cursor: a white square round the first digit of the step's first bar.
       screen.bevel(cellX(3) - 1, cellY(TABLE_TOP + line) - 1, 10, 10, white, white, white);
       target.close(image);

@@ -54,12 +54,35 @@ function New-UiTile {
     return $tile
 }
 
+function Test-SetupRemoved {
+    param([hashtable] $State)
+    return [bool] ($State.Env.Existing.State -and $State.Env.Existing.State.uninstalled)
+}
+
+function Get-MaintainCertificateRow {
+    param([string] $Path)
+    $title = T 'status.certificate'
+    try { $until = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 $Path).NotAfter }
+    catch { return @{ Status = 'error'; Title = $title; Detail = (T 'status.certificate.unreadable' $Path) } }
+    $day = $until.ToString('yyyy-MM-dd')
+    if ($until -lt (Get-Date)) { return @{ Status = 'error'; Title = $title; Detail = (T 'status.certificate.expired' $day) } }
+    if ($until -lt (Get-Date).AddDays(20)) { return @{ Status = 'warn'; Title = $title; Detail = (T 'status.certificate.soon' $day) } }
+    return @{ Status = 'ok'; Title = $title; Detail = (T 'status.certificate.ok' $day) }
+}
+
 function Get-MaintainStatusRows {
     <# The status page as data: @{ Status; Title; Detail }. #>
     param([hashtable] $State)
     $existing = $State.Env.Existing
     $rows = @()
     $package = [string] $State.Version
+    if (-not $State.Env.Wamp.Found) { $rows += @{ Status = 'error'; Title = (T 'status.wamp'); Detail = (T 'status.wamp.missing') } }
+    # Uninstalled with its configuration kept: that nothing runs is no news.
+    if (Test-SetupRemoved $State) {
+        $rows += @{ Status = 'info'; Title = (T 'status.removed'); Detail = (T 'status.removed.text' ([string] $existing.State.uninstalled).Substring(0, 10)) }
+        $rows += @{ Status = 'ok'; Title = (T 'status.access'); Detail = (Get-SetupAccessLabel $State.Access.Mode) }
+        return @($rows)
+    }
     if ($existing.Update) {
         $from = if ($existing.Update.from) { [string] $existing.Update.from } else { '?' }
         $to = if ($existing.Update.to) { [string] $existing.Update.to } else { $package }
@@ -78,14 +101,16 @@ function Get-MaintainStatusRows {
     else { $rows += @{ Status = 'ok'; Title = (T 'status.tasks'); Detail = (T 'status.tasks.ok' (T ('task.' + $existing.ServiceTask.State)) (T ('task.' + $existing.MaintenanceTask.State))) } }
 
     $apache = $State.Env.Wamp.Apache
-    if (-not $existing.Alias) { $rows += @{ Status = 'error'; Title = (T 'status.apache'); Detail = (T 'status.apache.noAlias') } }
+    if (-not $State.Env.Wamp.Found) { }
+    elseif (-not $existing.Alias) { $rows += @{ Status = 'error'; Title = (T 'status.apache'); Detail = (T 'status.apache.noAlias') } }
     elseif (-not $apache.Service.Running) { $rows += @{ Status = 'error'; Title = (T 'status.apache'); Detail = (T 'status.apache.stopped' $apache.Service.Name) } }
     elseif ($existing.Alias.Managed) { $rows += @{ Status = 'ok'; Title = (T 'status.apache'); Detail = (T 'status.apache.managed' ([System.IO.Path]::GetFileName($existing.Alias.File)) $apache.Version) } }
     else { $rows += @{ Status = 'info'; Title = (T 'status.apache'); Detail = (T 'status.apache.manual' ([System.IO.Path]::GetFileName($existing.Alias.File)) $apache.Version) } }
 
     $access = $State.Access
     $where = Get-SetupAccessLabel $access.Mode
-    if ($access.HostName) { $where += "  -  https://$($access.HostName)/" }
+    # The name stays in the record for the day the mode changes back.
+    if ($access.HostName -and @('vps', 'direct') -contains [string] $access.Mode) { $where += "  -  https://$($access.HostName)/" }
     if ($access.Inferred) { $where += '  ' + (T 'status.access.inferred') }
     $rows += @{ Status = 'ok'; Title = (T 'status.access'); Detail = $where }
 
@@ -96,6 +121,13 @@ function Get-MaintainStatusRows {
         $names = (@($generic | ForEach-Object { '{0} ({1})' -f $_.DisplayName, $_.Profile } | Select-Object -Unique) -join ', ')
         $rows += @{ Status = 'warn'; Title = (T 'status.firewall'); Detail = (T 'status.firewall.generic' $names) }
     }
+
+    $blocking = @($State.Env.Firewall.Blocking | Where-Object { $_ -and $_.Enabled })
+    if ($access.Mode -ne 'local') {
+        if (-not $State.Env.Firewall.Available) { $rows += @{ Status = 'warn'; Title = (T 'status.firewall'); Detail = (T 'req.firewall.off') } }
+        elseif ($blocking.Count -gt 0) { $rows += @{ Status = 'error'; Title = (T 'status.firewall'); Detail = (T 'status.firewall.blocking' (@($blocking | ForEach-Object { $_.DisplayName } | Select-Object -Unique) -join ', ')) } }
+    }
+    if ($access.Mode -eq 'direct' -and $access.CertificateFile) { $rows += Get-MaintainCertificateRow ([string] $access.CertificateFile) }
 
     # The private configuration readable by every account on the machine (audit P2-10).
     $open = @($existing.OpenSecrets | Where-Object { $_ })
@@ -140,6 +172,8 @@ function Build-PageStatus {
     $y = 0
     # The reminder goes beside the Close button: the page itself needs all its height.
     if ($script:SetupContext.DryRun) { Set-SetupMessage (T 'status.dryRun') 'info' }
+    $removed = Test-SetupRemoved $State
+    if ($removed) { $script:Ui.Title.Text = T 'status.removed.title'; $script:Ui.Subtitle.Text = '' }
     $statusRows = @(Get-MaintainStatusRows $State)
     # More status than room: the page scrolls, and everything on it is laid out narrower by the
     # bar's width at once - laid out first and narrowed later, the tiles ran under the bar and a
@@ -177,15 +211,16 @@ function Build-PageStatus {
     $y += $heading.Height + (S 8)
 
     # Folders, access and a new administrator all run the installation's own Python.
-    $ready = [bool] $State.Env.Existing.VenvWorks
+    $wamp = [bool] $State.Env.Wamp.Found
+    $ready = ($wamp -and -not $removed -and [bool] $State.Env.Existing.VenvWorks)
     $older = ((Compare-SetupVersion ([string] $State.Version) ([string] $State.Env.Existing.Version)) -lt 0)
     $updateText = if ($older) { T 'tile.update.older' $State.Version } elseif ($State.Env.Existing.SameTree) { T 'tile.update.same' } else { T 'tile.update.other' $State.Version }
     $tiles = @(
         @(0xED25, (T 'tile.folders'), (T 'tile.folders.text'), 'folders', $ready),
         @(0xE774, (T 'tile.access'), (T 'tile.access.text'), 'access', $ready),
         @(0xE8FA, (T 'tile.admin'), (T 'tile.admin.text'), 'admin', $ready),
-        @(0xE895, (T 'tile.update'), $updateText, 'update', (-not $older)),
-        @(0xE90F, (T 'tile.repair'), (T 'tile.repair.text'), 'repair', $true),
+        @(0xE895, (T 'tile.update'), $updateText, 'update', ($wamp -and -not $older -and -not $removed)),
+        @(0xE90F, (T 'tile.repair'), $(if ($removed) { T 'tile.repair.back' } else { T 'tile.repair.text' }), 'repair', $wamp),
         @(0xE74D, (T 'tile.uninstall'), (T 'tile.uninstall.text'), 'uninstall', $true)
     )
     $gap = S 10
@@ -208,6 +243,8 @@ function Start-MaintainFlow {
     if ($script:Ui.Preview -or $script:Ui.Job) { return }
     $state = $script:Ui.State
     if (-not $state.Env.Python.Ok -and -not $state.Env.Existing.VenvWorks) { Set-SetupMessage (T 'error.noPython'); return }
+    $state.BeforeAction = @{ InPlace = $state.InPlace; Roots = @($state.Roots); Access = $state.Access.Clone(); Options = $state.Options.Clone(); Uninstall = $state.Uninstall.Clone() }
+    $state.PlanStarted = $false
     $state.Flow = $Flow
     $state.Results = @{}
     $state.PlanResult = $null
@@ -219,9 +256,20 @@ function Start-MaintainFlow {
     Set-SetupFlow (Get-SetupFlowPages $Flow)
 }
 
+function Exit-MaintainFlow {
+    <# Back to the status page from an action that was not carried out: what its pages wrote into the state goes back. #>
+    $state = $script:Ui.State
+    # Something was run and stopped: the page needs a new look at the machine.
+    if ($state.PlanStarted) { Complete-MaintainFlow $state $null; return }
+    foreach ($key in @($state.BeforeAction.Keys)) { $state[$key] = $state.BeforeAction[$key] }
+    $state.Flow = 'status'
+    Set-SetupFlow (Get-SetupFlowPages 'status')
+}
+
 function Complete-MaintainFlow {
     <# Back to the status page, with a fresh look at the machine. #>
     param($State, $Page)
+    if ($State.Flow -eq 'cleanup') { $State.TargetRoot = Get-SetupDefaultRoot; $State.BackupDir = $null; $State.Results = @{} }
     $State.Flow = 'status'
     $State.Database.Tested = $false
     $State.Database.Test = $null
@@ -290,21 +338,29 @@ function Build-PageUninstall {
     $uninstall = $State.Uninstall
     [void] (Add-UiStack $stack (New-UiNotice -Text (T 'uninstall.always') -Kind 'info' -Width $width) -Gap 12)
     $data = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.data' $State.TargetRoot) -Checked ([bool] $uninstall.RemoveData) -Width $width) -Gap 4
-    $config = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.config') -Checked ([bool] $uninstall.RemoveConfig) -Width ($width - (S 24))) -Gap 12 -Indent (S 24)
-    $drop = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.database' $State.Database.Name $State.Database.User) -Checked ([bool] $uninstall.DropDatabase) -Width $width) -Gap 8
-    # The record says whether this wizard created the database. One it found, or one made by
-    # hand, may serve something else too: say so before anybody types its name (audit P3-11).
-    $saved = $State.SavedState
-    $ours = ($saved -and $saved.database -and [bool] $saved.database.created_by_wizard)
-    if (-not $ours) {
-        [void] (Add-UiStack $stack (New-UiLabel -Text (T 'uninstall.database.notOurs' $State.Database.Name) -Width ($width - (S 24)) -Font 'Small' -Color 'Warning') -Gap 8 -Indent (S 24))
+    $config = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.config') -Checked ([bool] $uninstall.RemoveConfig) -Width ($width - (S 24))) -Gap 8 -Indent (S 24)
+    $copies = @(Get-SetupDatabaseCopies $State)
+    $removeCopies = $null
+    if ($copies.Count -gt 0) {
+        $megabytes = [Math]::Ceiling(($copies | Measure-Object -Property Length -Sum).Sum / 1MB)
+        $removeCopies = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.copies' $copies.Count $megabytes) -Checked ([bool] $uninstall.RemoveCopies) -Width $width) -Gap 8
     }
+    # A database this wizard did not create may serve something else too: it stays (audit P3-11).
+    $takes = Get-SetupUninstall $State
+    $possible = ($takes.DatabaseIsOurs -and $takes.DatabaseReachable)
+    $drop = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.database' $State.Database.Name) -Checked ([bool] $uninstall.DropDatabase -and $possible) -Width $width) -Gap 4
+    $drop.Enabled = $possible
+    $about = if ($possible) { T 'uninstall.database.config' } elseif ($takes.DatabaseIsOurs) { T 'uninstall.database.noServer' } else { T 'uninstall.database.notOurs' $State.Database.Name }
+    [void] (Add-UiStack $stack (New-UiLabel -Text $about -Width ($width - (S 24)) -Font 'Small' -Color 'Muted') -Gap 10 -Indent (S 24))
     $panel = New-Object System.Windows.Forms.Panel
     $panel.BackColor = Get-UiColor 'Window'
     $panel.Location = New-UiPoint (S 24) $stack.Y
     $panel.Size = New-UiSize ($width - (S 24)) ($Content.ClientSize.Height - $stack.Y)
+    # What the database answers may take a few lines.
+    $panel.AutoScroll = $true
     $Content.Controls.Add($panel)
-    $Page.Controls = @{ Data = $data; Config = $config; Drop = $drop; Panel = $panel }
+    $Page.Controls = @{ Data = $data; Config = $config; Copies = $removeCopies; Drop = $drop; Panel = $panel }
+    $Page.RemoveConfig = [bool] $uninstall.RemoveConfig
     $inner = New-UiStack $panel 0 0 $panel.Width
     $confirm = Add-UiField $inner (T 'uninstall.confirm' $State.Database.Name) (New-UiTextBox -Text ([string] $uninstall.ConfirmText) -Width ([int] ($panel.Width / 2))) -Gap 10
     $Page.Controls.Confirm = $confirm
@@ -318,9 +374,12 @@ function Build-PageUninstall {
 }
 
 function Update-PageUninstall {
-    $controls = $script:Ui.Page.Controls
-    $controls.Config.Enabled = [bool] $controls.Data.Checked
-    if (-not $controls.Data.Checked) { $controls.Config.Checked = $false }
+    $page = $script:Ui.Page
+    $controls = $page.Controls
+    # What was chosen by hand comes back when the database is left alone after all.
+    if ($controls.Config.Enabled) { $page.RemoveConfig = [bool] $controls.Config.Checked }
+    $controls.Config.Enabled = ([bool] $controls.Data.Checked -and -not $controls.Drop.Checked)
+    $controls.Config.Checked = ([bool] $controls.Drop.Checked -or ([bool] $controls.Data.Checked -and [bool] $page.RemoveConfig))
     $controls.Panel.Visible = [bool] $controls.Drop.Checked
 }
 
@@ -338,6 +397,7 @@ function Leave-PageUninstall {
     $controls = $Page.Controls
     $State.Uninstall = @{
         RemoveData = [bool] $controls.Data.Checked; RemoveConfig = [bool] $controls.Config.Checked
+        RemoveCopies = [bool] ($controls.Copies -and $controls.Copies.Checked)
         DropDatabase = [bool] $controls.Drop.Checked; ConfirmText = [string] $controls.Confirm.Text
     }
     if (-not $State.Uninstall.DropDatabase) { return $true }

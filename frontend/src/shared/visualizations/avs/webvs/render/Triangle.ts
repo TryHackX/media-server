@@ -36,7 +36,8 @@ const MAX_TRIANGLES = 1 << 20;
 interface IDepthBuffer {
     width: number;
     height: number;
-    depth: Float64Array;
+    /** None until a triangle uses it: most presets never do. Its depths are whole numbers up to 4·10^9. */
+    depth: Uint32Array | null;
     users: number;
 }
 const depthBuffers = new WeakMap<object, IDepthBuffer>();
@@ -67,7 +68,7 @@ export default class Triangle extends Component {
         if (shared) {
             shared.users++;
         } else {
-            depthBuffers.set(this.depthKey, { depth: new Float64Array(0), height: -1, users: 1, width: -1 });
+            depthBuffers.set(this.depthKey, { depth: null, height: -1, users: 1, width: -1 });
         }
     }
 
@@ -97,15 +98,13 @@ export default class Triangle extends Component {
         const code = this.code;
         const beat = this.main.getAnalyser().isBeat();
         if (!this.inited) {
-            code.w = w;
-            code.h = h;
+            code.updateDimVars(this.main);
             code.n = 0;
             code.init();
             this.inited = true;
         }
         // Triangle_Vars::init(), every frame before the frame code; i stays as the last frame left it.
-        code.w = w;
-        code.h = h;
+        code.updateDimVars(this.main);
         code.x1 = 0; code.y1 = 0; code.x2 = 0; code.y2 = 0; code.x3 = 0; code.y3 = 0;
         code.red1 = 1; code.green1 = 1; code.blue1 = 1;
         code.red2 = 1; code.green2 = 1; code.blue2 = 1;
@@ -116,10 +115,10 @@ export default class Triangle extends Component {
         }
         const shared = depthBuffers.get(this.depthKey);
         if (Number(code.zbclear) !== 0 || shared.width !== w || shared.height !== h) {
-            if (shared.depth.length !== w * h) {
-                shared.depth = new Float64Array(w * h);
-            } else {
+            if (shared.depth && shared.depth.length === w * h) {
                 shared.depth.fill(0);
+            } else {
+                shared.depth = null;
             }
             shared.width = w;
             shared.height = h;
@@ -132,7 +131,7 @@ export default class Triangle extends Component {
         const line = avsLineMode(this.main);
         const plotter = avsPlotter(this.main);
         const tsm = this.parent.getTSM();
-        const depth = shared.depth;
+        let depth = shared.depth;
         const step = count > 1 ? 1.0 / (count - 1.0) : 1.0;
         const wHalf = (w - 1) / 2.0;
         const hHalf = (h - 1) / 2.0;
@@ -174,6 +173,9 @@ export default class Triangle extends Component {
                 continue;
             }
             const useDepth = Number(code.zbuf) !== 0;
+            if (useDepth && !depth) {
+                depth = shared.depth = new Uint32Array(w * h);
+            }
             const want = useDepth ? 0 : line.mode;
             if (want !== mode) {
                 if (writes) {

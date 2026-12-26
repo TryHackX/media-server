@@ -1,4 +1,48 @@
 @layer pages {
+  .collection-picker {
+    display: grid;
+    gap: var(--space-4);
+    padding: var(--space-5);
+  }
+
+  .collection-picker > p {
+    color: var(--color-text-muted);
+    font-size: 0.86rem;
+  }
+
+  .collection-picker__actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .collection-picker__divider {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    color: var(--color-text-subtle);
+    font-size: 0.72rem;
+  }
+
+  .collection-picker__divider::before,
+  .collection-picker__divider::after {
+    height: 1px;
+    flex: 1;
+    background: var(--color-border);
+    content: "";
+  }
+
+  .collection-picker__create {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-2);
+  }
+
+  @media (max-width: 34rem) {
+    .collection-picker__create {
+      grid-template-columns: 1fr;
+    }
+  }
+
   .collections-page {
     display: grid;
     gap: var(--space-5);
@@ -16,8 +60,7 @@
     gap: var(--space-3);
   }
 
-  /* Search sits on its own row, always in sight; the switch beside it opens the
-     four lists on a phone. */
+  /* Search sits on its own row, always in sight; the switch beside it opens the four lists on a phone. */
   .collection-browser-search {
     display: flex;
     align-items: end;
@@ -44,35 +87,34 @@
     color: var(--color-text-muted);
   }
 
-  /* Wider than it was: at 22rem three columns fitted on a desktop and the copy
-     had to be squeezed into a strip too narrow for a sentence, which is why the
-     description had nowhere to go. Two roomy columns beat three cramped ones. */
-  .collection-browser-grid {
+  .collection-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 32rem), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr));
+    align-items: start;
     gap: var(--space-4);
   }
 
-  .collection-browser-card {
+  /* What the list is, and under it what can be done with it. */
+  .collection-card {
     display: grid;
     min-width: 0;
-    grid-template-columns: minmax(0, 1fr) auto;
-    overflow: visible;
+    height: 100%;
+    align-content: space-between;
   }
 
-  .collection-browser-card__link {
+  .collection-card__link {
     display: grid;
     min-width: 0;
-    grid-template-columns: 3rem minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-3);
+    grid-template-columns: 4rem minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-4);
     padding: var(--space-4);
   }
 
-  .collection-browser-card__icon {
+  .collection-card__icon {
     display: grid;
-    width: 3rem;
-    height: 3rem;
+    width: 4rem;
+    height: 4rem;
     place-items: center;
     overflow: hidden;
     border-radius: var(--radius-md);
@@ -80,105 +122,102 @@
     color: var(--color-accent);
   }
 
-  /* An own playlist cover replaces the generic icon in the same 3rem box. */
-  .collection-browser-card__cover {
+  .collection-card__icon > img {
     width: 100%;
     height: 100%;
     object-fit: cover;
   }
 
-  .collection-browser-card__copy,
-  .collection-browser-card__copy strong,
-  .collection-browser-card__copy small,
-  .collection-browser-card__copy span {
-    display: block;
+  .collection-card__copy {
+    display: grid;
     min-width: 0;
+    gap: var(--space-1);
   }
 
-  .collection-browser-card__copy strong {
+  .collection-card__copy > strong {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .collection-browser-card__copy small,
-  .collection-browser-card__copy span {
-    margin-top: var(--space-1);
+  .collection-card__copy > small {
     color: var(--color-text-muted);
     font-size: 0.78rem;
   }
 
-  /* Must outweigh the `.collection-browser-card__copy span` rule above. */
-  .collection-browser-card__copy .collection-browser-card__statistics {
+  .collection-card__copy > .collection-card__statistics {
     color: var(--color-accent);
     font-variant-numeric: tabular-nums;
   }
 
-  /* Two lines of what its author wanted said; a longer note keeps the rest of
-     the card the same height instead of pushing the numbers out of line. */
-  .collection-browser-card__copy .collection-browser-card__description {
+  /* Two lines of what its author wrote; the tooltip has the rest. */
+  .collection-card__description {
     display: -webkit-box;
     overflow: hidden;
-    color: var(--color-text);
+    font-size: 0.82rem;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
   }
 
-  .collection-browser-card.is-editing {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .collection-browser-card__edit {
+  .collection-card__edit {
     display: grid;
     gap: var(--space-3);
     padding: var(--space-4);
   }
 
-  .collection-browser-card__edit-actions {
+  .collection-card__edit-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
   }
 
-  .collection-browser-card__actions {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    padding-right: var(--space-3);
+  .collection-card__queue > summary {
+    cursor: pointer;
+    font-weight: 600;
   }
 
-  .collection-browser-card__actions .is-active {
+  .collection-card__queue[open] {
+    display: grid;
+    gap: var(--space-3);
+  }
+
+  .collection-card__actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-1);
+    padding: 0 var(--space-3) var(--space-3);
+  }
+
+  .collection-card__actions .is-active {
     color: var(--color-accent);
   }
 
+  .collection-card__outcome {
+    margin: 0;
+    padding: 0 var(--space-4) var(--space-3);
+    text-align: right;
+  }
+
+  .collection-card__outcome:empty {
+    display: none;
+  }
+
   @media (max-width: 68rem) {
-    .collection-browser-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .collection-browser-filters {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 
   @media (max-width: 38rem) {
-    .collection-browser-filters { grid-template-columns: 1fr; }
-    .collection-browser-toolbar__footer { align-items: stretch; flex-direction: column; }
-
-    /* One column, the buttons under the words. Beside them, three buttons and an
-       arrow left the name of a list about 80 pixels: six lines of two words. */
-    .collection-browser-card {
-      grid-template-columns: minmax(0, 1fr);
+    .collection-browser-filters {
+      grid-template-columns: 1fr;
     }
 
-    .collection-browser-card__link {
-      grid-template-columns: 3rem minmax(0, 1fr);
-      align-items: start;
-    }
-
-    /* The whole card is the link; the arrow only said so. */
-    .collection-browser-card__link > .icon {
-      display: none;
-    }
-
-    .collection-browser-card__actions {
-      justify-content: flex-end;
-      padding: 0 var(--space-3) var(--space-3);
+    .collection-browser-toolbar__footer {
+      align-items: stretch;
+      flex-direction: column;
     }
   }
 }

@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .told import ToldError
+
 """
 Technical facts about a media file, read with ffprobe.
 
@@ -17,7 +19,7 @@ audio tags. The bump below invalidates every stored probe at once when the shape
 of what is extracted changes.
 """
 
-PROBE_SCHEMA = 2
+PROBE_SCHEMA = 3
 
 # Transfer curves that mean HDR; bt2020 primaries alone are treated as a hint.
 _HDR_TRANSFERS = frozenset({"smpte2084", "smpte428", "arib-std-b67"})
@@ -28,7 +30,11 @@ _MAX_AUDIO_TRACKS = 16
 _MAX_SUBTITLE_TRACKS = 24
 
 
-class ProbeError(RuntimeError):
+class ProbeError(ToldError):
+    pass
+
+
+class ProbeTimeout(ProbeError):
     pass
 
 
@@ -68,12 +74,18 @@ def ffprobe_for(ffmpeg_path: str | Path | None) -> Path | None:
     return Path(found) if found else None
 
 
-def _positive_int(value: Any) -> int | None:
+def positive_int(value: Any) -> int | None:
     try:
         parsed = int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return parsed if parsed > 0 else None
+
+
+def _side(value: Any) -> int | None:
+    """The width or the height of a picture; a number no picture has is a damaged file's."""
+    parsed = positive_int(value)
+    return parsed if parsed is not None and parsed <= 65535 else None
 
 
 def _text(value: Any, limit: int = 32) -> str | None:
@@ -84,29 +96,23 @@ def _text(value: Any, limit: int = 32) -> str | None:
 
 
 def _ratio(value: Any) -> float | None:
-    """ffprobe reports frame rates as "24000/1001"; 0/0 means "unknown"."""
-    if isinstance(value, (int, float)):
-        return round(float(value), 3) if value > 0 else None
-    if not isinstance(value, str) or "/" not in value:
-        return None
-    numerator, _, denominator = value.partition("/")
+    """ffprobe reports frame rates as "24000/1001"; 0/0 means "unknown", and so does 90000/1, the clock of a damaged recording."""
+    numerator, _, denominator = str(value).partition("/")
     try:
-        top = float(numerator)
-        bottom = float(denominator)
-    except ValueError:
+        rate = float(numerator) / float(denominator or 1)
+    except (ValueError, ZeroDivisionError):
         return None
-    if top <= 0 or bottom <= 0:
-        return None
-    return round(top / bottom, 3)
+    return round(rate, 3) if 0 < rate <= 1000 else None
 
 
-def _duration_ms(*candidates: Any) -> int | None:
+def probe_duration_ms(*candidates: Any) -> int | None:
     for candidate in candidates:
         try:
             seconds = float(candidate)
         except (TypeError, ValueError):
             continue
-        if seconds > 0:
+        # Nothing lasts four months; such a number is a damaged file's.
+        if 0 < seconds < 10_000_000:
             return round(seconds * 1000)
     return None
 
@@ -120,13 +126,13 @@ def _stream_bitrate(stream: dict[str, Any]) -> int | None:
     track language (``BPS-eng``). Without reading both, every MKV in the library
     reports the whole file's rate and nothing about the picture itself.
     """
-    direct = _positive_int(stream.get("bit_rate"))
+    direct = positive_int(stream.get("bit_rate"))
     if direct is not None:
         return direct
     tags = stream.get("tags") if isinstance(stream.get("tags"), dict) else {}
     for key, value in tags.items():
         if isinstance(key, str) and key.upper().startswith("BPS"):
-            tagged = _positive_int(value)
+            tagged = positive_int(value)
             if tagged is not None:
                 return tagged
     return None
@@ -140,9 +146,9 @@ def _track(stream: dict[str, Any], index: int) -> dict[str, Any]:
     for key, value in (
         ("codec", _text(stream.get("codec_name"))),
         ("profile", _text(stream.get("profile"), 64)),
-        ("channels", _positive_int(stream.get("channels"))),
+        ("channels", positive_int(stream.get("channels"))),
         ("channel_layout", _text(stream.get("channel_layout"))),
-        ("sample_rate", _positive_int(stream.get("sample_rate"))),
+        ("sample_rate", positive_int(stream.get("sample_rate"))),
         ("bitrate", _stream_bitrate(stream)),
         ("language", _text(tags.get("language"), 8)),
         ("title", _text(tags.get("title"), 96)),
@@ -168,41 +174,32 @@ def _is_hdr(stream: dict[str, Any]) -> bool:
 
 def parse_probe_output(payload: dict[str, Any]) -> MediaProbe:
     """Turn one ffprobe JSON document into the fields the catalogue stores."""
-    if not isinstance(payload, dict):
-        raise ProbeError("ffprobe returned an unexpected document")
     container = payload.get("format") if isinstance(payload.get("format"), dict) else {}
     streams = payload.get("streams")
     streams = [stream for stream in streams if isinstance(stream, dict)] if isinstance(streams, list) else []
 
-    video = next((stream for stream in streams if stream.get("codec_type") == "video"), None)
-    # A cover embedded in an audio file is a video stream with a still-image codec.
-    if video is not None and video.get("codec_name") in {"mjpeg", "png", "bmp", "gif"}:
-        video = next(
-            (
-                stream
-                for stream in streams
-                if stream.get("codec_type") == "video" and stream.get("codec_name") not in {"mjpeg", "png", "bmp", "gif"}
-            ),
-            None,
-        )
+    # A cover is a video stream too. It is known by its mark and not by its codec: old cameras filmed in Motion JPEG.
+    video = next(
+        (stream for stream in streams if stream.get("codec_type") == "video" and not (stream.get("disposition") or {}).get("attached_pic")), None
+    )
     audio_streams = [stream for stream in streams if stream.get("codec_type") == "audio"]
     audio = audio_streams[0] if audio_streams else None
     subtitles = [stream for stream in streams if stream.get("codec_type") == "subtitle"]
 
-    duration = _duration_ms(
+    duration = probe_duration_ms(
         container.get("duration"),
         (video or {}).get("duration"),
         (audio or {}).get("duration"),
     )
-    width = _positive_int((video or {}).get("width"))
-    height = _positive_int((video or {}).get("height"))
+    width = _side((video or {}).get("width"))
+    height = _side((video or {}).get("height"))
     frame_rate = _ratio((video or {}).get("avg_frame_rate")) or _ratio((video or {}).get("r_frame_rate"))
     hdr = bool(video is not None and _is_hdr(video))
 
     technical: dict[str, Any] = {"parser": "ffprobe", "schema": PROBE_SCHEMA}
     for key, value in (
         ("container", _text(container.get("format_name"), 64)),
-        ("bitrate", _positive_int(container.get("bit_rate"))),
+        ("bitrate", positive_int(container.get("bit_rate"))),
         ("video_codec", _text((video or {}).get("codec_name"))),
         ("video_profile", _text((video or {}).get("profile"), 64)),
         # The picture's own rate, which is what a viewer comparing two rips wants;
@@ -215,8 +212,8 @@ def parse_probe_output(payload: dict[str, Any]) -> MediaProbe:
         ("height", height),
         ("frame_rate", frame_rate),
         ("audio_codec", _text((audio or {}).get("codec_name"))),
-        ("audio_channels", _positive_int((audio or {}).get("channels"))),
-        ("sample_rate", _positive_int((audio or {}).get("sample_rate"))),
+        ("audio_channels", positive_int((audio or {}).get("channels"))),
+        ("sample_rate", positive_int((audio or {}).get("sample_rate"))),
     ):
         if value is not None:
             technical[key] = value
@@ -258,6 +255,13 @@ def parse_probe_output(payload: dict[str, Any]) -> MediaProbe:
 
 
 def read_media_probe(path: Path, ffprobe: Path, *, timeout_seconds: float = 30.0) -> MediaProbe:
+    probe = parse_probe_output(probe_document(path, ffprobe, timeout_seconds=timeout_seconds))
+    if probe.duration_ms is None and probe.video_codec is None and probe.audio_codec is None:
+        raise ProbeError("W pliku nie ma ani obrazu, ani dźwięku")
+    return probe
+
+
+def probe_document(path: Path, ffprobe: Path, *, timeout_seconds: float = 30.0) -> dict[str, Any]:
     """
     Ask ffprobe about one file.
 
@@ -285,20 +289,19 @@ def read_media_probe(path: Path, ffprobe: Path, *, timeout_seconds: float = 30.0
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError as exc:
-        raise ProbeError(f"ffprobe is not available at {ffprobe}") from exc
+        raise ProbeError("Nie ma programu ffprobe", str(ffprobe)) from exc
     except subprocess.TimeoutExpired as exc:
-        raise ProbeError(f"ffprobe exceeded {timeout_seconds:g} seconds") from exc
+        raise ProbeTimeout("Odczyt filmu trwał za długo", f"{timeout_seconds:g} s") from exc
     except OSError as exc:
-        raise ProbeError(f"Cannot run ffprobe: {exc}") from exc
+        raise ProbeError("Nie udało się uruchomić ffprobe", str(exc)) from exc
 
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise ProbeError(f"ffprobe failed: {detail[-1] if detail else completed.returncode}")
+        raise ProbeError("Nie udało się odczytać tego filmu", detail[-1] if detail else str(completed.returncode))
     try:
-        payload = json.loads(completed.stdout.decode("utf-8", "replace") or "{}")
+        document = json.loads(completed.stdout.decode("utf-8", "replace") or "{}")
     except ValueError as exc:
-        raise ProbeError("ffprobe returned malformed JSON") from exc
-    probe = parse_probe_output(payload)
-    if probe.duration_ms is None and probe.video_codec is None and probe.audio_codec is None:
-        raise ProbeError("ffprobe found no playable stream")
-    return probe
+        raise ProbeError("Program ffprobe odpowiedział w nieznany sposób") from exc
+    if not isinstance(document, dict):
+        raise ProbeError("Program ffprobe odpowiedział w nieznany sposób")
+    return document

@@ -12,8 +12,10 @@
  * webvs's own "Texer" (code-driven sprites, Texer II's kind) is another effect.
  *
  * Above AVS's window (~480 lines) the bitmap grows with the frame (nearest pixel), as Texer II's
- * sprites do, so the picture keeps its look; up to it the arithmetic is the port's.
+ * sprites do, and it is the window's pixels that are counted and get one each, so the picture keeps
+ * its look; up to it the arithmetic is the port's.
  */
+import { avsFrame } from "../avsWindow";
 import Component from "../Component";
 import { CpuFrame } from "../ape/apeHost";
 import { fromBase64Config } from "../ape/config";
@@ -100,12 +102,11 @@ export default class TexerV1 extends Component {
             return;
         }
         const gl = this.main.getRctx().getGl();
-        const w = gl.drawingBufferWidth;
-        const h = gl.drawingBufferHeight;
+        const { w, h, avsW, avsH } = avsFrame(this.main);
         const frame = this.frame;
         frame.size(w, h);
         frame.read(gl);
-        texerFrame(frame.framebuffer, frame.fbout, w, h, bitmap, this.config.addToInput, this.config.colorize, this.config.particles);
+        texerFrame(frame.framebuffer, frame.fbout, w, h, bitmap, this.config.addToInput, this.config.colorize, this.config.particles, avsW, avsH);
         const texture = frame.texture(gl, frame.fbout);
         this.main.getCopier().run(this.parent.getTSM(), { srcTexture: texture });
     }

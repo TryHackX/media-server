@@ -97,6 +97,7 @@ EXCLUDED: tuple[tuple[str, str], ...] = (
 PLATFORM_EXCLUDED: dict[str, tuple[tuple[str, str], ...]] = {
     "windows": (
         ("deploy/systemd/", "tylko Debian"),
+        ("deploy/debian/", "tylko Debian"),
         ("deploy/fail2ban/", "tylko Debian"),
         ("scripts/install-debian.sh", "tylko Debian"),
         ("scripts/release-debian.sh", "tylko Debian"),

@@ -1,16 +1,9 @@
 import type { HomeCard, HomeData, HomeShelf, HomeWork, LibraryKind } from "./types";
 
-/**
- * The start page's shelves as data: which there are, in what order, and what
- * the answer of `home` turns into before anything is drawn.
- *
- * Kept apart from the page (pages/home.ts) so that it needs no browser: the
- * page asks these questions and builds elements from the answers, and the
- * answers are tested in Node. Types are the only import.
- */
+/** The start page's shelves as data: which there are, in what order, and what the answer of `home` turns into before anything is drawn. */
 
 /** The shape of a shelf's cards: a 16:9 still, a square cover, or whichever each card's own library says. */
-export type ShelfLook = "film" | "music" | "mixed";
+type ShelfLook = "film" | "music" | "mixed";
 
 export interface ShelfDefinition {
   /** The key of the shelf in the bridge's answer. */
@@ -27,20 +20,13 @@ export interface ShelfDefinition {
   dismiss: "continue" | "home";
 }
 
-/**
- * Every shelf, in the order of the page.
- *
- * What was begun comes first, then what follows it; then the quick ways to play
- * something without choosing (the random shelves); then what is new, what is
- * recommended and why, and what the household plays. A shelf the bridge does
- * not send (an older bridge has no random ones) is simply not drawn.
- */
+/** Every shelf, in the order of the page. A shelf the bridge does not send (an older bridge has no random ones) is simply not drawn. */
 export const SHELVES: readonly ShelfDefinition[] = [
   { id: "continue_movies", library: "movies", look: "film", title: "Kontynuuj oglądanie", hint: "Filmy i odcinki zatrzymane w połowie — wracają do zapisanej sekundy.", random: false, dismiss: "continue" },
   { id: "continue_music", library: "music", look: "music", title: "Kontynuuj słuchanie", hint: "Długie nagrania i utwory przerwane w połowie.", random: false, dismiss: "continue" },
   { id: "next_episodes", library: "movies", look: "film", title: "Następne odcinki", hint: "Ciąg dalszy tego, co masz już za sobą.", random: false, dismiss: "home" },
   { id: "random_films", library: "movies", look: "film", title: "Losowe filmy", hint: "Na szybki seans — bez wybierania.", random: true, dismiss: "home" },
-  { id: "random_series", library: "movies", look: "film", title: "Losowe seriale", hint: "Każdy zaczyna się tam, gdzie go zostawiłeś.", random: true, dismiss: "home" },
+  { id: "random_series", library: "movies", look: "film", title: "Losowe seriale", hint: "Każdy rusza od miejsca, w którym przerwano oglądanie.", random: true, dismiss: "home" },
   { id: "random_tracks", library: "music", look: "music", title: "Losowe utwory", hint: "Jedno naciśnięcie i gra cała półka.", random: true, dismiss: "home" },
   { id: "recent_movies", library: "movies", look: "film", title: "Ostatnio dodane filmy", hint: "Nowe filmy i odcinki w bibliotece.", random: false, dismiss: "home" },
   { id: "recent_music", library: "music", look: "music", title: "Ostatnio dodana muzyka", hint: "Nowe albumy i utwory w bibliotece.", random: false, dismiss: "home" },
@@ -109,13 +95,8 @@ export function episodeCode(work: Pick<HomeWork, "season" | "episode"> | null | 
 }
 
 /**
- * What a card is called.
- *
- * A folder offered whole is called what the folder is called — except a season,
- * which is called after its series (a folder named "S01" says nothing by
- * itself). A video is called by the catalogue's matched title when there is
- * one: the file's own title is its file name, brackets and codecs included. A
- * series card is called after the series. Everything else has its own title.
+ * What a card is called. A folder offered whole is called what the folder is called — except a season, which is
+ * called after its series (a folder named "S01" says nothing by itself).
  */
 export function cardTitle(card: HomeCard): string {
   if (card.series?.title) return card.series.title;
@@ -128,10 +109,8 @@ export function cardTitle(card: HomeCard): string {
 }
 
 /**
- * A film's title as read from its file name, made readable: release names join
- * their words with underscores ("Gumisie_S03E02_Na twoim miejscu"), which a
- * heading can neither wrap at nor read aloud. Nothing else is touched — the
- * name is still the file's.
+ * A film's title as read from its file name, made readable: release names join their words with underscores
+ * ("Gumisie_S03E02_Na twoim miejscu"), which a heading can neither wrap at nor read aloud.
  */
 export function fileTitle(title: string): string {
   return title.includes("_") ? title.replace(/_+/g, " ").replace(/\s{2,}/g, " ").trim() || title : title;
@@ -168,12 +147,9 @@ export function rowCapacity(columns: number, rows = 1): number {
 }
 
 /**
- * The answer with one card taken out, as the bridge will answer from now on.
- *
- * "continue" forgets a saved position: the card leaves the "continue" shelves,
- * and the hero if it was the hero. "home" declines a suggestion: the card leaves
- * every other shelf and the surprise — the same key is the same thing wherever
- * it stands. Nothing is mutated; the cache keeps a new object.
+ * The answer with one card taken out, as the bridge will answer from now on. "continue" forgets a saved position:
+ * the card leaves the "continue" shelves, and the hero if it was the hero. "home" declines a suggestion: the card
+ * leaves every other shelf and the surprise — the same key is the same thing wherever it stands.
  */
 export function withoutCard(home: HomeData, key: string, kind: "continue" | "home"): HomeData {
   const shelves: Record<string, HomeShelf> = {};
@@ -198,15 +174,7 @@ export function withShelf(home: HomeData, id: string, shelf: HomeShelf): HomeDat
   return { ...home, shelves: { ...(home.shelves ?? {}), [id]: shelf } };
 }
 
-/**
- * What of the answer the page shows, as one string: two answers with the same
- * signature draw the same page.
- *
- * The page keeps its last answer and paints it at once when the reader comes
- * back, then asks again; `generated_at` differs on every answer, so comparing
- * that would redraw the page every time for nothing. This compares what would
- * actually be drawn: which cards stand where, how far each has got, the counts.
- */
+/** What of the answer the page shows, as one string: two answers with the same signature draw the same page. */
 export function homeSignature(home: HomeData): string {
   const card = (entry: HomeCard | null | undefined): string => entry
     ? [entry.key, entry.progress ?? "", entry.added_count ?? "", entry.listeners ?? "", entry.because?.label ?? "", entry.series?.start ?? "", entry.item.favorite ? 1 : 0, entry.item.rating ?? ""].join(":")

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import answers, apacheconf, debian, flat, naming, schema, tomledit, vpsbundle
+from .texts import language, say
 
 Handler = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -44,7 +45,7 @@ class RequestError(ValueError):
 def _need(request: dict[str, Any], key: str, kind: type | tuple[type, ...] = str) -> Any:
     value = request.get(key)
     if not isinstance(value, kind) or (isinstance(value, str) and value == ""):
-        raise RequestError(f"Brak pola „{key}” w żądaniu")
+        raise RequestError(say("Brak pola „{key}” w żądaniu", key=key))
     return value
 
 
@@ -85,7 +86,7 @@ def _write_server_file(request: dict[str, Any], text: str) -> str | None:
         data = text.encode("latin-1")
     except UnicodeEncodeError as exc:
         raise apacheconf.ApacheConfError(
-            "Ścieżka instalacji zawiera znaki spoza ASCII — Apache z WAMP-a nie przeczyta jej pewnie"
+            say("Ścieżka instalacji zawiera znaki spoza ASCII — Apache z WAMP-a nie przeczyta jej pewnie")
         ) from exc
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     Path(output).write_bytes(data)
@@ -97,7 +98,7 @@ def _private_writer(project_root: str) -> Callable[[Path, str], None]:
     script = Path(project_root) / "scripts" / "install.py"
     spec = importlib.util.spec_from_file_location("tryhackx_install", script)
     if spec is None or spec.loader is None:
-        raise RequestError(f"Nie znaleziono {script}")
+        raise RequestError(say("Nie znaleziono {script}", script=script))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module._write_private_config
@@ -114,9 +115,16 @@ def schema_state(request: dict[str, Any]) -> dict[str, Any]:
 def config_roots(request: dict[str, Any]) -> dict[str, Any]:
     roots = [(str(root["id"]), str(root["path"])) for root in _need(request, "roots", list)]
     dry_run = _flag(request.get("dry_run"))
+
+    def edit(text: str) -> str:
+        text = tomledit.replace_roots(text, roots)
+        if "title_lookup" in request:
+            text = tomledit.set_values(text, "titles", {"enabled": False if _is_false(request["title_lookup"]) else None})
+        return text
+
     return tomledit.apply_edit(
         Path(_need(request, "config")),
-        lambda text: tomledit.replace_roots(text, roots),
+        edit,
         write_private=(lambda _p, _t: None) if dry_run else _private_writer(_need(request, "project_root")),
         dry_run=dry_run,
     )
@@ -128,7 +136,7 @@ def config_access(request: dict[str, Any]) -> dict[str, Any]:
     if trusted is not None:
         trusted = ", ".join(apacheconf.normalise_addresses(str(trusted).replace(",", " ").split()))
     if base_url is not None and not str(base_url).startswith(("https://", "http://", "/")):
-        raise tomledit.TomlEditError("base_url musi być pełnym adresem albo ścieżką zaczynającą się od /")
+        raise tomledit.TomlEditError(say("base_url musi być pełnym adresem albo ścieżką zaczynającą się od /"))
     # `true` is the default and is not written: only the deliberate exception is.
     require_https = False if _is_false(request.get("require_https")) else None
     dry_run = _flag(request.get("dry_run"))
@@ -147,13 +155,14 @@ def config_access(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def assign_ids(request: dict[str, Any]) -> dict[str, Any]:
+    folders = [{**folder, "real_path": os.path.realpath(folder["path"])} for folder in _need(request, "folders", list)]
     return {
         "roots": naming.assign_root_ids(
-            _need(request, "folders", list),
+            folders,
             request.get("existing") or [],
             case_sensitive=_flag(request.get("case_sensitive")),
-            # Every identifier the catalogue knows (`media-server roots list`), switched-off ones too.
-            reserved_ids=[str(value) for value in (request.get("reserved") or [])],
+            # Every root the catalogue knows (`media-server roots list`), switched-off ones too, and where it was.
+            recorded=[{"id": str(old["id"]), "path": str(old.get("path") or "")} for old in (request.get("recorded") or [])],
         )
     }
 
@@ -197,6 +206,10 @@ def apache_render(request: dict[str, Any]) -> dict[str, Any]:
 def apache_vhosts_set(request: dict[str, Any]) -> dict[str, Any]:
     text = _read_server_file(_need(request, "path"))
     disabled: list[str] = []
+    restored: list[str] = []
+    if request.get("restore_hosts"):
+        restored = apacheconf.commented_hosts(text)
+        text, _found = apacheconf.restore_commented_hosts(text)
     if request.get("disable_port"):
         text, disabled = apacheconf.comment_out_hosts(text, int(request["disable_port"]))
     document_root = _need(request, "document_root")
@@ -204,13 +217,14 @@ def apache_vhosts_set(request: dict[str, Any]) -> dict[str, Any]:
     # F3 - invalid UTF-8, which Apache reads as a different path. What is inserted must be ASCII (audit P3-9).
     if not str(document_root).isascii():
         raise apacheconf.ApacheConfError(
-            "Ścieżka instalacji zawiera znaki spoza ASCII — Apache z WAMP-a nie przeczyta jej pewnie"
+            say("Ścieżka instalacji zawiera znaki spoza ASCII — Apache z WAMP-a nie przeczyta jej pewnie")
         )
     text, info = apacheconf.set_document_root(text, document_root)
-    changed = bool(info.get("changed")) or bool(disabled)
+    changed = bool(info.get("changed")) or bool(disabled) or bool(restored)
     return {
         "info": info,
         "disabled_hosts": disabled,
+        "restored_hosts": restored,
         "changed": changed,
         "written": _write_server_file(request, text) if changed else None,
     }
@@ -228,6 +242,18 @@ def apache_vhosts_restore(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def apache_hosts(request: dict[str, Any]) -> dict[str, Any]:
+    """Switch off the HTTPS hosts of any file Apache reads (WampServer's httpd-ssl.conf, for one), or bring them back."""
+    text = _read_server_file(_need(request, "path"))
+    if request.get("restore"):
+        names = apacheconf.commented_hosts(text)
+        text, changed = apacheconf.restore_commented_hosts(text)
+    else:
+        text, names = apacheconf.comment_out_hosts(text, 443)
+        changed = bool(names)
+    return {"hosts": names, "changed": changed, "written": _write_server_file(request, text) if changed else None}
+
+
 def apache_modules(request: dict[str, Any]) -> dict[str, Any]:
     text, report = apacheconf.enable_modules(
         _read_server_file(_need(request, "path")), _need(request, "modules", list)
@@ -237,12 +263,17 @@ def apache_modules(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def apache_inspect(request: dict[str, Any]) -> dict[str, Any]:
-    httpd = _read_server_file(_need(request, "httpd_conf"))
+    httpd_path = _need(request, "httpd_conf")
     vhosts_path = request.get("vhosts_conf")
     vhosts = _read_server_file(vhosts_path) if vhosts_path and Path(vhosts_path).is_file() else ""
     ours = str(request.get("our_alias") or "").casefold()
     aliases = []
-    other_texts = [httpd, vhosts]
+    # What Apache itself says it reads (``files``) goes beyond the two files named here.
+    others: dict[str, tuple[str, str]] = {}
+    for name in (httpd_path, vhosts_path, *(request.get("files") or [])):
+        if name and Path(name).is_file():
+            path = str(Path(name))
+            others.setdefault(path.casefold(), (path, _read_server_file(path)))
     alias_dir = request.get("alias_dir")
     if alias_dir and Path(alias_dir).is_dir():
         for file in sorted(Path(alias_dir).iterdir()):
@@ -257,21 +288,25 @@ def apache_inspect(request: dict[str, Any]) -> dict[str, Any]:
             root, managed = apacheconf.managed_root(text)
             if root is not None:
                 aliases.append({"file": str(file), "root": root, "managed": managed})
-            if str(file).casefold() != ours and root is None:
-                other_texts.append(text)
+            others[str(file).casefold()] = (str(file), text)
+    # Our own file, and one of a former folder that is about to go, say nothing about what is in the way.
+    foreign = [(path, text) for path, text in others.values() if path.casefold() != ours and apacheconf.managed_root(text)[0] is None]
     hosts = [
         {
+            "file": path,
             "addresses": list(host.addresses),
             "ports": list(host.ports),
             "server_name": host.server_name,
             "document_root": host.document_root,
         }
-        for host in apacheconf.find_virtual_hosts(vhosts)
+        for path, text in foreign
+        for host in apacheconf.find_virtual_hosts(text)
     ]
     return {
         # A `Listen 443` anywhere outside our own file: ours must not add a second one.
-        "listen_443": apacheconf.listens_on(other_texts, 443),
+        "listen_443": apacheconf.listens_on([text for _path, text in foreign], 443),
         "virtual_hosts": hosts,
+        "switched_off": [{"file": path, "server_name": name} for path, text in foreign for name in apacheconf.commented_hosts(text)],
         "document_root_managed": apacheconf.DOCROOT_MARKER in vhosts,
         "aliases": aliases,
     }
@@ -293,7 +328,7 @@ def vps_bundle(request: dict[str, Any]) -> dict[str, Any]:
         # The home machine's platform changes a few sentences of the guide and, on
         # Debian, adds vps-setup.sh. Left out, the bundle is the Windows wizard's.
         platform=str(request.get("platform") or "windows"),
-        language=str(request.get("language") or "pl"),
+        language=language(),
         acme_email=str(request.get("acme_email") or ""),
         acme_agree=_flag(request.get("acme_agree")),
         firewall_managed=not _is_false(request.get("firewall_managed")),
@@ -313,6 +348,7 @@ def validate_access(request: dict[str, Any]) -> dict[str, Any]:
     if request.get("home_address"):
         target, kind = vpsbundle.home_target(str(request["home_address"]))
         result["home_target"], result["home_kind"] = target, kind
+        result["home_reach"] = vpsbundle.home_reach(target)
     return result
 
 
@@ -335,17 +371,35 @@ def _given(raw: dict[str, Any], prefix: str = "") -> list[str]:
     """The dotted names an answers file really holds; a list counts as one answer."""
     names: list[str] = []
     for key, value in raw.items():
-        names += _given(value, f"{prefix}{key}.") if isinstance(value, dict) else [f"{prefix}{key}"]
+        names += _given(value, f"{prefix}{key}.") if isinstance(value, dict) else [f"{prefix}{key}"] if value is not None else []
     return names
 
 
+# What only an installation has to say in full. A file for a change is completed from the installation
+# that is there, and the plan of that change asks for these again.
+_COMPLETED_LATER = frozenset({
+    "answers.host_required", "answers.vps_required", "answers.home_required", "answers.acme_tos", "answers.folders_required",
+    "answers.admin_username", "answers.admin_password_source", "answers.ssh_needs_key",
+})
+
+
 def debian_answers(request: dict[str, Any]) -> dict[str, Any]:
-    """An answers file as checked, complete answers, and the names of those it gives itself."""
+    """An answers file: checked and complete, and what it says itself (``given`` names, ``written`` values)."""
     raw = answers.load(_need(request, "path"))
-    normal, problems = answers.normalise(
+    given, written_values = _given(raw), dict(raw)
+    # What the command line says to do; a file made for one change need not repeat it.
+    asked, written = str(request.get("flow") or ""), str(raw.get("flow") or "").strip().lower()
+    problems: list[answers.Problem] = []
+    if asked and written and asked != written:
+        problems.append(answers.problem("answers.flow_differs", written, asked))
+    if asked:
+        raw["flow"] = asked
+    normal, found = answers.normalise(
         raw, forbidden_folders=debian.FORBIDDEN_FOLDERS, password_in_environment=_password_settled(request)
     )
-    return {"answers": normal, "problems": problems, "given": _given(raw)}
+    if normal["flow"] != "install":
+        found = [entry for entry in found if entry["code"] not in _COMPLETED_LATER]
+    return {"answers": normal, "problems": problems or found, "given": given, "written": written_values if not found else {}}
 
 
 def debian_firewall(request: dict[str, Any]) -> dict[str, Any]:
@@ -416,18 +470,18 @@ def debian_folder(request: dict[str, Any]) -> dict[str, Any]:
 def debian_kinds(request: dict[str, Any]) -> dict[str, Any]:
     """What each configured folder holds: as the catalogue recorded it, else a guess from its name."""
     recorded: dict[str, str] = {}
-    catalog: set[str] = set()
+    catalog: dict[str, str] = {}
     if request.get("json_file"):
         try:
             report = json.loads(_read(str(request["json_file"])))
             for entry in report.get("roots", []):
                 if entry.get("id"):
                     # Switched-off roots too: their identifiers stay taken (audit P3-2).
-                    catalog.add(str(entry["id"]))
+                    catalog[str(entry["id"])] = str(entry.get("recorded_path") or "")
                 if entry.get("kind") in naming.KINDS:
                     recorded[str(entry["id"])] = str(entry["kind"])
         except (OSError, ValueError, AttributeError, TypeError, KeyError):
-            recorded, catalog = {}, set()
+            recorded, catalog = {}, {}
     roots = []
     for root in request.get("roots") or []:
         identifier, path = str(root.get("id", "")), str(root.get("path", ""))
@@ -437,8 +491,9 @@ def debian_kinds(request: dict[str, Any]) -> dict[str, Any]:
             "kind": recorded[identifier] if known else debian.guess_kind(path, identifier),
             "known": known,
         })
-    # Every identifier the catalogue knows: a new folder must not inherit a removed library's rows.
-    return {"roots": roots, "catalog_ids": sorted(catalog)}
+    # Every identifier the catalogue knows, and where it was: a new folder must not inherit a
+    # removed library's rows, and the same folder added again must (assign-ids takes this list).
+    return {"roots": roots, "recorded": [{"id": old, "path": catalog[old]} for old in sorted(catalog)]}
 
 
 def debian_sites(request: dict[str, Any]) -> dict[str, Any]:
@@ -508,18 +563,21 @@ def debian_sql(request: dict[str, Any]) -> dict[str, Any]:
         name, user = str(request["name"]), str(request.get("user") or "")
         ddl_user = str(request.get("ddl_user") or debian.migrate_user(user))
     else:
-        database = debian._database_of(_read(_need(request, "config")), "Konfiguracja")
+        database = debian._database_of(_read(_need(request, "config")), say("Konfiguracja"))
         name, user = str(database.get("name", "")), str(database.get("user", ""))
         ddl_user = debian.migrate_user(user)
     if action == "drop":
-        sql = debian.drop_sql(name=name, user=user, ddl_user=ddl_user)
+        sql = debian.drop_sql(name=name, user=user, ddl_user=ddl_user, keep_user=debian._flag(request.get("keep_user")))
+    elif action == "rights":
+        sql = debian.rights_sql(name=name, user=user, ddl_user=ddl_user, back=debian._flag(request.get("back")))
     else:
-        migration = debian._database_of(_read(_need(request, "migrate_config")), "Konfiguracja migracji")
+        migration = debian._database_of(_read(_need(request, "migrate_config")), say("Konfiguracja migracji"))
         if migration.get("user") != ddl_user or migration.get("name") != name:
-            raise tomledit.TomlEditError("Konfiguracja migracji nie pasuje do konfiguracji usługi — odtwórz ją instalatorem")
+            raise tomledit.TomlEditError(say("Konfiguracja migracji nie pasuje do konfiguracji usługi — odtwórz ją instalatorem"))
         sql = debian.database_sql(
             name=name, user=user, password=str(database.get("password", "")),
             ddl_user=ddl_user, ddl_password=str(migration.get("password", "")),
+            literal=debian._flag(request.get("literal")),
         )
     target = Path(_need(request, "output"))
     debian.write_private(target, sql)
@@ -562,7 +620,8 @@ def debian_marked(request: dict[str, Any]) -> dict[str, Any]:
 
 
 _STATE_FLAGS = frozenset({
-    "managed", "manage", "enabled_by_installer", "allow_lan", "trust_lan", "created_by_installer", "installed", "inferred",
+    "managed", "manage", "enabled_by_installer", "allow_lan", "trust_lan", "created_by_installer", "account_by_installer",
+    "installed", "inferred",
     "acme_agree_tos", "install_completed",
 })
 _STATE_NUMBERS = frozenset({"service_port", "ssh_port"})
@@ -616,6 +675,7 @@ COMMANDS: dict[str, Handler] = {
     "apache-vhosts-set": apache_vhosts_set,
     "apache-vhosts-restore": apache_vhosts_restore,
     "apache-modules": apache_modules,
+    "apache-hosts": apache_hosts,
     "apache-inspect": apache_inspect,
     "vps-bundle": vps_bundle,
     "validate-access": validate_access,
@@ -652,11 +712,11 @@ _REFUSALS = (
 def run(command: str, request: dict[str, Any]) -> dict[str, Any]:
     handler = COMMANDS.get(command)
     if handler is None:
-        return {"ok": False, "error": f"Nieznane polecenie: {command}"}
+        return {"ok": False, "error": say("Nieznane polecenie: {command}", command=command)}
     try:
         return {"ok": True, **handler(request)}
     except _REFUSALS as refusal:
-        message = str(refusal) if not isinstance(refusal, KeyError) else f"Brak pola {refusal} w żądaniu"
+        message = str(refusal) if not isinstance(refusal, KeyError) else say("Brak pola {key} w żądaniu", key=refusal)
         return {"ok": False, "error": message}
 
 
@@ -673,7 +733,7 @@ def _main_shell(command: str) -> int:
     try:
         request = flat.decode(raw.splitlines())
     except flat.FlatError as exc:
-        answer: dict[str, Any] = {"ok": False, "error": f"Żądanie jest nieczytelne: {exc}"}
+        answer: dict[str, Any] = {"ok": False, "error": say("Żądanie jest nieczytelne: {exc}", exc=exc)}
     else:
         answer = run(command, request)
     if isinstance(answer.get("error"), str):
@@ -702,10 +762,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         request = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError as exc:
-        print(json.dumps({"ok": False, "error": f"Żądanie nie jest poprawnym JSON: {exc}"}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": say("Żądanie nie jest poprawnym JSON: {exc}", exc=exc)}, ensure_ascii=False))
         return 0
     if not isinstance(request, dict):
-        print(json.dumps({"ok": False, "error": "Żądanie musi być obiektem JSON"}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "error": say("Żądanie musi być obiektem JSON")}, ensure_ascii=False))
         return 0
     print(json.dumps(run(arguments[0], request), ensure_ascii=False))
     return 0

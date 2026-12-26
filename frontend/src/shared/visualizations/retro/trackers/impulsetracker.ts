@@ -123,9 +123,9 @@ function drawChrome(): Surface {
 }
 
 /** A DOS name for the track: its first words, eight letters at most, ".IT". */
-function fileName(title: string): string {
-  const name = printable(title.split(/\s[—–-]\s/)[0] ?? "", font).toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 8);
-  return `${name || "UNTITLED"}.IT`;
+function fileName(name: string): string {
+  const file = printable(name, font).toUpperCase().replace(/[^A-Z0-9]+/g, "").slice(0, 8);
+  return `${file || "UNTITLED"}.IT`;
 }
 
 export function createImpulseTracker(): RetroScene {
@@ -148,7 +148,7 @@ export function createImpulseTracker(): RetroScene {
     const length = song.length(frame.track.duration);
     const title = printable(frame.track.title, font).replace(/\s+/g, " ").trim();
     put(s, 12, 3, title.slice(0, 25), YELLOW);
-    put(s, 12, 4, fileName(frame.track.title), YELLOW);
+    put(s, 12, 4, fileName(frame.track.name), YELLOW);
     put(s, 12, 5, `${decimal(song.position, 3)}/${decimal(length, 3)}`, YELLOW);
     put(s, 12, 6, `${decimal(song.pattern, 3)}/${decimal(song.patternAt(length - 1) + 1, 3)}`, YELLOW);
     put(s, 12, 7, `${decimal(song.row, 3)}/063`, YELLOW);

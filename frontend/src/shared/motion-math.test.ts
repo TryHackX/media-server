@@ -1,29 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { countdownFraction, exitDuration, flipInvert, flipTransform, sheetOffset, sheetShouldClose, staggerDelay } from "./motion-math.ts";
-
-test("an exit is about two thirds of the arrival, never nothing for something that arrived", () => {
-  assert.equal(exitDuration(220), 150);
-  assert.equal(exitDuration(340), 240);
-  assert.equal(exitDuration(420), 290);
-  assert.equal(exitDuration(40), 60);
-  assert.equal(exitDuration(0), 0);
-  assert.equal(exitDuration(Number.NaN), 0);
-});
-
-test("only the first dozen children of a list are staggered", () => {
-  assert.equal(staggerDelay(0), 0);
-  assert.equal(staggerDelay(1), 24);
-  assert.equal(staggerDelay(11), 264);
-  // The thirteenth and the two-hundredth arrive with the twelfth.
-  assert.equal(staggerDelay(12), 264);
-  assert.equal(staggerDelay(200), 264);
-  assert.equal(staggerDelay(3, 40, 6), 120);
-  assert.equal(staggerDelay(9, 40, 6), 200);
-  assert.equal(staggerDelay(-1), 0);
-  assert.equal(staggerDelay(Number.NaN), 0);
-});
+import { flipInvert, flipTransform, sheetOffset, sheetShouldClose } from "./motion-math.ts";
 
 test("FLIP inverts a move", () => {
   const delta = flipInvert({ left: 10, top: 200, width: 64, height: 64 }, { left: 110, top: 20, width: 64, height: 64 });
@@ -65,11 +43,3 @@ test("a sheet closes when dragged a third of the way, or flicked down", () => {
   assert.equal(sheetShouldClose(100, 0, 1), false);
 });
 
-test("the countdown ring is full at the start and empty at the end, whatever the timer does", () => {
-  assert.equal(countdownFraction(0, 12000), 1);
-  assert.equal(countdownFraction(3000, 12000), 0.75);
-  assert.equal(countdownFraction(12000, 12000), 0);
-  assert.equal(countdownFraction(15000, 12000), 0);
-  assert.equal(countdownFraction(-500, 12000), 1);
-  assert.equal(countdownFraction(100, 0), 0);
-});

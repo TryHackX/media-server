@@ -219,7 +219,7 @@ final class StepUpGuard
         $until = $statement->fetchColumn();
         if ($until !== false && $until !== null) {
             throw new BridgeRateLimitException(
-                'Zbyt wiele żądań — dostęp jest czasowo zablokowany. Spróbuj później.',
+                'Zbyt wiele żądań. Dostęp jest czasowo zablokowany.',
                 max(1, (int) $until - $now),
                 'blocked'
             );
@@ -271,11 +271,15 @@ final class StepUpGuard
      * An account takes along the clients and devices last seen with it: "let
      * this person work again" is what the operator means, and the client digest
      * counted beside the account would otherwise stay paused or blocked.
+     *
+     * The wrong guesses go too (AccountGateway counts them under the same digests).
+     * Without that the right password was still refused, every refusal was another
+     * strike, and after five of them the address was blocked again.
      */
     public function release(string $subject, ?int $actorUserId): bool
     {
         if (preg_match('/\A(?:u:([1-9][0-9]{0,19})|[cd]:[0-9a-f]{64})\z/D', $subject, $parts) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator.');
+            throw new BridgeRequestException();
         }
         $released = [$subject];
         if (isset($parts[1]) && $parts[1] !== '') {
@@ -287,6 +291,17 @@ final class StepUpGuard
         $statement = $this->database->prepare("DELETE FROM stepup_subjects WHERE subject IN ({$placeholders})");
         $statement->execute($released);
         $this->database->prepare("DELETE FROM stepup_counters WHERE subject IN ({$placeholders})")->execute($released);
+        $byClient = $this->database->prepare("DELETE FROM auth_attempts WHERE succeeded = 0 AND kind LIKE 'login%' AND client_hash = :digest");
+        $byIdentifier = $this->database->prepare("DELETE FROM auth_attempts WHERE succeeded = 0 AND kind LIKE 'login%' AND identifier = :identifier");
+        foreach ($released as $name) {
+            [$kind, $value] = explode(':', $name, 2);
+            if ($kind !== 'u') {
+                $byClient->execute(['digest' => $value]);
+            }
+            if ($kind !== 'c') {
+                $byIdentifier->execute(['identifier' => ($kind === 'u' ? 'user:' : 'device:') . $value]);
+            }
+        }
         $this->audit($actorUserId, 'stepup.release', $subject, ['released_by' => $actorUserId, 'subjects' => count($released)]);
         return $statement->rowCount() > 0;
     }
@@ -313,7 +328,7 @@ final class StepUpGuard
         }
         if ($blockedUntil > 0) {
             throw new BridgeRateLimitException(
-                'Zbyt wiele żądań — dostęp jest czasowo zablokowany. Spróbuj później.',
+                'Zbyt wiele żądań. Dostęp jest czasowo zablokowany.',
                 max(1, $blockedUntil - $now),
                 'blocked'
             );
@@ -334,7 +349,7 @@ final class StepUpGuard
                     ->execute(['now' => $now, 'subject' => $subject]);
             }
         }
-        throw new BridgeRateLimitException('Zbyt wiele żądań. Odczekaj chwilę i spróbuj ponownie.', $retry, 'paused');
+        throw new BridgeRateLimitException('Zbyt wiele żądań.', $retry, 'paused');
     }
 
     private function block(string $subject, ?int $userId, string $context, int $hits, int $now): int
@@ -392,9 +407,7 @@ final class StepUpGuard
         $bucket = intdiv($now, self::BUCKET_SECONDS) * self::BUCKET_SECONDS;
         $statement = $this->database->prepare(
             'INSERT INTO stepup_counters (context, subject, bucket, hits) VALUES (:context, :subject, :bucket, 1) '
-            . ($this->isSqlite()
-                ? 'ON CONFLICT(context, subject, bucket) DO UPDATE SET hits = hits + 1'
-                : 'ON DUPLICATE KEY UPDATE hits = hits + 1')
+            . 'ON DUPLICATE KEY UPDATE hits = hits + 1'
         );
         foreach ($subjects as $subject) {
             $statement->execute(['context' => $context, 'subject' => $subject, 'bucket' => $bucket]);
@@ -436,13 +449,9 @@ final class StepUpGuard
         $this->database->prepare(
             'INSERT INTO stepup_subjects (subject, user_id, context, state, until_at, hits, audited_at, updated_at)
              VALUES (:subject, :user_id, :context, :state, :until_at, :hits, 0, :now) '
-            . ($this->isSqlite()
-                ? 'ON CONFLICT(subject) DO UPDATE SET user_id = COALESCE(excluded.user_id, user_id),
-                   context = excluded.context, state = excluded.state, until_at = excluded.until_at,
-                   hits = excluded.hits, updated_at = excluded.updated_at'
-                : 'ON DUPLICATE KEY UPDATE user_id = COALESCE(VALUES(user_id), user_id),
-                   context = VALUES(context), state = VALUES(state), until_at = VALUES(until_at),
-                   hits = VALUES(hits), updated_at = VALUES(updated_at)')
+            . 'ON DUPLICATE KEY UPDATE user_id = COALESCE(VALUES(user_id), user_id),
+               context = VALUES(context), state = VALUES(state), until_at = VALUES(until_at),
+               hits = VALUES(hits), updated_at = VALUES(updated_at)'
         )->execute([
             'subject' => $subject,
             'user_id' => $userId,
@@ -476,11 +485,6 @@ final class StepUpGuard
             'target_id' => $subject,
             'details' => json_encode($details, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
         ]);
-    }
-
-    private function isSqlite(): bool
-    {
-        return $this->database->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
     }
 
     private static function bounded(mixed $value, int $minimum, int $maximum, int $fallback): int

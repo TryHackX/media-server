@@ -1,0 +1,237 @@
+@layer pages {
+  /* A dialog stands a little above the middle of the screen, where the eye expects it — as far above as there
+     is room for and no further: the free height is shared 1 : 1.15 between the space over the panel and the
+     space under it, so a short question is lifted a little and an editor as tall as the screen not at all. */
+  .dialog {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: grid;
+    place-items: center;
+    padding: var(--space-5);
+    grid-template-rows: 1fr auto 1.15fr;
+    --dialog-exit: var(--duration-exit);
+    transition: display var(--dialog-exit) allow-discrete;
+  }
+
+  .dialog[aria-hidden="true"] {
+    display: none;
+  }
+
+  .dialog__backdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--color-scrim);
+    cursor: default;
+    transition: opacity var(--duration-normal) var(--ease-standard);
+  }
+
+  /* A header over one body, and the body is what scrolls. */
+  .dialog__panel {
+    position: relative;
+    display: grid;
+    max-height: calc(100dvh - 2 * var(--space-5));
+    overflow: hidden;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    background: var(--color-canvas-raised);
+    box-shadow: var(--shadow-float);
+    grid-row: 2;
+    width: min(100%, 42rem);
+    grid-template-rows: auto minmax(0, 1fr);
+    transition: opacity var(--duration-normal) var(--ease-out),
+      translate var(--duration-slow) var(--ease-out),
+      scale var(--duration-slow) var(--ease-out);
+  }
+
+  .dialog__panel > :not(.dialog__header) {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .dialog__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-5);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .dialog__header > div {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  /* A dialog that is a few paragraphs, fields and a row of buttons (a question, a guest link). The tag editor
+     and the film viewer bring their own bodies. */
+  .dialog__body {
+    display: grid;
+    gap: var(--space-4);
+    overflow-y: auto;
+    padding: var(--space-5);
+  }
+
+  .dialog__body > p {
+    overflow-wrap: anywhere;
+  }
+
+  .dialog__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-3);
+  }
+
+  .dialog__actions > .form-status {
+    flex: 1 1 12rem;
+    margin: 0;
+  }
+
+  @media (max-width: 34rem) {
+    /* A dialog on a phone is a sheet: it stands on the bottom edge, as wide as the screen, as tall as what it
+       holds and never taller than the screen less a strip at the top that shows there is a page behind it. */
+    .dialog {
+      grid-template-rows: 1fr auto 0;
+      place-items: end stretch;
+      padding: var(--safe-top) 0 var(--keyboard-inset, 0px);
+      --dialog-exit: 260ms;
+    }
+
+    .dialog__panel {
+      width: 100%;
+      max-height: calc(100dvh - var(--safe-top) - var(--space-5) - var(--keyboard-inset, 0px));
+      padding-bottom: var(--safe-bottom);
+      border-width: 1px 0 0;
+      border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+      transition: translate var(--duration-sheet) var(--ease-out);
+    }
+
+    /* The handle: says the sheet can be pulled, and is where a pull starts. */
+    .dialog__panel::before {
+      position: absolute;
+      top: 0.45rem;
+      left: 50%;
+      z-index: 1;
+      width: 2.5rem;
+      height: 0.25rem;
+      border-radius: 999px;
+      background: var(--color-border-strong);
+      content: "";
+      translate: -50% 0;
+    }
+
+    .dialog__header {
+      padding-top: calc(var(--space-4) + 0.45rem);
+    }
+  }
+
+  .dialog__panel--compact {
+    width: min(100%, 30rem);
+  }
+
+  .dialog__panel--metadata {
+    width: min(54rem, calc(100vw - 2rem));
+  }
+
+  @media (max-width: 44rem) {
+    .dialog__panel--metadata {
+      width: 100%;
+    }
+  }
+
+  .dialog__panel--profile-share {
+    width: min(44rem, calc(100vw - 2rem));
+  }
+
+  .dialog__panel--profile-share .account-profile__link-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .dialog__panel--profile-share .account-profile__link-row .button {
+    white-space: nowrap;
+  }
+
+  @starting-style {
+    .dialog__panel {
+      opacity: 0;
+      translate: 0 0.75rem;
+      scale: 0.98;
+    }
+
+    .dialog__backdrop {
+      opacity: 0;
+    }
+  }
+
+  :is(.dialog, .viewer)[aria-hidden="true"] {
+    pointer-events: none;
+  }
+
+  :is(.dialog, .viewer)[aria-hidden="true"] :is(.dialog__panel, .viewer__panel) {
+    opacity: 0;
+    scale: 0.98;
+    transition: opacity var(--dialog-exit) var(--ease-exit),
+      translate var(--dialog-exit) var(--ease-exit),
+      scale var(--dialog-exit) var(--ease-exit);
+  }
+
+  :is(.dialog, .viewer)[aria-hidden="true"] :is(.dialog__backdrop, .viewer__backdrop) {
+    opacity: 0;
+    transition: opacity var(--dialog-exit) var(--ease-exit);
+  }
+
+  @media (max-width: 34rem) {
+    .dialog__panel.is-dragging {
+      transition: none;
+    }
+
+    @starting-style {
+      .dialog__panel {
+        opacity: 1;
+        translate: 0 100%;
+        scale: 1;
+      }
+    }
+
+    .dialog[aria-hidden="true"] .dialog__panel {
+      opacity: 1;
+      translate: 0 100%;
+      scale: 1;
+      transition: translate var(--dialog-exit) var(--ease-exit);
+    }
+  }
+
+  /* Above everything, the player included: a request that something else sent waits for it. */
+  .dialog.dialog--step-up {
+    z-index: 95;
+  }
+
+  .dialog__panel.step-up {
+    width: min(100%, 28rem);
+  }
+
+  .step-up__body {
+    display: grid;
+    gap: var(--space-4);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--space-5);
+  }
+
+  .step-up__status {
+    min-height: 1.2em;
+    color: var(--color-text-muted);
+    font-size: 0.85rem;
+  }
+
+  .step-up__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-3);
+  }
+}

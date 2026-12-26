@@ -29,6 +29,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .texts import say
+
 _HEADER = re.compile(r"^\s*\[\s*([A-Za-z0-9_.\-]+)\s*\]\s*(?:#.*)?$")
 _ARRAY_HEADER = re.compile(r"^\s*\[\[")
 _KEY = re.compile(r"^\s*([A-Za-z0-9_\-]+)\s*=")
@@ -40,16 +42,19 @@ KEPT_BACKUPS = 5
 _TABLE_COMMENTS: dict[str, tuple[str, ...]] = {
     "app": (
         "# Publiczny adres aplikacji — stąd biorą się linki aktywacyjne, gościnne",
-        "# i przegląd nowości. Ustawione przez kreator (Zainstaluj.cmd).",
+        "# i przegląd nowości. Ustawione przez instalator.",
     ),
     "proxy": (
         "# Adresy proxy (VPS), którym wolno powiedzieć, kto jest klientem.",
-        "# Ustawione przez kreator (Zainstaluj.cmd).",
+        "# Ustawione przez instalator.",
     ),
     "session": (
         "# Ustawienia sesji. `require_https = false` wolno mieć WYŁĄCZNIE w sieci",
-        "# prywatnej bez TLS (kształt D w docs/PUBLIC-EXPOSURE.md): hasło i ciasteczko",
-        "# lecą wtedy tekstem. Ustawione przez kreator (Zainstaluj.cmd).",
+        "# prywatnej bez TLS („Sieć domowa” w docs/PUBLIC-EXPOSURE.md): hasło i ciasteczko",
+        "# lecą wtedy tekstem. Ustawione przez instalator.",
+    ),
+    "titles": (
+        "# Serwer nie pyta filmweb.pl o gatunki i lata filmów, więc nie wysyła tam ich tytułów.",
     ),
 }
 
@@ -66,16 +71,16 @@ def toml_literal(value: object) -> str:
         return str(value)
     if isinstance(value, str):
         if any(ord(ch) < 0x20 for ch in value):
-            raise TomlEditError("Wartość zawiera znak sterujący")
+            raise TomlEditError(say("Wartość zawiera znak sterujący"))
         return json.dumps(value, ensure_ascii=False)
-    raise TomlEditError(f"Nieobsługiwany typ wartości: {type(value).__name__}")
+    raise TomlEditError(say("Nieobsługiwany typ wartości: {kind}", kind=type(value).__name__))
 
 
 def _parse(text: str, what: str) -> dict[str, Any]:
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise TomlEditError(f"{what} nie jest poprawnym TOML: {exc}") from exc
+        raise TomlEditError(say("{what} nie jest poprawnym TOML: {exc}", what=what, exc=exc)) from exc
 
 
 def _split(text: str) -> tuple[list[str], str]:
@@ -92,9 +97,9 @@ def _join(lines: list[str], newline: str) -> str:
 def _guard_plain_subset(lines: Sequence[str]) -> None:
     for number, line in enumerate(lines, start=1):
         if _ARRAY_HEADER.match(line):
-            raise TomlEditError(f"Linia {number}: tablice tabel ([[...]]) nie są obsługiwane")
+            raise TomlEditError(say("Linia {number}: tablice tabel ([[...]]) nie są obsługiwane", number=number))
         if '"""' in line or "'''" in line:
-            raise TomlEditError(f"Linia {number}: wieloliniowe ciągi nie są obsługiwane")
+            raise TomlEditError(say("Linia {number}: wieloliniowe ciągi nie są obsługiwane", number=number))
 
 
 def _headers(lines: Sequence[str]) -> list[tuple[int, str]]:
@@ -137,11 +142,11 @@ def _insertion_point_for_new_table(lines: Sequence[str]) -> int:
 def set_values(text: str, table: str, values: Mapping[str, object | None]) -> str:
     """Set (or, with ``None``, remove) keys of one table, creating or dropping the table as needed."""
     if not re.fullmatch(r"[a-z][a-z0-9_]*", table):
-        raise TomlEditError(f"Niepoprawna nazwa tabeli: {table!r}")
+        raise TomlEditError(say("Niepoprawna nazwa tabeli: {table!r}", table=table))
     for key in values:
         if not re.fullmatch(r"[a-z][a-z0-9_]*", key):
-            raise TomlEditError(f"Niepoprawna nazwa klucza: {key!r}")
-    before = _parse(text, "Konfiguracja")
+            raise TomlEditError(say("Niepoprawna nazwa klucza: {key!r}", key=key))
+    before = _parse(text, say("Konfiguracja"))
     lines, newline = _split(text)
     _guard_plain_subset(lines)
 
@@ -188,7 +193,7 @@ def set_values(text: str, table: str, values: Mapping[str, object | None]) -> st
     expected = copy.deepcopy(before)
     section = expected.setdefault(table, {})
     if not isinstance(section, dict):
-        raise TomlEditError(f"[{table}] nie jest tabelą")
+        raise TomlEditError(say("[{table}] nie jest tabelą", table=table))
     for key, value in values.items():
         if value is None:
             section.pop(key, None)
@@ -203,23 +208,23 @@ def set_values(text: str, table: str, values: Mapping[str, object | None]) -> st
 def replace_roots(text: str, roots: Sequence[tuple[str, str]]) -> str:
     """Replace every ``[roots.*]`` table with the given ``(identifier, absolute path)`` pairs."""
     if not roots:
-        raise TomlEditError("Należy skonfigurować co najmniej jedno źródło mediów")
+        raise TomlEditError(say("Należy skonfigurować co najmniej jedno źródło mediów"))
     seen: set[str] = set()
     for root_id, path in roots:
         if not _ROOT_ID.fullmatch(root_id):
-            raise TomlEditError(f"Niepoprawny identyfikator źródła: {root_id!r}")
+            raise TomlEditError(say("Niepoprawny identyfikator źródła: {root_id!r}", root_id=root_id))
         if root_id in seen:
-            raise TomlEditError(f"Identyfikator źródła występuje dwa razy: {root_id}")
+            raise TomlEditError(say("Identyfikator źródła występuje dwa razy: {root_id}", root_id=root_id))
         seen.add(root_id)
         if not path or not _is_absolute(path):
-            raise TomlEditError(f"Ścieżka źródła {root_id} musi być bezwzględna")
-    before = _parse(text, "Konfiguracja")
+            raise TomlEditError(say("Ścieżka źródła {root_id} musi być bezwzględna", root_id=root_id))
+    before = _parse(text, say("Konfiguracja"))
     lines, newline = _split(text)
     _guard_plain_subset(lines)
 
     headers = _headers(lines)
     if any(header == "roots" for _index, header in headers):
-        raise TomlEditError("Tabela [roots] zapisana wprost nie jest obsługiwana — użyj [roots.<id>]")
+        raise TomlEditError(say("Tabela [roots] zapisana wprost nie jest obsługiwana — użyj [roots.<id>]"))
     doomed: list[tuple[int, int]] = []
     for position, (index, header) in enumerate(headers):
         if header.startswith("roots."):
@@ -251,20 +256,18 @@ def _is_absolute(path: str) -> bool:
 
 
 def _verify(result: str, expected: dict[str, Any]) -> None:
-    actual = _parse(result, "Wynik edycji")
+    actual = _parse(result, say("Wynik edycji"))
     if actual != expected:
         # Never say which values differ: one of them may be a password.
         changed = sorted(
             name for name in set(actual) | set(expected) if actual.get(name) != expected.get(name)
         )
-        raise TomlEditError(
-            "Edycja zmieniłaby coś poza tym, o co poproszono (tabele: " + ", ".join(changed) + ") — przerwano"
-        )
+        raise TomlEditError(say("Edycja zmieniłaby coś poza tym, o co poproszono (tabele: {tables})", tables=", ".join(changed)))
 
 
 def summary(text: str) -> dict[str, Any]:
     """What a wizard may show about a configuration: everything except its secrets."""
-    data = _parse(text, "Konfiguracja")
+    data = _parse(text, say("Konfiguracja"))
 
     def table(name: str) -> dict[str, Any]:
         value = data.get(name, {})
@@ -294,7 +297,7 @@ def summary(text: str) -> dict[str, Any]:
 
 def describe_change(before: str, after: str) -> list[str]:
     """Which tables an edit touches — for the summary page and the dry-run log. Never values."""
-    old, new = _parse(before, "Konfiguracja"), _parse(after, "Wynik edycji")
+    old, new = _parse(before, say("Konfiguracja")), _parse(after, say("Wynik edycji"))
     lines: list[str] = []
     for name in sorted(set(old) | set(new)):
         if old.get(name) == new.get(name):
@@ -303,11 +306,11 @@ def describe_change(before: str, after: str) -> list[str]:
             was, now = old.get("roots", {}), new.get("roots", {})
             for root_id in sorted(set(was) | set(now)):
                 if root_id not in now:
-                    lines.append(f"[roots.{root_id}] usunięte")
+                    lines.append(say("[roots.{root_id}] usunięte", root_id=root_id))
                 elif root_id not in was:
-                    lines.append(f"[roots.{root_id}] dodane: {now[root_id].get('path')}")
+                    lines.append(say("[roots.{root_id}] dodane: {path}", root_id=root_id, path=now[root_id].get("path")))
                 elif was[root_id] != now[root_id]:
-                    lines.append(f"[roots.{root_id}] zmienione: {now[root_id].get('path')}")
+                    lines.append(say("[roots.{root_id}] zmienione: {path}", root_id=root_id, path=now[root_id].get("path")))
             continue
         was_keys = old.get(name, {}) if isinstance(old.get(name), dict) else {}
         now_keys = new.get(name, {}) if isinstance(new.get(name), dict) else {}
@@ -315,10 +318,10 @@ def describe_change(before: str, after: str) -> list[str]:
             if was_keys.get(key) == now_keys.get(key):
                 continue
             if key not in now_keys:
-                lines.append(f"[{name}] {key} usunięte")
+                lines.append(say("[{name}] {key} usunięte", name=name, key=key))
             else:
-                # Only the three tables this module is asked to edit hold nothing secret.
-                shown = toml_literal(now_keys[key]) if name in {"app", "proxy", "session"} else "…"
+                # Only the tables this module is asked to edit hold nothing secret.
+                shown = toml_literal(now_keys[key]) if name in {"app", "proxy", "session", "titles"} else "…"
                 lines.append(f"[{name}] {key} = {shown}")
     return lines
 
@@ -336,7 +339,7 @@ def apply_edit(
         with open(config_path, encoding="utf-8", newline="") as handle:
             before = handle.read()
     except OSError as exc:
-        raise TomlEditError(f"Nie można odczytać konfiguracji: {exc}") from exc
+        raise TomlEditError(say("Nie można odczytać konfiguracji: {exc}", exc=exc)) from exc
     after = edit(before)
     changes = describe_change(before, after)
     # Text that differs but means the same (the same folders, their tables merely moved) is not

@@ -90,9 +90,10 @@ function move<T>(slots: (T | null)[], from: number, to: number, count: number) {
 
 /**
  * render() for the instance that renders first in a frame (renderid == 1): beats, then each
- * buffer with a delay over one frame sized for it. `frame` names the frame size (framemem).
+ * buffer with a delay over one frame sized for it. `frame` names the frame size (framemem); no
+ * delay is longer than `most` frames: counted in beats, it was as long as the silence before one.
  */
-export function multiDelayFrameStart<T>(state: MultiDelayState<T>, frame: string, beat: boolean) {
+export function multiDelayFrameStart<T>(state: MultiDelayState<T>, frame: string, beat: boolean, most = Infinity) {
     state.frame = frame;
     if (beat) {
         state.framesPerBeat = state.framesSinceBeat;
@@ -105,6 +106,7 @@ export function multiDelayFrameStart<T>(state: MultiDelayState<T>, frame: string
     }
     state.framesSinceBeat++;
     for (let i = 0; i < 6; i++) {
+        state.frameDelay[i] = Math.min(state.frameDelay[i]!, most);
         if (state.frameDelay[i]! > 1) {
             resizeBuffer(state, i);
         }

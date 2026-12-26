@@ -10,7 +10,7 @@ Group=www-data
 WorkingDirectory=/opt/tryhackx-media-server/current
 Environment=MEDIA_SERVER_CONFIG=/etc/tryhackx-media-server/config.local.toml
 Environment=MEDIA_SERVER_LOG_DIR=/var/log/tryhackx-media-server
-ExecStart=/opt/tryhackx-media-server/current/.venv/bin/python -m media_server maintenance --metadata-limit 500 --titles-limit 50
+ExecStart=/opt/tryhackx-media-server/current/.venv/bin/python -m media_server maintenance
 
 # Type=oneshot ma domyślny limit 90 s, a skan dziewiętnastu tysięcy plików go
 # przekroczy — bez tej linii systemd zabijałby przebieg w połowie każdej nocy.

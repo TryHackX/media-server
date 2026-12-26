@@ -86,24 +86,28 @@ def test_pow_rejects_expired_forged_and_wrong_answers(tmp_path: Path) -> None:
         $own = ['algorithm' => 'SHA-256', 'challenge' => hash('sha256', $salt . 5), 'salt' => $salt,
             'maxnumber' => 10, 'signature' => str_repeat('0', 64)];
         $other = new ProofOfWork($db, str_repeat('x', 32), 2000, $clock);
-        $fresh = $pow->challenge();
-        $freshToken = solve($fresh);
-        $now += ProofOfWork::TTL_SECONDS + 1;
-        echo json_encode([
+        // Signed with the right key, for a day from now: longer than any puzzle is given.
+        $farSalt = bin2hex(random_bytes(12)) . '.' . ($now + 86400) . '.';
+        $far = ['algorithm' => 'SHA-256', 'challenge' => hash('sha256', $farSalt . 5), 'salt' => $farSalt, 'maxnumber' => 10,
+            'signature' => hash_hmac('sha256', hash('sha256', $farSalt . 5), str_repeat('k', 32))];
+        $late = solve($pow->challenge());
+        $answers = [
             'wrong' => $pow->verify($wrong),
             'forged' => $pow->verify($forged),
             'own' => $pow->verify(solve($own)),
             'other_key' => $other->verify($token),
-            'expired' => $pow->verify($freshToken),
+            'too_far' => $pow->verify(solve($far)),
             'garbage' => $pow->verify('not base64 json'),
             'empty' => $pow->verify(''),
-        ]);
+            // Last: the right answer to the same puzzle, so that none of the above failed for its age.
+            'good' => $pow->verify($token),
+        ];
+        $now += ProofOfWork::TTL_SECONDS + 1;
+        echo json_encode($answers + ['expired' => $pow->verify($late)]);
         """,
     )
-    assert result == {
-        "wrong": False, "forged": False, "own": False, "other_key": False,
-        "expired": False, "garbage": False, "empty": False,
-    }
+    assert result.pop("good") is True
+    assert result == dict.fromkeys(["wrong", "forged", "own", "other_key", "too_far", "garbage", "empty", "expired"], False)
 
 
 def test_pow_rejects_an_expiry_pushed_into_the_future(tmp_path: Path) -> None:
@@ -254,6 +258,40 @@ def test_sign_in_falls_back_to_proof_of_work(tmp_path: Path) -> None:
     assert result["no_network"] == 0
 
 
+def test_a_provider_is_tried_before_it_is_saved_and_only_when_something_about_it_changes(tmp_path: Path) -> None:
+    result = _php(
+        tmp_path,
+        _guard_case(
+            {"captcha_provider": "turnstile", "captcha_site_key_turnstile": "site-ts", "captcha_secret_key_turnstile": "secret-ts"},
+            r"""
+            $try = function (array $changes, ?array $says) use ($guard, &$answer, &$sent): array {
+                [$answer, $before] = [$says, count($sent)];
+                try { $guard->assertUsable($changes); $said = 'saved'; }
+                catch (\TryHackX\Media\Integration\BridgeRequestException $e) { $said = $e->getMessage(); }
+                return [$said, count($sent) - $before];
+            };
+            $keys = ['captcha_provider' => 'hcaptcha', 'captcha_site_key_hcaptcha' => 'site-h', 'captcha_secret_key_hcaptcha' => 'secret-h'];
+            $fine = ['success' => false, 'error-codes' => ['invalid-input-response']];
+            echo json_encode([
+                'same' => $try(['captcha_provider' => 'turnstile', 'captcha_site_key_turnstile' => 'site-ts', 'download_rate_limit' => 5], null),
+                'without_keys' => $try(['captcha_provider' => 'hcaptcha'], null),
+                'own' => $try(['captcha_provider' => 'pow'], null),
+                'silent' => $try($keys, null),
+                'unknown_secret' => $try($keys, ['success' => false, 'error-codes' => ['invalid-input-secret']]),
+                'fine' => $try($keys, $fine),
+                'new_secret' => $try(['captcha_secret_key_turnstile' => 'another'], $fine),
+                'asked_with' => end($sent)['fields'],
+            ]);
+            """,
+        ),
+    )
+    assert result["same"] == result["without_keys"] == result["own"] == ["saved", 0]
+    assert result["silent"][0].startswith("Ten dostawca nie odpowiada serwerowi") and result["silent"][1] == 1
+    assert result["unknown_secret"][0].startswith("Dostawca nie zna tego klucza tajnego")
+    assert result["fine"] == result["new_secret"] == ["saved", 1]
+    assert result["asked_with"] == {"secret": "another", "response": "test"}
+
+
 def test_an_unreachable_provider_is_a_refusal_the_bridge_can_explain(tmp_path: Path) -> None:
     """Not an open door, and not "internal error" either: the bridge answers 503 with the message (S-13)."""
     result = _php(
@@ -262,11 +300,13 @@ def test_an_unreachable_provider_is_a_refusal_the_bridge_can_explain(tmp_path: P
             {"captcha_provider": "turnstile", "captcha_site_key_turnstile": "site-ts",
              "captcha_secret_key_turnstile": "secret-ts", "captcha_protect_registration": "1"},
             r"""
-            $answer = null;
-            try { $guard->verify('turnstile', 'token', '::1', 'register'); $out = ['passed' => true]; }
-            catch (\TryHackX\Media\Integration\BridgeUnavailableException $e) { $out = ['unavailable' => $e->getMessage()]; }
-            echo json_encode($out);
+            $out = [];
+            foreach ([null, ['success' => false, 'error-codes' => ['invalid-input-secret']]] as $answer) {
+                try { $guard->verify('turnstile', 'token', '::1', 'register'); $out[] = 'passed'; }
+                catch (\TryHackX\Media\Integration\BridgeUnavailableException $e) { $out[] = $e->getMessage(); }
+            }
+            echo json_encode(['said' => $out]);
             """,
         ),
     )
-    assert result == {"unavailable": "Usługa weryfikacji antybotowej nie odpowiada. Spróbuj ponownie za chwilę."}
+    assert result["said"] == ["Usługa weryfikacji antybotowej nie odpowiada. Spróbuj ponownie za chwilę."] * 2

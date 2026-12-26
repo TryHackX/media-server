@@ -1,16 +1,10 @@
 /**
- * Proof of work, the page's half (the server's is integrations/php/ProofOfWork.php).
- *
- * The server publishes `challenge = SHA-256(salt + number)` for a secret number
- * no larger than `maxnumber`; the page tries numbers from 0 until the digest
- * matches and sends back the challenge's fields with the number it found. The
- * scheme is ALTCHA's.
- *
- * SHA-256 is written out here rather than taken from `crypto.subtle`: the
- * search hashes a 40-byte message a hundred thousand times, and the promise per
- * call that `subtle.digest` costs is slower than the hash itself. Plain
- * functions with no imports, so `npm run test:ui` checks them against Node's
- * crypto and the worker (pow-worker.ts) and the main thread share them.
+ * Proof of work, the page's half (the server's is integrations/php/ProofOfWork.php). The server publishes
+ * `challenge = SHA-256(salt + number)` for a secret number no larger than `maxnumber`; the page tries numbers from
+ * 0 until the digest matches and sends back the challenge's fields with the number it found. The scheme is
+ * ALTCHA's. SHA-256 is written out here rather than taken from `crypto.subtle`: the search hashes a 40-byte
+ * message a hundred thousand times, and the promise per call that `subtle.digest` costs is slower than the hash
+ * itself.
  */
 
 export interface PowChallenge {
@@ -97,7 +91,7 @@ function asciiBytes(text: string): Uint8Array {
   return bytes;
 }
 
-export interface SolveOptions {
+interface SolveOptions {
   /** Called every `progressEvery` numbers with the number reached. */
   onProgress?: (reached: number) => void;
   progressEvery?: number;

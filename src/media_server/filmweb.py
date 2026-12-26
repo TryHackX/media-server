@@ -12,8 +12,10 @@ are used, both the ones filmweb.pl's own pages call:
 
 Nothing is scraped out of HTML and no login is involved, but this is still
 somebody else's server answering a question it was not asked to answer, so the
-client here is deliberately slow (one request at a time, a pause between them),
-caches everything it reads, and is off until the owner turns it on.
+client here is deliberately slow (one request at a time, a pause between them)
+and caches everything it reads. What leaves the house is one title from a file
+name at a time and nothing about the people in it; the panel and the file of
+settings (``[titles] enabled``) can switch it off.
 
 **Matching is the whole problem.** A file called ``Blue Amber (2006)`` is
 easy; ``THE LONG BRIDGE ｜ Jan Nowak ｜ cały film ｜ lektor po polsku.mp4`` is a
@@ -43,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from .naming import SearchSubject
+from .told import ToldError
 
 __all__ = [
     "Candidate",
@@ -88,7 +91,7 @@ _PREVIEW_THRESHOLD = 0.55
 _MAX_PREVIEWS = 4
 
 
-class FilmwebError(RuntimeError):
+class FilmwebError(ToldError):
     """This lookup cannot be answered: the request failed or the answer made no sense."""
 
 
@@ -333,12 +336,12 @@ class FilmwebClient:
                 break
             except urllib.error.HTTPError as exc:
                 if exc.code not in _UNAVAILABLE_STATUSES:
-                    raise FilmwebError(f"Filmweb request failed: HTTP {exc.code}") from exc
-                failure: FilmwebError = FilmwebUnavailable(f"Filmweb request failed: HTTP {exc.code}")
+                    raise FilmwebError("Filmweb odmówił odpowiedzi", f"HTTP {exc.code}") from exc
+                failure: FilmwebError = FilmwebUnavailable("Filmweb nie odpowiada", f"HTTP {exc.code}")
             except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
-                failure = FilmwebUnavailable(f"Filmweb request failed: {exc!r}")
+                failure = FilmwebUnavailable("Filmweb nie odpowiada", repr(exc))
             except ValueError as exc:
-                raise FilmwebError(f"Filmweb request failed: {exc}") from exc
+                raise FilmwebError("Filmweb odmówił odpowiedzi", str(exc)) from exc
             finally:
                 self._last_request = time.monotonic()
                 self.requests_made += 1
@@ -349,7 +352,7 @@ class FilmwebClient:
         try:
             body = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            raise FilmwebError("Filmweb returned something that is not JSON") from exc
+            raise FilmwebError("Nie udało się odczytać odpowiedzi Filmwebu", "JSON") from exc
         self._write_cache(cache_key, body)
         return body
 
@@ -376,7 +379,7 @@ class FilmwebClient:
             # An answer in a shape nobody expected. It is not kept: read back from
             # the cache it would fail this lookup the same way for a month.
             self._forget(cache_key)
-            raise FilmwebError(f"Filmweb returned an unreadable search result: {exc!r}") from exc
+            raise FilmwebError("Nie udało się odczytać odpowiedzi Filmwebu", repr(exc)) from exc
         return hits
 
     def lookup(self, subject: SearchSubject, *, duration_ms: int | None = None) -> Match:
@@ -431,7 +434,7 @@ class FilmwebClient:
             # A year of "2006-2010", a title that is a string instead of an
             # object: not ours to guess at. Not kept either — see search().
             self._forget(cache_key)
-            raise FilmwebError(f"Filmweb returned an unreadable record for {filmweb_id}: {exc!r}") from exc
+            raise FilmwebError("Nie udało się odczytać odpowiedzi Filmwebu", f"{filmweb_id}: {exc!r}") from exc
 
 
 def score_candidate(

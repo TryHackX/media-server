@@ -69,8 +69,9 @@ Przeglądarka
    plik — ustawia ją baza przy wstawieniu wiersza i nic jej potem nie rusza (`indexed_at`
    przepisuje każdy skan). Czytają ją „ostatnio dodane” strony startowej, kolejność „najnowsze”
    list inteligentnych i przegląd nowości. Plik przemianowany albo przeniesiony w obrębie źródła
-   to dla katalogu nowy wiersz obok starego; skan oddaje mu datę starego po odcisku treści
-   (`content_fingerprint`) — tylko od wiersza, którego już nie ma (kopia istniejącego pliku jest
+   zachowuje swój wiersz (`moved.py`, opis w CATALOG-WORKER.md). Gdy takich samych plików jest kilka
+   i nie wiadomo, który jest który, powstaje nowy wiersz, a skan oddaje mu datę starego po odcisku
+   treści (`content_fingerprint`) — tylko od wiersza, którego już nie ma (kopia istniejącego pliku jest
    nowością), tylko wstecz. Odciski liczone są od najnowszych wierszy, więc plik poznany w tym
    skanie dostaje odcisk w tym skanie (do `--fingerprint-limit`, domyślnie 2000 na przebieg;
    reszta w następnych). Typ MIME pochodzi z jednej tabeli serwera (`mediatypes.py`), nie
@@ -95,8 +96,10 @@ Wszystko egzekwuje most; strona tylko pokazuje wyzwanie. Pliki: `CaptchaGuard.ph
   zużyte wyzwania w `captcha_spent` do wygaśnięcia). Każdy dostawca ma własną parę
   `captcha_site_key_<p>`/`captcha_secret_key_<p>`; sekret nigdy nie wychodzi z serwera
   (migawka ustawień podaje tylko, czy jest). Weryfikacja zewnętrzna przez wstrzykiwalny
-  transport (testy bez sieci); niedostępny dostawca to odmowa, niepełna konfiguracja —
-  wyłączona ochrona formularzy (żeby nie zamknąć logowania).
+  transport (testy bez sieci). Gdy dostawca nie odpowiada, tę przeglądarkę przez 15 minut pyta
+  proof-of-work, a w dzienniku zostaje linia; niepełna konfiguracja to wyłączona ochrona
+  formularzy (żeby nie zamknąć logowania). Panel nie zapisze dostawcy, który nie odpowiada
+  serwerowi albo nie zna podanego klucza.
 - **Gdzie które wyzwanie**: formularze strony logowania („zawsze” przy logowaniu, chroniona
   rejestracja) — wybrany dostawca. Krok w górę: na stronie logowania wybrany dostawca, gdy jest
   skonfigurowany, inaczej proof-of-work; **w aplikacji zawsze proof-of-work**, bo CSP stron
@@ -129,34 +132,49 @@ Wszystko egzekwuje most; strona tylko pokazuje wyzwanie. Pliki: `CaptchaGuard.ph
   = `always` | `after` (od `captcha_login_after`, domyślnie 3, nieudanych prób z adresu albo —
   z nieznanego urządzenia — na wpisane konto) | `never`. Migracja 046 zamieniła dawne
   „Chroń logowanie” (wyłączone) na `after`. Odmowa limitu logowania to strike drabiny.
-- **Sesja i formularze konta (audyt 11.11.2026)**: sesja PHP powstaje tylko dla przeglądarki,
+- **Czas życia sesji** (`SessionStore.php`): sesje leżą we własnym folderze (`[session] path`,
+  domyślnie `runtime/sessions`), a gdy nie da się do niego pisać, w folderze PHP, z jedną linią
+  w dzienniku. O ważności decyduje `user_sessions.last_seen_at`: sesja nieużywana przez
+  `session_idle_days` (domyślnie 14) daje `401` i znika z listy. Ciasteczko żyje tyle samo i jest
+  odnawiane raz na dobę; z „To nie jest moje urządzenie” ginie razem z przeglądarką.
+- **Hasło jeszcze raz** (`confirm_password`): to, co daje stały dostęp albo dotyczy zabezpieczeń
+  (konto z rolą inną niż użytkownik, rola lub hasło cudzego konta, reset 2FA, usunięcie konta,
+  pola bezpieczeństwa w ustawieniach), kończy się `403 confirm_password`, dopóki w tej sesji nie
+  podano hasła, a przy włączonej 2FA także kodu. Zgoda trwa 10 minut.
+- **Konto z grupy „Goście” jest wspólne**: nie zmieni hasła, adresu ani 2FA (`403`), widzi tylko
+  własną sesję, a jego język i motyw zapamiętuje przeglądarka, nie konto.
+- **Sesja i formularze konta**: sesja PHP powstaje tylko dla przeglądarki,
   która przyniosła ciasteczko, i dla `auth_state` (wcześniej każde żądanie bez ciasteczka —
   także skaner — zostawiało plik sesji); po uwierzytelnieniu most zamyka zapis sesji
   (`session_write_close`), więc równoległe żądania jednej przeglądarki nie czekają w kolejce
   na blokadę pliku. Zalogowana sesja musi nosić znak konta, dla którego ją otwarto (`assertBound`)
   — sesji „z zewnątrz” most już nie adoptuje. Przepustka z wyzwania jest ważna tylko dla
   dostawcy, który ją wystawił (`provider`), więc proof-of-work nie otwiera formularza
-  chronionego Turnstile. Zmiana hasła w „Moim koncie” liczy błędne hasła tym samym licznikiem
-  co kody weryfikacji dwuetapowej (10 na 15 min na adres i na konto) — wcześniej nie liczył ich
-  nikt; zmiana adresu ma własny limit prób na konto, a o zmianie dowiaduje się także stary adres.
+  chronionego Turnstile. Każda próba (hasło, kod, rejestracja) jest wpisana do licznika przed
+  sprawdzeniem i wycofana dopiero po dobrej odpowiedzi, więc wiele prób naraz nic nie daje. Obecne
+  hasło w „Moim koncie” ma licznik na adres i na sesję, nie na konto, żeby ktoś obcy nie zamknął
+  właścicielowi zmiany hasła. Stan konta (`account_pending`, `account_disabled`) most mówi dopiero
+  po dobrym haśle. Zmiana hasła zamyka inne sesje i unieważnia link zmiany adresu, a strona pyta,
+  czy wycofać czynne linki gościnne; zmiana adresu ma własny limit prób na konto, a o zmianie
+  dowiaduje się także stary adres.
   Ponowna wysyłka linku aktywacyjnego odpowiada po stałym czasie (1,2 s), niezależnie od tego,
   czy konto istnieje. Hasło ma jedną górną granicę — 4096 bajtów — we wszystkich formularzach
   (bcrypt i tak czyta 72). Administrator nie zmienia własnej roli ani nie wyłącza siebie,
-  a kontami administratorów zarządza tylko superadministrator. Niedostępny dostawca wyzwań to
-  `503 unavailable` z `Retry-After`, nie `500`. `X-Forwarded-Proto` czytany jest z ostatniego
+  a kontami administratorów zarządza tylko superadministrator. `X-Forwarded-Proto` czytany jest z ostatniego
   wpisu (tego, który dopisało zaufane proxy), nie z pierwszego.
 - **Weryfikacja dwuetapowa**: TOTP (SHA-1, 30 s, 6 cyfr, ±1 krok), krok raz przyjęty nie
   przechodzi drugi raz (warunkowy `UPDATE last_step`), 10 kodów odzyskiwania (HMAC, zużycie
   przez compare-and-swap), sekret w `user_two_factor` jako AES-256-GCM kluczem pochodnym
   klucza transferowego (`tryhackx-totp-secret:v1`) z kontem jako AAD. Logowanie dwuetapowe:
   hasło → bilet w sesji (5 min, nowy identyfikator, bez konta) → `login_2fa` → sesja. Kody
-  i hasła w ustawieniach 2FA liczy `auth_attempts` (`login_2fa`, 10 na 15 min na adres
-  i na konto). `twofa_require_admins`: administrator bez 2FA konfiguruje ją przy logowaniu,
+  liczy `auth_attempts` (`login_2fa`, 10 na 15 min na adres i na konto, a urządzenie, które już
+  się na to konto logowało, osobno). `twofa_require_admins`: administrator bez 2FA konfiguruje ją przy logowaniu,
   zanim sesja powstanie. Reset przez administratora (super_admin dla kont administratorów)
   w karcie użytkownika; wszystko w `audit_log` (`user.twofa_*`).
 - **Log dla fail2ban**: `tryhackx-auth event=login_failed|second_factor_failed|
   captcha_failed|login_limited|blocked|paused action=… client=<16 znaków skrótu>` przez
-  `error_log()`; adres dopisuje Apache. Przykłady: `deploy/fail2ban/`.
+  `error_log()`; adres dopisuje Apache. Odmowa dla zalogowanego konta to `account_blocked`
+  i `account_paused`, których filtr nie liczy: dom ma jeden adres. Przykłady: `deploy/fail2ban/`.
 
 ## Tokeny transferowe
 
@@ -177,7 +195,7 @@ Wszystko egzekwuje most; strona tylko pokazuje wyzwanie. Pliki: `CaptchaGuard.ph
   przestawał się mieścić w 64 KiB przy ok. 270 plikach; z manifestem ma kilkaset bajtów przy
   każdej liczbie plików;
 - `purpose` mówi, po co token wydano, a każda trasa usługi obsługuje tylko swój cel:
-  `download` (załącznik: `/v1/files`, `/v1/archives`), `play` (plik inline: `/v1/files`),
+  `download` (załącznik: `/v1/files`, `/v1/archives`), `play` (plik inline: `/v1/files`, `/v1/audio`),
   `thumb` (`/v1/thumbnails`), `compat` (`/v1/stereo*`, `/v1/subtitles`,
   `/v1/subtitle-picture(s)`). Token bez `purpose` jest odrzucany;
 - Python odrzuca ścieżki wychodzące poza skonfigurowane źródło: ścieżka jest rozwiązywana
@@ -280,19 +298,30 @@ most). Wyłączenie konta (`disabled_at`) nadal niczego nie kasuje i jego oceny 
   skrót ścieżki, miejsca klatki oraz **rozmiaru i czasu pliku**, więc film podmieniony pod tą samą
   nazwą dostaje własną miniaturę; miniatury zrobione wcześniej (nazwa bez rozmiaru i czasu) są
   ważne, dopóki są nowsze niż ich plik, i nie są robione od nowa.
+- **Muzyka, której przeglądarka nie zna** (`audio.py`, `/v1/audio`): WMA, AIFF, WavPack, APE i ALAC
+  FFmpeg zamienia raz na AAC w `runtime/audio` (`stereo.audio_cache_path`), po jednym utworze naraz,
+  i dopiero gotowy plik jest wysyłany, więc działa przewijanie. Strona prosi o taką wersję, gdy
+  `canPlayType` mówi „nie” albo oryginał nie ruszył, a o następny utwór kolejki prosi z wyprzedzeniem
+  (`HEAD`). Miejsce ustawia panel (`audio_cache_gb`, domyślnie 10, zero wyłącza); ustępują utwory
+  słuchane najdawniej. Pobieranie zawsze daje oryginał.
 - **Sprzątanie cache** (`media-server cache-prune`, `cacheprune.py`): wpisy nazwane są skrótem
   pliku, więc po zmianie, przeniesieniu albo skasowaniu pliku stary wpis zostawał na zawsze.
   Polecenie liczy nazwy, jakie miałby każdy skatalogowany plik (tymi samymi funkcjami, którymi
   serwer je podaje), i to, co leży pod inną nazwą, uznaje za zbędne: miniatury, napisy obrazkowe,
-  WebVTT, a odpowiedzi Filmwebu po 45 dniach. **Domyślnie tylko raport**; `--apply` usuwa.
+  WebVTT, zamienione utwory, a odpowiedzi Filmwebu po 45 dniach. **Domyślnie tylko raport**; `--apply` usuwa.
   Zabezpieczenia: tylko nazwy, które pisze ten serwer; wpis młodszy niż tydzień zostaje
   (`--grace-days`); gdy źródło nie jest zamontowane albo połowy katalogu nie ma na dysku —
   nic nie jest ruszane; cache, który straciłby ponad połowę wpisów, zostaje do potwierdzenia
-  `--allow-mass-delete`. Przebieg okresowy sprząta tylko na życzenie
-  (`maintenance --only scan,metadata,titles,prune`).
+  `--allow-mass-delete`. Przebieg okresowy sprząta raz w tygodniu; za pierwszym razem tylko liczy
+  (`app_settings`: przełącznik `cache_cleaning`, wynik `cache_cleaning_last`). Na życzenie, od
+  razu i naprawdę: `maintenance --only prune`. Folder zabrany z ustawień jest pomijany, więc nie
+  zatrzymuje sprzątania pozostałych.
 
 ## Cache napisów
 
+- **Nazwa konwersji WebVTT ma numer wersji** (`WEBVTT_VERSION`). Po jego podniesieniu widz dostaje
+  napisy z filmu zrobione poprzednią wersją (czytanie dużego filmu trwa minuty), a nowe robi przebieg
+  w tle „Tylko brakujące napisy”, który stary wpis usuwa. Napisy z pliku obok filmu powstają od razu.
 - **Ścieżka pusta albo nieudana jest zapamiętana.** Odtwarzacz pyta o napisy obrazkowe co 4 s;
   ścieżka bez żadnego obrazka (puste sloty Blu-ray) i ścieżka, której nie dało się narysować,
   odpowiadały `202` bez końca i każde pytanie czytało film od nowa. Teraz pierwsze pytanie po
@@ -499,17 +528,26 @@ przeczyta powód.
   odtwarzanie i pobieranie działa dla całego udostępnionego folderu albo playlisty.
 - **Zamknięta sesja ginie przy swoim najbliższym żądaniu**, nie natychmiast. Natychmiastowe
   zabicie wymagałoby trzymania identyfikatorów sesji, a tych celowo się nie przechowuje —
-  w bazie jest tylko ich skrót. Własne ciasteczko (`TRYHACKXSESSID`, od 17.08.2026) to inna
-  nazwa, a nie inny magazyn sesji, więc tego nie zmieniło.
+  w bazie jest tylko ich skrót.
 - **Przejęcie kolejki zatrzymuje tylko urządzenie, które gra** — znacznik dostaje wiersz z zapisem
   „gra” młodszym niż 2 minuty, odczytuje go i kasuje jego najbliższy zapis „gra”, a po 2 minutach
   znacznik już nic nie znaczy. Urządzenie włączone następnego dnia gra dalej.
 - **Kolejka i lista to jedno zapytanie w jednej kolejności** (`itemOrderSql`), czytane po numerze
   pozycji; `around=ID` podaje okno, w którym stoi utwór.
+- **Każde źródło ma własne cztery wątki** (`disks.py`): sprawdzanie pliku, odczyt i miniatury idą
+  przez `on_disk()` z pulą tego źródła, a nie wspólną. Dysk, który milczy, zatrzymuje więc tylko
+  siebie. Po 25 s odpowiedź to `503` z `Retry-After` (duży dysk rozkręca się kilkanaście sekund).
+- **Wysłane bajty liczą się na bieżąco**, przy każdym kawałku, więc wykres pokazuje ruch wtedy,
+  gdy był. Okładki i miniatury mają osobny licznik (`thumbnails_sent`) i nie są transferami.
+  Odpowiedź `/v1/stats` łączy sąsiednie minuty do najwyżej 720 punktów (`minutes` mówi, ile).
 - **Historia statystyk ma dziurę po każdym restarcie usługi**, bo dziennik pisze proces
   transferowy. Próbki są rysowane takie, jakie są, bez interpolacji: zmyślona minuta wyglądałaby
   dokładnie tak samo jak prawdziwa. Pierwsza próbka po restarcie niesie `restarted: true`
   (wcześniej flaga nigdy się nie zapalała: próbkarz żyje tyle, co liczniki, które czyta).
+- **Klucz linku gościnnego stoi w adresie za `#`** (`/guest/#<klucz>`), więc przeglądarka nie wysyła
+  go w adresie i nie zapisze go żaden dziennik; strona podaje go mostowi w treści `POST`. Dawne
+  adresy z `?token=` działają do swojego terminu, a Apache ich nie zapisuje, tak samo jak biletów
+  `/media-transfer/` (`UNLOGGED` w `installer/setup_helper/apacheconf.py`).
 - **Linki gościnne są domyślnie wyłączone** (`app_settings.guest_links_enabled`) i takie zostają.
   Działają także przy wystawieniu publicznym, ale włączenie ich to decyzja właściciela,
   a nie stan domyślny.

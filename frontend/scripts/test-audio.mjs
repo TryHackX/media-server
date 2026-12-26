@@ -8,6 +8,8 @@ export class FakeAudio extends EventTarget {
   static HAVE_METADATA = 1;
   /** What an address leads to: `{ duration }`, or `{ error: code }`. */
   static files = new Map();
+  /** The kinds of file this browser says it does not know. */
+  static foreign = new Set();
 
   #tasks = [];
   #flushing = false;
@@ -31,6 +33,8 @@ export class FakeAudio extends EventTarget {
     this.ended = false;
     this.#queue("seeking", "timeupdate", "seeked");
   }
+
+  canPlayType(kind) { return FakeAudio.foreign.has(kind) ? "" : "maybe"; }
 
   get src() { return this.currentSrc; }
   set src(value) { this.currentSrc = value; }

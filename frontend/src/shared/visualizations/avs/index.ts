@@ -6,10 +6,12 @@ import { t } from "../../i18n";
 import { NothingToPlay, PresetChoice } from "../choice";
 import { failedPresets } from "../failed-presets";
 import { fetchJson, FILE_LIMIT_MS } from "../fetching";
+import { FRAME_MS, FrameLimit } from "../frame-limit";
 import { chunkLoader, packPool, poolGroups, type PackInfo, type PackPreset } from "../milkdrop-packs";
 import { readStored, writeStored } from "../storage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup } from "../types";
 import { NodeAnalyser } from "./analyser";
+import { WORK, workLeft } from "./eel";
 import { ALL_POOL, avsPackPresets, avsPool, avsPoolOptions } from "./packs";
 import Main from "./webvs/Main";
 import { registerVendorPorts } from "./webvs/ape/apeHost";
@@ -34,10 +36,10 @@ const FADE_MS = 260;
  * meant, and lines and sprites are scaled by `avsScale` in the fork.
  */
 const MAX_HEIGHT = 720;
-/** Presets move a fixed step per frame; on a 120–144 Hz screen they raced. */
-const FRAME_MS = 1000 / 60;
 const STORAGE_KEY = "media-visualizer-preset:avs";
 const POOL_KEY = "media-visualizer-pack:avs";
+/** The preset whose code runs for the first time right now. Found when the page opens: it froze the page last time. */
+const TRYING_KEY = "media-visualizer-trying:avs";
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -61,6 +63,9 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   const byId = new Map<string, PackPreset>();
   for (const presets of loaded.values()) for (const preset of presets) byId.set(preset.id, preset);
   const failed = failedPresets("avs");
+  const frozen = readStored(TRYING_KEY);
+  if (frozen) failed.add(frozen);
+  writeStored(TRYING_KEY, null);
   const labels = {
     builtin: "",
     all: t("Wszystkie paczki"),
@@ -149,6 +154,7 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   }
   // gettime(-1) / gettime(-2): the track's position and length (Echolot stops on pause by them).
   if (options.playback) main.setPlayback(options.playback);
+  if (options.track) main.setTrack(options.track);
 
   let listener: (() => void) | null = null;
   let destroyed = false;
@@ -175,15 +181,35 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
   };
 
+  /** Runs a preset's code with a frame's worth of work for its loops; one that uses it all up is no good. */
+  const run = (work: () => void): void => {
+    workLeft.value = WORK;
+    work();
+    if (workLeft.value === 0) throw new Error("The preset's loops take too long");
+  };
+  /** The same for the first time: until it comes back, the browser remembers which preset it is. */
+  const tryOut = (id: string, work: () => void): void => {
+    writeStored(TRYING_KEY, id);
+    try {
+      run(work);
+    } finally {
+      writeStored(TRYING_KEY, null);
+    }
+  };
+  let untried = false;
+
   /**
    * Puts a preset on screen, on the picture the one before left, as in Winamp (webvs/Main.ts
    * loadPreset). When webvs cannot build it, the one before is gone all the same.
    */
   const apply = (id: string, preset: object): void => {
     try {
-      main.stop();
-      main.loadPreset(preset, { carryFrame: true });
-      main.start();
+      tryOut(id, () => {
+        main.stop();
+        main.loadPreset(preset, { carryFrame: true });
+        main.start();
+      });
+      untried = true;
       choice.shown(id);
     } catch (error) {
       if (lost()) return;
@@ -222,7 +248,7 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   if (first !== null) await change(first);
 
   let size = "";
-  let nextFrameAt = 0;
+  const limit = new FrameLimit();
   return {
     canvas,
     presets: () => choice.list(),
@@ -251,21 +277,20 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
     next: () => choice.next(),
     lost,
     announce: () => undefined,
-    render(time: number): void {
+    render(time: number): void | false {
       if (lost()) return;
       const next = choice.due(time);
       if (next !== null) void change(next);
-      // At most 60 frames a second, on average, whatever the screen's rate — fewer when the
-      // preset's Framerate Limiter ran in its last frame (webvs/trans/Extras.ts).
-      if (time < nextFrameAt - 1) return;
-      const interval = Math.max(FRAME_MS, Number((main as unknown as { avsFrameInterval?: number }).avsFrameInterval) || 0);
-      nextFrameAt = time - nextFrameAt > interval * 3 ? time + interval : nextFrameAt + interval;
+      // Fewer frames when the preset's Framerate Limiter ran in its last one (webvs/trans/Extras.ts).
+      if (!limit.passes(time, Math.max(FRAME_MS, Number((main as unknown as { avsFrameInterval?: number }).avsFrameInterval) || 0))) return false;
       const frame = pending;
       pending = null;
       if (!frame) return;
       (main as unknown as { avsFrameTime: number }).avsFrameTime = time;
       try {
-        frame();
+        if (untried) tryOut(choice.current, frame);
+        else run(frame);
+        untried = false;
       } catch (error) {
         // A component that throws mid-frame ends webvs's loop; the next preset starts it again.
         if (lost()) return;

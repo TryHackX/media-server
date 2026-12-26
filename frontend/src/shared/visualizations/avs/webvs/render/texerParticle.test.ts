@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { drawParticle, paddedTexture, resizeGeometry, walkColumns, walkRows } from "./texerParticle.ts";
+import { drawParticle, paddedTexture, resizeGeometry, turnedBitmaps, walkColumns, walkRows } from "./texerParticle.ts";
 import type { ResizeGeometry } from "./texerParticle.ts";
 
 // The plain port of e_texer2.cpp's DrawParticle that texerParticle.ts was written from (TexerII.ts
@@ -323,4 +323,18 @@ test("the GPU resize path's arithmetic (tables + per-pixel formula) gives the pr
         if (!cpu.every((v, i) => v === base[i])) drawn++;
     }
     assert.ok(drawn > 700, `${drawn} rounds drew`);
+});
+
+test("a bitmap turned over keeps every pixel, whatever its shape", () => {
+    for (const [width, height] of [[1, 1], [21, 21], [29, 7], [64, 48]] as const) {
+        const normal = Uint8Array.from({ length: width * height * 4 }, (_, k) => (k * 73 + (k >> 3)) & 255);
+        const at = (bitmap: Uint8Array, x: number, y: number) => Array.from(bitmap.subarray((y * width + x) * 4, (y * width + x) * 4 + 4));
+        const { flipped, mirrored, rot180 } = turnedBitmaps(normal, width, height);
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                const pixel = at(normal, x, y);
+                assert.deepEqual([at(flipped, x, height - 1 - y), at(mirrored, width - 1 - x, y), at(rot180, width - 1 - x, height - 1 - y)], [pixel, pixel, pixel], `${width}×${height}`);
+            }
+        }
+    }
 });

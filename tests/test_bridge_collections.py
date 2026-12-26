@@ -333,3 +333,31 @@ def test_years_alone_leave_a_folders_genres_and_its_place_in_the_queue(catalogue
     assert result["after_genres"] == [1984, [other_genre], "matched"]
     assert result["nothing"]["error"] == "BridgeRequestException"
     assert result["not_an_operator"]["error"] == "BridgeAuthorizationException"
+
+
+def test_a_page_that_needs_names_does_not_wait_for_smart_lists_to_be_counted(bridge_db, bridge_library, bridge_php) -> None:
+    """Every smart list reads the whole library; ten of them took over a second before the first card was drawn (M04-11)."""
+    bridge_library.scan("music", "music", ["Album/01 Zorza.mp3", "Album/02 Echo.mp3"])
+    for name in ("ola", "ala"):
+        bridge_db.user(name)
+    result = bridge_php.run(r"""
+    $actions = new CatalogActions($db);
+    $rules = ['query' => 'zorza', 'favorite' => 'any', 'rating_status' => 'all', 'play_scope' => 'total', 'date_scope' => 'any', 'rating_scope' => 'both'];
+    foreach (['ola', 'ala'] as $name) {
+        $owner = identity($db, $name);
+        $smart = $actions->createCollection($owner, ['name' => "Zorze $name", 'media_kind' => 'music', 'rules' => $rules]);
+        $manual = $actions->createCollection($owner, ['name' => "Reczna $name", 'media_kind' => 'music']);
+        foreach ([$smart['id'], $manual['id']] as $id) { $db->prepare('UPDATE user_collections SET is_shared = 1 WHERE id = ?')->execute([$id]); }
+    }
+    $db->exec("UPDATE users SET profile_public = 1");
+    $ola = identity($db, 'ola');
+    $sizes = static fn (array $lists): array => array_column($lists, 'item_count', 'name');
+    out(['names' => $sizes($actions->collections($ola, namesOnly: true)), 'counted' => $sizes($actions->collections($ola)),
+         'own' => $sizes($actions->account($ola)['collections']), 'ala' => $sizes($actions->account($ola, 'ala')['collections']),
+         'odd' => attempt(static fn () => $actions->account($ola, 'a\\la'))['message']]);
+    """)
+    assert result == {
+        "names": {"Zorze ola": None, "Reczna ola": 0}, "counted": {"Zorze ola": 1, "Reczna ola": 0},
+        "own": {"Zorze ola": None, "Reczna ola": 0}, "ala": {"Zorze ala": 1, "Reczna ala": 0},
+        "odd": "Ten profil nie istnieje albo jest prywatny.",
+    }

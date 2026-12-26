@@ -71,6 +71,6 @@ export default class GlobalVar extends Component {
     }
 
     public handleResize() {
-        this.code.updateDimVars(this.main.getRctx().getGl());
+        this.code.updateDimVars(this.main);
     }
 }

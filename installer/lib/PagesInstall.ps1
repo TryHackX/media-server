@@ -30,6 +30,7 @@ function Get-SetupFlowPages {
         'update'    { return @((& $page 'update' 'Build-PageUpdate'), (& $page 'summary' 'Build-PageSummary'), (& $page 'progress' 'Build-PageProgress'), (& $page 'done' 'Build-PageFinish')) }
         'repair'    { return @((& $page 'summary' 'Build-PageSummary'), (& $page 'progress' 'Build-PageProgress'), (& $page 'done' 'Build-PageFinish')) }
         'uninstall' { return @((& $page 'uninstall' 'Build-PageUninstall'), (& $page 'summary' 'Build-PageSummary'), (& $page 'progress' 'Build-PageProgress'), (& $page 'done' 'Build-PageFinish')) }
+        'cleanup'   { return @((& $page 'summary' 'Build-PageSummary'), (& $page 'progress' 'Build-PageProgress'), (& $page 'done' 'Build-PageFinish')) }
     }
     throw "Unknown flow: $Flow"
 }
@@ -70,15 +71,15 @@ function Complete-PageBoot {
     param($Finished)
     $state = $script:Ui.State
     if ($Finished.Error) {
-        [void] [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, [string] $Finished.Error, (T 'app.title'), 'OK', 'Error')
+        [void] (Show-UiMessage ([string] $Finished.Error) 'OK' 'Error')
         $script:Ui.Closing = $true; $script:Ui.Form.Close(); return
     }
     Set-SetupEnvironment $state $Finished.Result
-    if ($state.Env.Existing.Found -and $state.Env.Existing.Unfinished) {
-        # A first installation that stopped half way: finishing it is the useful thing to
-        # offer - the status page cannot repair what was never set up.
-        $answer = [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, (T 'resume.question' $state.Env.Existing.Root), (T 'app.title'), 'YesNo', 'Question')
-        if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) {
+    if ($state.Env.Existing.Found -and ($state.Env.Existing.Unfinished -or $state.Env.Existing.Leftover)) {
+        # A first installation that stopped half way, or what is left of a server that is gone: a new
+        # start in the same folder is the useful thing to offer - the status page has nothing to repair.
+        $question = if ($state.Env.Existing.Unfinished) { T 'resume.question' $state.Env.Existing.Root } else { T 'resume.leftover' $state.Env.Existing.Root }
+        if ((Show-UiMessage $question 'YesNo' 'Question') -eq 'Yes') {
             $state.ResumeRoot = [string] $state.Env.Existing.Root
             $state.Pending = $state.Env.Existing.Pending
             $state.TargetRoot = $state.ResumeRoot
@@ -92,10 +93,25 @@ function Complete-PageBoot {
         Initialize-SetupMaintainState $state
         Set-SetupFlow (Get-SetupFlowPages 'status')
         if (Confirm-SetupUpdateResume $state) { Start-MaintainFlow 'update' }
+    } elseif ($state.Env.Existing.Leftovers -and -not $state.LeftoversAsked -and (Confirm-SetupCleanup $state)) {
+        Set-SetupFlow (Get-SetupFlowPages 'cleanup')
     } else {
         $state.Mode = 'install'; $state.Flow = 'install'
         Set-SetupFlow (Get-SetupFlowPages 'install')
     }
+}
+
+function Confirm-SetupCleanup {
+    <# The folder of a server was deleted by hand, and WampServer still points at it. Asked once. #>
+    param([hashtable] $State)
+    $left = $State.Env.Existing.Leftovers
+    $State.LeftoversAsked = $true
+    if ((Show-UiMessage (T 'resume.cleanup' $left.Root (@($left.Names) -join ', ')) 'YesNo' 'Question') -ne 'Yes') { return $false }
+    $State.Mode = 'install'; $State.Flow = 'cleanup'
+    $State.TargetRoot = [string] $left.Root
+    # The copies of WampServer's files cannot go into a folder that is gone.
+    $State.BackupDir = Join-Path ([System.IO.Path]::GetTempPath()) ('tryhackx-media-setup-' + (Get-SetupStamp))
+    return $true
 }
 
 function Confirm-SetupUpdateResume {
@@ -105,11 +121,11 @@ function Confirm-SetupUpdateResume {
     $State.UpdateAsked = $true
     if ((Compare-SetupVersion ([string] $State.Version) ([string] $existing.Version)) -lt 0) { return $false }
     if ($existing.SameTree -and -not $existing.Update.copied) {
-        [void] [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, (T 'resume.update.package' $existing.Update.source), (T 'app.title'), 'OK', 'Information')
+        [void] (Show-UiMessage (T 'resume.update.package' $existing.Update.source))
         return $false
     }
     $question = T 'resume.update.question' $existing.Root $State.Version
-    return ([System.Windows.Forms.MessageBox]::Show($script:Ui.Form, $question, (T 'app.title'), 'YesNo', 'Question') -eq [System.Windows.Forms.DialogResult]::Yes)
+    return ((Show-UiMessage $question 'YesNo' 'Question') -eq 'Yes')
 }
 
 # -- 1. welcome --------------------------------------------------------------------------------
@@ -233,6 +249,7 @@ function Build-PageRequirements {
     $errors = @($rows | Where-Object { $_.Status -eq 'error' })
     $fixes = @($rows | Where-Object { $_.Status -eq 'fix' })
     if ($errors.Count -gt 0) { Set-SetupMessage (T 'requirements.blocked') 'error' }
+    elseif (@($rows | Where-Object { $_.Status -eq 'warn' }).Count -gt 0) { Set-SetupMessage (T 'requirements.warnings') 'info' }
     elseif ($fixes.Count -gt 0) { Set-SetupMessage (T 'requirements.fixes') 'info' }
     else { Set-SetupMessage (T 'requirements.ready') 'ok' }
     $Page.NextDisabled = ($errors.Count -gt 0)
@@ -314,7 +331,7 @@ function Build-PageLocation {
     $stack = New-UiStack $Content 0 (S 2) $width
     $fresh = New-UiOption -Title (T 'location.new.title') -Description (T 'location.new.text' $State.SourceRoot) -Width $width -Badge (T 'badge.recommended') -Checked (-not $State.InPlace)
     [void] (Add-UiStack $stack $fresh -Gap 8)
-    $path = New-UiTextBox -Text $(if ($State.InPlace) { (Join-Path $env:SystemDrive '\TryHackX\MediaServer') } else { $State.TargetRoot }) -Width ($width - (S 44) - (S 130))
+    $path = New-UiTextBox -Text $(if ($State.TypedRoot) { $State.TypedRoot } elseif ($State.InPlace) { Get-SetupDefaultRoot } else { $State.TargetRoot }) -Width ($width - (S 44) - (S 130))
     $browse = New-UiButton -Text (T 'button.browse') -Kind 'Secondary' -Width 116 -Height 30
     $browse.Add_Click({ Select-SetupFolder $script:Ui.Page.Controls.Path })
     Add-UiRow $stack @($path, $browse) -Gap 6 -Spacing 10 -Indent (S 44)
@@ -328,9 +345,11 @@ function Build-PageLocation {
     $free = New-UiLabel -Text (T 'location.free' $disk.Drive ([Math]::Round($disk.FreeBytes / 1GB, 1))) -Width $width -Font 'Small' -Color 'Muted'
     [void] (Add-UiStack $stack $free -Gap 10)
     [void] (Add-UiStack $stack (New-UiNotice -Text (T 'location.note') -Kind 'info' -Width $width))
-    $Page.Controls = @{ Fresh = $fresh; InPlace = $inPlace; Path = $path; Browse = $browse; Harden = $harden }
+    $path.Add_TextChanged({ Update-PageLocationDisk })
+    $Page.Controls = @{ Fresh = $fresh; InPlace = $inPlace; Path = $path; Browse = $browse; Harden = $harden; Free = $free }
     $Page.Validate = 'Test-PageLocation'
     $Page.Leave = 'Leave-PageLocation'
+    $Page.Keep = 'Keep-PageLocation'
     Update-PageLocation
 }
 
@@ -339,6 +358,16 @@ function Update-PageLocation {
     if (-not $controls.Path) { return }
     $new = [bool] $controls.Fresh.Checked
     $controls.Path.Enabled = $new; $controls.Browse.Enabled = $new; $controls.Harden.Enabled = $new
+    Update-PageLocationDisk
+}
+
+function Update-PageLocationDisk {
+    <# The free space of the drive that is chosen, not of the one the page opened with. #>
+    $controls = $script:Ui.Page.Controls
+    if (-not $controls.Free -or $script:Ui.Preview) { return }
+    $path = if ($controls.InPlace.Checked) { [string] $script:Ui.State.SourceRoot } else { $controls.Path.Text.Trim() }
+    $disk = if ($path -match '^[A-Za-z]:\\') { Get-SetupDisk $path } else { $null }
+    $controls.Free.Text = if ($disk -and $disk.Ready) { T 'location.free' $disk.Drive ([Math]::Round($disk.FreeBytes / 1GB, 1)) } else { '' }
 }
 
 function Select-SetupFolder {
@@ -352,16 +381,27 @@ function Select-SetupFolder {
 function Test-PageLocation {
     param($State, $Page)
     $controls = $Page.Controls
-    $resume = [string] $State.ResumeRoot
+    # The folder this installation has already begun to fill is not somebody else's.
+    $resume = if ($State.ResumeRoot) { [string] $State.ResumeRoot } else { [string] $State.Results.CopiedTo }
     if ($controls.InPlace.Checked) { return @(Test-SetupTargetFolder -Path $State.SourceRoot -SourceRoot $State.SourceRoot -Wamp $State.Env.Wamp -ResumeRoot $resume) }
     if (-not $controls.Fresh.Checked) { return @((T 'location.error.choose')) }
     return @(Test-SetupTargetFolder -Path $controls.Path.Text -SourceRoot $State.SourceRoot -Wamp $State.Env.Wamp -ResumeRoot $resume)
+}
+
+function Keep-PageLocation {
+    param($State, $Page)
+    $controls = $Page.Controls
+    $State.InPlace = [bool] $controls.InPlace.Checked
+    # As typed, unchecked: the folder itself changes only with Next.
+    $State.TypedRoot = [string] $controls.Path.Text
+    $State.Options.HardenFolder = [bool] $controls.Harden.Checked
 }
 
 function Leave-PageLocation {
     param($State, $Page)
     $controls = $Page.Controls
     $State.InPlace = [bool] $controls.InPlace.Checked
+    $State.TypedRoot = $null
     $State.TargetRoot = if ($State.InPlace) { $State.SourceRoot } else { [System.IO.Path]::GetFullPath($controls.Path.Text.Trim()).TrimEnd('\') }
     $State.Options.HardenFolder = ([bool] $controls.Harden.Checked -and -not $State.InPlace)
     $State.Env.Disk = Get-SetupDisk $State.TargetRoot
@@ -404,6 +444,7 @@ function Build-PageDatabase {
     $Page.Servers = $servers
     $Page.Validate = 'Test-PageDatabase'
     $Page.Leave = 'Leave-PageDatabase'
+    $Page.Keep = 'Read-PageDatabase'
     Show-PageDatabaseResult
 }
 
@@ -424,10 +465,11 @@ function Show-PageDatabaseResult {
         else { $notices += , @((T 'database.noRights' $test.Version), 'error') }
     }
     else {
+        $findings = @(Get-SetupDatabaseFindings $state)
         if (-not $test.CanCreate) { $notices += , @((T 'database.noRights' $test.Version), 'error') }
-        elseif ($test.DatabaseExists -and $test.Tables -gt 0) { $notices += , @((T 'database.existing' $test.Version $state.Database.Name $test.Tables), 'warn') }
+        elseif ($findings.Count -gt 0) { $notices += , @((T 'database.connected' $test.Version), 'ok') }
         else { $notices += , @((T 'database.ok' $test.Version $state.Database.Name), 'ok') }
-        if ($test.UserExists -and $state.Flow -eq 'install') { $notices += , @((T 'database.userExists' $state.Database.User), 'warn') }
+        foreach ($finding in $findings) { $notices += , @($finding, 'warn') }
     }
     $y = 0
     foreach ($notice in $notices) {
@@ -479,17 +521,18 @@ function Complete-PageDatabaseTest {
     $database.Test = if ($Finished.Error) { @{ Ok = $false; Message = [string] $Finished.Error } } else { $Finished.Result }
     $database.Tested = ([bool] $database.Test.Ok -and [bool] $database.Test.CanCreate)
     Show-PageDatabaseResult
-    if ($database.Tested -and $page.ContinueAfterTest) { Move-SetupPage 1 }
+    if (-not $database.Tested -or -not $page.ContinueAfterTest) { return }
+    # What the test found has to be seen first; the next press of the button goes on.
+    if (@(Get-SetupDatabaseFindings $script:Ui.State).Count -gt 0) { Set-SetupMessage (T 'database.readFirst') 'info'; return }
+    Move-SetupPage 1
 }
 
 function Test-PageDatabase {
     param($State, $Page)
     $controls = $Page.Controls
-    if ($controls.Name) {
-        if ($controls.Name.Text.Trim() -notmatch '^[A-Za-z0-9_]{1,64}$') { return @((T 'db.error.name')) }
-        if ($controls.User.Text.Trim() -notmatch '^[A-Za-z0-9_]{1,32}$') { return @((T 'db.error.user')) }
-    }
-    if (-not $controls.AdminUser.Text.Trim()) { return @((T 'database.error.admin')) }
+    $admin = $controls.AdminUser.Text.Trim()
+    if (-not $admin) { return @((T 'database.error.admin')) }
+    if ($controls.Name) { return @(Test-SetupDatabaseNames @{ Name = $controls.Name.Text.Trim(); User = $controls.User.Text.Trim(); AdminUser = $admin }) }
     return @()
 }
 
@@ -541,7 +584,14 @@ function Build-PageMedia {
     $Page.Controls = @{ List = $inner; Scan = $scan }
     $Page.Validate = 'Test-PageMedia'
     $Page.Leave = 'Leave-PageMedia'
+    $Page.Keep = 'Keep-PageMedia'
     Update-PageMediaRows
+}
+
+function Keep-PageMedia {
+    param($State, $Page)
+    $State.Roots = @($Page.Rows | ForEach-Object { @{ Id = [string] $_.Id; Path = [string] $_.Path; Kind = [string] $_.Kind } })
+    $State.Options.StartScan = [bool] $Page.Controls.Scan.Checked
 }
 
 function Get-PageMediaProblems {
@@ -555,7 +605,22 @@ function Get-PageMediaProblems {
         if ($row.Sample) { return $row.Sample }
         return @{ Errors = @(); Warnings = @() }
     }
-    return (Test-SetupMediaFolder -Path $row.Path -ProjectRoot $script:Ui.State.TargetRoot -Others $others)
+    $served = @($script:Ui.State.ExistingRoots | ForEach-Object { [string] $_.path })
+    $problems = Test-SetupMediaFolder -Path $row.Path -ProjectRoot $script:Ui.State.TargetRoot -Others $others -Known:($served -contains [string] $row.Path)
+    # A shared folder that a task has just opened.
+    if ($problems.Network -and @($page.Shares) -contains [string] $row.Path) { return @{ Errors = @($problems.Errors); Warnings = @() } }
+    return $problems
+}
+
+function Complete-PageMediaShares {
+    param($Finished)
+    $page = $script:Ui.Page
+    if ($Finished.Error) { Set-SetupMessage ([string] $Finished.Error); return }
+    $closed = @($Finished.Result | Where-Object { $_ })
+    $page.Shares = @(@($page.Shares) + @($page.Asked | Where-Object { $closed -notcontains $_ }) | Where-Object { $_ })
+    Update-PageMediaRows
+    if ($closed.Count -gt 0) { Set-SetupMessage (T 'media.error.network' $closed[0]); return }
+    Move-SetupPage 1
 }
 
 function Update-PageMediaRows {
@@ -588,7 +653,7 @@ function Update-PageMediaRows {
         $remove = New-UiButton -Text '' -Kind 'Chrome' -Width 32 -Glyph 0xE74D -Height 30
         $remove.Location = New-UiPoint ($width - $remove.Width + (S 12)) ($y + (S 8))
         $remove.Tag = $index
-        $remove.AccessibleName = T 'media.remove'
+        $remove.AccessibleName = (T 'media.remove') + ': ' + [string] $row.Path
         $remove.Add_Click({ $script:Ui.Page.Rows.RemoveAt([int] $this.Tag); Update-PageMediaRows })
         $panel.Controls.Add($remove)
         $change = New-UiButton -Text (T 'media.change') -Kind 'Ghost' -Height 30
@@ -596,10 +661,12 @@ function Update-PageMediaRows {
         $change.Width = [System.Windows.Forms.TextRenderer]::MeasureText($change.Text, $change.Font).Width + (S 18)
         $change.Location = New-UiPoint ($remove.Left - $change.Width - (S 2)) ($y + (S 8))
         $change.Tag = $index
+        $change.AccessibleName = $change.Text.TrimEnd([char] 0x2026) + ': ' + [string] $row.Path
         $change.Add_Click({ Edit-PageMediaFolder ([int] $this.Tag) })
         $panel.Controls.Add($change)
         $kind = New-UiCombo -Items $kindNames -Selected ([Math]::Max(0, [array]::IndexOf($kindKeys, [string] $row.Kind))) -Width (S 112)
         $kind.Font = $script:Ui.Fonts.Small
+        $kind.AccessibleName = T 'media.kindOf' ([string] $row.Path)
         $kind.Location = New-UiPoint ($change.Left - $kind.Width - (S 8)) ($y + (S 11))
         $kind.Tag = $index
         $kind.Add_SelectedIndexChanged({ $script:Ui.Page.Rows[[int] $this.Tag].Kind = @('music', 'movies', 'mixed')[$this.SelectedIndex] })
@@ -670,12 +737,18 @@ function Test-PageMedia {
 
 function Leave-PageMedia {
     param($State, $Page)
+    $Page.Asked = @(for ($index = 0; $index -lt $Page.Rows.Count; $index++) { if ((Get-PageMediaProblems $index).Network) { [string] $Page.Rows[$index].Path } })
+    if ($Page.Asked.Count -gt 0 -and -not $script:SetupContext.DryRun) {
+        if ((Show-UiMessage (T 'media.network.ask' ($Page.Asked -join ', ')) 'YesNo' 'Question') -ne 'Yes') { return $false }
+        Set-SetupMessage (T 'media.network.checking') 'info'
+        Start-SetupJob -Kind 'call' -OnDone 'Complete-PageMediaShares' -Arguments @{ Function = 'Test-SetupSharesFromTask'; Value = $Page.Asked }
+        return $false
+    }
     $warnings = @()
     for ($index = 0; $index -lt $Page.Rows.Count; $index++) { $warnings += @((Get-PageMediaProblems $index).Warnings) }
     if ($warnings.Count -gt 0) {
         $text = (@($warnings | Select-Object -Unique) -join "`n`n") + "`n`n" + (T 'media.confirm')
-        $answer = [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, $text, (T 'app.title'), 'YesNo', 'Warning')
-        if ($answer -ne 'Yes') { return $false }
+        if ((Show-UiMessage $text 'YesNo' 'Warning') -ne 'Yes') { return $false }
     }
     $State.Roots = @($Page.Rows | ForEach-Object { @{ Id = [string] $_.Id; Path = [System.IO.Path]::GetFullPath([string] $_.Path); Kind = [string] $_.Kind } })
     $State.Options.StartScan = [bool] $Page.Controls.Scan.Checked
@@ -726,7 +799,15 @@ function Build-PageAccess {
     $Page.Controls = @{ Fields = $fields }
     $Page.Validate = 'Test-PageAccess'
     $Page.Leave = 'Leave-PageAccess'
+    $Page.Keep = 'Keep-PageAccess'
     Update-PageAccessFields
+}
+
+function Keep-PageAccess {
+    param($State, $Page)
+    Save-PageAccessFields
+    foreach ($key in @($Page.Draft.Keys)) { $State.Access[$key] = $Page.Draft[$key] }
+    $State.Access.Mode = [string] $Page.Mode
 }
 
 function Save-PageAccessFields {
@@ -783,8 +864,12 @@ function Update-PageAccessFields {
             $controls.Host = Add-UiField $stack (T 'access.host') (New-UiTextBox -Text ([string] $draft.HostName) -Width $half) -Gap 8
             $left = New-UiStack $panel 0 $stack.Y $half
             $right = New-UiStack $panel ($half + (S 16)) $stack.Y $half
-            $controls.Certificate = Add-UiField $left (T 'access.certificate') (New-UiTextBox -Text ([string] $draft.CertificateFile) -Width $half) -Gap 4
-            $controls.Key = Add-UiField $right (T 'access.key') (New-UiTextBox -Text ([string] $draft.KeyFile) -Width $half) -Gap 4
+            # The certificate for the VPS and the temporary one are the wizard's own: no browser accepts them for a domain.
+            $paths = Get-SetupPaths $state
+            $own = @($paths.OriginCert, $paths.OriginKey, $paths.SelfCert, $paths.SelfKey)
+            $files = @(@($draft.CertificateFile, $draft.KeyFile) | ForEach-Object { if ($own -contains [string] $_) { '' } else { [string] $_ } })
+            $controls.Certificate = Add-UiField $left (T 'access.certificate') (New-UiTextBox -Text $files[0] -Width $half) -Gap 4
+            $controls.Key = Add-UiField $right (T 'access.key') (New-UiTextBox -Text $files[1] -Width $half) -Gap 4
             # A file picker beside each path: typing C:\...\fullchain.pem by hand is where a layperson stops (audit P3-23).
             $picks = @(
                 @($left, 'Certificate', (T 'access.certificate.pick'), (T 'access.certificate.filter')),
@@ -812,7 +897,7 @@ function Update-PageAccessFields {
                     foreach ($name in @('Certificate', 'Key', 'CertificateBrowse', 'KeyBrowse')) { $script:Ui.Page.Controls[$name].Enabled = -not $this.Checked }
                 })
             foreach ($name in @('Certificate', 'Key', 'CertificateBrowse', 'KeyBrowse')) { $controls[$name].Enabled = -not $draft.SelfSigned }
-            [void] (Add-UiStack $stack (New-UiNotice -Text (T 'access.direct.note' $(if ($lan) { $lan } else { '?' })) -Kind 'info' -Width $width) -Gap 8)
+            [void] (Add-UiStack $stack (New-UiNotice -Text (T 'access.direct.note' $(if ($lan) { $lan } else { T 'address.unknown' }) $paths.Build $state.Env.Wamp.Apache.Service.Name) -Kind 'info' -Width $width) -Gap 8)
         }
         'vps' {
             # Below the "switch off the existing HTTPS host" box when there is one.
@@ -863,6 +948,9 @@ function Test-PageAccess {
 function Leave-PageAccess {
     param($State, $Page)
     $draft = $Page.Draft
+    if ($Page.Mode -eq 'direct' -and -not $draft.SelfSigned -and -not (Test-SetupCertificateFor $draft.CertificateNames $draft.HostName)) {
+        if ((Show-UiMessage (T 'access.certificate.otherName' (@($draft.CertificateNames) -join ', ') $draft.HostName) 'YesNo' 'Warning') -ne 'Yes') { return $false }
+    }
     foreach ($key in @($draft.Keys)) { $State.Access[$key] = $draft[$key] }
     $State.Access.Mode = [string] $Page.Mode
     $paths = Get-SetupPaths $State
@@ -883,7 +971,9 @@ function Build-PageAdmin {
     $left = New-UiStack $Content 0 $stack.Y $half
     $right = New-UiStack $Content ($half + (S 16)) $stack.Y $half
     $password = Add-UiField $left (T 'admin.password') (New-UiTextBox -Text ([string] $State.Admin.Password) -Width $half -Password) -Gap 6
-    $repeat = Add-UiField $right (T 'admin.repeat') (New-UiTextBox -Text ([string] $State.Admin.Password) -Width $half -Password) -Gap 6
+    # Two different passwords come back as two: a page gone back from has checked nothing.
+    $again = if ($State.Admin.ContainsKey('Repeat')) { [string] $State.Admin.Repeat } else { [string] $State.Admin.Password }
+    $repeat = Add-UiField $right (T 'admin.repeat') (New-UiTextBox -Text $again -Width $half -Password) -Gap 6
     $stack.Y = $left.Y
     $show = Add-UiStack $stack (New-UiCheck -Text (T 'admin.show') -Checked $false -Width $half) -Gap 14
     $show.Add_CheckedChanged({
@@ -895,6 +985,13 @@ function Build-PageAdmin {
     $Page.Controls = @{ Username = $username; Email = $email; Password = $password; Repeat = $repeat }
     $Page.Validate = 'Test-PageAdmin'
     $Page.Leave = 'Leave-PageAdmin'
+    $Page.Keep = 'Keep-PageAdmin'
+}
+
+function Keep-PageAdmin {
+    param($State, $Page)
+    $controls = $Page.Controls
+    $State.Admin = @{ Username = $controls.Username.Text.Trim(); Email = $controls.Email.Text.Trim(); Password = $controls.Password.Text; Repeat = $controls.Repeat.Text }
 }
 
 function Test-PageAdmin {
@@ -920,11 +1017,17 @@ function Build-PageSummary {
     if ($State.Flow -eq 'install') {
         $options += , @('AutoStartServices', (T 'summary.option.services'))
         $options += , @('StartScan', (T 'summary.option.scan'))
+        if (@($State.Roots | Where-Object { $_.Kind -ne 'music' }).Count -gt 0) { $options += , @('TitleLookup', (T 'summary.option.titles')) }
     }
+    if (@('install', 'folders', 'update', 'repair') -contains $State.Flow -and $State.Env.LongPaths -eq $false) { $options += , @('LongPaths', (T 'summary.option.longPaths')) }
     $generic = @($State.Env.Firewall.Generic | Where-Object { $_.Enabled })
     $rulesChange = (@('install', 'access') -contains $State.Flow -or ($State.Flow -eq 'repair' -and $State.SavedState -and $State.SavedState.access))
     if ($rulesChange -and $generic.Count -gt 0 -and @('vps', 'lan') -contains $State.Access.Mode) {
         $options += , @('DisableGenericRules', (T 'summary.option.generic' $generic.Count))
+    }
+    $blocking = @($State.Env.Firewall.Blocking | Where-Object { $_ -and $_.Enabled })
+    if ($rulesChange -and $blocking.Count -gt 0 -and $State.Access.Mode -ne 'local') {
+        $options += , @('UnblockApache', (T 'summary.option.unblock' $blocking.Count))
     }
     $optionsHeight = 0
     $checks = @{}
@@ -998,8 +1101,7 @@ function Leave-PageSummary {
     param($State, $Page)
     $State.Plan = @(Get-SetupPlan $State)
     if ($State.Flow -eq 'uninstall') {
-        $answer = [System.Windows.Forms.MessageBox]::Show($script:Ui.Form, (T 'uninstall.lastQuestion'), (T 'app.title'), 'YesNo', 'Warning')
-        if ($answer -ne 'Yes') { return $false }
+        if ((Show-UiMessage (T 'uninstall.lastQuestion') 'YesNo' 'Warning') -ne 'Yes') { return $false }
     }
     $State.PlanResult = $null
     return $true
@@ -1170,6 +1272,7 @@ function Start-PagePlan {
     $state = $script:Ui.State
     $page = $script:Ui.Page
     if ($script:Ui.Job) { return }
+    $state.PlanStarted = $true
     $script:Ui.Title.Text = T 'page.progress.title'
     $page.Controls.Retry.Visible = $false
     Show-PageProgressProblem ''
@@ -1266,7 +1369,8 @@ function Build-PageFinish {
     if ($failures.Count -gt 0) { [void] (Add-UiStack $stack (New-UiNotice -Text ($failures -join "`n") -Kind 'error' -Width $width) -Gap 12) }
     if ($warnings.Count -gt 0) { [void] (Add-UiStack $stack (New-UiNotice -Text (($warnings | Select-Object -First 3) -join "`n") -Kind 'warn' -Width $width) -Gap 12) }
 
-    if ($State.Flow -ne 'uninstall' -and -not $dry) {
+    $serves = (@('uninstall', 'cleanup') -notcontains $State.Flow -and -not $dry)
+    if ($serves) {
         [void] (Add-UiStack $stack (New-UiLabel -Text (T 'finish.addresses') -Width $width -Font 'Small' -Color 'Muted') -Gap 4)
         foreach ($address in @(Get-SetupAddresses $State)) {
             $label = New-UiLabel -Text ([string] $address.Label) -Width (S 190)
@@ -1282,7 +1386,7 @@ function Build-PageFinish {
         $stack.Y += S 8
     }
     $buttons = @()
-    if ($State.Flow -ne 'uninstall' -and -not $dry) {
+    if ($serves) {
         $open = New-UiButton -Text (T 'finish.open') -Kind 'Secondary' -Glyph 0xE774 -Height 32
         $open.Add_Click({ Open-SetupTarget 'http://localhost/' })
         $buttons += $open
@@ -1307,7 +1411,7 @@ function Build-PageFinish {
     if ($State.Flow -eq 'install' -or $State.Flow -eq 'access') {
         switch ($State.Access.Mode) {
             'vps'    { $notes += (T 'finish.next.vps' $bundle) }
-            'direct' { $notes += (T 'finish.next.direct' $State.Env.Lan.Address) }
+            'direct' { $notes += (T 'finish.next.direct' $(if ($State.Env.Lan.Address) { $State.Env.Lan.Address } else { T 'address.unknown' })) }
             'lan'    { $notes += (T 'finish.next.lan') }
         }
     }
@@ -1317,12 +1421,19 @@ function Build-PageFinish {
         $notes += (T 'finish.later')
     } elseif ($State.Flow -eq 'uninstall') {
         $notes += (T 'finish.uninstalled' $State.TargetRoot)
+        $copies = @(Get-SetupDatabaseCopies $State).Count
+        if ($copies -gt 0) { $notes += (T 'finish.copiesStay' $copies (Join-Path $State.TargetRoot 'backups\database')) }
     } elseif ($State.Flow -eq 'folders' -and $State.Results -and $State.Results.ScanStarted) {
         $notes += (T 'finish.scan')
     }
     if ($notes.Count -gt 0 -and -not $dry) { Add-UiBullets $stack $notes -Gap 7 }
     if ($State.Mode -eq 'maintain' -and $State.Flow -ne 'uninstall') {
         $Page.NextText = T 'button.backToStatus'
+        $Page.Finish = 'Complete-MaintainFlow'
+        $Page.CancelText = T 'button.close'
+    } elseif ($State.Flow -eq 'cleanup') {
+        # What was in the way is gone: the wizard looks at the computer again and offers to install.
+        $Page.NextText = T 'button.next'
         $Page.Finish = 'Complete-MaintainFlow'
         $Page.CancelText = T 'button.close'
     } else {

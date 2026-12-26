@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import "../../../../../../scripts/test-hooks.mjs";
 import { parseTexerConfig, texerFrame } from "./texerV1Frame.ts";
+
+const { avsLinePixels } = await import("../avsDraw.ts");
 
 function config(image: string, bits: number | null, particles: number | null): Uint8Array {
     const length = 16 + 260 + (bits === null ? 0 : 4) + (particles === null ? 0 : 4);
@@ -49,4 +52,39 @@ test("colorize multiplies by the lit pixel, (c · m) >> 8; the sums saturate", (
     assert.equal(out[0], (((0xff * 0x80) >> 8) << 16) | (((0xff * 0xff) >> 8) << 8) | ((0xff * 0x40) >> 8));
     texerFrame(fb, out, 1, 1, bitmap, true, false, 1);
     assert.equal(out[0], 0xffffff);
+});
+
+test("on a full screen AVS's dot still gets one bitmap, and its line as many as in AVS's window", () => {
+    const [w, h, columns, rows] = [1280, 720, 853, 480] as const;
+    const one = { width: 1, height: 1, pixels: new Int32Array([1]) };
+    /** How many bitmaps a picture gets. */
+    const bitmaps = (fb: Int32Array, width: number, height: number, across?: number, down?: number): number => {
+        const out = new Int32Array(width * height);
+        texerFrame(fb, out, width, height, one, false, false, 1e9, across, down);
+        return out.reduce((sum, value) => sum + value, 0);
+    };
+    let dots = 0;
+    const dotted = new Int32Array(w * h);
+    for (let y = 5; y < h - 5; y += 11) {
+        for (let x = 5; x < w - 5; x += 13) {
+            for (const at of [0, 1, w, w + 1]) dotted[y * w + x + at] = 0xffffff;
+            dots += 1;
+        }
+    }
+    assert.equal(bitmaps(dotted, w, h, columns, rows), dots);
+
+    for (const slope of [0, 0.2, 0.5, 1, 2, 5, Infinity]) {
+        const line = (width: number, height: number, thick: number): Int32Array => {
+            const fb = new Int32Array(width * height);
+            const plotter = { plotRun(offset: number, count: number, step: number) { for (let k = 0; k < count; k++) fb[offset + k * step] = 0xffffff; } };
+            const length = height * 0.8;
+            const [dx, dy] = slope === Infinity ? [0, 1] : [1 / Math.hypot(1, slope), slope / Math.hypot(1, slope)];
+            const at = (part: number, size: number): number => Math.round(size * 0.1 + part * length);
+            avsLinePixels(plotter, at(0, width), at(0, height), at(dx, width), at(dy, height), width, height, 0xffffff, thick);
+            return fb;
+        };
+        const window = bitmaps(line(columns, rows, 1), columns, rows);
+        const screen = bitmaps(line(w, h, 2), w, h, columns, rows);
+        assert.ok(Math.abs(screen / window - 1) < 0.12, `slope ${slope}: ${screen} on the full screen, ${window} in the window`);
+    }
 });

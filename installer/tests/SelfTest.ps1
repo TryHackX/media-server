@@ -27,8 +27,11 @@ $InstallerDir = Split-Path -Parent $PSScriptRoot
 $Repo = Split-Path -Parent $InstallerDir
 foreach ($library in @('Common.ps1', 'Detect.ps1', 'Steps.ps1', 'State.ps1', 'Preview.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
 . (Join-Path $PSScriptRoot 'Imitation.ps1')
-# The tasks of this machine are nobody's business here, not even to look at.
+# The tasks of this machine are nobody's business here, not even to look at; the same goes for what its registry says.
 function Get-ScheduledTask { }
+$script:InstallRoot = ''
+function Get-SetupInstallRoot { return $script:InstallRoot }
+function Get-SetupDefaultRoot { return (Join-Path $Work 'default-folder') }
 # The context first: it compiles the process runner that looking for Python relies on.
 $script:Lines = New-Object System.Collections.ArrayList
 $script:Failures = New-Object System.Collections.ArrayList
@@ -78,6 +81,8 @@ Check 'a short password-looking value is hidden' ((Protect-SetupText 'pwd=ab1') 
 
 Check 'admin: good' (@(Test-SetupAdminAccount -Username 'jan.k' -Email 'jan@example.org' -Password 'twelve-chars-ok' -Repeat 'twelve-chars-ok').Count -eq 0)
 Check 'admin: short password' (@(Test-SetupAdminAccount -Username 'jan' -Email '' -Password 'short' -Repeat 'short').Count -eq 1)
+$polish = ([string] [char] 0x017C) * 11
+Check 'admin: a letter of two bytes is one character' (@(Test-SetupAdminAccount -Username 'jan' -Email '' -Password $polish -Repeat $polish).Count -eq 1 -and @(Test-SetupAdminAccount -Username 'jan' -Email '' -Password ($polish + 'a') -Repeat ($polish + 'a')).Count -eq 0)
 Check 'admin: mismatch' (@(Test-SetupAdminAccount -Username 'jan' -Email '' -Password 'twelve-chars-ok' -Repeat 'twelve-chars-no').Count -eq 1)
 Check 'admin: bad name and mail' (@(Test-SetupAdminAccount -Username 'j' -Email 'no-at-sign' -Password 'twelve-chars-ok' -Repeat 'twelve-chars-ok').Count -eq 2)
 
@@ -90,6 +95,40 @@ Check 'target: non-empty folder refused' (@(Test-SetupTargetFolder -Path $wampRo
 Check 'target: new folder accepted' (@(Test-SetupTargetFolder -Path (Join-Path $Work 'brand-new') -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -notmatch 'drive' }).Count -eq 0)
 Check 'target: square brackets refused' (@(Test-SetupTargetFolder -Path 'C:\Media[1]\Server' -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -match 'brackets' }).Count -eq 1)
 Check 'target: a folder inside the package refused' (@(Test-SetupTargetFolder -Path (Join-Path $Repo 'nested-copy') -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -match 'inside the package' }).Count -eq 1)
+
+$realDisk = ${function:Get-SetupDisk}
+function Get-SetupDisk { param([string] $Path) @{ Drive = 'E:\'; FreeBytes = [long] $script:DiskFree; Ready = $true; Type = 'Fixed'; Format = $script:DiskFormat } }
+$script:DiskFree = 5GB; $script:DiskFormat = 'exFAT'
+Check 'target: a drive whose files have no permissions is refused' (@(Test-SetupTargetFolder -Path 'E:\Media' -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -match 'exFAT' }).Count -eq 1)
+$script:DiskFree = 500MB; $script:DiskFormat = 'NTFS'
+Check 'target: a full drive is refused, with the number' (@(Test-SetupTargetFolder -Path 'E:\Media' -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -match '500 MB' }).Count -eq 1)
+$script:DiskFree = 5GB
+Check 'target: an ordinary one is not' (@(Test-SetupTargetFolder -Path 'E:\Media' -SourceRoot $Repo -Wamp $sampleWamp).Count -eq 0)
+Set-Item -Path function:Get-SetupDisk -Value $realDisk
+
+$emptied = Join-Path $Work 'uninstalled'
+New-Item -ItemType Directory -Path (Join-Path $emptied 'config') -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $emptied 'pyproject.toml'), "[project]`r`nname = `"tryhackx-media-server`"`r`n", $ascii)
+Check 'target: what an uninstall left is installed over' (@(Test-SetupTargetFolder -Path $emptied -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -notmatch 'drive' }).Count -eq 0)
+[System.IO.File]::WriteAllText((Join-Path $emptied 'config\config.local.toml'), "[server]`r`nport = 8339`r`n", $ascii)
+Check 'target: but not over a configuration' (@(Test-SetupTargetFolder -Path $emptied -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -match 'already an installation' }).Count -eq 1)
+$left = Find-SetupExisting $emptied @{ Found = $false }
+Check 'a configuration nothing uses is what is left of a server' ($left.Found -and $left.Leftover)
+[System.IO.File]::WriteAllText((Join-Path $emptied 'config\installer.local.json'), '{}', $ascii)
+Check 'with the wizard''s record beside it, it is an installation to repair' (-not (Find-SetupExisting $emptied @{ Found = $false }).Leftover)
+
+# Stopped while the files were being copied: only the marker is there, and the package knows nothing of it.
+$begun = Join-Path $Work 'begun'
+New-Item -ItemType Directory -Path (Join-Path $begun 'config') -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $begun 'config\installer.pending.json'), '{"admins":["jan"]}', $ascii)
+$script:InstallRoot = $begun
+$existing = Find-SetupExisting (Join-Path $Work 'package') @{ Found = $false }
+Check 'an installation that has only begun is found from the package' ($existing.Found -and $existing.Unfinished -and $existing.Root -eq $begun -and $existing.Port -eq 8765 -and @($existing.Pending.admins)[0] -eq 'jan')
+$script:InstallRoot = Join-Path $Work 'a-folder-that-is-gone'
+Check 'a registry entry that points nowhere finds nothing' (-not (Find-SetupExisting (Join-Path $Work 'package') @{ Found = $false }).Found)
+$script:InstallRoot = ''
+Check 'target: the folder this window has begun to fill is its own' (@(Test-SetupTargetFolder -Path $begun -SourceRoot $Repo -Wamp $sampleWamp -ResumeRoot $begun | Where-Object { $_ -notmatch 'drive' }).Count -eq 0 -and
+    @(Test-SetupTargetFolder -Path $begun -SourceRoot $Repo -Wamp $sampleWamp | Where-Object { $_ -match 'not empty' }).Count -eq 1)
 
 # A backup is never overwritten: "Try again" must not replace the saved original with the wizard's own file.
 $backupState = @{ TargetRoot = (Join-Path $Work 'backup-target'); Backups = $null; BackupDir = $null }
@@ -116,6 +155,15 @@ $answer = ConvertFrom-SetupDatabaseAnswer @('WARNING: option --ssl-verify-server
 Check 'database test: labels, not positions' ($answer.Ok -and $answer.Version -eq '8.4.7' -and $answer.CanCreate -and $answer.DatabaseExists -and $answer.Tables -eq 48 -and $answer.UserExists)
 Check 'database test: a missing answer is no answer' (-not (ConvertFrom-SetupDatabaseAnswer @('version=8.4.7', 'create=2', 'schema=x', 'tables=0', 'user=0')).Ok)
 
+# What an installation may call its own, and what it says about names it finds taken.
+$refused = @('mysql', 'SYS', 'information_schema', 'performance_schema', 'phpMyAdmin' | Where-Object { @(Test-SetupDatabaseNames @{ Name = $_; User = 'x_1'; AdminUser = 'root' }).Count -eq 1 })
+Check 'database names: never one of the server itself' ($refused.Count -eq 5 -and @(Test-SetupDatabaseNames @{ Name = 'media_server'; User = 'media_server'; AdminUser = 'root' }).Count -eq 0)
+Check 'database names: never the administrator''s account' (@(Test-SetupDatabaseNames @{ Name = 'x'; User = 'Root'; AdminUser = 'owner' }).Count -eq 1 -and @(Test-SetupDatabaseNames @{ Name = 'x'; User = 'Owner'; AdminUser = 'owner' }).Count -eq 1)
+$shared = @{ Flow = 'install'; Results = @{}; Pending = $null; Database = @{ Name = 'media_server'; User = 'media_server'; Test = @{ Ok = $true; DatabaseExists = $true; Tables = 48; UserExists = $true } } }
+Check 'database: what is there already is said, tables and account' (@(Get-SetupDatabaseFindings $shared).Count -eq 2 -and @(Get-SetupDatabaseFindings $shared)[0].Contains('48'))
+$shared.Pending = @{ made = @{ databases = @('media_server'); accounts = @('media_server') } }
+Check 'database: what this installation made itself is no news' (@(Get-SetupDatabaseFindings $shared).Count -eq 0)
+
 # A newer Python is not a better one: the locked packages have wheels for 3.11-3.14.
 Check 'python: 3.14 preferred to 3.15' ((Get-SetupPythonRank @{ Is64 = $true; Version = '3.14.2' }) -gt (Get-SetupPythonRank @{ Is64 = $true; Version = '3.15.0' }))
 Check 'python: 32-bit last' ((Get-SetupPythonRank @{ Is64 = $false; Version = '3.13.1' }) -eq 0 -and (Get-SetupPythonRank @{ Is64 = $true; Version = '3.10.11' }) -eq 1)
@@ -134,6 +182,19 @@ Check 'database sign-in: the file is where every client can open it' ($secret -m
 Remove-Item -LiteralPath $secret -Force
 Check 'python: the refusal names the versions that work' ((T 'error.noPython') -match '3\.11' -and (T 'error.noPython') -match '3\.14')
 
+# What a certificate is made out to, and whether that is this server.
+$request = New-Object System.Security.Cryptography.X509Certificates.CertificateRequest('CN=other.example.org', [System.Security.Cryptography.RSA]::Create(2048), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+$alternative = New-Object System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder
+foreach ($name in @('media.example.org', '*.example.net')) { $alternative.AddDnsName($name) }
+$request.CertificateExtensions.Add($alternative.Build())
+$made = $request.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(30))
+$names = @(Get-SetupCertificateNames $made)
+Check 'certificate: the names it is made out to' (($names -join ',') -eq 'media.example.org,*.example.net') ($names -join ',')
+Check 'certificate: a star is one label' ((Test-SetupCertificateFor $names 'Media.example.org') -and (Test-SetupCertificateFor $names 'tv.example.net') -and -not (Test-SetupCertificateFor $names 'a.b.example.net') -and -not (Test-SetupCertificateFor $names 'other.example.org'))
+
+# A list with one empty value is no reason to show the reader "{0}".
+Check 'texts: an empty value leaves no braces' (-not (T 'finish.next.direct' '').Contains('{0}') -and (T 'req.disk.ok' 5 'C:\').Contains('5'))
+
 # The language files are read as data, past the 500 keys Import-PowerShellDataFile allows on 5.1.
 $strings = Import-SetupStrings (Join-Path $InstallerDir 'lang\pl.psd1')
 Check 'texts: every key loads' ($strings.Count -gt 500 -and $strings['app.title'])
@@ -148,6 +209,10 @@ New-Item -ItemType Directory -Path $mediaB -Force | Out-Null
 $project = Join-Path $Work 'project'; New-Item -ItemType Directory -Path (Join-Path $project 'inside') -Force | Out-Null
 Check 'media: existing folder accepted' (@((Test-SetupMediaFolder -Path $mediaA -ProjectRoot $project).Errors).Count -eq 0)
 Check 'media: missing folder refused' (@((Test-SetupMediaFolder -Path (Join-Path $Work 'nope') -ProjectRoot $project).Errors).Count -eq 1)
+$away = Test-SetupMediaFolder -Path (Join-Path $Work 'nope') -ProjectRoot $project -Known
+Check 'media: a library whose drive is unplugged is a warning, not an error' (@($away.Errors).Count -eq 0 -and @($away.Warnings).Count -eq 1)
+$away = Test-SetupMediaFolder -Path '\\127.0.0.1\no-such-share' -ProjectRoot $project -Known
+Check 'media: a shared folder served already is not asked about again' (@($away.Errors).Count -eq 0 -and -not $away.Network)
 Check 'media: relative path refused' (@((Test-SetupMediaFolder -Path 'Muzyka' -ProjectRoot $project).Errors).Count -eq 1)
 Check 'media: folder inside the project refused' (@((Test-SetupMediaFolder -Path (Join-Path $project 'inside') -ProjectRoot $project).Errors).Count -ge 1)
 Check 'media: folder containing the project refused' (@((Test-SetupMediaFolder -Path $Work -ProjectRoot $project).Errors).Count -ge 1)
@@ -173,6 +238,17 @@ Check 'requirements: optional PHP extension warns' ($rows['php'].Status -eq 'war
 $rows = @{}
 foreach ($row in @(Get-SetupRequirements -Environment (Get-SetupSampleEnvironment 'nowamp') -AccessMode 'local')) { $rows[$row.Id] = $row }
 Check 'requirements: no WampServer blocks, with a way out' ($rows['wamp'].Status -eq 'error' -and @($rows['wamp'].Actions).Count -eq 2 -and -not $rows.ContainsKey('apache'))
+$open = Get-SetupSampleEnvironment 'ok'
+$open.Wamp.OpenToOthers = $true
+$rows = @{}
+foreach ($row in @(Get-SetupRequirements -Environment $open -AccessMode 'local')) { $rows[$row.Id] = $row }
+Check 'requirements: a WampServer other accounts can change is pointed out, and stops nothing' ($rows['wamp-open'].Status -eq 'warn' -and $rows['wamp'].Status -eq 'ok')
+$open.Firewall.Available = $false
+$open.Ffmpeg.Path = 'C:\Users\Jan\Downloads\ffmpeg-7.1\bin\ffmpeg.exe'
+$rows = @{}
+foreach ($row in @(Get-SetupRequirements -Environment $open -AccessMode 'local')) { $rows[$row.Id] = $row }
+Check 'requirements: a firewall that is not running is said at the start' ($rows['firewall'].Status -eq 'warn' -and $rows['firewall'].Detail -match 'MpsSvc')
+Check 'requirements: an FFmpeg among the downloads is not there to stay' ($rows['ffmpeg'].Status -eq 'warn' -and $rows['ffmpeg'].Detail -match 'Downloads')
 $busy = Get-SetupSampleEnvironment 'ok'
 $busy.Ports.Https = @{ Port = 443; InUse = $true; Process = 'vmware-hostd.exe'; Path = 'C:\Program Files\VMware\vmware-hostd.exe'; ProcessId = 5555 }
 $rows = @{}
@@ -182,6 +258,24 @@ $busy.Ports.Http = @{ Port = 80; InUse = $true; Process = 'Skype.exe'; Path = 'C
 $rows = @{}
 foreach ($row in @(Get-SetupRequirements -Environment $busy -AccessMode 'local')) { $rows[$row.Id] = $row }
 Check 'requirements: a busy 80 blocks, and says how to free it' ($rows['ports'].Status -eq 'error' -and $rows['ports'].Detail -match 'Skype\.exe' -and $rows['ports'].Detail -match 'Check again')
+
+# Compression: switched on where WampServer has it, never asked for where it does not.
+$apache = @{ Dir = $apacheDir; Modules = @(Get-SetupRequiredModules 'local'); Available = @('deflate_module', 'filter_module') }
+Check 'modules: one whose file is missing is not switched on' (@(Get-SetupMissingModules 'local' $apache).Count -eq 0)
+New-Item -ItemType Directory -Path (Join-Path $apacheDir 'modules') -Force | Out-Null
+foreach ($file in @('mod_deflate.so', 'mod_filter.so')) { [System.IO.File]::WriteAllText((Join-Path $apacheDir "modules\$file"), 'x', $ascii) }
+Check 'modules: compression is wanted' ((@(Get-SetupMissingModules 'local' $apache) -join ',') -eq 'deflate_module,filter_module')
+$apache.Available = @()
+Check 'modules: WampServer that does not know it gets nothing' (@(Get-SetupMissingModules 'local' $apache).Count -eq 0)
+
+# HTTPS switched on in a file of its own, the way WampServer's guides say.
+$ssl = Join-Path $Work 'httpd-ssl.conf'
+[System.IO.File]::WriteAllText($ssl, "Listen 443`r`n<VirtualHost _default_:443>`r`n  ServerName home.example.org`r`n  SSLCertificateFile `"C:/certs/home.pem`"`r`n</VirtualHost>`r`n#TRYHACKX-OFF# <VirtualHost *:443>`r`n#TRYHACKX-OFF# ServerName off.example.org`r`n#TRYHACKX-OFF# </VirtualHost>`r`n", $ascii)
+$ours = Join-Path $Work 'ours.conf'
+[System.IO.File]::WriteAllText($ours, "Define TRYHACKX_MEDIA_ROOT `"C:/x`"`r`n<VirtualHost *:443>`r`n</VirtualHost>`r`n", $ascii)
+$apache = @{ Files = @($ssl, $ours) }
+Set-SetupHttpsHosts $apache
+Check 'https: a host is found in any file Apache reads, and this program''s own is not one' ((@($apache.HttpsHosts) -join ',') -eq 'home.example.org' -and $apache.HttpsEntries[0].File -eq $ssl -and $apache.HttpsEntries[0].Certificate -eq 'C:\certs\home.pem' -and (@($apache.HttpsOff | ForEach-Object { $_.Host }) -join ',') -eq 'off.example.org')
 
 # The interface: a release package carries it built; a clone of the repository is built here.
 $rows = @{}
@@ -238,6 +332,9 @@ $rules = @(Get-SetupFirewallRules @{ Mode = 'direct' })
 Check 'firewall: direct opens 80 and 443' ($rules.Count -eq 2)
 $rules = @(Get-SetupFirewallRules @{ Mode = 'lan' }) + @(Get-SetupFirewallRules @{ Mode = 'vps'; VpsAddresses = @('203.0.113.10'); AllowLan = $true })
 Check 'firewall: a home-network rule holds on private networks only' (@($rules | Where-Object { $_.Remote -contains 'LocalSubnet' -and $_.Profile -ne 'Private' }).Count -eq 0 -and @($rules | Where-Object { $_.Remote -contains '203.0.113.10' -and $_.Profile -eq 'Any' }).Count -eq 1)
+$way = @{ Access = @{ Mode = 'lan' }; Options = @{ DisableGenericRules = $true; UnblockApache = $true }; Env = @{ Firewall = @{ Generic = @(@{ Name = 'open'; Enabled = $true }); Blocking = @(@{ Name = 'block'; Enabled = $true }, @{ Name = 'old'; Enabled = $false }) } } }
+$found = foreach ($mode in @('local', 'lan', 'direct', 'vps')) { $way.Access.Mode = $mode; (@(Get-SetupRulesInTheWay $way | ForEach-Object { $_.Name }) -join '+') }
+Check 'firewall: what is in the way of each mode' (($found -join ',') -eq ',open+block,block,open+block') ($found -join ',')
 $lanOnPublic = @{ Access = @{ Mode = 'lan' }; Env = @{ Lan = @{ Category = 'Public' } } }
 Check 'firewall: a public network is pointed out' ((Test-SetupLanRulePublic $lanOnPublic) -and -not (Test-SetupLanRulePublic @{ Access = @{ Mode = 'lan' }; Env = @{ Lan = @{ Category = 'Private' } } }))
 
@@ -257,7 +354,7 @@ foreach ($mode in @('local', 'lan', 'direct', 'vps')) {
     Check "install/$mode has no undescribed step" (@($script:Lines | Where-Object { $_ -match '^\S+\s+\[X\]' }).Count -eq 0)
     foreach ($needle in @('robocopy.exe', 'scripts\install.py --non-interactive', 'MEDIA_SERVER_DB_PASSWORD=********', 'CREATE DATABASE IF NOT EXISTS media_server',
             'migrate --as-user root --password-stdin', 'roots sync --disable-unconfigured --kind muzyka=music', 'account-create --username jan',
-            'httpd.exe -t', 'Restart-Service -Name wampapache64', 'register-stage-task-windows.ps1', 'register-maintenance-task-windows.ps1', '-MetadataLimit 5000', 'installer.local.json')) {
+            'httpd.exe -t', 'Restart-Service -Name wampapache64', 'register-stage-task-windows.ps1', 'register-maintenance-task-windows.ps1', 'installer.local.json')) {
         Check "install/$mode log has: $needle" ($text.Contains($needle))
     }
     $ids = @($run.Plan | ForEach-Object { $_.Id })
@@ -307,7 +404,7 @@ $text = $run.Text
 $ids = @($run.Plan | ForEach-Object { $_.Id })
 Check 'install/clone finishes' ([bool] $run.Result.Ok) ([string] $run.Result.Error)
 Check 'install/clone writes nothing' (-not (Test-Path -LiteralPath $target))
-Check 'install/clone: the interface is built first' ($ids[0] -eq 'frontend' -and $ids[1] -eq 'copy')
+Check 'install/clone: the interface is built first, and the folder is closed before anything is in it' (($ids[0..2] -join ',') -eq 'frontend,harden,copy')
 Check 'install/clone: npm ci, then the build' ($text.Contains('npm-cli.js" ci --no-audit --no-fund') -and $text.Contains('npm-cli.js" run build') -and $text.IndexOf(' ci --no-audit') -lt $text.IndexOf(' run build'))
 Check 'install/clone: the packs are named' ($text.Contains('avs-presets, milkdrop-presets'))
 $copyLine = @($script:Lines | Where-Object { $_ -match 'robocopy\.exe' } | Select-Object -First 1)
@@ -315,7 +412,7 @@ Check 'install/clone: frontend\ is left out of the copy' ($copyLine.Count -eq 1 
 $state.Flow = 'update'
 $state.Options.BackupDatabase = $false
 $ids = @(Get-SetupPlan $state | ForEach-Object { $_.Id })
-Check 'update/clone: built and downloaded before the service stops' (($ids[0..2] -join ',') -eq 'frontend,packages,stop')
+Check 'update/clone: built and downloaded before the service stops' (($ids[0..3] -join ',') -eq 'settings,frontend,packages,stop')
 
 # -- 5. an existing, wizard-made installation: change, repair, remove ------------------------------
 $installed = Join-Path $Work 'installed'
@@ -331,6 +428,8 @@ foreach ($name in @('stop-stage-windows.ps1', 'start-stage-windows.ps1')) { [Sys
 $state = New-TestState 'vps' $installed
 # Let the helper write the wizard's two Apache artefacts into the imitation tree, as an installation would have.
 $alias = Join-Path $wampRoot 'alias\tryhackx-media-server.conf'
+$refusal = try { $null = Invoke-SetupHelper -Python $Python -Command 'validate-access' -Request @{ host_name = 'media' }; 'accepted' } catch { [string] $_.Exception.Message }
+Check 'english: the helper refuses in the language of the window' ($refusal -eq '"media" is not a valid host name (expected, for example, media.example.org)') $refusal
 $null = Invoke-SetupHelper -Python $Python -Command 'apache-render' -Request @{
     template = (Get-SetupPaths $state).Template; output = $alias
     conf = @{ root = $installed; mode = 'vps'; vps_addresses = @('203.0.113.10'); certificate_file = 'C:\x\cert.pem'; certificate_key_file = 'C:\x\key.pem'; add_listen_443 = $true }
@@ -344,7 +443,8 @@ Copy-Item -LiteralPath $edited -Destination $vhosts -Force
 $state.Env.Existing = @{ Found = $true; Root = $installed; SameTree = $true; Config = $config; HasVenv = $false; Port = 8765
     Aliases = @(@{ File = $alias; Root = $installed; Managed = $true }); Alias = @{ File = $alias; Root = $installed; Managed = $true }
     ServiceTask = @{ Exists = $true; Name = $script:SetupNames.ServiceTask }; MaintenanceTask = @{ Exists = $true; Name = $script:SetupNames.MaintenanceTask } }
-$state.SavedState = @{ access = @{ mode = 'vps' }; firewall = @{ disabled_rules = @('{RULE-THE-WIZARD-SWITCHED-OFF}') }; services_autostart = @('wampapache64') }
+$state.SavedState = @{ access = @{ mode = 'vps' }; firewall = @{ disabled_rules = @('{RULE-THE-WIZARD-SWITCHED-OFF}') }; services_autostart = @('wampapache64')
+    database = @{ name = 'media_server'; user = 'media_server'; created_by_wizard = $true } }
 $state.Mode = 'maintain'
 $state.ExistingRoots = @(@{ id = 'muzyka'; path = $mediaA })
 $state.Env.Wamp.Apache.Modules = @($state.Env.Wamp.Apache.Modules + @('ssl_module', 'socache_shmcb_module'))
@@ -370,8 +470,25 @@ $mediaC = Join-Path $Work 'media\Filmy'; New-Item -ItemType Directory -Path $med
 $state.Roots = @(@{ Id = 'muzyka'; Path = $mediaA; Kind = 'music' }, @{ Id = ''; Path = $mediaC; Kind = 'movies' })
 Set-SetupRootIds $state
 Check 'folders: a known folder keeps its identifier, a new one gets a readable one' ((@($state.Roots | ForEach-Object { $_.Id }) -join ',') -eq 'muzyka,filmy')
+# A library taken off the list keeps its identifier in the catalogue: the same folder gets it back, another one does not.
+$state.Roots = @(@{ Id = 'muzyka'; Path = $mediaA; Kind = 'music' }, @{ Id = ''; Path = $mediaC; Kind = 'movies' })
+$state.Env.Existing.Details = @{ Recorded = @(@{ id = 'muzyka'; path = $mediaA }, @{ id = 'dawne'; path = $mediaC.ToUpperInvariant() }) }
+Set-SetupRootIds $state
+Check 'folders: a folder added again is the library it was' ([string] $state.Roots[1].Id -eq 'dawne')
+$state.Roots[1] = @{ Id = ''; Path = $mediaC; Kind = 'movies' }
+$state.Env.Existing.Details = @{ Recorded = @(@{ id = 'filmy'; path = 'Q:\Elsewhere\Filmy' }) }
+Set-SetupRootIds $state
+Check 'folders: another folder of the same name does not take a library over' ([string] $state.Roots[1].Id -eq 'filmy2')
+$askMySql = ${function:Invoke-SetupMySql}
+$hex = -join ([System.Text.Encoding]::UTF8.GetBytes("E:\Muzyka i $([char] 0x142)")| ForEach-Object { $_.ToString('X2') })
+function Invoke-SetupMySql { param($Database, $Sql) @('a warning of the client', "root=muzyka $hex") }
+$recorded = @(Get-SetupRecordedRoots @{ Name = 'media_server' })
+Set-Item -Path function:Invoke-SetupMySql -Value $askMySql
+Check 'folders: a kept database says where its libraries were' ($recorded.Count -eq 1 -and $recorded[0].id -eq 'muzyka' -and $recorded[0].path -eq "E:\Muzyka i $([char] 0x142)")
+$state.Roots = @(@{ Id = 'muzyka'; Path = $mediaA; Kind = 'music' }, @{ Id = 'filmy'; Path = $mediaC; Kind = 'movies' }, @{ Id = 'odlaczone'; Path = 'Q:\Unplugged'; Kind = 'movies' })
 $run = Invoke-TestPlan $state
 Check 'folders: finishes' ([bool] $run.Result.Ok) ([string] $run.Result.Error)
+Check 'folders: a folder that is not there keeps the kind it had' ($run.Text.Contains('--kind filmy=movies') -and -not $run.Text.Contains('--kind odlaczone'))
 Check 'folders: says what changes, and only that' ($run.Text.Contains('[roots.filmy]') -and -not $run.Text.Contains('[roots.muzyka]') -and -not $run.Text.Contains('config-file-password-value'))
 Check 'folders: the service is restarted' ($run.Text.Contains('stop-stage-windows.ps1') -and $run.Text.Contains('start-stage-windows.ps1'))
 
@@ -402,8 +519,31 @@ Check 'uninstall: media folders are never named for deletion' (-not ($text -matc
 $state.Uninstall.ConfirmText = 'wrong'
 $run = Invoke-TestPlan $state
 Check 'uninstall: a wrong name stops before the database' (-not [bool] $run.Result.Ok -and $run.Result.FailedStep -eq 'drop-database')
+$state.Uninstall = @{ DropDatabase = $true; RemoveData = $false; RemoveConfig = $false; ConfirmText = 'media_server' }
+$run = Invoke-TestPlan $state
+Check 'uninstall: the configuration goes with the database, the data stays' ($run.Result.Ok -and $run.Text -match 'Remove-Item[^\n]*config\\config\.local\.toml' -and -not ($run.Text -match 'Remove-Item[^\n]*\\src'))
+$state.SavedState.database.account_by_wizard = $false
+$run = Invoke-TestPlan $state
+Check 'uninstall: an account that was there before stays' ($run.Result.Ok -and $run.Text.Contains('DROP DATABASE media_server') -and -not $run.Text.Contains('DROP USER'))
+$state.SavedState.database = @{ created_by_wizard = $true }; $state.Database.User = 'root'
+$run = Invoke-TestPlan $state
+Check 'uninstall: root is never dropped, whatever the configuration says' ($run.Result.Ok -and $run.Text.Contains('DROP DATABASE media_server') -and -not $run.Text.Contains('DROP USER'))
+$state.Database.User = 'media_server'; $state.SavedState.database.created_by_wizard = $false
+$run = Invoke-TestPlan $state
+Check 'uninstall: a database this wizard found stays, with its configuration' ($run.Result.Ok -and -not $run.Text.Contains('DROP DATABASE') -and -not ($run.Text -match 'Remove-Item'))
+$state.SavedState.database.created_by_wizard = $true
 $state.Uninstall = @{ DropDatabase = $false; RemoveData = $true; RemoveConfig = $true; ConfirmText = '' }
 $run = Invoke-TestPlan $state
+Check 'uninstall: an account made with the database goes with it' ((Get-SetupUninstall @{ SavedState = $state.SavedState; Uninstall = @{ DropDatabase = $true }; Database = $state.Database }).Account)
+New-Item -ItemType Directory -Path (Join-Path $installed 'backups\database') -Force | Out-Null
+foreach ($day in 1, 2) { [System.IO.File]::WriteAllText((Join-Path $installed "backups\database\media_server-2026010$day-000000-before-1.0.0.sql"), 'stand-in', $ascii) }
+$installedBefore = Get-TreeDigest $installed
+$plan = @(Get-SetupPlan $state | Select-Object -Last 1)[0]
+Check 'uninstall: the copies of the database stay until they are asked for, and the plan says so' (-not ($run.Text -match 'Remove-Item[^\n]*backups\\database') -and ($plan.Details -join ' ').Contains('copies of the database (2)'))
+$state.Uninstall.RemoveCopies = $true
+$asked = Invoke-TestPlan $state
+$plan = @(Get-SetupPlan $state | Select-Object -Last 1)[0]
+Check 'uninstall: asked for, they go' ($asked.Text -match 'Remove-Item[^\n]*backups\\database' -and -not ($plan.Details -join ' ').Contains('copies of the database'))
 Check 'uninstall with the configuration: its copies go too' ([bool] $run.Result.Ok -and $run.Text.Contains('config.backup-20260101-000000.local.toml') -and $run.Text.Contains('config.local.toml'))
 
 $state.Flow = 'repair'
@@ -421,6 +561,18 @@ $state.Options.BackupDatabase = $true
 $run = Invoke-TestPlan $state
 $text = $run.Text
 Check 'update: finishes' ([bool] $run.Result.Ok) ([string] $run.Result.Error)
+Check 'update: the new version reads the settings before anything is stopped' ($run.Plan[0].Id -eq 'settings' -and $text.IndexOf('accepts the present settings') -ge 0 -and $text.IndexOf('accepts the present settings') -lt $text.IndexOf('stop-stage-windows.ps1'))
+$kept = [System.IO.File]::ReadAllText($config)
+[System.IO.File]::WriteAllText($config, $kept.Replace('[mail]', "[session]`nname = `"a b`"`n`n[mail]"), (New-Object System.Text.UTF8Encoding $false))
+$refused = Invoke-TestPlan $state
+Check 'update: settings it would refuse stop it while the old version runs' ($refused.Result.FailedStep -eq 'settings' -and [string] $refused.Result.Error -match 'session\.name' -and -not $refused.Text.Contains('stop-stage-windows.ps1')) ([string] $refused.Result.Error)
+[System.IO.File]::WriteAllText($config, $kept, (New-Object System.Text.UTF8Encoding $false))
+$state.Env.LongPaths = $false
+$ids = @(Get-SetupPlan $state | ForEach-Object { $_.Id })
+Check 'long paths: switched on before the service starts, and only when asked' ($ids.IndexOf('long-paths') -eq $ids.IndexOf('start') - 1)
+$state.Options.LongPaths = $false
+Check 'long paths: left alone when nobody wants them' (@(Get-SetupPlan $state | Where-Object { $_.Id -eq 'long-paths' }).Count -eq 0)
+$state.Options.LongPaths = $true; $state.Env.LongPaths = $true
 Check 'update: the database is copied before it is migrated' ($text.Contains('mysqldump --single-transaction') -and $text.IndexOf('mysqldump') -lt $text.IndexOf('migrate --as-user') -and $text.Contains('backups\database'))
 Check 'update: a file the new version dropped goes, by the list' ($text.Contains('gone_module.py'))
 Check 'update: nothing off the list and nothing outside the tree' (-not $text.Contains('my-own-notes.txt') -and -not $text.Contains('outside-the-tree.txt') -and -not ($text -match 'not have: \S*cli\.py'))
@@ -429,7 +581,25 @@ $state.Options.BackupDatabase = $false
 Check 'update: the copy can be declined' (@(Get-SetupPlan $state | Where-Object { $_.Id -eq 'db-backup' }).Count -eq 0)
 $state.InPlace = $true
 
+# Without WampServer: the tasks, the rules and the data still go, and nothing asks for Apache.
+$bare = New-TestState 'vps' $installed
+$bare.Flow = 'uninstall'; $bare.Mode = 'maintain'; $bare.InPlace = $true; $bare.SavedState = $state.SavedState
+$bare.Env.Wamp = @{ Found = $false; Apache = $null; Databases = @() }
+$bare.Env.Existing = $state.Env.Existing
+$bare.Database.Client = ''
+$bare.Uninstall = @{ DropDatabase = $true; RemoveData = $true; RemoveConfig = $false; ConfirmText = 'media_server' }
+$run = Invoke-TestPlan $bare
+Check 'uninstall without WampServer: everything else goes' ($run.Result.Ok -and (@($run.Plan | ForEach-Object { $_.Id }) -join ',') -eq 'remove-tasks,remove-firewall,remove-data,remove-record') ([string] $run.Result.Error)
+
 Check 'maintenance dry runs write nothing' ((Get-TreeDigest $installed) -eq $installedBefore -and (Get-TreeDigest $wampRoot) -eq $wampBefore)
+
+# The folder of the server deleted by hand: what still points at it is found, and cleaned up on request.
+$gone = Find-SetupExisting (Join-Path $Work 'package') @{ Found = $true; AliasDir = (Join-Path $wampRoot 'alias'); Apache = @{ VhostsConf = $vhosts } }
+Check 'leftovers: nothing is left while the server is there' ($gone.Found -and -not $gone.Leftovers)
+Move-Item -LiteralPath $installed -Destination ($installed + '-moved')
+$gone = Find-SetupExisting (Join-Path $Work 'package') @{ Found = $true; AliasDir = (Join-Path $wampRoot 'alias'); Apache = @{ VhostsConf = $vhosts } }
+Check 'leftovers: the file and the document root of a folder that is gone' (-not $gone.Found -and $gone.Leftovers.Root -eq $installed -and (@($gone.Leftovers.Names) -join ',') -eq 'tryhackx-media-server.conf,httpd-vhosts.conf')
+Move-Item -LiteralPath ($installed + '-moved') -Destination $installed
 
 # The document root can be put back byte for byte.
 $restored = Join-Path $Work 'restored-vhosts.conf'

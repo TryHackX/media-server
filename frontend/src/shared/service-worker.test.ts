@@ -92,24 +92,27 @@ function load(workerUrl: string): Scope {
   return { BASE, SHELL, handlers, stores, network };
 }
 
-/** Ask the worker for a page as the browser does, and wait for whatever it does afterwards. */
-async function navigate(scope: Scope, url: string): Promise<Response | null> {
-  const request = new Request(url, { method: "GET" });
-  Object.defineProperty(request, "mode", { value: "navigate" });
+/** Hand the worker a request as the browser does, and wait for whatever it does after answering. */
+async function ask(scope: Scope, request: Request): Promise<Response | null> {
   let answer: Promise<Response> | null = null;
-  scope.handlers.get("fetch")!({ request, respondWith: (response: Promise<Response>) => { answer = response; } });
+  const work: Promise<unknown>[] = [];
+  scope.handlers.get("fetch")!({
+    request,
+    respondWith: (response: Promise<Response>) => { answer = response; },
+    waitUntil: (task: Promise<unknown>) => { work.push(task); }
+  });
   const response = answer === null ? null : await (answer as Promise<Response>);
-  // The worker keeps the page after answering; let that settle.
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await Promise.all(work);
   return response;
 }
 
-async function fetchAsset(scope: Scope, url: string): Promise<void> {
-  let answer: Promise<Response> | null = null;
-  scope.handlers.get("fetch")!({ request: new Request(url, { method: "GET" }), respondWith: (response: Promise<Response>) => { answer = response; } });
-  if (answer !== null) await (answer as Promise<Response>);
-  await new Promise((resolve) => setTimeout(resolve, 5));
+function navigate(scope: Scope, url: string): Promise<Response | null> {
+  const request = new Request(url, { method: "GET" });
+  Object.defineProperty(request, "mode", { value: "navigate" });
+  return ask(scope, request);
 }
+
+const fetchAsset = (scope: Scope, url: string): Promise<Response | null> => ask(scope, new Request(url, { method: "GET" }));
 
 const page = (...assets: string[]): Response =>
   new Response(`<!doctype html>${assets.map((name) => `<script type="module" src="/assets/${name}"></script>`).join("")}`, {
@@ -159,6 +162,7 @@ test("offline, a page seen before is answered with its own copy — whatever que
   const scope = load("https://example.test/sw.js");
   scope.network.answer = () => page("router-AAA.js");
   await navigate(scope, "https://example.test/music/?collection=3");
+  await fetchAsset(scope, "https://example.test/assets/router-AAA.js");
   scope.network.answer = null;
   const offline = await navigate(scope, "https://example.test/music/?directory=77");
   assert.ok(offline);
@@ -170,6 +174,7 @@ test("offline, any profile is answered by the one account page", async () => {
   const scope = load("https://example.test/sw.js");
   scope.network.answer = () => page("router-AAA.js");
   await navigate(scope, "https://example.test/account/");
+  await fetchAsset(scope, "https://example.test/assets/router-AAA.js");
   scope.network.answer = null;
   const offline = await navigate(scope, "https://example.test/account/somebody/");
   assert.ok(offline);
@@ -191,81 +196,97 @@ test("offline, a page never seen gets the offline page — never another page's 
   assert.doesNotMatch(text, /router-AAA\.js/);
 });
 
-test("a page that names different files is a new build: the old build's assets are dropped", async () => {
+test("after a new build every page opened since works offline, and what nothing leads to any more is gone", async () => {
   const scope = load("https://example.test/sw.js");
-  const assets = (): string[] => Array.from(scope.stores.get("tryhackx-media-assets-shell-v3")?.keys() ?? []);
-  scope.network.answer = (url) => (url.endsWith("/music/") ? page("router-AAA.js", "index-AAA.css") : new Response("x", { status: 200 }));
+  const assets = (): string[] => Array.from(scope.stores.get("tryhackx-media-assets-shell-v4")?.keys() ?? [], (url) => url.split("/").pop()!).sort();
+  /** One build: two pages, each with its own script, which fetches another one later. */
+  const deploy = (build: string): void => {
+    scope.network.answer = (url) => {
+      const name = url.split("/").filter(Boolean).pop()!;
+      if (name === "music" || name === "movies") return page(`router-${build}.js`, `${name}-${build}.js`);
+      return new Response(name.startsWith("router") ? "" : `import("./late-${name}")`, { status: 200 });
+    };
+  };
+  const visit = async (name: string, build: string): Promise<void> => {
+    await navigate(scope, `https://example.test/${name}/`);
+    for (const file of [`router-${build}.js`, `${name}-${build}.js`, `late-${name}-${build}.js`]) await fetchAsset(scope, `https://example.test/assets/${file}`);
+  };
+  const works = async (name: string): Promise<boolean> => {
+    const answer = scope.network.answer;
+    scope.network.answer = null;
+    const response = await navigate(scope, `https://example.test/${name}/`);
+    scope.network.answer = answer;
+    return response?.status === 200;
+  };
+  deploy("A");
+  await visit("music", "A");
+  await visit("movies", "A");
+  deploy("B");
+  await visit("music", "B");
+  // The films' copy is still of the old build, and still has everything it needs.
+  assert.deepEqual([await works("music"), await works("movies")], [true, true]);
+  assert.deepEqual(assets(), ["late-movies-A.js", "late-music-B.js", "movies-A.js", "music-B.js", "router-A.js", "router-B.js"]);
+  await visit("movies", "B");
+  assert.deepEqual([await works("music"), await works("movies")], [true, true]);
+  assert.deepEqual(assets(), ["late-movies-B.js", "late-music-B.js", "movies-B.js", "music-B.js", "router-B.js"]);
+});
+
+test("offline, a page whose scripts were never fetched says there is no connection instead of staying blank", async () => {
+  const scope = load("https://example.test/sw.js");
+  scope.network.answer = () => page("router-AAA.js", "music-AAA.js");
   await navigate(scope, "https://example.test/music/");
   await fetchAsset(scope, "https://example.test/assets/router-AAA.js");
-  await fetchAsset(scope, "https://example.test/assets/avs-AAA.js");
-  assert.equal(assets().length, 2);
+  scope.network.answer = null;
+  const offline = await navigate(scope, "https://example.test/music/");
+  assert.equal(offline?.status, 503);
+  assert.match(await offline!.text(), /Brak połączenia/);
+});
 
-  // The same build again: nothing is dropped.
-  await navigate(scope, "https://example.test/music/");
-  assert.equal(assets().length, 2);
-
-  // A new build: the page names new files.
-  scope.network.answer = (url) => (url.endsWith("/music/") ? page("router-BBB.js", "index-BBB.css") : new Response("x", { status: 200 }));
-  await navigate(scope, "https://example.test/music/");
-  assert.equal(assets().length, 0, "assets of the build that was replaced must go");
-  await fetchAsset(scope, "https://example.test/assets/router-BBB.js");
-  assert.deepEqual(assets(), ["https://example.test/assets/router-BBB.js"]);
+test("only this application's pages are answered and kept, whatever else lives under the same address", async () => {
+  const scope = load("https://example.test/sw.js");
+  scope.network.answer = () => page("router-AAA.js");
+  for (const path of ["phpmyadmin/", "phpmyadmin/index.php?route=/sql", "music/okladka/", "index.php", "media-next-api?action=session"]) {
+    assert.equal(await navigate(scope, `https://example.test/${path}`), null, path);
+  }
+  assert.equal(await fetchAsset(scope, "https://example.test/phpmyadmin/themes/font.woff2"), null);
+  assert.equal(scope.stores.size, 0);
+  const built = readFileSync(fileURLToPath(new URL("../../vite.config.ts", import.meta.url)), "utf8");
+  const pages = Array.from(built.matchAll(/"((?:\w+\/)?)index\.html"/g), (entry) => entry[1]!);
+  assert.ok(pages.length >= 8);
+  for (const path of pages) assert.ok(await navigate(scope, `https://example.test/${path}`), `${path} is not answered`);
 });
 
 test("the theme's boot script is kept by its version, and only with one", async () => {
   const scope = load("https://example.test/media-next/sw.js");
-  const assets = (): string[] => Array.from(scope.stores.get("tryhackx-media-assets-shell-v3")?.keys() ?? []);
+  const assets = (): string[] => Array.from(scope.stores.get("tryhackx-media-assets-shell-v4")?.keys() ?? []);
   scope.network.answer = () => new Response("/* boot */", { status: 200 });
   await fetchAsset(scope, "https://example.test/media-next/theme-boot.js?v=0123456789");
   assert.deepEqual(assets(), ["https://example.test/media-next/theme-boot.js?v=0123456789"]);
   // Offline it is answered from the copy — the page waits for this script before it paints.
   scope.network.answer = null;
-  let answer: Promise<Response> | null = null;
-  scope.handlers.get("fetch")!({
-    request: new Request("https://example.test/media-next/theme-boot.js?v=0123456789", { method: "GET" }),
-    respondWith: (response: Promise<Response>) => { answer = response; }
-  });
-  assert.ok(answer, "the worker answers for the boot script");
-  assert.equal(await (await (answer as Promise<Response>)).text(), "/* boot */");
+  const boot = await fetchAsset(scope, "https://example.test/media-next/theme-boot.js?v=0123456789");
+  assert.equal(await boot?.text(), "/* boot */");
   // Without a version in the address it is an ordinary file: left to the browser, never kept for good.
-  let answered = false;
-  scope.handlers.get("fetch")!({
-    request: new Request("https://example.test/media-next/theme-boot.js", { method: "GET" }),
-    respondWith: () => { answered = true; }
-  });
-  assert.equal(answered, false);
+  assert.equal(await fetchAsset(scope, "https://example.test/media-next/theme-boot.js"), null);
   assert.equal(assets().length, 1);
 });
 
 test("the API and media are never kept", async () => {
-  const scope = load("https://example.test/media-next/sw.js");
-  let answered = false;
-  scope.handlers.get("fetch")!({
-    request: new Request("https://example.test/media-next-api?action=session", { method: "GET" }),
-    respondWith: () => { answered = true; }
-  });
-  scope.handlers.get("fetch")!({
-    request: new Request("https://example.test/media-transfer/v1/files/abc", { method: "GET" }),
-    respondWith: () => { answered = true; }
-  });
-  assert.equal(answered, false);
-  assert.equal(scope.stores.size, 0);
+  const nested = load("https://example.test/media-next/sw.js");
+  assert.equal(await fetchAsset(nested, "https://example.test/media-next-api?action=session"), null);
+  assert.equal(await fetchAsset(nested, "https://example.test/media-transfer/v1/files/abc"), null);
+  // A download is a navigation, and at the root every address starts with the base.
+  const root = load("https://example.test/sw.js");
+  assert.equal(await navigate(root, "https://example.test/media-transfer/v1/files/token"), null);
+  assert.equal(await navigate(root, "https://example.test/media-next-api?action=ratings_export&format=csv"), null);
+  assert.equal(nested.stores.size + root.stores.size, 0);
 });
 
-test("at the root, the bridge and the transfer service are inside the base and still left alone", async () => {
-  // A download is a navigation. With the application at "/" every address
-  // starts with the base, and the worker used to answer for the film itself.
-  const scope = load("https://example.test/sw.js");
-  assert.equal(await navigate(scope, "https://example.test/media-transfer/v1/files/token"), null);
-  assert.equal(await navigate(scope, "https://example.test/media-next-api?action=ratings_export&format=csv"), null);
-  assert.equal(scope.stores.size, 0);
-});
-
-test("a navigation that is not a page is passed through and not kept", async () => {
+test("a page that did not answer with a page is passed on and not kept", async () => {
   const scope = load("https://example.test/sw.js");
   scope.network.answer = () => new Response("%PDF", { status: 200, headers: { "Content-Type": "application/pdf" } });
-  const response = await navigate(scope, "https://example.test/some-file.pdf");
-  assert.ok(response);
-  assert.equal(response.status, 200);
-  assert.equal(scope.stores.get("tryhackx-media-shell-v3")?.size ?? 0, 0);
+  assert.equal((await navigate(scope, "https://example.test/music/"))?.status, 200);
+  scope.network.answer = () => new Response("<!doctype html>", { status: 502, headers: { "Content-Type": "text/html" } });
+  assert.equal((await navigate(scope, "https://example.test/music/"))?.status, 502);
+  assert.equal(scope.stores.get("tryhackx-media-shell-v4")?.size ?? 0, 0);
 });

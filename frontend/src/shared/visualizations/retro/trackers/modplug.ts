@@ -580,7 +580,7 @@ export function createModPlug(): RetroScene {
   /** The title bar: the program and, in brackets, the module's file. */
   const drawTitle = (s: Surface, name: string): void => {
     for (let x = 20; x < 744; x += 1) s.fill(x, 2, 1, 14, rgb(mix(0x000080, 0x1084d0, x / (WIDTH - 1))));
-    let file = printable(name.replace(/[\u2012-\u2015]/g, "-"), ui).replace(/\s+/g, " ").trim() || "untitled";
+    let file = printable(name, ui).replace(/\s+/g, " ").trim() || "untitled";
     const room = 720 - 22 - measure(bold, "Modplug Tracker - [.it]");
     while (file.length > 1 && measure(bold, file) > room) file = file.slice(0, -1);
     s.text(bold, 22, 4, `Modplug Tracker - [${file}.it]`, WHITE);

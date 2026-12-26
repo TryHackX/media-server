@@ -87,7 +87,7 @@ export default class Texer extends Component {
 
     public handleResize() {
         for (const codeInst of this.code) {
-            codeInst.updateDimVars(this.main.getRctx().getGl());
+            codeInst.updateDimVars(this.main);
         }
     }
 

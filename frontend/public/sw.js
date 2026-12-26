@@ -1,70 +1,25 @@
 /*
- * Offline shell, and nothing more.
- *
- * The point of this worker is that the application opens on a phone with no
- * signal and says so, instead of showing the browser's dinosaur. It caches the
- * shell — the pages, the scripts, the stylesheet, the icons — and deliberately
- * caches nothing else.
- *
- * Four rules, each of them load-bearing:
- *
- * 1. **Documents go to the network first.** Every chunk name carries a hash of
- *    its contents, so a new build writes new names; a cached page would keep
- *    naming the files it was built against, which a deployment has already
- *    deleted. That is exactly the failure this project spent an evening fixing,
- *    and a service worker is the one thing that could bring it back for good.
- *    The cached copy is a fallback for being offline, never a shortcut.
- *
- * 2. **Offline, a page is answered with its own cached copy or with the offline
- *    page — never with another page's.** The start page used to stand in for
- *    anything that was not cached. Served at the sign-in address it ran the
- *    application there, the application found no session and sent the browser
- *    to sign in, which was the address it was already at: a reload loop on a
- *    phone with no signal. A page's copy is kept under its path alone, so
- *    `/music/?collection=3` is answered by the copy of `/music/`.
- *
- * 3. **Hashed assets are cached until the build they belong to is replaced.**
- *    The name changes when the contents do, so a stale one is impossible by
- *    construction — and an old one is never asked for again, which is why they
- *    used to pile up: every build left its twelve megabytes of visualizer
- *    chunks behind for good. A page that arrives naming different files than it
- *    did last time is a new build; the assets of the old one go.
- *
- * 4. **Media and the API are never cached.** A film is gigabytes and belongs to
- *    the server's own range machinery; an API answer describes a moment. Both
- *    pass straight through, and the cache never sees a byte of either.
+ * Offline shell, and nothing more: the application opens without a network and says so. Four rules. Documents go
+ * to the network first, because a cached page names the files of the build it came from. Offline, a page is
+ * answered with its own copy, kept under its path alone and only with every file it starts with, or with the
+ * offline page, never with another page's: the start page served at the sign-in address reloads for ever. Hashed
+ * files stay cached while a kept page can still ask for them. Media, the API and other programs on the host are
+ * never touched.
  */
 
-const VERSION = "shell-v3";
+const VERSION = "shell-v4";
 const SHELL_CACHE = `tryhackx-media-${VERSION}`;
 const ASSET_CACHE = `tryhackx-media-assets-${VERSION}`;
 /** A ceiling for the asset cache whatever else happens (one build is about 210 files). */
 const ASSET_LIMIT = 700;
 
-/*
- * Where the application lives, taken from where this worker was served.
- *
- * This used to be written here by hand, and stopped being true the moment the
- * application moved from `/media-next/` to the root. Nothing broke loudly:
- * every rule below is anchored to this value, so a wrong base simply makes the
- * worker ignore every request there is — an offline shell that installs,
- * activates and does nothing. `sw.js` is a public asset, so no build step
- * rewrites it; reading the worker's own URL is the one version that cannot
- * drift, and it covers a subdirectory install (`MEDIA_APP_BASE=/media-next/`)
- * without a second variable to keep in step.
- */
+/* Where the application lives, read from the address of this worker: a wrong base would make it ignore every request. */
 const BASE = new URL("./", self.location.href).pathname;
 
-/** The pages worth having when there is no network. Everything else is asked for. */
-const SHELL = [
-  BASE,
-  `${BASE}music/`,
-  `${BASE}movies/`,
-  `${BASE}collections/`,
-  `${BASE}account/`,
-  `${BASE}manifest.json`,
-  `${BASE}icon-192.png`
-];
+/** Every page of the application, by its address under the base (a test holds this against the build's own list). */
+const PAGES = ["", "music/", "movies/", "collections/", "account/", "admin/", "login/", "guest/"];
+/** The ones worth having before they were ever opened. */
+const SHELL = ["", "music/", "movies/", "collections/", "account/"].map((page) => BASE + page);
 
 const OFFLINE_PAGE = `<!doctype html><html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -95,22 +50,9 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-/*
- * The bridge and the transfer service. They are siblings of the application
- * when it lives under a path, and sit *inside* its address space when it lives
- * at the root — where "starts with the base" is true of every address there is.
- * A download is a navigation too: without this the worker answered for it, and
- * tried to keep a film as if it were a page.
- */
-const OUTSIDE = ["/media-next-api", "/media-transfer"];
-
-function isOutside(url) {
-  return OUTSIDE.some((prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`));
-}
-
 function isImmutableAsset(url) {
   // Built files carry a content hash in the name, so the name is the version.
-  if (url.pathname.startsWith(`${BASE}assets/`) || url.pathname.endsWith(".woff2")) return true;
+  if (url.pathname.startsWith(`${BASE}assets/`)) return true;
   // The theme's boot script carries its hash in the query instead (the build
   // writes the tag: scripts/theme-boot.mjs). Every page loads it before its
   // first paint, so offline it has to come from here like any other script.
@@ -118,38 +60,46 @@ function isImmutableAsset(url) {
 }
 
 /**
- * The address a page's copy is kept under: its path, without the query. Every
- * profile (`account/<name>/`) is the one account page.
+ * The address a page's copy is kept under — its path, without the query — or
+ * null for an address that is none of this application's pages. Every profile
+ * (`account/<name>/`) is the one account page.
  */
 function pageKey(url) {
-  const account = `${BASE}account/`;
-  return url.origin + (url.pathname.startsWith(account) ? account : url.pathname);
+  if (!url.pathname.startsWith(BASE)) return null;
+  const page = url.pathname.slice(BASE.length);
+  if (page.startsWith("account/")) return `${url.origin}${BASE}account/`;
+  return PAGES.includes(page) ? url.origin + url.pathname : null;
 }
 
-/** Which built files a page names — the build's signature, as far as that page can tell. */
-function buildSignature(html) {
-  return Array.from(new Set(html.match(/assets\/[\w.~-]+\.(?:js|css)/g) ?? [])).sort().join(" ");
+/** The built files a page starts with. */
+function startFiles(html) {
+  return Array.from(new Set(html.match(/assets\/[\w.~-]+\.(?:js|css)/g) ?? [])).sort();
 }
 
-/**
- * Keep a page that just arrived from the network, and notice a new build.
- *
- * The signature the page had last time is stored beside it. A different one
- * means the server has been rebuilt: the old build's assets will never be asked
- * for again, so they are dropped — all of them; what the new pages need is
- * fetched again as they ask for it (and usually still sits in the HTTP cache).
- */
-async function keepPage(url, response) {
-  const key = pageKey(url);
+/** Keep a page that just arrived from the network, and notice a new build. */
+async function keepPage(key, response) {
   const cache = await caches.open(SHELL_CACHE);
-  const signature = buildSignature(await response.clone().text());
-  const noteKey = `${key}?build-signature`;
-  const known = await cache.match(noteKey);
-  const previous = known ? await known.text() : "";
+  const kept = await cache.match(key);
+  const before = kept ? startFiles(await kept.text()).join() : "";
+  const now = startFiles(await response.clone().text()).join();
   await cache.put(key, response);
-  if (signature === "" || signature === previous) return;
-  await cache.put(noteKey, new Response(signature));
-  if (previous !== "") await caches.delete(ASSET_CACHE);
+  if (before !== "" && before !== now) await dropUnreachable(cache);
+}
+
+/** Every built file a kept page leads to stays, by way of the scripts and styles that name it; the rest goes. */
+async function dropUnreachable(pages) {
+  const assets = await caches.open(ASSET_CACHE);
+  const unreached = new Map((await assets.keys()).map((request) => [request.url.split("/").pop(), request]));
+  const texts = await Promise.all((await pages.keys()).map(async (page) => (await pages.match(page)).text()));
+  while (texts.length > 0) {
+    for (const name of texts.pop().match(/[\w.~-]+\.\w+(?:\?v=\w+)?/g) ?? []) {
+      const request = unreached.get(name);
+      if (!request) continue;
+      unreached.delete(name);
+      if (/\.(?:js|css)$/.test(name)) texts.push(await (await assets.match(request)).text());
+    }
+  }
+  await Promise.all(Array.from(unreached.values(), (request) => assets.delete(request)));
 }
 
 async function keepAsset(request, response) {
@@ -160,40 +110,39 @@ async function keepAsset(request, response) {
   if (keys.length > ASSET_LIMIT) await Promise.all(keys.slice(0, keys.length - ASSET_LIMIT).map((key) => cache.delete(key)));
 }
 
+async function offlineCopy(key) {
+  const copy = await caches.match(key);
+  if (copy) {
+    const files = startFiles(await copy.clone().text());
+    const held = await Promise.all(files.map((file) => caches.match(new URL(BASE + file, key).href)));
+    if (held.every(Boolean)) return copy;
+  }
+  return new Response(OFFLINE_PAGE, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // The API answers about right now, and media is streamed with byte ranges the
-  // Cache API would have to reassemble. Neither belongs here.
-  if (!url.pathname.startsWith(BASE) || isOutside(url)) return;
 
   if (isImmutableAsset(url)) {
     event.respondWith(
       caches.match(request).then((hit) => hit ?? fetch(request).then((response) => {
-        if (response.ok) void keepAsset(request, response.clone()).catch(() => undefined);
+        if (response.ok) event.waitUntil(keepAsset(request, response.clone()).catch(() => undefined));
         return response;
       }))
     );
     return;
   }
 
-  if (request.mode === "navigate" || request.destination === "document") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          // A page, and only a page: anything else that was navigated to (a file
-          // somebody opened in a tab) passes through untouched and unkept.
-          const html = (response.headers.get("Content-Type") ?? "").startsWith("text/html");
-          if (response.ok && html) void keepPage(url, response.clone()).catch(() => undefined);
-          return response;
-        })
-        .catch(() => caches.match(pageKey(url))
-          .then((hit) => hit ?? new Response(OFFLINE_PAGE, {
-            status: 503,
-            headers: { "Content-Type": "text/html; charset=utf-8" }
-          })))
-    );
-  }
+  const key = request.mode === "navigate" || request.destination === "document" ? pageKey(url) : null;
+  if (key === null) return;
+  event.respondWith(
+    fetch(request).then((response) => {
+      const html = (response.headers.get("Content-Type") ?? "").startsWith("text/html");
+      if (response.ok && html) event.waitUntil(keepPage(key, response.clone()).catch(() => undefined));
+      return response;
+    }, () => offlineCopy(key))
+  );
 });

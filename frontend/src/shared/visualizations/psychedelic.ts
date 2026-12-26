@@ -66,6 +66,7 @@ function createWarpTunnel(): VisualizerPlugin {
   const feedback = createFeedback();
   return {
     id: "warp-tunnel",
+    perFrame: true,
     label: "Warp Tunnel",
     fftSize: 2048,
     smoothing: 0.78,

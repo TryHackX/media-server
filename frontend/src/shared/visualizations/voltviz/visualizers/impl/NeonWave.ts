@@ -11,6 +11,7 @@ interface Shape {
   rotation: number;
   rotSpeed: number;
   isFilled: boolean;
+  ring: boolean;
   pulseFactor: number;
 }
 
@@ -34,6 +35,7 @@ const NeonWave: VisualizerFactory = ({ container }) => {
       rotation: Math.random() * Math.PI * 2,
       rotSpeed: (Math.random() - 0.5) * 0.02,
       isFilled: Math.random() > 0.7,
+      ring: Math.random() > 0.5,
       pulseFactor: Math.random()
     });
   }
@@ -51,7 +53,7 @@ const NeonWave: VisualizerFactory = ({ container }) => {
     if (shape.type === 'circle') {
       ctx.arc(0, 0, currentSize, 0, Math.PI * 2);
       // Sometimes draw concentric circle
-      if (!shape.isFilled && Math.random() > 0.5) {
+      if (!shape.isFilled && shape.ring) {
         ctx.moveTo(currentSize * 0.6, 0);
         ctx.arc(0, 0, currentSize * 0.6, 0, Math.PI * 2);
       }

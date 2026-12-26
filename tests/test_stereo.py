@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
+import subprocess
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 import media_server.app as app_module
+from media_server import stereo
 from media_server.app import create_app
 from media_server.config import AppConfig, StereoConfig
 from media_server.paths import ResolvedItem
@@ -16,6 +22,7 @@ from media_server.stereo import (
     CompatibleProcessRegistry,
     _external_subtitle_track,
     compatible_stream_command,
+    copies_video,
     external_subtitle_files,
     external_subtitle_path,
     sanitize_webvtt,
@@ -87,7 +94,7 @@ def test_compatible_command_copies_video_and_downmixes_audio(tmp_path: Path) -> 
     surround = compatible_stream_command(
         _resolved(source_path), StereoConfig(ffmpeg_path="ffmpeg"), audio_profile="surround_aac"
     )
-    assert "-ac" not in surround
+    assert "-ac" not in surround and "aformat=channel_layouts=" in surround[surround.index("-af") + 1]
     assert surround[surround.index("-b:a") + 1] == "512k"
 
     seek_command = compatible_stream_command(
@@ -120,6 +127,99 @@ def test_compatible_command_copies_video_and_downmixes_audio(tmp_path: Path) -> 
     assert transcode_positions[0] < transcoded_seek.index("-i")
     # A picture encoded anew can start at the very request, and the player is told it does.
     assert "-noaccurate_seek" not in transcoded_seek
+
+
+@pytest.fixture(scope="module")
+def ffmpeg(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Path]:
+    """Makes a small real film; the options are FFmpeg's own, between a picture, a sound and the name of the file."""
+    program = shutil.which("ffmpeg")
+    if program is None:
+        pytest.skip("FFmpeg nie jest dostępny w PATH")
+    folder = tmp_path_factory.mktemp("films")
+    cover = folder / "cover.jpg"
+    subprocess.run([program, "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", str(cover)], check=True)
+
+    def make(name: str, *options: str) -> Path:
+        film = folder / name
+        subprocess.run([program, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=128x72:r=10:d=2", "-f", "lavfi", "-i", "sine=d=2", "-i", str(cover),
+                        *options, str(film)], check=True, capture_output=True)
+        return film
+
+    return make
+
+
+def _compatible(film: Path, **options: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """What the service says of a film, and the streams a browser would get of it."""
+    config = StereoConfig(ffmpeg_path=shutil.which("ffmpeg"))
+    info = asyncio.run(stereo.probe_media_info(_resolved(film), config))
+    command = compatible_stream_command(_resolved(film), config, video_codec=info["video_codec"], pixel_format=info["video_pixel_format"], **options)
+    made = film.with_suffix(".out.mp4")
+    made.write_bytes(subprocess.run(command, check=True, capture_output=True).stdout)
+    probe = subprocess.run([str(shutil.which("ffprobe")), "-v", "error", "-show_streams", "-of", "json", str(made)], check=True, capture_output=True, text=True)
+    return info, json.loads(probe.stdout)["streams"]
+
+
+@pytest.mark.parametrize("codec", ["ac3", "eac3", "dca"])
+def test_a_film_with_sound_for_a_living_room_keeps_a_layout_a_browser_knows(ffmpeg: Callable[..., Path], codec: str) -> None:
+    """Chrome refused the whole film: AAC described "5.1(side)" in words of its own."""
+    film = ffmpeg(f"{codec}.mkv", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                  "-af", "aformat=channel_layouts=5.1(side)", "-c:a", codec, "-strict", "-2")
+    _, streams = _compatible(film, audio_profile="surround_aac")
+    [sound] = [stream for stream in streams if stream["codec_type"] == "audio"]
+    assert (sound["channels"], sound["channel_layout"]) == (6, "5.1")
+
+
+def test_a_cover_inside_a_film_is_not_its_picture(ffmpeg: Callable[..., Path]) -> None:
+    """The film was encoded anew because of its cover, on the processor and in a worse quality."""
+    film = ffmpeg("cover.mp4", "-map", "0:v", "-map", "1:a", "-map", "2:v", "-c:v:0", "libx264", "-pix_fmt:v:0", "yuv420p", "-c:v:1", "mjpeg",
+                  "-disposition:v:1", "attached_pic", "-c:a", "aac")
+    info, streams = _compatible(film)
+    assert (info["video_codec"], info["video_transcoded"], info["video_width"]) == ("h264", False, 128)
+    assert [stream["codec_name"] for stream in streams if stream["codec_type"] == "video"] == ["h264"]
+    assert next(stream for stream in streams if stream["codec_type"] == "video")["width"] == 128
+    sound = ffmpeg("sound.m4a", "-map", "1:a", "-map", "2:v", "-c:a", "aac", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic")
+    assert asyncio.run(stereo.probe_media_info(_resolved(sound), StereoConfig(ffmpeg_path=shutil.which("ffmpeg"))))["video_codec"] is None
+
+
+def test_ten_bits_of_h264_are_encoded_anew_and_eight_are_not(ffmpeg: Callable[..., Path]) -> None:
+    """No browser plays High 10, and the film was sent as it was, twice, before the player gave up."""
+    for pixels, transcoded in (("yuv420p10le", True), ("yuv422p", True), ("yuv420p", False)):
+        film = ffmpeg(f"{pixels}.mkv", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", pixels, "-c:a", "aac")
+        info, streams = _compatible(film)
+        assert (info["video_codec"], info["video_pixel_format"], info["video_transcoded"]) == ("h264", pixels, transcoded)
+        assert next(stream for stream in streams if stream["codec_type"] == "video")["pix_fmt"] == "yuv420p"
+    assert copies_video("h264", "h264_fallback") is True, "an unknown format is copied, or every plain film would be encoded"
+
+
+def test_the_player_is_told_where_a_film_of_ten_bits_starts_and_gets_it_in_eight(ffmpeg: Callable[..., Path], app_config: AppConfig, tmp_path: Path) -> None:
+    """A copied picture starts at its keyframe, one encoded anew where it was asked to: the plan and the stream have to agree which it is."""
+    config = replace(app_config, stereo=StereoConfig(ffmpeg_path=shutil.which("ffmpeg")))
+    films = {pixels: ffmpeg(f"served-{pixels}.mkv", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-g", "250", "-pix_fmt", pixels, "-c:a", "aac")
+             for pixels in ("yuv420p", "yuv420p10le")}
+    for pixels, start in (("yuv420p", 0), ("yuv420p10le", 1.5)):
+        shutil.copy(films[pixels], app_config.roots["music"] / "film.mkv")
+        with TestClient(create_app(config)) as client:
+            token = _token(config, "film.mkv")
+            assert client.get(f"/v1/stereo-keyframe/{token}?start_seconds=1.5").json()["start_seconds"] == start
+            played = tmp_path / "played.mp4"
+            played.write_bytes(client.get(f"/v1/stereo/{token}?start_seconds=1.5").content)
+        probe = subprocess.run([str(shutil.which("ffprobe")), "-v", "error", "-select_streams", "v", "-show_streams", "-of", "json", str(played)],
+                               check=True, capture_output=True, text=True)
+        assert json.loads(probe.stdout)["streams"][0]["pix_fmt"] == "yuv420p"
+
+
+def test_a_file_held_for_a_moment_is_asked_about_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    film = tmp_path / "film.mkv"
+    film.write_bytes(b"film")
+    answers = [b"film.mkv: Permission denied\n",
+               b"Input #0, matroska,webm, from 'film.mkv':\n  Duration: 00:01:00.00, start: 0.000000\n    Stream #0:0: Video: h264 (High), yuv420p, 1920x1080\n"]
+
+    async def header(*_: object) -> bytes:
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(stereo, "_probe_header", header)
+    config = StereoConfig(ffmpeg_path="ffmpeg")
+    assert [asyncio.run(stereo.probe_media_info(_resolved(film), config))["video_codec"] for _ in range(2)] == [None, "h264"]
 
 
 def test_compatible_command_transcodes_legacy_video_and_builds_webvtt(tmp_path: Path) -> None:
@@ -159,23 +259,92 @@ def test_compatible_command_transcodes_legacy_video_and_builds_webvtt(tmp_path: 
     assert hardware_fallback[hardware_fallback.index("-hwaccel") + 1] == "cuda"
     assert hardware_fallback[hardware_fallback.index("-vf") + 1] == "scale_cuda=format=nv12"
     assert "-pix_fmt" not in hardware_fallback
+    for codec, pixels in (("vp9", None), ("av1", None), ("h264", "yuv420p10le")):
+        through_the_card = compatible_stream_command(
+            resolved, StereoConfig(ffmpeg_path="ffmpeg", video_encoder="h264_nvenc"), video_codec=codec, video_profile="h264_fallback", pixel_format=pixels)
+        assert through_the_card[through_the_card.index("-c:v") + 1] == "h264_nvenc"
+        assert through_the_card[through_the_card.index("-pix_fmt") + 1] == "yuv420p", "the card gave an empty file for ten bits"
     subtitle = subtitle_webvtt_command(resolved, config, subtitle_track=1, start_seconds=12.5)
     assert subtitle[subtitle.index("-map") + 1] == "0:s:1"
     assert subtitle[subtitle.index("-f") + 1] == "webvtt"
 
 
-def test_webvtt_sanitizer_removes_only_trailing_embedded_counters() -> None:
+def test_webvtt_sanitizer_removes_only_the_number_of_the_next_cue() -> None:
+    """Any number alone in the last line went, and with it the answer to "Ile masz lat?"."""
     source = (
         b"WEBVTT\n\n"
-        b"00:00.000 --> 00:01.000\nPierwsza linia\n48\n\n"
-        b"00:01.000 --> 00:02.000\n295\n\n"
-        b"cue-id\n00:02.000 --> 00:03.000\nDruga linia\n348\n"
+        b"00:00.000 --> 00:01.000\nIle masz lat?\n12\n\n"
+        b"00:01.000 --> 00:02.000\n3\n\n"
+        b"cue-id\n00:02.000 --> 00:03.000\nDruga linia\n4\n\n"
+        b"00:03.000 --> 00:04.000\nPokoj\n4\n"
     )
     result = sanitize_webvtt(source)
-    assert b"Pierwsza linia\n48" not in result
-    assert b"Druga linia\n348" not in result
-    assert b"00:01.000 --> 00:02.000\n295" in result
+    assert b"Ile masz lat?\n12" in result and b"00:01.000 --> 00:02.000\n3\n" in result
+    assert b"Druga linia\n\n" in result and result.endswith(b"Pokoj\n4\n")
     assert result.startswith(b"WEBVTT")
+
+
+def _subtitles_of(film: Path, cache: Path | None, track: int = 0, **options: Any) -> str:
+    config = StereoConfig(ffmpeg_path=shutil.which("ffmpeg"), subtitle_cache_path=cache)
+    return asyncio.run(stereo.extract_subtitle_webvtt(_resolved(film), config, track, **options)).decode("utf-8")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16-le", "utf-16-be", "cp1250"])
+def test_a_sidecar_keeps_its_letters_whatever_it_was_saved_in(ffmpeg: Callable[..., Path], tmp_path: Path, encoding: str) -> None:
+    """One saved as "Unicode" in the old Notepad was converted twice and came out unreadable."""
+    del ffmpeg
+    film, sidecar = tmp_path / "film.mkv", tmp_path / "film.srt"
+    film.write_bytes(b"film")
+    words = "1\n00:00:01,000 --> 00:00:02,000\nZażółć gęślą jaźń\n\n2\n00:00:03,000 --> 00:00:04,000\nIle masz lat?\n12\n"
+    sidecar.write_bytes({"utf-16-le": b"\xff\xfe", "utf-16-be": b"\xfe\xff"}.get(encoding, b"") + words.encode(encoding))
+    result = _subtitles_of(film, None, source=sidecar)
+    assert "Zażółć gęślą jaźń" in result and "Ile masz lat?\n12" in result
+
+
+def test_a_full_cache_disk_costs_no_subtitles_and_one_line_in_the_log(
+    ffmpeg: Callable[..., Path], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The words were ready, and the viewer got an error because they could not be kept."""
+    film = _film_with_subtitles(ffmpeg, tmp_path)
+    nowhere = tmp_path / "cache"
+    nowhere.write_bytes(b"a file where the folder should be")
+    stereo._SUBTITLE_CACHE.clear()
+    with caplog.at_level("WARNING", logger="media_server.stereo"):
+        assert "Pierwsza" in _subtitles_of(film, nowhere) and "Druga" in _subtitles_of(film, nowhere, 1)
+    assert [record.event for record in caplog.records] == ["subtitle_cache_unwritable"]
+    config = StereoConfig(ffmpeg_path=shutil.which("ffmpeg"), subtitle_cache_path=nowhere)
+    stereo._SUBTITLE_CACHE.clear()
+    with pytest.raises(OSError):
+        asyncio.run(stereo.extract_film_webvtt(_resolved(film), config, [0, 1]))
+    assert asyncio.run(stereo.extract_film_webvtt(_resolved(film), config, [0])) == {0: ("failed", "Subtitles could not be kept")}
+
+
+def _film_with_subtitles(ffmpeg: Callable[..., Path], tmp_path: Path) -> Path:
+    for number, word in enumerate(("Pierwsza", "Druga")):
+        (tmp_path / f"{number}.srt").write_text(f"1\n00:00:00,500 --> 00:00:01,500\n{word}\n", encoding="utf-8")
+    made = ffmpeg("words.mkv", "-i", str(tmp_path / "0.srt"), "-i", str(tmp_path / "1.srt"), "-map", "0:v", "-map", "3:s", "-map", "4:s", "-c:v", "libx264", "-c:s", "srt")
+    return Path(shutil.copy(made, tmp_path / "words.mkv"))
+
+
+def test_a_viewer_does_not_wait_for_words_converted_once_already(ffmpeg: Callable[..., Path], tmp_path: Path) -> None:
+    """Reading a large film again takes minutes: the earlier conversion serves until the background pass has made a new one."""
+    film, cache = _film_with_subtitles(ffmpeg, tmp_path), tmp_path / "cache"
+    config = StereoConfig(ffmpeg_path=shutil.which("ffmpeg"), subtitle_cache_path=cache)
+    names = [stereo.embedded_subtitle_cache_names(_resolved(film), track) for track in (0, 1)]
+    # One track is converted alone, two in one reading of the film.
+    for tracks in ([0], [0, 1]):
+        shutil.rmtree(cache, ignore_errors=True)
+        for _, earlier in names:
+            (cache / earlier[:2]).mkdir(parents=True, exist_ok=True)
+            (cache / earlier[:2] / f"{earlier}.vtt").write_bytes(b"WEBVTT\n\n00:00.500 --> 00:01.500\nEarlier\n")
+        stereo._SUBTITLE_CACHE.clear()
+        assert "Earlier" in _subtitles_of(film, cache)
+        assert asyncio.run(stereo.extract_film_webvtt(_resolved(film), config, tracks)) == {track: ("generated", None) for track in tracks}
+        assert {file.stem for file in cache.rglob("*.vtt")} == {names[track][0 if track in tracks else 1] for track in (0, 1)}
+        assert "Pierwsza" in _subtitles_of(film, cache)
+    stereo._SUBTITLE_CACHE.clear()
+    assert "Druga" in _subtitles_of(film, cache, 1)
+    assert asyncio.run(stereo.extract_film_webvtt(_resolved(film), config, [0, 1])) == {0: ("cached", None), 1: ("cached", None)}
 
 
 def test_webvtt_cache_payload_is_shifted_without_running_ffmpeg_again() -> None:
@@ -215,6 +384,7 @@ def test_stereo_endpoint_streams_one_compatible_media_response(
         stream_id: str = "",
         stream_generation: int = 0,
         process_registry=None,
+        pixel_format: str | None = None,
     ):
         nonlocal calls
         calls += 1
@@ -479,8 +649,6 @@ def test_a_sidecar_conversion_is_cached_under_the_sidecar_not_the_film(tmp_path:
     """Written under the key it is read back with, and never on an embedded track's."""
     import sys
 
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     sidecar = tmp_path / "Film.pl.srt"
@@ -527,8 +695,6 @@ class _CountingProcess:
 
 def test_a_burst_of_probes_shares_a_few_slots(tmp_path: Path, monkeypatch) -> None:
     """A scrubbing viewer's stereo-keyframe burst used to start one FFmpeg per request."""
-    from media_server import stereo
-
     film = tmp_path / "film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -553,8 +719,6 @@ def test_a_burst_of_probes_shares_a_few_slots(tmp_path: Path, monkeypatch) -> No
 
 def test_a_probe_that_cannot_get_a_slot_answers_as_a_failed_probe(tmp_path: Path, monkeypatch) -> None:
     """Landing on the click is a slower seek, not an error — and no FFmpeg is started for it."""
-    from media_server import stereo
-
     film = tmp_path / "film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -620,8 +784,6 @@ def test_text_tracks_of_one_film_are_converted_in_one_read(tmp_path: Path, monke
     """1484 text tracks were 3.74 TB of reading, one read of the film per track."""
     import sys
 
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -652,11 +814,23 @@ def test_text_tracks_of_one_film_are_converted_in_one_read(tmp_path: Path, monke
     assert len(runs) == 1
 
 
+def _converting_alone(asked: list[int], refused: int = -1) -> Any:
+    """Stands in for the conversion of one track, and keeps something where the real one would."""
+    async def one(item: ResolvedItem, config: StereoConfig, track: int, *_args: Any, **_options: Any) -> bytes:
+        asked.append(track)
+        if track == refused:
+            raise stereo.StereoTranscodeError("Subtitle conversion failed")
+        kept = stereo.subtitle_cache_file(item, config, track)
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(b"WEBVTT\n")
+        return b"WEBVTT\n"
+
+    return one
+
+
 def test_a_failed_one_read_conversion_falls_back_track_by_track(tmp_path: Path, monkeypatch) -> None:
     """One track nothing can convert must cost only itself."""
     import sys
-
-    from media_server import stereo
 
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
@@ -666,14 +840,7 @@ def test_a_failed_one_read_conversion_falls_back_track_by_track(tmp_path: Path, 
         stereo, "film_webvtt_command", lambda *_args: [sys.executable, "-c", "raise SystemExit(1)"]
     )
     alone: list[int] = []
-
-    async def one(_item, _config, track, _start, _semaphore, *_args):
-        alone.append(track)
-        if track == 5:
-            raise stereo.StereoTranscodeError("Subtitle conversion failed")
-        return b"WEBVTT\n"
-
-    monkeypatch.setattr(stereo, "extract_subtitle_webvtt", one)
+    monkeypatch.setattr(stereo, "extract_subtitle_webvtt", _converting_alone(alone, refused=5))
 
     outcome = asyncio.run(stereo.extract_film_webvtt(item, config, [2, 5], None))
 
@@ -683,22 +850,16 @@ def test_a_failed_one_read_conversion_falls_back_track_by_track(tmp_path: Path, 
 
 def test_text_tracks_of_a_transport_stream_are_still_converted_one_by_one(tmp_path: Path, monkeypatch) -> None:
     """Converted together they would share a zero they do not have alone."""
-    from media_server import stereo
-
     film = tmp_path / "00001.m2ts"
     film.write_bytes(b"film")
     item = _resolved(film)
     config = StereoConfig(ffmpeg_path="ffmpeg", subtitle_cache_path=tmp_path / "cache")
     alone: list[int] = []
 
-    async def one(_item, _config, track, *_args):
-        alone.append(track)
-        return b"WEBVTT\n"
-
     def never(*_args):
         raise AssertionError("a transport stream went through the one-read conversion")
 
-    monkeypatch.setattr(stereo, "extract_subtitle_webvtt", one)
+    monkeypatch.setattr(stereo, "extract_subtitle_webvtt", _converting_alone(alone))
     monkeypatch.setattr(stereo, "film_webvtt_command", never)
     assert asyncio.run(stereo.extract_film_webvtt(item, config, [0, 1], None)) == {
         0: ("generated", None), 1: ("generated", None)
@@ -708,8 +869,6 @@ def test_text_tracks_of_a_transport_stream_are_still_converted_one_by_one(tmp_pa
 
 def test_the_one_read_conversion_writes_what_one_track_alone_would(tmp_path: Path) -> None:
     """Same options per output as the single-track command; only the target differs."""
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -746,8 +905,6 @@ def test_a_sub_file_is_offered_only_when_it_is_microdvd_text(tmp_path: Path) -> 
 
 def test_a_microdvd_sidecar_is_read_at_the_films_frame_rate(tmp_path: Path) -> None:
     """Frames, not times: counted at the rate the file names, else at the film's own."""
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     sidecar = tmp_path / "Film.pl.sub"
@@ -785,8 +942,6 @@ def test_the_films_frame_rate_is_read_back_the_way_ffmpeg_means_it() -> None:
 
 
 def test_the_probe_offers_a_microdvd_sidecar_with_the_films_rate(tmp_path: Path, monkeypatch) -> None:
-    from media_server import stereo
-
     film = tmp_path / "Film.avi"
     film.write_bytes(b"film")
     (tmp_path / "Film.pl.sub").write_text("{24}{72}Hej\n{100}{150}Druga\n", encoding="utf-8")
@@ -850,8 +1005,6 @@ def test_a_microdvd_sidecar_converts_with_the_real_ffmpeg(tmp_path: Path) -> Non
     """End to end with FFmpeg itself: the fallback rate, the file's own rate winning, a two-line file."""
     import pytest
 
-    from media_server import stereo
-
     ffmpeg = _real_ffmpeg()
     if ffmpeg is None:
         pytest.skip("FFmpeg is not installed here")
@@ -882,8 +1035,6 @@ def test_the_background_probe_asks_again_and_says_why_when_it_cannot(tmp_path: P
     23 films of the first full run were passed over that way without a word; asked
     again, every one of them was described in a tenth of a second.
     """
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     (tmp_path / "Film.pl.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHej\n", encoding="utf-8")
@@ -938,8 +1089,6 @@ def test_the_background_probe_asks_again_and_says_why_when_it_cannot(tmp_path: P
 
 def test_a_failed_probe_says_why(tmp_path: Path, monkeypatch) -> None:
     import pytest
-
-    from media_server import stereo
 
     film = tmp_path / "film.mkv"
     film.write_bytes(b"film")
@@ -1030,8 +1179,6 @@ def test_an_embedded_track_that_is_not_utf8_is_read_again_in_cp1250(tmp_path: Pa
     """
     import pytest
 
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -1062,8 +1209,6 @@ def test_an_embedded_track_that_is_not_utf8_is_read_again_in_cp1250(tmp_path: Pa
 
 def test_a_utf8_track_with_one_broken_packet_is_not_read_in_cp1250(tmp_path: Path, monkeypatch) -> None:
     """Read in CP1250, every Polish letter of a UTF-8 track would come out mangled."""
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -1087,8 +1232,6 @@ def test_the_one_read_pass_hands_a_track_in_another_codepage_to_the_one_by_one_p
     """FFmpeg finishes the pass without the unreadable cues and does not say which track they were in."""
     import sys
 
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -1104,12 +1247,7 @@ def test_the_one_read_pass_hands_a_track_in_another_codepage_to_the_one_by_one_p
         lambda _item, _config, tracks: [sys.executable, "-c", writer, *(str(target) for _, target in tracks)],
     )
     alone: list[int] = []
-
-    async def one(_item, _config, track, *_args):
-        alone.append(track)
-        return b"WEBVTT\n"
-
-    monkeypatch.setattr(stereo, "extract_subtitle_webvtt", one)
+    monkeypatch.setattr(stereo, "extract_subtitle_webvtt", _converting_alone(alone))
     assert asyncio.run(stereo.extract_film_webvtt(item, config, [2, 5], None)) == {
         2: ("generated", None), 5: ("generated", None)
     }
@@ -1121,8 +1259,6 @@ def test_a_cp1250_track_inside_matroska_converts_with_the_real_ffmpeg(tmp_path: 
     import subprocess
 
     import pytest
-
-    from media_server import stereo
 
     ffmpeg = _real_ffmpeg()
     if ffmpeg is None:
@@ -1158,8 +1294,6 @@ def test_a_cp1250_track_inside_matroska_converts_with_the_real_ffmpeg(tmp_path: 
 
 def test_a_blu_ray_menu_clip_is_described_with_nothing_in_it(tmp_path: Path, monkeypatch) -> None:
     """One interactive-graphics stream, no picture, no duration: not a film that FFmpeg could not describe."""
-    from media_server import stereo
-
     clip = tmp_path / "00005.m2ts"
     clip.write_bytes(b"clip")
     item = _resolved(clip)
@@ -1194,8 +1328,6 @@ def test_a_probe_reads_at_normal_io_priority(tmp_path: Path, monkeypatch) -> Non
     Behind one ordinary reader of the media disk a description took 4.7–26 s
     instead of 0.2–1.2 s; four films of the full run of 09.11 never got theirs.
     """
-    from media_server import stereo
-
     film = tmp_path / "film.mkv"
     film.write_bytes(b"film")
     item = _resolved(film)
@@ -1224,8 +1356,6 @@ def test_a_probe_reads_at_normal_io_priority(tmp_path: Path, monkeypatch) -> Non
 def test_a_conversion_leaves_no_lock_behind(tmp_path: Path, monkeypatch) -> None:
     """One lock per track ever converted stayed in memory for as long as the service ran (T-12)."""
     import sys
-
-    from media_server import stereo
 
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
@@ -1261,8 +1391,6 @@ def test_a_track_that_never_ends_is_stopped_at_the_ceiling(tmp_path: Path, monke
     import sys
     import time
 
-    from media_server import stereo
-
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     config = StereoConfig(ffmpeg_path="ffmpeg", subtitle_cache_path=tmp_path / "cache")
@@ -1285,8 +1413,6 @@ def test_a_track_that_never_ends_is_stopped_at_the_ceiling(tmp_path: Path, monke
 
 
 def test_a_converted_file_past_the_ceiling_is_not_read(tmp_path: Path) -> None:
-    from media_server import stereo
-
     small = tmp_path / "small.vtt"
     small.write_bytes(b"WEBVTT\n")
     large = tmp_path / "large.vtt"
@@ -1300,4 +1426,4 @@ def test_a_converted_file_past_the_ceiling_is_not_read(tmp_path: Path) -> None:
     config = StereoConfig(ffmpeg_path="ffmpeg", subtitle_cache_path=tmp_path / "cache")
     item = _resolved(film)
     for track in (0, 7, stereo.MAX_SUBTITLE_TRACKS - 1):
-        assert stereo.subtitle_cache_file(item, config, track).stem == stereo.embedded_subtitle_cache_name(item, track)
+        assert stereo.subtitle_cache_file(item, config, track).stem == stereo.embedded_subtitle_cache_names(item, track)[0]

@@ -1,18 +1,6 @@
 /**
- * The tag that loads `public/theme-boot.js` — the few lines that put the theme
- * of the last visit on `<html>` before the first paint (the file says why it
- * exists).
- *
- * Every page marks the place with `<!--theme-boot-->` in its `<head>`, after the
- * `theme-color` meta the script rewrites and before the stylesheet the build
- * adds. This writes the real tag there, with a hash of the file in the address.
- *
- * The hash is the point of doing it in the build. The server sends every `.js`
- * as immutable for a year — right for the built chunks, whose names change with
- * their contents, and wrong for a file whose name never does: a browser that
- * had fetched `theme-boot.js` once would keep that copy whatever a later release
- * put in it. With the hash in the query the address changes when the file does,
- * and the year-long cache becomes exactly what is wanted.
+ * Writes the tag that loads `public/theme-boot.js` where a page says `<!--theme-boot-->`, with a hash of the file
+ * in the address: the server lets every `.js` be kept for a year.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

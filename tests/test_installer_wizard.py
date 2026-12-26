@@ -108,6 +108,24 @@ def test_the_entry_point_is_plain_ascii_and_never_touches_the_execution_policy_f
     assert not re.search(r"(?im)^\s*(goto\b|:[a-z])", text)
 
 
+def test_small_text_of_the_wizard_can_be_read() -> None:
+    source = (INSTALLER / "lib" / "Controls.cs").read_text(encoding="utf-8")
+    colors = {name: tuple(int(part) for part in value.split(",")) for name, value in re.findall(r"Color (\w+) = Color\.FromArgb\(([\d, ]+)\)", source)}
+    colors["Window"] = colors["White"] = (255, 255, 255)
+
+    def light(name: str) -> float:
+        parts = [value / 255 for value in colors[name]]
+        red, green, blue = (part / 12.92 if part <= 0.03928 else ((part + 0.055) / 1.055) ** 2.4 for part in parts)
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    pairs = [("Window", name) for name in ("Accent", "Success", "Warning", "Danger", "Muted", "Text")]
+    pairs += [("White", name) for name in ("AccentHover", "AccentPressed", "DangerHover")]
+    pairs += [("AccentSoft", "Accent"), ("AccentSoft", "Muted"), ("Surface", "Muted"), ("Sidebar", "SidebarMuted"), ("Sidebar", "SidebarText")]
+    for ground, ink in pairs:
+        high, low = sorted((light(ground), light(ink)), reverse=True)
+        assert (high + 0.05) / (low + 0.05) >= 4.5, f"{ink} na {ground}"
+
+
 def test_the_native_helpers_are_ascii() -> None:
     for name in ("Native.cs", "Controls.cs"):
         raw = (INSTALLER / "lib" / name).read_bytes()
@@ -163,7 +181,7 @@ def test_every_text_the_code_asks_for_is_there() -> None:
         asked.update({f"access.mode.{mode}.name", f"access.mode.{mode}.text"})
     for kind in ("music", "movies", "mixed"):
         asked.add(f"media.kind.{kind}")
-    for flow in ("install", "folders", "access", "admin", "update", "repair", "uninstall"):
+    for flow in ("install", "folders", "access", "admin", "update", "repair", "uninstall", "cleanup"):
         asked.update({f"summary.go.{flow}", f"finish.headline.{flow}"})
     for check in ("page", "bridge", "internal"):
         asked.update({f"log.verify.{check}", f"log.verify.{check}.failed"})
@@ -220,6 +238,16 @@ def test_changes_that_fail_are_taken_back(tmp_path: Path) -> None:
     assert result.returncode == 0, output
     summary = re.search(r"checks: (\d+), failed: (\d+)", output)
     assert summary is not None and int(summary.group(1)) >= 40 and summary.group(2) == "0", output
+
+
+@pytest.mark.skipif(bool(os.environ.get("CI")), reason="potrzebna sesja z pulpitem")
+def test_the_pages_do_what_their_buttons_say() -> None:
+    """The real pages, off the screen, with their buttons pressed: see installer/tests/PageTest.ps1."""
+    result = _run(["-STA", "-File", str(INSTALLER / "tests" / "PageTest.ps1")], timeout=300)
+    output = _text(result)
+    assert result.returncode == 0, output
+    summary = re.search(r"checks: (\d+), failed: (\d+)", output)
+    assert summary is not None and int(summary.group(1)) >= 8 and summary.group(2) == "0", output
 
 
 def test_an_answer_file_is_never_a_way_to_install() -> None:

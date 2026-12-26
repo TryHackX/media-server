@@ -1,7 +1,9 @@
+import { deviceName } from "../device-label";
 import { el } from "../dom";
-import { formatDuration } from "../format";
+import { failureText } from "../failure";
+import { formatCount, formatDuration, formatRating } from "../format";
 import { icon } from "../icons";
-import { currentLanguage, t } from "../i18n";
+import { t } from "../i18n";
 import { openModal } from "../modal";
 import { prefersReducedMotion } from "../motion";
 import type { QueueSync } from "../queue-sync";
@@ -9,28 +11,7 @@ import { timeAgo } from "../queue-sync";
 import type { PlaybackQueueDevice, QueueDisplay } from "../types";
 import { QUEUE_RENDER_LIMIT, QUEUE_RENDER_STEP, type QueueModel } from "./contracts";
 
-/** Numbers follow the interface language, like formatBytes does. */
-function locale(): string {
-  return currentLanguage() === "en" ? "en-GB" : "pl-PL";
-}
-
-/**
- * The queue panel: what is playing next, and what the account is playing
- * elsewhere.
- *
- * It reads the queue through `QueueModel` and reports presses back through it;
- * the queue itself — its window, its paging, what "next" means — is the
- * player's (audio-player.ts).
- *
- * Rows are drawn only while the panel is open. A change made while it is closed
- * marks them stale, and opening draws them: every track change used to rebuild
- * 160 rows (some 2 000 elements) whether or not anybody could see them. With the
- * panel open a track change moves one attribute.
- *
- * On a wide screen it is a panel above the dock that grows out of its button;
- * on a phone, a sheet from the bottom edge that a thumb can pull down
- * (shared/sheet-gestures.ts). Both leave as they came (styles/player.css).
- */
+/** The queue panel: what is playing next, and what the account is playing elsewhere. Rows are drawn only while the panel is open. */
 export class QueuePanel {
   public readonly element: HTMLElement;
   public readonly backdrop: HTMLButtonElement;
@@ -76,9 +57,8 @@ export class QueuePanel {
         className: "queue-panel",
         attrs: { role: "dialog", "aria-modal": "true", "aria-label": t("Kolejka odtwarzania"), "aria-hidden": "true" }
       },
-      // Header and devices share one grid row: the panel's second row is the
-      // scrolling list, and a third child would have taken that row away from
-      // it — the list would size to its content and stop scrolling.
+      // Header and devices share one grid row: the panel's second row is the scrolling list, and a third child
+      // would have taken that row away from it — the list would size to its content and stop scrolling.
       el(
         "div",
         { className: "queue-panel__top" },
@@ -98,9 +78,8 @@ export class QueuePanel {
     }) as HTMLButtonElement;
     this.backdrop.addEventListener("click", () => this.setOpen(false));
     this.list.addEventListener("scroll", () => this.scheduleScroll());
-    // Re-measure the row being pointed at (or focused): only then is the panel
-    // certainly open, laid out and using the real font. pointerover is used
-    // because pointerenter does not bubble, so one listener covers every row.
+    // Re-measure the row being pointed at (or focused): only then is the panel certainly open, laid out and using
+    // the real font. pointerover is used because pointerenter does not bubble, so one listener covers every row.
     const remeasure = (event: Event): void => {
       const row = (event.target as Element | null)?.closest?.(".queue-item__main");
       if (row instanceof HTMLElement) this.measureMarquee(row);
@@ -141,13 +120,7 @@ export class QueuePanel {
 
   // --- Rows -------------------------------------------------------------------------------------
 
-  /**
-   * Whose stars a row is showing, said out loud.
-   *
-   * A number next to a track reads as "your opinion" unless something says
-   * otherwise, and here it often is not — so when the playlist put its author's
-   * rating there, the tooltip names the author.
-   */
+  /** Whose stars a row is showing, said out loud. */
   private ratingLabel(columns: QueueDisplay): string {
     if (columns.rating === "average") return t("Średnia ocena");
     if (columns.rating !== "owner") return t("Twoja ocena");
@@ -168,9 +141,9 @@ export class QueuePanel {
     const first = this.model.offset() + 1;
     const last = this.model.offset() + length;
     this.meta.textContent = t("Pozycje {first}–{last} z {total}", {
-      first: first.toLocaleString(locale()),
-      last: last.toLocaleString(locale()),
-      total: this.model.total().toLocaleString(locale())
+      first: formatCount(first),
+      last: formatCount(last),
+      total: formatCount(this.model.total())
     });
   }
 
@@ -217,10 +190,7 @@ export class QueuePanel {
       fragment.append(later);
     }
     this.list.replaceChildren(fragment);
-    // Measuring needs the rows in the document; one pass after layout keeps it
-    // cheap even for a full window of 160 rows. It is only a head start, though:
-    // measureMarquee runs again when the pointer arrives, because this first
-    // pass can be wrong through no fault of its own (see below).
+    // Measuring needs the rows in the document; one pass after layout keeps it cheap even for a full window of 160 rows.
     window.requestAnimationFrame(() => {
       for (const main of markOverflowing) {
         if (main.isConnected) this.measureMarquee(main);
@@ -247,7 +217,7 @@ export class QueuePanel {
         attrs: { type: "button", "aria-label": t("Odtwórz {title}", { title: item.title }) }
       },
       // Where the row stands in the listing — and, on the row that is playing,
-      // three bars that move with the music in its place (styles/player.css).
+      // three bars that move with the music in its place (styles/player-queue.css).
       el(
         "span",
         { className: "queue-item__lead" },
@@ -276,9 +246,9 @@ export class QueuePanel {
               className: "queue-item__rating",
               attrs: {
                 title: ratingLabel,
-                "aria-label": t("{label}: {value}", { label: ratingLabel, value: rating.toFixed(1) })
+                "aria-label": t("{label}: {value}", { label: ratingLabel, value: formatRating(rating) })
               }
-            }, icon("star"), el("span", { text: rating.toFixed(1) }))
+            }, icon("star"), el("span", { text: formatRating(rating) }))
           : null,
         el("span", { className: "queue-item__duration", text: formatDuration(item.duration_ms) })
       )
@@ -302,10 +272,7 @@ export class QueuePanel {
     return row;
   }
 
-  /**
-   * Rebuild the rows of one track in place, leaving the rest of the list alone
-   * (a star given on one track used to redraw the whole window of 160).
-   */
+  /** Rebuild the rows of one track in place, leaving the rest of the list alone. */
   public repaintRow(mediaId: number): void {
     if (!this.isOpen() || this.rowsStale) {
       this.rowsStale = true;
@@ -323,12 +290,8 @@ export class QueuePanel {
   }
 
   /**
-   * Show which row is playing, by moving one attribute.
-   *
-   * A track change used to redraw the whole window; the rows are the same rows,
-   * only the marker moves. They are redrawn when the playing track is outside
-   * the drawn window (or the rows are stale), and not at all while the panel is
-   * closed — opening it draws them.
+   * Show which row is playing, by moving one attribute. They are redrawn when the playing track is outside the
+   * drawn window (or the rows are stale), and not at all while the panel is closed — opening it draws them.
    */
   public markCurrent(): void {
     if (!this.isOpen()) return;
@@ -349,14 +312,8 @@ export class QueuePanel {
   }
 
   /**
-   * Decide which lines of one row are too long to fit, and how far they scroll.
-   *
-   * Measured again whenever a pointer or focus arrives, because the first pass
-   * after rendering can measure the wrong thing: the panel may still be closed
-   * (everything is zero wide), the web font may not have arrived yet (the
-   * fallback font is narrower, so a title that will overflow does not yet), or
-   * the panel may have been resized since. By the time someone hovers a row,
-   * layout is settled and the answer is right.
+   * Decide which lines of one row are too long to fit, and how far they scroll. Measured again when a pointer or
+   * the focus arrives: on the first pass the panel may be closed or its font not here yet.
    */
   private measureMarquee(main: HTMLElement): void {
     for (const box of main.querySelectorAll<HTMLElement>(".queue-item__copy > *")) {
@@ -366,15 +323,12 @@ export class QueuePanel {
       // rather than recording "it fits".
       if (!line || width === 0) continue;
       const shift = line.scrollWidth - width;
-      // One pixel is enough: at four, a title clipped by two or three pixels
-      // showed an ellipsis and then refused to scroll, which reads as broken.
-      // ("(Everything I Do) I Do It for You" misses by 1.6px in a 412px panel.)
+      // One pixel is enough to scroll for: an ellipsis that refuses to move reads as broken.
       if (shift >= 1) {
         box.dataset.overflow = "true";
         box.style.setProperty("--queue-marquee-shift", `${shift}px`);
-        // Roughly 55 px a second of travel, held briefly at each end, so the
-        // text starts moving a fraction of a second after the pointer lands
-        // instead of a second and a half later.
+        // Roughly 55 px a second of travel, held briefly at each end, so the text starts moving a fraction of a
+        // second after the pointer lands instead of a second and a half later.
         box.style.setProperty("--queue-marquee-time", `${Math.min(9, Math.max(3, shift / 20)).toFixed(1)}s`);
       } else {
         delete box.dataset.overflow;
@@ -466,9 +420,8 @@ export class QueuePanel {
   }
 
   /**
-   * A page of the queue arrived (`added` tracks in `direction`), and the window
-   * may have been trimmed at the other end (`trimmedBefore` rows gone from its
-   * start): the rows follow, without the list jumping under the reader.
+   * A page of the queue arrived (`added` tracks in `direction`), and the window may have been trimmed at the other
+   * end (`trimmedBefore` rows gone from its start): the rows follow, without the list jumping under the reader.
    */
   public pageLoaded(direction: "before" | "after", added: number, trimmedBefore: number): void {
     if (direction === "before" && added > 0) this.renderStart += added;
@@ -500,9 +453,8 @@ export class QueuePanel {
   }
 
   /**
-   * The window was replaced by one around another place in the listing (a jump
-   * through a shuffled library): draw it from the top and glide down to the
-   * track that was picked — the visible "spin" of the jump — instead of
+   * The window was replaced by one around another place in the listing (a jump through a shuffled library): draw
+   * it from the top and glide down to the track that was picked — the visible "spin" of the jump — instead of
    * teleporting the list onto it.
    */
   public glideToCurrent(): void {
@@ -517,14 +469,7 @@ export class QueuePanel {
 
   // --- The account's other devices ------------------------------------------------------------
 
-  /**
-   * The other devices of this account, drawn above the queue.
-   *
-   * Fetched when the panel opens rather than kept live: a list of two or three
-   * rows that nobody is looking at is not worth a poll, and the moment somebody
-   * wants to know what is playing in the other room is the moment they open
-   * this panel.
-   */
+  /** The other devices of this account, drawn above the queue. */
   private async renderDevices(): Promise<void> {
     const sync = this.sync;
     if (!sync) return;
@@ -571,9 +516,7 @@ export class QueuePanel {
             this.setNotice(t("Nie udało się przejąć kolejki."));
             return;
           }
-          // The list on screen still shows that device as playing, because it
-          // was when it was drawn. Past the throttle: this is the one moment
-          // the row is certainly stale.
+          // Past the throttle: this is the one moment the row is certainly stale.
           this.devicesAt = 0;
           void this.renderDevices();
         })
@@ -601,7 +544,7 @@ export class QueuePanel {
       el(
         "div",
         { className: "queue-devices__copy" },
-        el("strong", { text: device.device_label || t("Nieznane urządzenie") }),
+        el("strong", { text: deviceName(device.device_label) }),
         el("span", {
           text: device.track
             ? [device.track.title, device.track.artist].filter(Boolean).join(" · ")
@@ -625,8 +568,8 @@ export class QueuePanel {
     if (!sync) return;
     try {
       await sync.forget(device.device_id);
-    } catch {
-      this.setNotice(t("Nie udało się zapomnieć urządzenia."));
+    } catch (error) {
+      this.setNotice(failureText(error, t("Nie udało się zapomnieć urządzenia.")));
       return;
     }
     this.devicesAt = 0;
@@ -636,13 +579,8 @@ export class QueuePanel {
   // --- Open and closed -----------------------------------------------------------------------------
 
   /**
-   * Open or close the panel.
-   *
-   * It says it is a modal dialog and behaves like one: the page behind it is
-   * inert, focus moves into the list, Escape closes it and focus returns to
-   * whatever opened it. The dock stays usable — it sits above the backdrop on
-   * purpose, so the music can be paused or skipped with the queue open — and so
-   * does the backdrop, which closes the panel on a click.
+   * Open or close the panel. The dock stays usable — it sits above the backdrop on purpose, so the music can be
+   * paused or skipped with the queue open — and so does the backdrop, which closes the panel on a click.
    */
   public setOpen(open: boolean): void {
     const wasOpen = this.isOpen();
@@ -683,7 +621,7 @@ export class QueuePanel {
     this.setOpen(!this.isOpen());
   }
 
-  /** Mark the rows that are in view (a dozen at most) to arrive in turn (styles/player.css). */
+  /** Mark the rows that are in view (a dozen at most) to arrive in turn (styles/player-queue.css). */
   private arriveRows(): void {
     if (prefersReducedMotion()) return;
     const bounds = this.list.getBoundingClientRect();

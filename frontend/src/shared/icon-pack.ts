@@ -4,17 +4,10 @@ import { iconStyleFont, resolveIconStyle } from "./icon-styles";
 import { primeIconFont } from "./icons";
 
 /**
- * Switching the interface between Font Awesome Free and an installed Pro style.
- *
- * Nothing is re-rendered: every glyph reads its family and weight from two CSS
- * variables, and the Pro stylesheet sets them under `html[data-icon-style]`.
- * The attribute is set only once the stylesheet *and* the font have arrived, so
- * the icons change once, from Free to Pro, instead of blinking out while a font
- * downloads.
- *
- * The last style is remembered in this browser and applied as the page starts,
- * before the session answers — on a later visit the fonts come from the cache
- * and the switch lands before anyone sees Free.
+ * Switching the interface between Font Awesome Free and an installed Pro style. Nothing is re-rendered: every
+ * glyph reads its family and weight from two CSS variables, and the Pro stylesheet sets them under
+ * `html[data-icon-style]`. The attribute is set only once the stylesheet *and* the font have arrived, so the icons
+ * change once, from Free to Pro, instead of blinking out while a font downloads.
  */
 
 const STORAGE_KEY = "media-icon-style";

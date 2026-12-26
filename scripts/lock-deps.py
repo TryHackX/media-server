@@ -31,6 +31,7 @@ LOCKS = (
     ("requirements.lock", ()),
     ("requirements-dev.lock", ("--extra", "dev")),
 )
+PIN = re.compile(r"[A-Za-z0-9_.-]+==[^\s;\\]+(?:\s*;[^\\]+)?")
 
 
 def _python_floor(requires_python: str) -> str:
@@ -64,6 +65,23 @@ def _compile_commands(uv: str, python_floor: str, upgrade: bool, packages: list[
         base + list(extra) + [PYPROJECT.name, BUILD_REQUIREMENTS.name, "-o", name]
         for name, extra in LOCKS
     ]
+
+
+def pins(lock: str) -> list[str]:
+    """``name==version``, and the marker where there is one, of every package in a lock."""
+    return [match[0].strip() for line in lock.splitlines() if (match := PIN.match(line))]
+
+
+def write_pins(root: Path) -> None:
+    """The versions of the locks as plain requirements: GitHub looks for advisories in these files and
+    does not read ``.lock``. The installer takes the locks, with their hashes."""
+    runtime, everything = (pins((root / name).read_text(encoding="utf-8")) for name, _extra in LOCKS)
+    note = "# Generowane przez scripts/lock-deps.py z {}: te same wersje, bez sum kontrolnych.\n# Czyta je GitHub (Dependabot). Instalator bierze plik .lock.\n"
+    for name, lock, lines in (
+        ("requirements.txt", "requirements.lock", runtime),
+        ("requirements-dev.txt", "requirements-dev.lock", ["-r requirements.txt", *(pin for pin in everything if pin not in runtime)]),
+    ):
+        (root / name).write_text(note.format(lock) + "\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -101,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     for command in _compile_commands(uv, python_floor, args.upgrade, args.upgrade_package):
         print("Generowanie", command[-1])
         subprocess.run(command, cwd=PROJECT_ROOT, check=True)
+    write_pins(PROJECT_ROOT)
     print("Locki zaktualizowane. Sprawdź diff i przetestuj: python scripts/install.py --dev")
     return 0
 

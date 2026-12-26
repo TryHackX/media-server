@@ -37,10 +37,11 @@ def test_passwords_and_addresses_are_checked_like_the_bridge_checks_them() -> No
     with pytest.raises(accounts.AccountError):
         accounts.validate_password("x" * 11)
     assert accounts.validate_password("x" * 12)
-    # Bytes, as PHP's strlen counts them: twelve Polish letters are 24 bytes.
-    assert accounts.validate_password("ż" * 6)
-    with pytest.raises(accounts.AccountError):
-        accounts.validate_password("x" * 4097)
+    # Letters, not bytes: six Polish ones used to pass for twelve.
+    assert accounts.validate_password("ż" * 12)
+    for wrong in ("ż" * 11, "ż" * 2049, "x" * 4097, "x" * 12 + "\0"):
+        with pytest.raises(accounts.AccountError):
+            accounts.validate_password(wrong)
     assert accounts.validate_email(None) is None
     assert accounts.validate_email("  ") is None
     assert accounts.validate_email(" owner@example.org ") == "owner@example.org"
@@ -112,8 +113,19 @@ def test_the_password_comes_from_stdin_and_is_never_printed(monkeypatch, capsys)
 
 
 def test_there_is_no_way_to_put_the_password_on_the_command_line(monkeypatch, capsys) -> None:
-    with pytest.raises(SystemExit):
-        cli._parser().parse_args(["account-create", "--username", "owner", "--password", "hunter2hunter2"])
+    for command in ("account-create", "account-password"):
+        with pytest.raises(SystemExit):
+            cli._parser().parse_args([command, "--username", "owner", "--password", "hunter2hunter2"])
+
+
+def test_a_new_password_is_read_the_same_way(monkeypatch, capsys) -> None:
+    changed: list[dict] = []
+    monkeypatch.setattr(accounts, "change_password", lambda database, **fields: changed.append(fields) or 7)
+    argv = ["account-password", "--username", "owner", "--password-stdin"]
+    code, created, out, _ = _run(monkeypatch, capsys, argv, _Stdin(b"a brand new password\n"))
+    assert code == 0 and created == [] and changed == [{"username": "owner", "password_hash": "$hash-of-20"}]
+    assert '"status": "changed"' in out and "brand new" not in out
+    assert _run(monkeypatch, capsys, argv, _Stdin(b"short\n"))[0] == 1 and len(changed) == 1
 
 
 def test_without_a_terminal_it_asks_for_stdin_instead_of_hanging(monkeypatch, capsys) -> None:

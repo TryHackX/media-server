@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from starlette.concurrency import iterate_in_threadpool
 
 from .paths import ResolvedItem
+from .streaming import LATEST_SECOND
 
 
 class _ZipSink:
@@ -112,10 +113,12 @@ def zip_chunks(
             # Clamped before converting, not after: Windows cannot turn a time
             # before 1970 into a date at all, so one such file used to abort the
             # archive half-way through the download. ZIP itself starts in 1980.
-            seconds = max(entry.mtime_ns / 1_000_000_000, _ZIP_EPOCH_SECONDS)
+            seconds = min(max(entry.mtime_ns / 1_000_000_000, _ZIP_EPOCH_SECONDS), LATEST_SECOND)
             timestamp = time.localtime(seconds)[:6]
             if timestamp[0] < 1980:
                 timestamp = (1980, 1, 1, 0, 0, 0)
+            elif timestamp[0] > 2107:
+                timestamp = (2107, 12, 31, 23, 59, 58)
             info = zipfile.ZipInfo(filename=archive_name, date_time=timestamp)
             info.compress_type = zipfile.ZIP_STORED
             info.external_attr = 0o100644 << 16

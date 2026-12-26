@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { geoMercator, geoContains } from 'd3-geo';
 import netherlandsGeoJson from '../../data/Netherlands_gemeentes.json';
+import { t } from '../../../../i18n';
 import { createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
@@ -289,13 +290,13 @@ const DutchGridWebGL: VisualizerFactory = async ({ container, width: w, height: 
 
   // --- HUD Overlay (DOM, updated every frame) ---
   const hud = el('div', 'absolute top-6 left-6 bg-black/60 backdrop-blur-md border border-white/10 p-5 rounded-xl font-mono text-sm pointer-events-none shadow-2xl');
-  const consEl = hudRow(hud, 'text-orange-400 mb-2 flex justify-between w-48', 'CONSUMPTION:');
-  const retEl = hudRow(hud, 'text-emerald-400 mb-2 flex justify-between w-48', 'RETURN:');
-  const distEl = hudRow(hud, 'text-blue-400 mb-4 flex justify-between w-48', 'DISTRIBUTION:');
+  const consEl = hudRow(hud, 'text-orange-400 mb-2 flex justify-between w-48', `${t('ZUŻYCIE')}:`);
+  const retEl = hudRow(hud, 'text-emerald-400 mb-2 flex justify-between w-48', `${t('ZWROT')}:`);
+  const distEl = hudRow(hud, 'text-blue-400 mb-4 flex justify-between w-48', `${t('PRZESYŁ')}:`);
   const loadSection = el('div', 'border-t border-white/10 pt-3 mb-3');
   const loadHeader = el('div', 'flex justify-between items-center w-48 mb-2');
-  loadHeader.appendChild(el('span', 'text-white/60 text-xs', 'GRID LOAD:'));
-  const intensityLabelEl = el('span', 'text-xs font-bold', 'IDLE');
+  loadHeader.appendChild(el('span', 'text-white/60 text-xs', `${t('OBCIĄŻENIE')}:`));
+  const intensityLabelEl = el('span', 'text-xs font-bold', t('SPOCZYNEK'));
   intensityLabelEl.style.color = '#6b7280';
   loadHeader.appendChild(intensityLabelEl);
   loadSection.appendChild(loadHeader);
@@ -308,7 +309,7 @@ const DutchGridWebGL: VisualizerFactory = async ({ container, width: w, height: 
   }
   loadSection.appendChild(intensityBarsEl);
   hud.appendChild(loadSection);
-  hud.appendChild(el('div', 'text-white/40 text-xs font-sans border-t border-white/10 pt-3', 'DUTCH ELECTRICAL GRID'));
+  hud.appendChild(el('div', 'text-white/40 text-xs font-sans border-t border-white/10 pt-3', t('SIEĆ PRĄDU W HOLANDII')));
   root.appendChild(hud);
 
   let time = 0;
@@ -499,11 +500,11 @@ const DutchGridWebGL: VisualizerFactory = async ({ container, width: w, height: 
       // Compute intensity level (0-5 steps)
       const overallEnergy = (bass + mid + treble) / 3 * currentSettings.sensitivity;
       const intensitySteps = [
-        { threshold: 0,   label: 'IDLE',     color: '#6b7280' },
-        { threshold: 40,  label: 'LOW',      color: '#4ade80' },
-        { threshold: 80,  label: 'MODERATE', color: '#facc15' },
-        { threshold: 130, label: 'HIGH',     color: '#fb923c' },
-        { threshold: 180, label: 'CRITICAL', color: '#ef4444' },
+        { threshold: 0,   label: t('SPOCZYNEK'), color: '#6b7280' },
+        { threshold: 40,  label: t('NISKIE'),    color: '#4ade80' },
+        { threshold: 80,  label: t('ŚREDNIE'),   color: '#facc15' },
+        { threshold: 130, label: t('WYSOKIE'),   color: '#fb923c' },
+        { threshold: 180, label: t('KRYTYCZNE'), color: '#ef4444' },
       ];
       let intensityLevel = 0;
       for (let i = intensitySteps.length - 1; i >= 0; i--) {

@@ -21,17 +21,21 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import http.cookiejar
+import itertools
 import json
 import os
 import re
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, NoReturn
 
@@ -40,7 +44,7 @@ import pytest
 
 from media_server.catalog import scan_catalog
 from media_server.config import DatabaseConfig
-from media_server.database import apply_migrations
+from media_server.database import SQL_MODE, apply_migrations
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PHP_INTEGRATION = PROJECT_ROOT / "integrations" / "php"
@@ -100,6 +104,7 @@ class BridgeDatabase:
                 charset="utf8mb4", autocommit=True,
                 connect_timeout=3, read_timeout=60, write_timeout=60,
                 cursorclass=pymysql.cursors.DictCursor,
+                init_command=f"SET SESSION sql_mode = '{SQL_MODE}'",
             )
             # Before the database is looked at: the run that made it also drops it.
             self._wait_for_our_turn()
@@ -315,7 +320,7 @@ class Library:
     def root_path(self, slug: str) -> Path:
         return self.base / slug
 
-    def scan(self, slug: str, kind: str, files: Iterable[str] = (), *, allow_mass_missing: bool = True) -> dict[str, Any]:
+    def scan(self, slug: str, kind: str, files: Iterable[str] = (), *, allow_mass_missing: bool = False, **options: Any) -> dict[str, Any]:
         """Create ``files`` under the root (paths with ``/``) and scan it."""
         root = self.root_path(slug)
         root.mkdir(parents=True, exist_ok=True)
@@ -328,7 +333,7 @@ class Library:
                 target.write_bytes(f"{slug}:{relative}".encode("utf-8"))
         return scan_catalog(
             database=self.database.config, root_slug=slug, root_path=root, root_kind=kind,
-            apply=True, allow_mass_missing=allow_mass_missing,
+            allow_mass_missing=allow_mass_missing, **{"apply": True, **options},
         )
 
 
@@ -348,15 +353,11 @@ foreach (glob(__INTEGRATION__ . '/*.php') ?: [] as $file) {
     require_once $file;
 }
 use TryHackX\Media\Integration\{AccountGateway, BridgeAuthenticationException, BridgeAuthorizationException,
-    BridgeCaptchaRequiredException, BridgeException, BridgeRateLimitException, BridgeRequestException, BridgeTime,
-    CaptchaGuard, CatalogActions, CatalogItemNotFoundException, CatalogTransferGateway, GuestLinks, HomeShelves,
+    BridgeAccountStateException, BridgeCaptchaRequiredException, BridgeException, BridgeRateLimitException, BridgeRequestException, BridgeTime,
+    CaptchaGuard, CatalogActions, CatalogItemNotFoundException, CatalogTransferGateway, Database, GuestLinks, HomeShelves,
     LegacyIdentity, LegacySessionBridge, LibraryBrowser, LibraryDigest, Mailer, PermissionGroups,
-    PlaylistImporter, PlaylistParser, ProofOfWork, StepUpGuard, TransferToken, TrustedProxy, TwoFactor};
-$db = new PDO(getenv('MEDIA_TEST_DSN'), getenv('MEDIA_TEST_DB_USER'), (string) getenv('MEDIA_TEST_DB_PASSWORD'), [
-    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-    PDO::ATTR_EMULATE_PREPARES => false,
-]);
+    PlaylistImporter, PlaylistParser, ProofOfWork, SessionStore, StepUpGuard, TransferToken, TrustedProxy, TwoFactor};
+$db = Database::open((string) getenv('MEDIA_TEST_DSN'), (string) getenv('MEDIA_TEST_DB_USER'), (string) getenv('MEDIA_TEST_DB_PASSWORD'));
 $transferKey = (string) getenv('MEDIA_TEST_TRANSFER_KEY');
 $spool = (string) getenv('MEDIA_TEST_SPOOL');
 $mailer = new Mailer(['spool_path' => $spool]);
@@ -401,11 +402,40 @@ function out(mixed $value): void {
             "MEDIA_TEST_TRANSFER_KEY": self.encoded_key,
             "MEDIA_TEST_SPOOL": str(self.spool),
         })
-        self._counter = 0
+        self.database = database
+        self._counter = itertools.count(1)
+
+    def at_once(self, lock: str, params: Iterable[Any], body: str, count: int = 2) -> list[Any]:
+        """Run ``body`` in ``count`` processes that all wait for the row ``lock`` holds, and let go of it.
+
+        PHP's built-in server on Windows answers one request at a time, so what two requests do to
+        each other can only be seen like this.
+        """
+        config = self.database.config
+        holder = pymysql.connect(host=config.host, port=config.port, user=config.user, password=config.password.encode("utf-8"),
+                                 database=config.name, charset="utf8mb4", autocommit=False)
+        try:
+            with holder.cursor() as cursor:
+                cursor.execute(lock, tuple(params))
+            with ThreadPoolExecutor(count) as pool:
+                running = [pool.submit(self.run, body) for _ in range(count)]
+                deadline = time.monotonic() + 20
+                while self.database.value(
+                    "SELECT COUNT(*) FROM information_schema.innodb_trx waiting INNER JOIN information_schema.processlist asking"
+                    " ON asking.id = waiting.trx_mysql_thread_id WHERE asking.db = %s AND waiting.trx_state = 'LOCK WAIT'", (config.name,)
+                ) < count:
+                    assert time.monotonic() < deadline, "nobody waits for the lock"
+                    for one in running:
+                        assert not one.done(), f"did not wait for the lock: {one.result()}"
+                    # InnoDB answers from an old copy for as long as it is asked more often than every 0.1 s.
+                    time.sleep(0.25)
+                holder.rollback()
+                return [one.result() for one in running]
+        finally:
+            holder.close()
 
     def run(self, body: str, timeout: float = 60) -> Any:
-        self._counter += 1
-        script = self.work / f"case-{self._counter}.php"
+        script = self.work / f"case-{next(self._counter)}.php"
         script.write_text(
             self.PRELUDE.replace("__INTEGRATION__", json.dumps(str(PHP_INTEGRATION))) + body,
             encoding="utf-8",
@@ -431,12 +461,16 @@ function out(mixed $value): void {
 
 
 class BridgeServer:
-    """``stage/bridge.php`` behind PHP's built-in server, against the test database."""
+    """``stage/bridge.php`` behind PHP's built-in server, against the test database.
 
-    def __init__(self, runner: PhpRunner, database: BridgeDatabase, work: Path) -> None:
+    With ``behind_proxy`` it trusts 127.0.0.1 to say who is asking and whether over HTTPS, and
+    makes no exception for a request without it — the way a server behind a VPS is set up.
+    """
+
+    def __init__(self, runner: PhpRunner, database: BridgeDatabase, work: Path, *, behind_proxy: bool = False, sessions: Path | None = None,
+                 settings: dict[str, dict[str, str]] | None = None) -> None:
         self.work = work
-        sessions = work / "sessions"
-        sessions.mkdir(parents=True, exist_ok=True)
+        self.sessions = sessions or work / "sessions"
         config = database.config
         config_file = work / "bridge-config.php"
         config_file.write_text(
@@ -452,9 +486,10 @@ class BridgeServer:
                     # Nothing listens there: the jobs these tests ask for must fail closed.
                     "internal_url": "http://127.0.0.1:9",
                 },
-                "session": {"name": "TRYHACKXTESTSESSID", "require_https": True},
-                "mail": {"spool_path": str(runner.spool)},
+                "session": {"name": "TRYHACKXTESTSESSID", "require_https": True, "path": str(self.sessions)},
+                "mail": {"spool_path": str(runner.spool), **(settings or {}).get("mail", {})},
                 "app": {"base_url": "http://media.test/"},
+                "proxy": {"trusted": "127.0.0.1" if behind_proxy else "", **(settings or {}).get("proxy", {})},
             }) + ";\n",
             encoding="utf-8",
         )
@@ -473,10 +508,12 @@ class BridgeServer:
             self.port = probe.getsockname()[1]
         environment = os.environ.copy()
         environment["TRYHACKX_BRIDGE_CONFIG"] = str(config_file)
-        environment["TRYHACKX_BRIDGE_ALLOW_HTTP_LOCAL"] = "1"
+        environment["TRYHACKX_BRIDGE_ALLOW_HTTP_LOCAL"] = "0" if behind_proxy else "1"
+        # Nothing of a test leaves this machine: to these servers a provider of puzzles is always out of reach.
+        environment["https_proxy"] = environment["HTTPS_PROXY"] = "http://127.0.0.1:9"
         self.error_log = work / "php-error.log"
         self.process = subprocess.Popen(
-            [runner.php, "-d", f"session.save_path={sessions}", "-d", "log_errors=1",
+            [runner.php, "-d", f"session.save_path={work}", "-d", "log_errors=1",
              "-d", f"error_log={self.error_log}", "-d", "display_errors=0",
              "-S", f"127.0.0.1:{self.port}", str(router)],
             env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(work),
@@ -502,8 +539,17 @@ class BridgeServer:
                 self.process.kill()
                 self.process.wait(timeout=10)
 
-    def client(self) -> "BridgeClient":
-        return BridgeClient(self.base)
+    def edit_session(self, client: "BridgeClient", pattern: str, replacement: str) -> None:
+        """Change what the session of a browser remembers, the way time does."""
+        file = self.sessions / f"sess_{client.cookie('TRYHACKXTESTSESSID')}"
+        text, changed = re.subn(pattern, replacement, file.read_text(encoding="utf-8"))
+        assert changed == 1, text
+        file.write_text(text, encoding="utf-8")
+
+    def client(self, *, proto: str | None = None, address: str | None = None) -> "BridgeClient":
+        """One browser; ``proto`` and ``address`` are what a proxy in front would say about it."""
+        said = {"X-Forwarded-Proto": proto, "X-Forwarded-For": address}
+        return BridgeClient(self.base, {name: value for name, value in said.items() if value is not None})
 
     def errors(self) -> str:
         return self.error_log.read_text(encoding="utf-8", errors="replace") if self.error_log.exists() else ""
@@ -528,25 +574,32 @@ class Response:
         return [value for key, value in self.headers.items() if key.lower() == name.lower()]
 
 
+OWN_TOKEN = "the token the bridge handed out"
+
+
 class BridgeClient:
     """One browser: a cookie jar and the CSRF token the bridge handed out."""
 
-    def __init__(self, base: str) -> None:
+    def __init__(self, base: str, headers: dict[str, str] | None = None) -> None:
         self.base = base
-        self.jar = http.cookiejar.CookieJar()
+        self.headers = headers or {}
+        # A "Secure" cookie goes back over plain HTTP too: the TLS of these tests is only said to be there.
+        self.jar = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(secure_protocols=("http", "https")))
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar), _NoRedirect())
         self.csrf = ""
 
     def request(self, method: str, action: str, payload: Any = None, headers: dict[str, str] | None = None,
-                **query: Any) -> Response:
+                *, csrf: str | None = OWN_TOKEN, **query: Any) -> Response:
+        """``csrf`` is sent instead of the token the bridge handed out; None sends no such header at all."""
         parts = [f"action={urllib.request.quote(action)}"]
         parts += [f"{urllib.request.quote(str(key))}={urllib.request.quote(str(value))}" for key, value in query.items()]
-        sent = {"Accept": "application/json", **(headers or {})}
+        sent = {"Accept": "application/json", **self.headers, **(headers or {})}
         data = None
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             sent.setdefault("Content-Type", "application/json")
-            sent.setdefault("X-CSRF-Token", self.csrf)
+            if csrf is not None:
+                sent.setdefault("X-CSRF-Token", self.csrf if csrf is OWN_TOKEN else csrf)
         request = urllib.request.Request(f"{self.base}?{'&'.join(parts)}", data=data, headers=sent, method=method)
         try:
             with self.opener.open(request, timeout=30) as answer:
@@ -563,15 +616,43 @@ class BridgeClient:
     def post(self, action: str, payload: Any = None, **query: Any) -> Response:
         return self.request("POST", action, {} if payload is None else payload, None, **query)
 
-    def sign_in(self, username: str, password: str = TEST_PASSWORD) -> Response:
+    def sign_in(self, username: str, password: str = TEST_PASSWORD, **more: Any) -> Response:
         self.get("auth_state")
-        return self.post("login", {"username": username, "password": password})
+        return self.post("login", {"username": username, "password": password, **more})
+
+    def confirm(self, password: str = TEST_PASSWORD) -> Response:
+        """Type the password again, as the panel asks before anything that gives lasting access."""
+        return self.post("confirm_password", {"password": password})
 
     def cookie(self, name: str) -> str | None:
         for cookie in self.jar:
             if cookie.name == name:
                 return cookie.value
         return None
+
+
+def solve(challenge: dict) -> str:
+    """The page's side of the proof of work: try numbers until the digest matches."""
+    for number in range(challenge["maxnumber"] + 1):
+        if hashlib.sha256(f"{challenge['salt']}{number}".encode()).hexdigest() == challenge["challenge"]:
+            payload = {key: challenge[key] for key in ("algorithm", "challenge", "salt", "signature")} | {"number": number}
+            return base64.b64encode(json.dumps(payload).encode()).decode("ascii")
+    raise AssertionError("no solution below maxnumber")
+
+
+def totp(secret: str, step: int = 0) -> str:
+    """The six digits an authenticator shows, ``step`` half-minutes from now."""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, struct.pack(">Q", int(time.time()) // 30 + step), hashlib.sha1).digest()
+    at = digest[-1] & 15
+    return f"{(struct.unpack('>I', digest[at:at + 4])[0] & 0x7FFFFFFF) % 1_000_000:06}"
+
+
+def settle_code() -> None:
+    """Not in the last seconds of a half-minute, where "now" and "the next one" change under a test."""
+    left = 30 - time.time() % 30
+    if left < 8:
+        time.sleep(left + 0.1)
 
 
 def _php_array(value: Any, indent: int = 0) -> str:

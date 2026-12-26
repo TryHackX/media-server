@@ -151,7 +151,7 @@ Ustawienia odtwarzaj zawsze razem z bazą. Kluczem z ustawień zaszyfrowane są 
    CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
    CREATE USER 'media_server'@'localhost' IDENTIFIED BY '<hasło z config.local.toml>';
    CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY '<to samo hasło>';
-   GRANT SELECT, INSERT, UPDATE, DELETE ON media_server.* TO 'media_server'@'localhost', 'media_server'@'127.0.0.1';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON `media\_server`.* TO 'media_server'@'localhost', 'media_server'@'127.0.0.1';
    ```
 
    Wgraj do niej `C:\odtworzone\database\dump.sql` drugim poleceniem z kroku 3 w „Przywrócenie kopii bazy”, a potem dociągnij ją do wersji programu:

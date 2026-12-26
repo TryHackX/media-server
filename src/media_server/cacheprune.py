@@ -1,10 +1,10 @@
 """
 Clearing what the caches keep for files that are gone.
 
-Three caches grow with the library and none of them ever shrank: a picture per
-file (``thumbnails``), the picture subtitles of every film that has them
-(``subtitles/pictures`` — a million files, twenty-one gigabytes on the first
-installation) and the text subtitles converted to WebVTT. Each entry is named by
+Four caches grow with the library: a picture per file (``thumbnails``), the
+picture subtitles of every film that has them (``subtitles/pictures`` — a million
+files, twenty-one gigabytes on the first installation), the text subtitles
+converted to WebVTT and the music converted for browsers. Each entry is named by
 a digest of the file it was made from — its path, its size, its time — so
 replacing, renaming or deleting a film leaves the old entry behind for ever,
 under a name nothing will ask for again.
@@ -39,17 +39,18 @@ from pathlib import Path
 from typing import Any
 
 from . import thumbnails
+from .audio import audio_cache_name
 from .config import PROJECT_ROOT, AppConfig
 from .database import connect_rows
 from .paths import PathAccessError, resolve_item
 from .security import GrantItem
 from .stats import directory_size
-from .stereo import MAX_SUBTITLE_TRACKS, embedded_subtitle_cache_name
+from .stereo import MAX_SUBTITLE_TRACKS, embedded_subtitle_cache_names
 from .subtitle_pictures import picture_cache_dir
 
 __all__ = ["CACHES", "PruneError", "prune_caches"]
 
-CACHES: tuple[str, ...] = ("thumbnails", "pictures", "subtitles", "filmweb")
+CACHES: tuple[str, ...] = ("thumbnails", "pictures", "subtitles", "audio", "filmweb")
 
 
 class PruneError(RuntimeError):
@@ -65,6 +66,8 @@ _PICTURE_STAGING = re.compile(r"[0-9a-f]{64}\.partial")
 _WEBVTT = re.compile(r"[0-9a-f]{64}\.vtt")
 _WEBVTT_TEMPORARY = re.compile(r"[0-9a-f]{64}\.\d+\.tmp")
 _SHARD = re.compile(r"[0-9a-f]{2}")
+_AUDIO = re.compile(r"[0-9a-f]{64}\.m4a")
+_AUDIO_TEMPORARY = re.compile(r"[0-9a-f]{64}\.m4a\.[0-9a-f]{32}\.tmp")
 
 # A conversion of a subtitle file lying beside a film is keyed by that file, which
 # the catalogue does not list — so it cannot be told from a stale entry by name.
@@ -85,6 +88,7 @@ class _Wanted:
     thumbnails: set[str] = field(default_factory=set)
     pictures: set[str] = field(default_factory=set)
     subtitles: set[str] = field(default_factory=set)
+    audio: set[str] = field(default_factory=set)
     files: int = 0
     unavailable: int = 0
 
@@ -102,7 +106,7 @@ def _catalogue(config: AppConfig) -> list[tuple[str, str, str]]:
             cursor.execute(
                 "SELECT mr.slug, mi.relative_path, mi.media_kind FROM media_items mi "
                 "INNER JOIN media_roots mr ON mr.id = mi.root_id "
-                "WHERE mi.deleted_at IS NULL AND mi.media_kind IN ('audio', 'video') ORDER BY mi.id"
+                "WHERE mi.deleted_at IS NULL AND mr.is_enabled = 1 AND mi.media_kind IN ('audio', 'video') ORDER BY mi.id"
             )
             return [(str(row["slug"]), str(row["relative_path"]), str(row["media_kind"])) for row in cursor.fetchall()]
 
@@ -121,10 +125,12 @@ def _wanted(config: AppConfig, rows: list[tuple[str, str, str]]) -> _Wanted:
         except OSError:
             wanted.unavailable += 1
             continue
+        if kind == "audio":
+            wanted.audio.add(audio_cache_name(item))
         if kind != "video" or not pictures:
             continue
         for track in range(MAX_SUBTITLE_TRACKS):
-            wanted.subtitles.add(embedded_subtitle_cache_name(item, track))
+            wanted.subtitles.update(embedded_subtitle_cache_names(item, track))
             for native in (False, True):
                 directory = picture_cache_dir(item, config.stereo, track, native=native)
                 if directory is not None:
@@ -220,6 +226,26 @@ def _scan_subtitles(root: Path, wanted: set[str], grace_days: float, now: float)
                             tally.stale.append((Path(entry.path), False))
                         else:
                             tally.recent += 1
+            except OSError:
+                continue
+    return tally
+
+
+def _scan_audio(root: Path, wanted: set[str], grace_days: float, now: float) -> _Tally:
+    tally = _Tally()
+    with os.scandir(root) as listing:
+        for entry in listing:
+            try:
+                is_track = _AUDIO.fullmatch(entry.name) is not None
+                if not (is_track or _AUDIO_TEMPORARY.fullmatch(entry.name)) or not entry.is_file(follow_symlinks=False):
+                    continue
+                tally.entries += 1 if is_track else 0
+                if entry.name in wanted:
+                    continue
+                if _age_days(entry, now) > (grace_days if is_track else _TEMPORARY_KEEP_DAYS):
+                    tally.stale.append((Path(entry.path), False))
+                else:
+                    tally.recent += 1
             except OSError:
                 continue
     return tally
@@ -343,6 +369,11 @@ def prune_caches(
     if "subtitles" in only and subtitle_root is not None:
         caches["subtitles"] = _settle(
             _scan_subtitles(subtitle_root, wanted.subtitles, grace_days, moment),
+            apply=apply, allow_mass_delete=allow_mass_delete,
+        )
+    if "audio" in only and (audio_root := _directory(config.stereo.audio_cache_path)) is not None:
+        caches["audio"] = _settle(
+            _scan_audio(audio_root, wanted.audio, grace_days, moment),
             apply=apply, allow_mass_delete=allow_mass_delete,
         )
     if "filmweb" in only and filmweb_root is not None:

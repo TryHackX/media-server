@@ -1,11 +1,7 @@
 /**
- * Fine seeking with a finger on the film's bar (media-viewer.ts).
- *
- * On a phone the whole film is the width of the screen: two hours on some 350
- * pixels is twenty seconds a pixel, so a finger could not land on a scene. Phone
- * players solve it the same way: the finger keeps moving the position from where
- * it is, and the higher it is lifted above the bar, the slower — half, a quarter,
- * a tenth. Pure functions, so the steps are tested without a browser.
+ * Fine seeking with a finger on the film's bar (media-viewer.ts). Phone players solve it the same way: the finger
+ * keeps moving the position from where it is, and the higher it is lifted above the bar, the slower — half, a
+ * quarter, a tenth.
  */
 
 /** How far above the bar (CSS pixels) each slower speed starts. */

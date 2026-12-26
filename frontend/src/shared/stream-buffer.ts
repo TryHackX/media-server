@@ -1,28 +1,12 @@
 import { initSegmentEnd, mp4MimeType } from "./mp4-codecs";
 
 /**
- * A film in compatibility mode, loaded ahead through Media Source.
- *
- * The server sends the film as fragmented MP4 on one long response (stereo.py:
- * FFmpeg, an empty moov, then a fragment every 2 s). Given to <video> as its src,
- * Chrome keeps only some 2–3 seconds of such a stream ahead — it cannot tell the
- * bitrate of a response without a length. Measured 11.11.2026: 2.3–2.4 s all the
- * way, on a computer and on a phone, so any slow moment of the network stopped
- * the picture. Here the page reads the response itself and hands it to a
- * SourceBuffer until `ahead` seconds lie loaded in front of the playhead, then
- * stops reading — FFmpeg on the server waits behind its own read-ahead — and
- * reads on as playback moves. The files stay as they are.
- *
- * What lies more than BEHIND seconds behind the playhead is let go, so the
- * browser's quota (some 150 MB of video on a computer, less on a phone) is spent
- * on what is ahead; when it is full anyway, the target shrinks to what fits.
- *
- * The element sees the same timeline as with a plain src: zero is the stream's
- * first frame. A seek inside what is loaded needs no new stream (covers()).
- *
- * A connection that breaks is not an error of the film: what is loaded plays on,
- * and the viewer asks for another stream when little of it is left. Only a stream
- * the decoder refuses ends the source with an error.
+ * A film in compatibility mode, loaded ahead through Media Source. The server sends the film as fragmented MP4 on
+ * one long response (stereo.py: FFmpeg, an empty moov, then a fragment every 2 s). Given to <video> as its src,
+ * Chrome keeps only some 2–3 seconds of such a stream ahead — it cannot tell the bitrate of a response without a
+ * length. Here the page reads the response itself and hands it to a SourceBuffer until `ahead` seconds lie loaded
+ * in front of the playhead, then stops reading — FFmpeg on the server waits behind its own read-ahead — and reads
+ * on as playback moves.
  */
 
 /** Seconds of film kept behind the playhead (a step back stays instant). */
@@ -36,12 +20,12 @@ const QUIET_MS = 1000;
 /** Playing time without room for one append after which the stream is given up. */
 const NO_ROOM_MS = 60_000;
 
-export interface StreamBufferOptions {
+interface StreamBufferOptions {
   /** Seconds to keep loaded ahead of the playhead. */
   ahead: number;
   /**
-   * The stream turned out to be one Media Source cannot take (its codecs), before
-   * anything played: the caller plays the same URL as a plain src instead.
+   * The stream turned out to be one Media Source cannot take (its codecs), before anything played: the caller
+   * plays the same URL as a plain src instead.
    */
   onUnsupported(): void;
   /** No stream came; `status` is the answer's, null when nobody answered. */
@@ -304,8 +288,8 @@ export class StreamBuffer {
   }
 
   /**
-   * A stream whose first frame lies a hair after zero would leave the element
-   * waiting at zero for data that never comes; start it where the picture does.
+   * A stream whose first frame lies a hair after zero would leave the element waiting at zero for data that never
+   * comes; start it where the picture does.
    */
   private startAtFirstFrame(): void {
     const ranges = this.video.buffered;

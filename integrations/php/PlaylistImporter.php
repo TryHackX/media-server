@@ -62,9 +62,7 @@ final class PlaylistImporter
         );
         $open->execute(['user_id' => $identity->userId]);
         if ((int) $open->fetchColumn() >= self::MAX_OPEN_IMPORTS) {
-            throw new BridgeRequestException(
-                'Masz już ' . self::MAX_OPEN_IMPORTS . ' otwartych importów. Zastosuj albo odrzuć któryś z nich.'
-            );
+            throw new BridgeRequestException('Masz za dużo otwartych importów. Zastosuj albo odrzuć któryś z nich.');
         }
 
         $parsed = PlaylistParser::parse($body);
@@ -409,7 +407,7 @@ final class PlaylistImporter
     {
         $entryId = filter_var($payload['entry_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($entryId)) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator pozycji.');
+            throw new BridgeRequestException();
         }
         $statement = $this->database->prepare(
             'SELECT e.id, e.import_id, e.candidates_json, i.user_id, i.status

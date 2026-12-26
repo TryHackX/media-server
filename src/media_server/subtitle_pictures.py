@@ -98,6 +98,9 @@ _RESTAMPED_RENDER_VERSION = "pictures-v3"
 # A film has on the order of a thousand cues. Ten thousand means something other
 # than a subtitle track was handed to us, and grinding it would take hours.
 _MAX_CUES = 10000
+# A picture is drawn for a cue's beginning, its end and now and then a change in
+# between; past this many the drawing itself stops, instead of filling the disk.
+_FRAME_LIMIT = ("-frames:v", str(4 * _MAX_CUES))
 _MAX_CUE_SECONDS = 30.0
 
 # What one pass can copy out of a film untouched, and into what — out of a
@@ -302,6 +305,7 @@ def subtitle_frames_command(
         "-fps_mode",
         "passthrough",
         *_PNG_OPTIONS,
+        *_FRAME_LIMIT,
         "-f",
         "image2",
         str(directory / "%06d.png"),
@@ -391,6 +395,7 @@ def extracted_frames_command(
         "-map", "[v]",
         "-fps_mode", "passthrough",
         *_PNG_OPTIONS,
+        *_FRAME_LIMIT,
         "-f", "image2", str(directory / "%06d.png"),
     ]
 
@@ -738,8 +743,10 @@ async def _draw(
         )
         if returncode != 0:
             raise StereoTranscodeError("Subtitle rendering failed")
-        frames = await asyncio.to_thread(identify_frames, staging, frame_times(stderr))
-        planned = plan_cues(frames)
+        times = frame_times(stderr)
+        if len(times) >= int(_FRAME_LIMIT[1]):
+            raise StereoTranscodeError("Subtitle track has implausibly many cues")
+        planned = plan_cues(await asyncio.to_thread(identify_frames, staging, times))
         if not planned:
             raise EmptySubtitleTrack("Subtitle track produced no pictures to show")
         if len(planned) > _MAX_CUES:

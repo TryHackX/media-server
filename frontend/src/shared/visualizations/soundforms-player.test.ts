@@ -60,3 +60,20 @@ test("a lost graphics card blames no preset and closes without a word", async ()
   assert.equal(forms.presets().length, count);
   forms.destroy();
 });
+
+test("a trail fades as fast on every screen", async () => {
+  const left = async (rate: number): Promise<number> => {
+    const forms = await open({ preset: "dots-planet" });
+    const { numbers } = (forms.canvas as unknown as FakeCanvas).gl!.state;
+    let light = 1;
+    for (let frame = 0; frame < rate / 2; frame += 1) {
+      await play(forms, 1000 / rate, 1000 / rate);
+      light *= numbers.get("uTrails")!;
+    }
+    forms.destroy();
+    return light;
+  };
+  const [slow, fast] = [await left(60), await left(144)];
+  assert.ok(slow > 0 && slow < 0.2, `half a second later ${slow} of it is left`);
+  assert.ok(Math.abs(fast / slow - 1) < 0.1, `${fast} at 144 Hz, ${slow} at 60`);
+});

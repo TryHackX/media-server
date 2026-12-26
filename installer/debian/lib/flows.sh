@@ -12,9 +12,9 @@
 declare -A PROBLEMS=()
 declare -A PLAN_WARNINGS=()
 declare -A EXISTING_ROOTS=()
-# Every root identifier the catalogue knows, switched-off ones too (load_kinds fills it):
-# a new folder must never take the identifier of a library removed in an earlier run.
-CATALOG_IDS=()
+# Every library the catalogue knows, switched-off ones too, and where it was (load_kinds fills it): the same
+# folder gets its identifier back, and a new one never takes it over.
+declare -A RECORDED=()
 EXTRA_PROBLEMS=()
 ADMIN_PASSWORD=""
 MIGRATE_PASSWORD_FRESH=0
@@ -80,9 +80,20 @@ load_firewall_answers() {
     return 0
 }
 
+offer_existing_folders() {
+    # The folders of the configuration as the first answers, with what each of them holds.
+    local count="${EXISTING_ROOTS[count]:-0}" position
+    A[folders.count]="$count"
+    for ((position = 0; position < count; position++)); do
+        A[folders.$position.id]="${EXISTING_ROOTS[$position.id]}"
+        A[folders.$position.path]="${EXISTING_ROOTS[$position.path]}"
+        A[folders.$position.kind]="mixed"
+    done
+    load_kinds
+}
+
 load_installation() {
     # Fill the answers from the installation that is there. Reads only.
-    local count position
     [[ -f "$SYS$CONFIG" ]] || stop_t error.notInstalled "$CONFIG"
     req_new
     req config "$SYS$CONFIG"
@@ -91,17 +102,7 @@ load_installation() {
     A[options.service_port]="${R[summary.server_port]:-8765}"
     A[database.name]="${R[summary.database.name]:-media_server}"
     A[database.user]="${R[summary.database.user]:-media_server}"
-    count="${R[summary.roots.count]:-0}"
-    EXISTING_ROOTS=()
-    EXISTING_ROOTS[count]="$count"
-    A[folders.count]="$count"
-    for ((position = 0; position < count; position++)); do
-        EXISTING_ROOTS[$position.id]="${R[summary.roots.$position.id]}"
-        EXISTING_ROOTS[$position.path]="${R[summary.roots.$position.path]}"
-        A[folders.$position.id]="${R[summary.roots.$position.id]}"
-        A[folders.$position.path]="${R[summary.roots.$position.path]}"
-        A[folders.$position.kind]="mixed"
-    done
+    take summary.roots EXISTING_ROOTS
     if [[ -n "${ST[access.mode]:-}" ]]; then
         # What the installer set last time.
         A[access.mode]="${ST[access.mode]}"
@@ -125,7 +126,7 @@ load_installation() {
         A[access.host_name]="${R[access.host_name]:-}"
         copy_list R access.vps_addresses A access.vps_addresses
     fi
-    load_kinds
+    offer_existing_folders
     return 0
 }
 
@@ -148,11 +149,7 @@ load_kinds() {
     for ((position = 0; position < count; position++)); do
         A[folders.$position.kind]="${R[roots.$position.kind]:-mixed}"
     done
-    CATALOG_IDS=()
-    local known="${R[catalog_ids.count]:-0}"
-    for ((position = 0; position < known; position++)); do
-        CATALOG_IDS+=("${R[catalog_ids.$position]}")
-    done
+    take recorded RECORDED
     rm -f "$WORK_DIR/roots.json"
     return 0
 }
@@ -165,12 +162,25 @@ password_settled() {
     if [[ "$DRY_RUN" -eq 1 || -n "${ADMIN_PASSWORD:-}" ]]; then printf '1'; else printf '0'; fi
 }
 
-load_answers_file() {
-    local position count
+asked_flow() {
+    # The flow the command line names; empty when it leaves that to the answers file.
+    case "$MODE" in
+        change) printf '%s' "$TOPIC" ;;
+        rotate|uninstall) printf '%s' "$MODE" ;;
+    esac
+}
+
+read_answers_file() {
     req_new
     req path "$(native_path "$ANSWERS_FILE")"
+    req flow "$(asked_flow)"
     req password_optional "$(password_settled)"
     ask_helper debian-answers
+}
+
+load_answers_file() {
+    local position count
+    read_answers_file
     take answers A
     take problems PROBLEMS
     # The file may name the language of the run; --lang on the command line wins.
@@ -215,7 +225,7 @@ load_admin_password() {
         # A dry run creates no account: it does not need the password it would not use.
         return 0
     fi
-    if [[ "$(password_bytes "$ADMIN_PASSWORD")" -lt 12 ]]; then
+    if [[ "$(password_length "$ADMIN_PASSWORD")" -lt 12 ]]; then
         EXTRA_PROBLEMS+=("$(t admin.error.short)")
         ADMIN_PASSWORD=""
         return 0
@@ -258,7 +268,35 @@ make_plan() {
     while IFS= read -r line; do
         if [[ -n "$line" ]]; then EXTRA_PROBLEMS+=("$line"); fi
     done < <(port_problems "${A[access.mode]}")
+    if [[ "$FLOW" == "install" ]]; then database_findings; fi
     return 0
+}
+
+add_warning() {
+    # add_warning CODE [ARGUMENT...] - one more of the plan's warnings, in the form the helper gives them.
+    local index="${PLAN_WARNINGS[count]:-0}" position=0
+    PLAN_WARNINGS[$index.code]="$1"
+    shift
+    PLAN_WARNINGS[$index.args.count]=$#
+    while [[ $# -gt 0 ]]; do PLAN_WARNINGS[$index.args.$position]="$1"; position=$((position + 1)); shift; done
+    PLAN_WARNINGS[count]=$((index + 1))
+}
+
+database_findings() {
+    # What is there already under the names of this installation, unless it made them itself before it stopped.
+    local name="${A[database.name]}" user="${A[database.user]}" tables
+    if [[ -z "$DB_CLIENT" || "${E[is_root]:-0}" != "1" ]]; then return 0; fi
+    tables="$(db_count "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '$name'")"
+    if [[ "${tables:-0}" != "0" ]] && ! database_is_ours; then add_warning plan.db_existing "$name" "$tables"; fi
+    if [[ "${ST[database.account_by_installer]:-0}" != "1" && "$(db_count "SELECT COUNT(*) FROM mysql.user WHERE User = '$user'")" =~ ^[1-9] ]]; then
+        add_warning plan.db_account "$user"
+    fi
+    return 0
+}
+
+database_is_ours() {
+    # Whether this installer created the database the configuration names: an uninstall takes only such a one.
+    [[ "${ST[database.created_by_installer]:-0}" == "1" && "${ST[database.name]:-}" == "${A[database.name]:-}" ]]
 }
 
 report_problems() {
@@ -295,7 +333,7 @@ summary_lines() {
     local mode="${A[access.mode]}" count position item
     case "$FLOW" in
         install|access)
-            t summary.mode "${P[letter]:-?}" "$(t "mode.$mode")"
+            t summary.mode "$(t "mode.$mode")" "${P[letter]:-?}"
             printf '\n'
             while IFS= read -r item; do
                 if [[ -n "$item" ]]; then t summary.address "$item"; printf '\n'; fi
@@ -362,10 +400,26 @@ summary_lines() {
                 printf '\n'
             fi
             if [[ "${P[fail2ban]:-0}" == "1" ]]; then t summary.fail2ban; printf '\n'; fi
-            if [[ "$mode" == "vps" ]]; then t summary.bundle "$BUNDLE_DIR"; printf '\n'; fi ;;
+            if [[ "$mode" == "vps" ]]; then t summary.bundle "$BUNDLE_DIR"; printf '\n'; fi
+            left_behind ;;
     esac
     t summary.state "$STATE_FILE"
     printf '\n'
+    return 0
+}
+
+left_behind() {
+    # What a change of the shape leaves outside of this machine, or to certbot, one sentence per line.
+    local host="${ST[access.host_name]:-}" mode="${A[access.mode]:-}"
+    if [[ "$FLOW" != "access" ]]; then return 0; fi
+    if [[ "${ST[access.mode]:-}" == "vps" && "$mode" != "vps" ]]; then
+        t next.leftVps "$host"
+        printf '\n'
+    fi
+    if [[ "${ST[access.mode]:-}" == "direct" && "${ST[access.certificate]:-}" == "letsencrypt" && ( "$mode" != "direct" || "${A[access.host_name]:-}" != "$host" ) ]]; then
+        t uninstall.summary.letsencrypt "$host" "$host"
+        printf '\n'
+    fi
     return 0
 }
 
@@ -473,6 +527,8 @@ finish() {
     elif [[ "${#BROKEN[@]}" -gt 0 ]]; then
         say finish.broken
         for item in "${BROKEN[@]}"; do fail label.plain "$item"; done
+    elif [[ "$VPS_PENDING" -eq 1 ]]; then
+        say finish.vpsPending
     else
         say "finish.$FLOW"
     fi
@@ -488,16 +544,20 @@ finish() {
                     say next.direct.ports
                     if [[ "${A[access.certificate]}" == "selfsigned" ]]; then say next.direct.selfsigned; fi ;;
                 vps)
-                    say next.vps.dns "${A[access.host_name]}" "${A[access.vps_addresses.0]:-VPS}"
+                    while IFS= read -r item; do
+                        say next.vps.dns "$(if [[ "$item" == *:* ]]; then printf 'AAAA'; else printf 'A'; fi)" "${A[access.host_name]}" "$item"
+                    done < <(list_items A access.vps_addresses)
                     say next.vps.router "${E[lan_address]:-?}"
                     say next.vps.guide "$BUNDLE_DIR/$(t vps.guide.file)"
                     if [[ -n "$CERTIFICATE_FINGERPRINT" ]]; then say next.vps.fingerprint "$CERTIFICATE_FINGERPRINT"; fi ;;
                 lan)
                     say next.lan ;;
-            esac ;;
+            esac
+            while IFS= read -r item; do emit "$item"; done < <(left_behind) ;;
     esac
     if [[ "$FLOW" == "install" ]]; then
         say next.scan
+        say next.commands
         say next.change
     fi
     if [[ "${#WARNINGS[@]}" -gt 0 ]]; then
@@ -510,6 +570,8 @@ finish() {
         say finish.log "$LOG_FILE"
     fi
     if [[ "${#BROKEN[@]}" -gt 0 ]]; then QUIET_EXIT=1; exit 1; fi
+    # The code vps-setup.sh itself ends with when the home server does not answer yet.
+    if [[ "$VPS_PENDING" -eq 1 && "$UNATTENDED" -eq 1 ]]; then QUIET_EXIT=1; exit 3; fi
     return 0
 }
 
@@ -525,7 +587,7 @@ installation_unfinished() {
 }
 
 flow_install() {
-    local steps
+    local steps kept_database="" kept_user="" kept_port=0
     FLOW="install"
     if [[ "${E[existing]}" -eq 1 ]] && ! installation_unfinished; then stop_t error.alreadyInstalled "$CONFIG"; fi
     preflight || { emit ""; say preflight.failed; QUIET_EXIT=1; exit 2; }
@@ -538,21 +600,34 @@ flow_install() {
     else
         answers_defaults
         require_consent_for_system
-        wizard_install || abort_unchanged
     fi
     if installation_unfinished; then
-        # The database of the first attempt is the database of this one: its name and its
-        # account are in the configuration that attempt wrote, whatever is typed now.
+        # The folders and the database of the first attempt are in the configuration it wrote.
         req_new
         req config "$SYS$CONFIG"
         ask_helper debian-installed
-        A[database.name]="${R[summary.database.name]:-${A[database.name]}}"
-        A[database.user]="${R[summary.database.user]:-${A[database.user]}}"
-        A[options.service_port]="${R[summary.server_port]:-0}"
+        take summary.roots EXISTING_ROOTS
+        kept_database="${R[summary.database.name]:-}"
+        kept_user="${R[summary.database.user]:-}"
+        kept_port="${R[summary.server_port]:-0}"
+        if [[ "$UNATTENDED" -eq 0 ]]; then offer_existing_folders; fi
+    fi
+    if [[ "$UNATTENDED" -eq 0 ]]; then wizard_install || abort_unchanged; fi
+    if installation_unfinished; then
+        # Whatever is typed now, the database and its account stay the ones of that attempt.
+        A[database.name]="${kept_database:-${A[database.name]}}"
+        A[database.user]="${kept_user:-${A[database.user]}}"
+        A[options.service_port]="$kept_port"
     fi
     make_plan
     if [[ "$UNATTENDED" -eq 1 ]]; then require_consent_for_system; fi
-    report_problems || stop_for_problems
+    while ! report_problems; do
+        if [[ "$UNATTENDED" -eq 1 ]]; then stop_for_problems; fi
+        # Back to the page it is about, with everything that was typed.
+        wizard_install "$(problem_page)" || abort_unchanged
+        EXTRA_PROBLEMS=()
+        make_plan
+    done
     assign_root_ids
     confirm_summary || abort_unchanged
 
@@ -581,23 +656,16 @@ merge_file_answers() {
     # $1... - the top-level sections this flow takes from the file.
     local name key given=() port="${A[options.service_port]:-}"
     declare -A file_answers=()
-    req_new
-    req path "$(native_path "$ANSWERS_FILE")"
-    req password_optional "$(password_settled)"
-    ask_helper debian-answers
+    read_answers_file
     while IFS= read -r name; do given+=("$name"); done < <(list_items R given)
-    take answers file_answers
+    take written file_answers
     for name in "${given[@]}"; do
         [[ " $* " == *" ${name%%.*} "* ]] || continue
-        if [[ -z "${file_answers[$name.count]:-}" ]]; then
-            A[$name]="${file_answers[$name]:-}"
-            continue
-        fi
         for key in "${!A[@]}"; do
-            if [[ "$key" == "$name."* ]]; then unset "A[$key]"; fi
+            if [[ "$key" == "$name" || "$key" == "$name."* ]]; then unset "A[$key]"; fi
         done
         for key in "${!file_answers[@]}"; do
-            if [[ "$key" == "$name."* ]]; then A[$key]="${file_answers[$key]}"; fi
+            if [[ "$key" == "$name" || "$key" == "$name."* ]]; then A[$key]="${file_answers[$key]}"; fi
         done
     done
     # The port is chosen once, at the installation: a change here would only move Apache away from the service.
@@ -652,14 +720,17 @@ flow_access() {
     FLOW="access"
     begin_maintenance
     load_installation
-    if [[ "$UNATTENDED" -eq 1 ]]; then
-        merge_file_answers access firewall options vps
-    else
-        wizard_access || abort_unchanged
-        wizard_firewall || abort_unchanged
-    fi
-    make_plan
-    report_problems || stop_for_problems
+    if [[ "$UNATTENDED" -eq 1 ]]; then merge_file_answers access firewall options vps; fi
+    while true; do
+        if [[ "$UNATTENDED" -eq 0 ]]; then
+            wizard_access || abort_unchanged
+            wizard_firewall
+            EXTRA_PROBLEMS=()
+        fi
+        make_plan
+        if report_problems; then break; fi
+        if [[ "$UNATTENDED" -eq 1 ]]; then stop_for_problems; fi
+    done
     confirm_summary || abort_unchanged
     steps=(step_packages step_modules step_config_access)
     if [[ "${P[certificate.kind]:-none}" != "none" ]]; then steps+=(step_certificate); fi
@@ -726,6 +797,7 @@ step_units_refresh() {
     else
         step step.units
         ok log.units.same
+        install_command
     fi
     return 0
 }
@@ -774,8 +846,11 @@ flow_update() {
         P[build_frontend]=1
         steps+=(step_build_tools)
     fi
-    steps+=(step_release step_units_refresh step_system_files_refresh step_bundle_refresh step_state step_verify)
+    steps+=(step_release)
+    if database_is_ours && [[ "${A[database.name]}" == *_* ]]; then steps+=(step_database_rights); fi
+    steps+=(step_units_refresh step_system_files_refresh step_bundle_refresh step_state step_verify)
     run_steps "${steps[@]}"
+    step_old_database_copies
     finish
 }
 
@@ -791,6 +866,7 @@ flow_migrate() {
     load_installation
     P=()
     run_steps step_migrate_config step_database_backup run_migrations
+    step_old_database_copies
     finish
 }
 
@@ -966,7 +1042,7 @@ remove_tree() {
     # Only the directories this installation owns, by name - never a path that was typed or computed.
     local path="$1"
     case "$path" in
-        "$PREFIX"|"$STATE_DIR"|"$LOG_DIR"|"$CACHE_DIR"|"$CONFIG_DIR"|"$ACME_WEBROOT"|"$BACKUP_ROOT") ;;
+        "$PREFIX"|"$STATE_DIR"|"$LOG_DIR"|"$CACHE_DIR"|"$CONFIG_DIR"|"$ACME_WEBROOT"|"$DATABASE_COPIES") ;;
         *) die "remove_tree: $path" ;;
     esac
     if [[ ! -e "$SYS$path" ]]; then return 0; fi
@@ -1030,7 +1106,6 @@ step_remove_firewall() {
     else
         remove_firewall_rules
     fi
-    remove_fail2ban
     return 0
 }
 
@@ -1055,8 +1130,10 @@ step_remove_database() {
     fi
     req output "$WORK_DIR/drop.sql"
     req action drop
+    # An older record does not say it; then the account came with the database.
+    if [[ "${ST[database.account_by_installer]:-1}" != "1" ]]; then req keep_user 1; fi
     ask_helper debian-sql
-    emit "    \$ $DB_CLIENT --protocol=socket   <<< DROP DATABASE ${R[database]}; DROP USER ${R[user]}, ${R[ddl_user]}"
+    emit "    \$ $DB_CLIENT --protocol=socket   <<< $(tr '\n' ' ' < "$WORK_DIR/drop.sql")"
     set +e
     db_root < "$WORK_DIR/drop.sql" 2>&1 | log_stream
     status=${PIPESTATUS[0]}
@@ -1069,19 +1146,25 @@ step_remove_database() {
 step_remove_files() {
     step step.remove.files
     remove_tree "$PREFIX"
+    remove_file "$COMMAND"
     remove_tree "$CACHE_DIR"
     remove_tree "$ACME_WEBROOT"
     if [[ "${A[uninstall.remove_data]:-0}" == "1" ]]; then
         remove_tree "$STATE_DIR"
         remove_tree "$LOG_DIR"
-        remove_tree "$BACKUP_ROOT"
-        # The installer's own logs of earlier runs; this run's stays as the record of the uninstall (audit P3-7).
+        # Copies of the files each run replaced; the copies of the database have an answer of their own.
         local old
+        for old in "$SYS$BACKUP_ROOT"/*; do
+            if [[ -e "$old" && "$old" != "$SYS$DATABASE_COPIES" ]]; then run rm -rf -- "$old"; fi
+        done
+        # The installer's own logs of earlier runs; this run's stays as the record of the uninstall (audit P3-7).
         for old in "$SYS"/var/log/tryhackx-media-setup-*.log; do
             [[ -f "$old" && "$old" != "$LOG_FILE" ]] || continue
             run rm -f -- "$old"
         done
     fi
+    if [[ "${A[uninstall.remove_copies]:-0}" == "1" ]]; then remove_tree "$DATABASE_COPIES"; fi
+    if [[ -d "$SYS$BACKUP_ROOT" && "$DRY_RUN" -eq 0 ]]; then rmdir --ignore-fail-on-non-empty "$SYS$BACKUP_ROOT"; fi
     if [[ "${A[uninstall.remove_config]:-0}" == "1" ]]; then
         remove_tree "$CONFIG_DIR"
     elif [[ -f "$SYS$STATE_FILE" ]]; then
@@ -1105,6 +1188,8 @@ installation_traces() {
 }
 
 uninstall_summary() {
+    local stays=() there=() folder copies
+    copies="$(database_copies)"
     t uninstall.summary.units "${UNITS[*]}"
     printf '\n'
     t uninstall.summary.apache "$SITES_AVAILABLE/$HTTP_SITE.conf, $SITES_AVAILABLE/$HTTPS_SITE.conf"
@@ -1119,14 +1204,24 @@ uninstall_summary() {
     printf '\n'
     if [[ "${A[uninstall.remove_data]:-0}" == "1" ]]; then t uninstall.summary.data "$STATE_DIR" "$LOG_DIR" "$BACKUP_ROOT"; printf '\n'; fi
     if [[ "${A[uninstall.remove_config]:-0}" == "1" ]]; then t uninstall.summary.config "$CONFIG_DIR"; printf '\n'; fi
+    if [[ "${A[uninstall.remove_copies]:-0}" == "1" && "$copies" -gt 0 ]]; then t uninstall.summary.copies "$copies" "$DATABASE_COPIES"; printf '\n'; fi
     if [[ "${A[uninstall.drop_database]:-0}" == "1" ]]; then
         t uninstall.summary.database "${A[database.name]}"
+    elif [[ -n "${A[database.name]:-}" ]] && ! database_is_ours; then
+        t uninstall.summary.databaseForeign "${A[database.name]}" "${A[database.name]}"
     else
         t uninstall.summary.databaseKept "${A[database.name]}" "${A[database.user]}" "${A[database.user]}_ddl"
     fi
     printf '\n'
     t uninstall.summary.kept
     printf '\n'
+    if [[ "${A[uninstall.remove_data]:-0}" != "1" ]]; then stays+=("$STATE_DIR" "$LOG_DIR" "$BACKUP_ROOT"); fi
+    if [[ "${A[uninstall.remove_config]:-0}" != "1" ]]; then stays+=("$CONFIG_DIR"); fi
+    for folder in "${stays[@]}"; do
+        if [[ -e "$SYS$folder" ]]; then there+=("$folder"); fi
+    done
+    if [[ "${#there[@]}" -gt 0 ]]; then t uninstall.summary.folders "$(IFS=,; printf '%s' "${there[*]}" | sed 's/,/, /g')"; printf '\n'; fi
+    if [[ "${A[uninstall.remove_copies]:-0}" != "1" && "$copies" -gt 0 ]]; then t uninstall.summary.copiesStay "$copies" "$DATABASE_COPIES"; printf '\n'; fi
     # What lives outside this machine, or outside what an uninstall may touch, said so it is not
     # forgotten there (audit P3-7).
     if [[ "${A[access.mode]:-}" == "vps" ]]; then t uninstall.summary.vps; printf '\n'; fi
@@ -1156,7 +1251,10 @@ flow_uninstall() {
     fi
     if [[ "$UNATTENDED" -eq 1 ]]; then
         merge_file_answers uninstall
-        if [[ "${A[uninstall.drop_database]:-0}" == "1" && -z "${A[database.name]}" ]]; then stop_t error.uninstall.unknownDatabase; fi
+        if [[ "${A[uninstall.drop_database]:-0}" == "1" ]]; then
+            if [[ -z "${A[database.name]}" ]]; then stop_t error.uninstall.unknownDatabase; fi
+            if ! database_is_ours; then stop_t uninstall.summary.databaseForeign "${A[database.name]}" "${A[database.name]}"; fi
+        fi
     else
         wizard_uninstall || abort_unchanged
     fi
@@ -1172,7 +1270,7 @@ flow_uninstall() {
     if [[ "$UNATTENDED" -eq 0 ]]; then
         ui_yesno "$(t uninstall.summary.title)" "$text"$'\n\n'"$(t uninstall.confirm)" no || abort_unchanged
     fi
-    steps=(step_remove_units step_remove_apache step_remove_firewall)
+    steps=(step_remove_units step_remove_apache step_remove_firewall step_fail2ban_off)
     if [[ "${A[uninstall.drop_database]:-0}" == "1" ]]; then steps+=(step_remove_database); fi
     steps+=(step_remove_files)
     run_steps "${steps[@]}"

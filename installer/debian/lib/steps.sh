@@ -19,6 +19,7 @@ SITES_ENABLED_NOW=()
 APACHE_NEEDS_RESTART=0
 FIREWALL_ENABLED_NOW=0
 DATABASE_CREATED_NOW=0
+ACCOUNT_CREATED_NOW=0
 DATABASE_COPIED=0
 ADMIN_CREATED_NOW=""
 BUNDLE_WRITTEN=0
@@ -67,9 +68,9 @@ db_root() {
 
 step_database_backup() {
     # Before anything migrates: the whole database, dumped by root over the socket (no password)
-    # into $BACKUP_ROOT/database, 0600, the newest five kept. A migration that goes wrong is then a
-    # restore, not a loss - MariaDB's schema changes cannot be undone (audit P2-7).
-    local name="${A[database.name]:-}" folder="$BACKUP_ROOT/database" file tool="mariadb-dump" status
+    # into $DATABASE_COPIES, 0600. A migration that goes wrong is then a restore, not a loss:
+    # MariaDB's schema changes cannot be undone.
+    local name="${A[database.name]:-}" folder="$DATABASE_COPIES" file tool="mariadb-dump" status
     step step.dbBackup
     [[ "$name" =~ ^[A-Za-z0-9_]{1,64}$ ]] || die_t error.dbBackup "$name"
     if ! have mariadb-dump && have mysqldump; then tool="mysqldump"; fi
@@ -90,10 +91,22 @@ step_database_backup() {
         die_t error.dbBackup "$name"
     fi
     chmod 0600 "$SYS$file"
-    find "$SYS$folder" -maxdepth 1 -name "$name-*.sql.gz" -type f -printf '%T@ %p\n' 2>/dev/null \
-        | sort -rn | tail -n +6 | cut -d' ' -f2- | while IFS= read -r old; do rm -f -- "$old"; done
     DATABASE_COPIED=1
     ok log.dbBackup "$file"
+}
+
+database_copies() {
+    # How many copies of the database earlier updates left here.
+    find "$SYS$DATABASE_COPIES" -maxdepth 1 -name '*.sql.gz' -type f 2>/dev/null | wc -l
+}
+
+step_old_database_copies() {
+    # The newest five stay. Only once everything after the copy worked: until then the oldest one may be the only good one.
+    local name="${A[database.name]:-}" old
+    if [[ "$DATABASE_COPIED" -ne 1 || "${#BROKEN[@]}" -gt 0 ]]; then return 0; fi
+    find "$SYS$DATABASE_COPIES" -maxdepth 1 -name "$name-*.sql.gz" -type f -printf '%T@ %p\n' 2>/dev/null \
+        | sort -rn | tail -n +6 | cut -d' ' -f2- | while IFS= read -r old; do run rm -f -- "$old"; done
+    return 0
 }
 
 db_count() {
@@ -223,24 +236,29 @@ assign_root_ids() {
         req "existing.$position.id" "${EXISTING_ROOTS[$position.id]}"
         req "existing.$position.path" "${EXISTING_ROOTS[$position.path]}"
     done
-    # Identifiers of libraries removed in earlier runs stay in the catalogue (switched off). When the
-    # service could not list them (load_kinds), or this is an installation over a kept database, root
-    # asks the database itself - the protection must not switch off without a word (audit P3-10).
-    if [[ ${#CATALOG_IDS[@]} -eq 0 && "$DRY_RUN" -eq 0 && -n "${DB_CLIENT:-}" && "${A[database.name]:-}" =~ ^[A-Za-z0-9_]{1,64}$ ]] \
-        && [[ "$(db_count "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '${A[database.name]}'")" == "1" ]]; then
-        local listed slug
-        if listed="$(db_root -e "SELECT slug FROM \`${A[database.name]}\`.media_roots" 2>/dev/null)"; then
-            while IFS= read -r slug; do
-                slug="${slug%$'\r'}"
-                if [[ "$slug" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then CATALOG_IDS+=("$slug"); fi
+    # Libraries removed in earlier runs stay in the catalogue (switched off). When the service could not
+    # list them (load_kinds), or this is an installation over a kept database, root asks the database itself.
+    if [[ "${RECORDED[count]:-0}" -eq 0 && "$DRY_RUN" -eq 0 && -n "${DB_CLIENT:-}" && "${A[database.name]:-}" =~ ^[A-Za-z0-9_]{1,64}$ ]] \
+        && [[ "$(db_count "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '${A[database.name]}' AND table_name = 'media_roots'")" == "1" ]]; then
+        local listed slug place
+        count=0
+        if listed="$(db_root --raw -e "SELECT slug, filesystem_path FROM \`${A[database.name]}\`.media_roots" 2>/dev/null)"; then
+            while IFS=$'\t' read -r slug place; do
+                [[ "$slug" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || continue
+                RECORDED[$count.id]="$slug"
+                RECORDED[$count.path]="${place%$'\r'}"
+                count=$((count + 1))
             done <<< "$listed"
+            RECORDED[count]="$count"
         else
             warn log.roots.catalogUnknown
         fi
     fi
-    req reserved.count "${#CATALOG_IDS[@]}"
-    for ((position = 0; position < ${#CATALOG_IDS[@]}; position++)); do
-        req "reserved.$position" "${CATALOG_IDS[$position]}"
+    count="${RECORDED[count]:-0}"
+    req recorded.count "$count"
+    for ((position = 0; position < count; position++)); do
+        req "recorded.$position.id" "${RECORDED[$position.id]}"
+        req "recorded.$position.path" "${RECORDED[$position.path]:-}"
     done
     ask_helper assign-ids
     count="${R[roots.count]:-0}"
@@ -271,6 +289,7 @@ step_config() {
         done
         if [[ -n "${P[config.base_url]:-}" ]]; then arguments+=(--base-url "${P[config.base_url]}"); fi
         if [[ -n "${P[config.proxy_trusted]:-}" ]]; then arguments+=(--proxy-trusted "${P[config.proxy_trusted]}"); fi
+        if [[ "${A[options.title_lookup]:-1}" == "0" ]]; then arguments+=(--no-title-lookup); fi
         if [[ "$DRY_RUN" -eq 1 ]]; then
             emit "    (dry-run) MEDIA_SERVER_DB_PASSWORD=******** $(quote_command "$PYTHON" "${arguments[@]}")"
         else
@@ -393,6 +412,7 @@ apply_roots_config() {
         req "roots.$position.id" "${A[folders.$position.id]}"
         req "roots.$position.path" "${A[folders.$position.path]}"
     done
+    if [[ "$FLOW" == "install" ]]; then req title_lookup "${A[options.title_lookup]:-1}"; fi
     ask_helper config-roots
     report_config_change
 }
@@ -425,7 +445,7 @@ ensure_migration_account() {
 }
 
 refresh_database_accounts() {
-    local name="$1" existed tables status pattern='^[A-Za-z0-9_]{1,64}$'
+    local name="$1" user="${A[database.user]}" existed tables status pattern='^[A-Za-z0-9_]{1,64}$'
     # The name goes into two statements as it stands; an installation made by hand may
     # have called its database anything.
     [[ "$name" =~ $pattern ]] || die_t problem.answers.db_name "$name"
@@ -438,11 +458,16 @@ refresh_database_accounts() {
     tables="$(db_count "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '$name'")"
     if [[ "$existed" == "0" ]]; then
         DATABASE_CREATED_NOW=1
-        state_put database.name "$name" database.user "${A[database.user]}" database.created_by_installer 1
+        state_put database.name "$name" database.user "$user" database.created_by_installer 1
     elif [[ "${tables:-0}" != "0" ]]; then
         note log.db.existing "$name" "$tables"
     fi
+    if [[ "$user" =~ $pattern && "$(db_count "SELECT COUNT(*) FROM mysql.user WHERE User = '$user'")" == "0" ]]; then
+        ACCOUNT_CREATED_NOW=1
+        state_put database.account_by_installer 1
+    fi
     req_new
+    if db_reads_names_literally; then req literal 1; fi
     req config "$SYS$CONFIG"
     req migrate_config "$SYS$MIGRATE_CONFIG"
     req output "$WORK_DIR/accounts.sql"
@@ -457,6 +482,49 @@ refresh_database_accounts() {
     [[ "$status" -eq 0 ]] || die_t error.db.create
     ok log.db.ready "$name"
     return 0
+}
+
+step_database_rights() {
+    # An installation made before grant_name(): the same rights under the exact name first, and then the
+    # old ones go. Not worth stopping an update for: what cannot be changed stays as it was.
+    local name="${A[database.name]}" user="${A[database.user]}" old
+    step step.database.rights
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        emit "    (dry-run) ${DB_CLIENT:-mariadb} --protocol=socket   <<< GRANT, REVOKE: $user, ${user}_ddl"
+        return 0
+    fi
+    old="$(db_count "SELECT COUNT(*) FROM mysql.db WHERE Db = '$name' AND User IN ('$user', '${user}_ddl') AND Host IN ('localhost', '127.0.0.1')")"
+    if [[ "$old" != "4" ]] || db_reads_names_literally; then ok log.db.rightsOk "$user"; return 0; fi
+    if move_rights 0 && (cd / && runuser -u "$SERVICE_USER" -- "$VENV_PYTHON" -m media_server --config "$CONFIG" roots list) > /dev/null 2>&1; then
+        ok log.db.rightsOk "$user"
+        return 0
+    fi
+    move_rights 1 || true
+    warn log.db.rightsBack "$user"
+    return 0
+}
+
+move_rights() {
+    # move_rights BACK
+    local status
+    req_new
+    req config "$SYS$CONFIG"
+    req output "$WORK_DIR/rights.sql"
+    req action rights
+    req back "$1"
+    ask_helper debian-sql
+    emit "    \$ $DB_CLIENT --protocol=socket   <<< GRANT, REVOKE: ${R[user]}, ${R[ddl_user]}"
+    set +e
+    db_root < "$WORK_DIR/rights.sql" 2>&1 | log_stream
+    status=${PIPESTATUS[0]}
+    set -e
+    rm -f "$WORK_DIR/rights.sql"
+    return "$status"
+}
+
+db_reads_names_literally() {
+    # MySQL with partial_revokes; MariaDB does not know the variable.
+    db_root -e "SHOW VARIABLES LIKE 'partial_revokes'" 2>/dev/null | grep -q '[[:space:]]ON'
 }
 
 run_migrations() {
@@ -485,6 +553,19 @@ step_release() {
     run bash "$RELEASE_SCRIPT" "${arguments[@]}" || die_t error.release
 }
 
+install_command() {
+    # `sudo media-server check` instead of the long line with the interpreter and the configuration.
+    req_new
+    req source "$THX_ROOT/deploy/debian/media-server"
+    req output "$WORK_DIR/media-server"
+    ask_helper debian-mark
+    if [[ -e "$SYS$COMMAND" ]]; then
+        if ! is_ours "$COMMAND"; then warn log.file.foreign "$COMMAND"; return 0; fi
+        if same_text "$WORK_DIR/media-server" "$SYS$COMMAND"; then return 0; fi
+    fi
+    install_file "$WORK_DIR/media-server" "$COMMAND" 0755
+}
+
 step_units() {
     local unit
     step step.units
@@ -495,6 +576,7 @@ step_units() {
         ask_helper debian-mark
         install_file "$WORK_DIR/units/$unit" "$SYSTEMD_DIR/$unit" 0644
     done
+    install_command
     run systemctl daemon-reload || die_t error.systemd
     run systemctl enable "$SERVICE.service" || die_t error.systemd
     run systemctl restart "$SERVICE.service" || die_t error.service.start "$SERVICE"
@@ -565,16 +647,17 @@ step_roots() {
 }
 
 step_admin() {
-    local username="${A[admin.username]}" arguments status
+    local username="${A[admin.username]}" arguments status again=0
     step step.admin
+    # Made by a run of this same installation that stopped later: what counts is the password given now.
     if [[ -n "$username" && "${ST[admin]:-}" == "$username" && "$FLOW" == "install" ]]; then
-        ok log.admin.exists "$username"
-        return 0
+        if [[ -z "$ADMIN_PASSWORD" ]]; then ok log.admin.exists "$username"; return 0; fi
+        again=1
     fi
     # An installation over a kept database (after an uninstall that kept it), or an account made by a
     # run that stopped before recording it: the account is there, and stays with its own password -
     # a second account-create only stopped every resume at "name taken" (audit P2-8, P3-20).
-    if [[ "$DRY_RUN" -eq 0 && "$FLOW" == "install" && "$username" =~ ^[A-Za-z0-9._-]{3,32}$
+    if [[ "$DRY_RUN" -eq 0 && "$again" -eq 0 && "$FLOW" == "install" && "$username" =~ ^[A-Za-z0-9._-]{3,32}$
           && "${A[database.name]:-}" =~ ^[A-Za-z0-9_]{1,64}$ ]]; then
         local taken
         taken="$(db_count "SELECT COUNT(*) FROM \`${A[database.name]}\`.users WHERE username = '$username'")"
@@ -584,9 +667,13 @@ step_admin() {
             return 0
         fi
     fi
-    arguments=(runuser -u "$SERVICE_USER" -- "$VENV_PYTHON" -m media_server --config "$CONFIG" account-create
-        --username "$username" --role "${A[admin.role]:-super_admin}" --password-stdin)
-    if [[ -n "${A[admin.email]:-}" ]]; then arguments+=(--email "${A[admin.email]}"); fi
+    arguments=(runuser -u "$SERVICE_USER" -- "$VENV_PYTHON" -m media_server --config "$CONFIG")
+    if [[ "$again" -eq 1 ]]; then
+        arguments+=(account-password --username "$username" --password-stdin)
+    else
+        arguments+=(account-create --username "$username" --role "${A[admin.role]:-super_admin}" --password-stdin)
+        if [[ -n "${A[admin.email]:-}" ]]; then arguments+=(--email "${A[admin.email]}"); fi
+    fi
     if [[ "$DRY_RUN" -eq 1 ]]; then
         emit "    (dry-run) $(quote_command "${arguments[@]}")   <<< $(t log.stdin.adminPassword)"
         return 0
@@ -597,6 +684,7 @@ step_admin() {
     status=${PIPESTATUS[1]}
     set -e
     [[ "$status" -eq 0 ]] || die_t error.admin "$username"
+    if [[ "$again" -eq 1 ]]; then ok log.admin.password "$username"; return 0; fi
     # The record names the first account; one added later must not take its place.
     if [[ "$FLOW" == "install" ]]; then
         ADMIN_CREATED_NOW="$username"
@@ -867,6 +955,8 @@ step_apache() {
         make_dir "$ACME_WEBROOT/.well-known/acme-challenge" 0755 root:root
         if [[ "${P[certificate.kind]:-}" == "letsencrypt" ]]; then letsencrypt_first; fi
     fi
+    # The hook reloads Apache after certbot renews; no other shape has anything to renew here.
+    if [[ "$mode" != "direct" ]] && is_ours "$RENEW_HOOK"; then remove_file "$RENEW_HOOK"; fi
     for site in $(list_items P sites); do
         install_file "$WORK_DIR/sites/$site.conf" "$SITES_AVAILABLE/$site.conf" 0644
         run a2ensite -q "$site" || apache_refuse error.apache.enable "$site"
@@ -902,7 +992,7 @@ step_apache() {
 }
 
 apache_quiet() {
-    # Public shapes (S, P): Apache and PHP stop naming themselves. Debian's security.conf sends
+    # An own domain and a VPS: Apache and PHP stop naming themselves. Debian's security.conf sends
     # "Apache/2.4.x (Debian)" in every answer and signs its error pages, and PHP adds X-Powered-By.
     # A conf of our own, read after security.conf; gone again in D, C and at uninstall (audit P3-4).
     if [[ "$1" == "direct" || "$1" == "vps" ]]; then
@@ -1225,7 +1315,6 @@ write_bundle() {
     req certificate_not_after "$end"
     req generated "$(date +%Y-%m-%d)"
     req platform debian
-    req language "$LANG_CODE"
     req acme_email "${A[access.acme_email]:-}"
     req acme_agree "${A[access.acme_agree_tos]:-0}"
     # Managed and narrow: ours, and no rule of somebody else's letting anybody reach 443 (audit P3-3).
@@ -1265,6 +1354,8 @@ step_bundle() {
 
 VPS_HOST=""
 VPS_TARGET=""
+# The VPS was to be set up over SSH and is not ready: the run says so instead of "Done".
+VPS_PENDING=0
 SSH_OPTIONS=()
 SCP_OPTIONS=()
 
@@ -1277,14 +1368,15 @@ vps_prepare() {
     VPS_TARGET="$user@$VPS_HOST"
     # Only the key confirmed below is trusted - not whatever a first connection happens to meet.
     # ...and only its ED25519 key: the one the person was shown (audit P2-2).
-    SSH_OPTIONS=(-o "UserKnownHostsFile=$SYS$KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes
-        -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=15 -p "$port")
-    SCP_OPTIONS=(-o "UserKnownHostsFile=$SYS$KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes
-        -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=15 -P "$port")
+    local options=(-o "UserKnownHostsFile=$SYS$KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes
+        -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=15)
     if [[ -n "$identity" ]]; then
-        SSH_OPTIONS+=(-i "$SYS$identity" -o BatchMode=yes)
-        SCP_OPTIONS+=(-i "$SYS$identity" -o BatchMode=yes)
+        options+=(-i "$SYS$identity")
+        # A person can be asked for the passphrase of the key; a run without one must not wait for it.
+        if [[ "$UNATTENDED" -eq 1 ]]; then options+=(-o BatchMode=yes); fi
     fi
+    SSH_OPTIONS=("${options[@]}" -p "$port")
+    SCP_OPTIONS=("${options[@]}" -P "$port")
     return 0
 }
 
@@ -1338,14 +1430,14 @@ vps_destination() {
 }
 
 vps_send() {
-    run_tty scp "${SCP_OPTIONS[@]}" "$SYS$BUNDLE_DIR/vps-setup.sh" "$(vps_destination tryhackx-vps-setup.sh)"
+    run_tty scp "${SCP_OPTIONS[@]}" "$SYS$BUNDLE_DIR/vps-setup.sh" "$(vps_destination vps-setup.sh)"
 }
 
 vps_execute() {
     # vps_execute [OPTION...] - run the script on the VPS; its exit code is ours.
     local prefix="" remote
     if [[ "${VPS_TARGET%@*}" != "root" ]]; then prefix="sudo "; fi
-    remote="${prefix}bash tryhackx-vps-setup.sh --lang $LANG_CODE"
+    remote="${prefix}bash vps-setup.sh --lang $LANG_CODE"
     if [[ $# -gt 0 ]]; then remote="$remote $*"; fi
     # A terminal on the far side only when there is one on this side: the script asks
     # its one question (DNS not ready - go on?) only of a person.
@@ -1357,12 +1449,20 @@ vps_execute() {
 vps_manual() {
     # The two commands to run by hand, with the real values in them.
     local prefix="" user="${A[vps.ssh_user]:-root}" host="${A[vps.ssh_host]:-${A[access.vps_addresses.0]:-VPS}}"
+    local port="${A[vps.ssh_port]:-22}" identity="${A[vps.ssh_identity_file]:-}" place="" copy_port="" login_port="" as=""
     if [[ "$user" != "root" ]]; then prefix="sudo "; fi
+    if [[ "$port" != "22" ]]; then copy_port="-P $port "; login_port="-p $port "; fi
+    # The key may be readable for root alone.
+    if [[ -n "$identity" ]]; then place="-i $(quote_command "$identity") "; as="sudo "; fi
     emit ""
     say vps.manual.intro
     # sudo: the bundle folder is root's own (0700), as the guide inside it says too (audit P3-1).
-    emit "    sudo scp $BUNDLE_DIR/vps-setup.sh $user@$host:"
-    emit "    ssh -t $user@$host '${prefix}bash vps-setup.sh --lang $LANG_CODE${1:+ $1}'"
+    if [[ "$host" == *:* ]]; then
+        emit "    sudo scp $copy_port$place$BUNDLE_DIR/vps-setup.sh $user@[$host]:"
+    else
+        emit "    sudo scp $copy_port$place$BUNDLE_DIR/vps-setup.sh $user@$host:"
+    fi
+    emit "    ${as}ssh -t $login_port$place$user@$host '${prefix}bash vps-setup.sh --lang $LANG_CODE${1:+ $1}'"
     say vps.manual.guide "$BUNDLE_DIR/$(t vps.guide.file)"
     return 0
 }
@@ -1380,10 +1480,13 @@ step_vps() {
     vps_prepare
     vps_confirm_host_key
     note vps.ssh.password
+    VPS_PENDING=1
     vps_send || { warn log.vps.sendFailed "$VPS_HOST"; vps_manual ""; return 0; }
     vps_execute || status=$?
     case "$status" in
-        0) ok log.vps.done "$VPS_HOST" ;;
+        0)
+            VPS_PENDING=0
+            ok log.vps.done "$VPS_HOST" ;;
         3) warn log.vps.homeSilent ;;
         255)
             # ssh's own failure (no connection, a changed host key): the script never ran there,
@@ -1479,6 +1582,7 @@ step_state() {
         else
             req update.database.created_by_installer 0
         fi
+        req update.database.account_by_installer "$([[ "$ACCOUNT_CREATED_NOW" -eq 1 || "${ST[database.account_by_installer]:-0}" == "1" ]] && printf 1 || printf 0)"
     fi
     index=0
     for item in "${NEW_FILES[@]:-}"; do

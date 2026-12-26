@@ -73,7 +73,8 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
       uTime: { value: 0 },
       uAudio: { value: 0 },
       uHueShift: { value: 0 },
-      uBrightness: { value: 1.0 }
+      uBrightness: { value: 1.0 },
+      uPixels: { value: 1.0 }
     },
     vertexShader: `
       attribute float size;
@@ -81,6 +82,7 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
       varying vec3 vColor;
       uniform float uTime;
       uniform float uAudio;
+      uniform float uPixels;
 
       void main() {
         vColor = color;
@@ -91,7 +93,7 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
         pos.y += cos(uTime * 2.0 + pos.x) * 0.2 * uAudio;
 
         vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-        gl_PointSize = size * (300.0 / -mvPosition.z) * (1.0 + uAudio * 1.5);
+        gl_PointSize = size * (300.0 / -mvPosition.z) * (1.0 + uAudio * 1.5) * uPixels;
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
@@ -218,7 +220,14 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
   };
   window.addEventListener('mousemove', onMouseMove);
 
-  let smoothedBrightness = 0.3;
+  let smoothedBrightness = 0.2;
+
+  // Fork: a point's size is in pixels, so it follows the picture's height; it was the same in every
+  // window, and in a small one the points covered it all.
+  const measure = () => {
+    particleMat.uniforms.uPixels.value = renderer.getDrawingBufferSize(new THREE.Vector2()).y / 1080;
+  };
+  measure();
 
   return {
     resize(width, height, pr) {
@@ -226,6 +235,7 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
       composer.setPixelRatio(pr);
       renderer.setSize(width, height);
       composer.setSize(width, height);
+      measure();
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
     },
@@ -246,10 +256,11 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
       particleMat.uniforms.uAudio.value = bass * currentSettings.sensitivity * 0.25;
       particleMat.uniforms.uHueShift.value = (currentSettings.hueShift * Math.PI) / 180;
 
-      // Stepped brightness pulse: quantize bass into 5 discrete steps with fade
+      // Stepped brightness pulse: quantize bass into 5 discrete steps with fade.
+      // Fork: far less than the original; the light of 20,000 points adds up, and it was all white.
       const steps = 5;
       const steppedBass = Math.floor(bass * steps) / steps;
-      const targetBrightness = 0.3 + steppedBass * 2.0 * currentSettings.sensitivity;
+      const targetBrightness = 0.2 + steppedBass * 0.14 * currentSettings.sensitivity;
       smoothedBrightness += (targetBrightness - smoothedBrightness) * 0.15;
       particleMat.uniforms.uBrightness.value = smoothedBrightness;
 
@@ -273,7 +284,7 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
       scene.rotation.x = elapsedTime * 0.03 + Math.cos(elapsedTime * 0.2) * 0.15;
 
       // Bloom intensity based on bass
-      bloomPass.strength = 0.6 + bass * 0.6 * currentSettings.sensitivity;
+      bloomPass.strength = 0.35 + bass * 0.2 * currentSettings.sensitivity;
 
       // Scale based on settings
       scene.scale.setScalar(currentSettings.scale);

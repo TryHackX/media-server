@@ -1,3 +1,5 @@
+import type { Track } from "./track";
+
 export interface VisualizerFrame {
   canvas: HTMLCanvasElement;
   context: CanvasRenderingContext2D;
@@ -21,6 +23,8 @@ export interface VisualizerPlugin {
   fftSize?: number;
   smoothing?: number;
   render(frame: VisualizerFrame): void;
+  /** It moves by the frame, not by the clock: sixty frames a second at most (frame-limit.ts). */
+  perFrame?: true;
   reset?(): void;
   /**
    * A visualizer with a WebGL canvas of its own (MilkDrop through butterchurn).
@@ -80,6 +84,8 @@ export interface ExternalOptions {
    * gettime(-2), which asked Winamp). Missing outside the player.
    */
   playback?: () => { position: number; duration: number } | null;
+  /** The track playing, for whoever shows its name; null before the first one. Missing outside the player. */
+  track?: () => Track | null;
 }
 
 /** One entry of the panel's preset list. */
@@ -109,7 +115,10 @@ export interface ExternalVisualizer {
    * holding its canvases (VoltViz mounts each of its visualizations into one).
    */
   canvas: HTMLElement;
-  render(time: number): void;
+  /** A frame; false when it drew none (the screen is faster than it wants to be): a WebGL canvas has nothing to read then. */
+  render(time: number): void | false;
+  /** No frame is wanted for a while (the panel closed, the tab hidden): what plays by itself, a video, rests until the next `render`. */
+  pause?(): void;
   resize(width: number, height: number): void;
   destroy(): void;
   /** Preset names, in the order the panel lists them. */
@@ -127,8 +136,10 @@ export interface ExternalVisualizer {
   next(): void;
   /** Told when the visualizer changed its own state (a preset failed and was dropped). */
   setListener(listener: (() => void) | null): void;
-  /** The track title, shown the way MilkDrop shows it. */
-  announce(text: string): void;
+  /** A new track has started: MilkDrop and Geiss show its title over the picture. */
+  announce(track: Track): void;
+  /** It makes its picture calm itself in the calm mode (its layers fade over each other: stage.ts); absent, whoever shows it does (calm-picture.ts). */
+  readonly calmsItself?: true;
   /** The graphics card was taken away and nothing more can be drawn: the engine starts the visualizer afresh. */
   lost?(): boolean;
   /** The list under headings; absent or null, and the panel lists `presets()` as they are. */

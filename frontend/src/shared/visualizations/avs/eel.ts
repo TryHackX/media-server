@@ -201,10 +201,16 @@ function binary(operator: string, left: Ast.Expression, right: Ast.Expression): 
   }
 }
 
+/**
+ * What a code instance (webvs/expr/CodeInstance.ts) has of its own under a name a preset could give a
+ * variable. Such a variable is kept in capitals, which no other can be in.
+ */
+const TAKEN = new Set(["analyser", "compiled", "constructor", "getosc", "gettime", "init", "playback", "rand", "setup", "uniforms", "__proto__"]);
+
 /** A variable's name as the compiler matched it: lowercased, cut to the dialect's length. */
 function variableName(name: string, conversion: Conversion): string {
-  const lower = name.toLowerCase();
-  return lower.length > conversion.nameLength ? lower.slice(0, conversion.nameLength) : lower;
+  const lower = name.toLowerCase().slice(0, conversion.nameLength);
+  return TAKEN.has(lower) ? lower.toUpperCase() : lower;
 }
 
 function convert(node: EelNode, conversion: Conversion): Ast.Expression | Ast.Assignment {
@@ -286,8 +292,38 @@ export type Scope = Record<string, unknown> & {
 };
 type Run = (scope: Scope) => number;
 
-/** megabuf/gmegabuf slots (eel-wasm-backend.ts keeps the same sizes). */
+/** megabuf/gmegabuf slots (eel-wasm-backend.ts keeps the same sizes); also the most turns AVS gives one loop. */
 export const BUFFER = 1 << 20;
+
+/**
+ * The work every loop of a preset may still do in this frame, all together: loops inside loops within
+ * AVS's own limit could run for an hour. The engine fills it before each frame (index.ts), a loop
+ * takes what its turns will cost before it starts (`weigh`), here and in WebAssembly alike; one that
+ * would take more than there is gets the turns that fit, and then nothing is left. It is half a second
+ * of loops at the least; the heaviest of 15,202 presets takes a quarter of it, the next one a fiftieth.
+ */
+export const WORK = 1 << 29;
+export const workLeft: { value: number } = typeof WebAssembly === "object" && typeof WebAssembly.Global === "function"
+  ? new WebAssembly.Global({ value: "i32", mutable: true }, WORK) : { value: WORK };
+
+/** What one turn of a loop with this body costs: a step for each operation, sixteen for a function like sin. Loops inside it pay for themselves. */
+export function weigh(node: unknown): number {
+  if (node instanceof Ast.Assignment) return 1 + weigh(node.expr);
+  if (node instanceof Ast.UnaryExpr) return 1 + weigh(node.operand);
+  if (node instanceof Ast.BinaryExpr) return 1 + weigh(node.leftOperand) + weigh(node.rightOperand);
+  if (!(node instanceof Ast.FuncCall)) return 1;
+  const { args, funcName } = node;
+  if (funcName === "loop") return 1 + weigh(args[0]);
+  if (funcName === "while") return 1;
+  return args.reduce((sum, arg) => sum + weigh(arg), Object.hasOwn(MATH, funcName) ? 16 : 1);
+}
+
+/** How many of `count` turns fit in the work left, at `weight` each; takes them out of it. */
+function take(count: number, weight: number): number {
+  const fit = Math.floor(workLeft.value / weight);
+  workLeft.value = count > fit ? 0 : workLeft.value - count * weight;
+  return Math.min(count, fit);
+}
 /** gmegabuf: one for the page, as AVS had one for the process (shared with eel-wasm-backend.ts). */
 export const globalBuffer = new Float64Array(BUFFER);
 /** Each code instance's megabuf, made on first use (eel-wasm-backend.ts puts one here when it gives an instance back). */
@@ -297,6 +333,8 @@ const bufferOf = (scope: object): Float64Array => {
   if (!buffer) localBuffers.set(scope, (buffer = new Float64Array(BUFFER)));
   return buffer;
 };
+/** Whether a function that goes over so many slots may: each of them is a step. */
+const mayTouch = (slots: number): boolean => take(slots, 1) === slots;
 const slot = (index: number): number => {
   const position = Math.floor(index + 0.00001);
   return position >= 0 && position < BUFFER ? position : -1;
@@ -405,6 +443,7 @@ function compileCall(node: Ast.FuncCall): Run {
   const name = node.funcName;
   const args = node.args.map(compileNode);
   const [first, second, third] = args;
+  const weight = name === "loop" ? weigh(node.args[1]) : name === "while" ? weigh(node.args[0]) : 0;
   switch (name) {
     case "if": return (scope) => (eelTrue(first!(scope)) ? second!(scope) : third!(scope));
     case "above": return (scope) => (first!(scope) > second!(scope) ? 1 : 0);
@@ -425,14 +464,15 @@ function compileCall(node: Ast.FuncCall): Run {
       return result;
     };
     case "loop": return (scope) => {
-      const count = Math.min(BUFFER, Math.max(0, Math.floor(first!(scope))));
+      const asked = Math.floor(first!(scope));
+      const count = asked > 0 ? take(Math.min(asked, BUFFER), weight) : 0;
       let result = 0;
       for (let index = 0; index < count; index += 1) result = second!(scope);
       return result;
     };
     case "while": return (scope) => {
       let guard = 0;
-      while (eelTrue(first!(scope)) && guard < BUFFER) guard += 1;
+      while (eelTrue(first!(scope)) && guard < BUFFER && take(1, weight)) guard += 1;
       return 0;
     };
     case "assign":
@@ -454,7 +494,8 @@ function compileCall(node: Ast.FuncCall): Run {
         count += offset;
         offset = 0;
       }
-      if (count > 0 && offset < BUFFER) bufferOf(scope).fill(value, offset, Math.min(BUFFER, offset + count));
+      const end = Math.min(BUFFER, offset + count);
+      if (count > 0 && offset < BUFFER && mayTouch(end - offset)) bufferOf(scope).fill(value, offset, end);
       return dest;
     };
     case "memcpy": return (scope) => {
@@ -473,10 +514,7 @@ function compileCall(node: Ast.FuncCall): Run {
         from = 0;
       }
       count = Math.min(count, BUFFER - to, BUFFER - from);
-      if (count > 0) {
-        const memory = bufferOf(scope);
-        memory.copyWithin(to, from, from + count); // overlapping ranges as memmove
-      }
+      if (count > 0 && mayTouch(count)) bufferOf(scope).copyWithin(to, from, from + count); // overlapping ranges as memmove
       return dest;
     };
     // EEL2 frees the 65536-slot blocks above `top`; freed memory reads 0 again.
@@ -484,7 +522,7 @@ function compileCall(node: Ast.FuncCall): Run {
       const top = first!(scope);
       const block = 65536;
       const start = Math.max(0, Math.ceil(Math.trunc(top + 0.0001) / block) * block);
-      if (start < BUFFER) bufferOf(scope).fill(0, start);
+      if (start < BUFFER && mayTouch(BUFFER - start)) bufferOf(scope).fill(0, start);
       return top;
     };
     case "megabuf_set":

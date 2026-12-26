@@ -1,5 +1,6 @@
 import { ChevronDown, createElement, Eye, EyeOff, ImageOff, ImagePlus, Palette, Shuffle, SlidersHorizontal, type IconNode } from "lucide";
 
+import { placeChildren } from "../../dom";
 import { t } from "../../i18n";
 import { HALFTONE_MODES, HALFTONE_SHAPES, type HalftoneLook } from "./halftone";
 
@@ -8,7 +9,7 @@ import { HALFTONE_MODES, HALFTONE_SHAPES, type HalftoneLook } from "./halftone";
  * `Overlay` in Icons.tsx and HalftonePulse.tsx), as plain DOM in the visualization's layer of the
  * stage: the same markup and Tailwind classes (their rules in stage.css, in Tailwind 4.3.3's
  * order), lucide's icons, the same behaviour. Upstream hides them with its app's UI ("Hide UI");
- * here they are `.visualizer-panel__overlay`, which rests with the panel's toolbar (panels.css).
+ * here they are `.visualizer-panel__overlay`, which rests with the panel's toolbar (player-visualizer.css).
  * The words go through t(): in English they are voltviz's.
  *
  * Halftone Pulse's "Upload Image" is upstream's label with a hidden file input; the picture never
@@ -104,7 +105,7 @@ function eyeToggle(className: string, onToggle: () => void): { button: HTMLButto
       const label = shown ? t("Ukryj przyciski") : t("Pokaż przyciski");
       toggle.title = label;
       toggle.setAttribute("aria-label", label);
-      toggle.setAttribute("aria-pressed", String(shown));
+      toggle.setAttribute("aria-expanded", String(shown));
       toggle.replaceChildren(shown ? lucide(EyeOff, "eye-off", "w-4 h-4") : lucide(Eye, "eye", "w-4 h-4"));
     }
   };
@@ -127,7 +128,7 @@ export function iconsOverlay(container: HTMLElement, api: IconsApi): MountedOver
   });
   const render = (): void => {
     chip.textContent = name ? iconName(name) : "";
-    root.replaceChildren(...(showUI ? [...(name ? [chip] : []), shuffle] : []), eye.button);
+    placeChildren(root, [...(showUI ? [...(name ? [chip] : []), shuffle] : []), eye.button]);
     eye.render(showUI);
   };
   const unsubscribe = api.subscribe((next) => {
@@ -194,7 +195,7 @@ export function halftoneOverlay(container: HTMLElement, api: HalftoneApi, look: 
   // the button keeps its look and says which colours are on, as in voltviz.
   const neon = button("");
   const renderNeon = (): void => {
-    neon.className = `flex items-center justify-center gap-2 ${field} ${current.neon ? "bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200" : ""}`.trim();
+    neon.className = `flex items-center justify-center gap-2 ${field} focus-visible:ring-2 focus-visible:ring-purple-500 ${current.neon ? "bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200" : ""}`.trim();
     neon.replaceChildren(lucide(Palette, "palette", "w-4 h-4"), current.neon ? t("Kolory: neon") : t("Kolory: źródło"));
     neon.setAttribute("aria-pressed", String(current.neon));
   };
@@ -255,15 +256,20 @@ export function halftoneOverlay(container: HTMLElement, api: HalftoneApi, look: 
     render();
   });
   const row = element("div", "flex items-center gap-3");
+  // The pill's words change back after a moment; this says the failure aloud.
+  const spoken = element("span", "sr-only");
+  spoken.setAttribute("role", "status");
   const render = (): void => {
     style.setAttribute("aria-expanded", String(styleOpen));
     const chosen = picture.chosen();
+    spoken.textContent = unreadable ? t("Tego pliku nie da się wyświetlić") : "";
     uploadText.data = unreadable ? t("Tego pliku nie da się wyświetlić") : chosen ? t("Zmień obraz") : t("Wybierz obraz");
     upload.title = t("Twój obraz zamiast okładki: zostaje w przeglądarce, nigdzie nie jest wysyłany");
     cover.title = t("Wróć do okładki");
     cover.setAttribute("aria-label", cover.title);
-    row.replaceChildren(...(showUI ? [style, upload, ...(chosen ? [cover] : [])] : []), eye.button);
-    root.replaceChildren(...(showUI && styleOpen ? [card] : []), row);
+    if (!chosen && document.activeElement === cover) upload.focus({ preventScroll: true });
+    placeChildren(row, [...(showUI ? [style, upload, ...(chosen ? [cover] : [])] : []), eye.button]);
+    placeChildren(root, [...(showUI && styleOpen ? [card] : []), row, spoken]);
     eye.render(showUI);
   };
   render();

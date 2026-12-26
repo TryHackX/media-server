@@ -157,7 +157,7 @@ const parsed = new Map<string, StrokeGlyph>();
 export function strokeChar(char: string): string | null {
   if (char in GLYPHS) return char;
   const plain = char.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const mapped = plain === "Ł" ? "L" : plain === "ł" ? "l" : plain === "ß" ? "s" : plain;
+  const mapped = plain === "Ł" ? "L" : plain === "ł" ? "l" : plain;
   return mapped.length === 1 && mapped in GLYPHS ? mapped : null;
 }
 

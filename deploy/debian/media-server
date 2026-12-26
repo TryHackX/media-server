@@ -1,0 +1,17 @@
+#!/bin/sh
+# The server's commands as the README writes them: sudo media-server check
+# They run as the account of the service. Only `migrate` changes tables, so it takes the
+# configuration of the account that may, and root alone reads that one.
+release=/opt/tryhackx-media-server/current
+settings=/etc/tryhackx-media-server
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "sudo media-server $*" >&2
+    exit 1
+fi
+# The service may not enter the folder this was typed in, so files are given with their full path.
+cd /
+if [ "${1:-}" = migrate ]; then
+    exec "$release/.venv/bin/python" -m media_server --config "$settings/config.migrate.toml" "$@"
+fi
+exec runuser -u www-data -- "$release/.venv/bin/python" -m media_server --config "$settings/config.local.toml" "$@"

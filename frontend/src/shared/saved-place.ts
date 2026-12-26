@@ -4,6 +4,9 @@ import type { MediaItem } from "./types";
 const FLOOR = 0.02;
 const CEILING = 0.95;
 
+/** How far on the place in a film or a recording is remembered while nobody touches it. */
+export const PROGRESS_SECONDS = 20;
+
 export type SavedPlace = Pick<MediaItem, "id" | "position_ms" | "progress">;
 
 /** Where a film stopped at `positionMs` is said to have been left: nowhere at its very start and in its credits. */

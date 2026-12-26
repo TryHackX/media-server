@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import { showToast } from "../toast";
+import { onCalmChange } from "./calm";
 import { failedPresets, type FailedPresets } from "./failed-presets";
 import { amongFavorites } from "./random-next";
 import { readStored, writeStored } from "./storage";
@@ -38,7 +39,7 @@ export interface ChoiceSetup {
   has?(id: string): boolean;
   /** What › steps through from a pinned preset, when that is not the whole list. */
   steps?(): readonly string[];
-  /** What Auto deals when it is not dealing favourites (Shadery: what follows the music). */
+  /** What Auto deals when it is not dealing favourites (Shadery: what follows the music; in the calm mode nothing that flashes by nature). */
   dealt?(id: string): boolean;
   /** Presets Auto deals as one (VoltViz: a visualization with its variants). */
   card?(id: string): string;
@@ -87,6 +88,10 @@ export class PresetChoice {
     this.aside.clear();
     this.tries = 0;
   };
+  /** The calm mode may forbid what Auto has just dealt (a visualization that flashes by nature). */
+  private readonly calmed = onCalmChange(() => {
+    if (this.auto && !this.favorites && this.onScreen && this.setup.dealt?.(this.onScreen) === false) this.hurry();
+  });
 
   public constructor(private readonly setup: ChoiceSetup) {
     const { options, key, visualizer } = setup;
@@ -102,6 +107,7 @@ export class PresetChoice {
 
   public dispose(): void {
     window.removeEventListener("online", this.online);
+    this.calmed();
   }
 
   /** "auto", or the preset pinned. */

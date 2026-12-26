@@ -1,27 +1,9 @@
 #!/usr/bin/env bash
-# TryHackX Media Server - instalator i konfigurator dla Debiana 13.
+# TryHackX Media Server - the installer for Debian 13. What it can do: --help (--lang en --help for English).
 #
-#   sudo bash zainstaluj-debian.sh                       instalacja z pytaniami; gdy serwer juz jest - zmiana ustawien
-#   sudo bash zainstaluj-debian.sh --lang en             the same in English
-#        bash zainstaluj-debian.sh --dry-run             tryb probny: cala sciezka, ale kazda zmiana jest tylko opisana
-#   sudo bash zainstaluj-debian.sh --answers plik.toml   bez pytan: odpowiedzi z pliku (przyklady: installer/debian/examples)
-#   sudo bash zainstaluj-debian.sh --zmien [CO]          foldery | dostep | admin | aktualizacja | migracje | vps
-#   sudo bash zainstaluj-debian.sh --odnow               wymiana certyfikatu serwera domowego bez przerwy (tryb przez VPS)
-#   sudo bash zainstaluj-debian.sh --odinstaluj          usuniecie tego, co instalator zalozyl (mediow nie dotyka nigdy)
-#   sudo bash zainstaluj-debian.sh --status              co jest zainstalowane
-#
-# Dodatkowo: --plain (pytania bez okien whiptail), --log PLIK, -h/--help.
-# English names of the options: --reconfigure, --rotate, --uninstall.
-#
-# Dwie wersje instalacji (i dwa male ksztalty) - opis w docs/INSTALL-DEBIAN.md:
-#   S  samodzielny serwer publiczny (wlasna domena, Let's Encrypt)
-#   P  prywatny serwer domowy za publicznym VPS-em (adres domowy zostaje ukryty)
-#   D  tylko siec domowa (HTTP)          C  tylko ten komputer
-#
-# Skrypt pyta, uruchamia polecenia systemu i raportuje; kazda decyzje - pakiety,
-# pliki Apache, reguly zapory, SQL - podejmuje przetestowany pomocnik w Pythonie
-# (installer/setup_helper). Plik celowo bez polskich znakow: teksty sa w
-# installer/debian/lang/*.sh.
+# This script asks, runs the system's commands and reports; every decision (packages, Apache files, firewall
+# rules, SQL) belongs to the tested helper in Python (installer/setup_helper). No Polish letters here on
+# purpose: the texts are in installer/debian/lang/*.sh.
 set -euo pipefail
 
 # `su` without the dash keeps the user's PATH, which on Debian has no /usr/sbin: a2enmod, ufw and
@@ -61,11 +43,6 @@ STEP_COUNT=0
 WARNINGS=()
 declare -A MSG=() A=() E=() P=() R=() ST=()
 
-usage() {
-    # The comment block at the top of this file.
-    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
-}
-
 option_value() {
     if [[ $# -lt 2 || -z "${2:-}" ]]; then
         printf 'Opcja %s wymaga wartosci / option %s needs a value\n' "$1" "$1" >&2
@@ -87,10 +64,9 @@ while [[ $# -gt 0 ]]; do
         --status) MODE="status"; shift ;;
         --plain|--bez-okien) FORCE_PLAIN=1; shift ;;
         --log) option_value "$@"; LOG_FILE="$2"; shift 2 ;;
-        -h|--help) usage; exit 0 ;;
+        -h|--help|--pomoc) MODE="help"; shift ;;
         *)
-            usage >&2
-            printf '\nNieznana opcja / unknown option: %s\n' "$1" >&2
+            printf 'Nieznana opcja / unknown option: %s (--help)\n' "$1" >&2
             exit 2 ;;
     esac
 done
@@ -129,7 +105,9 @@ RELEASE_SCRIPT="${TRYHACKX_RELEASE_SCRIPT:-$THX_ROOT/scripts/release-debian.sh}"
 
 load_language() {
     # shellcheck source=/dev/null
-    source "$THX_INSTALLER/debian/lang/${LANG_CODE:-pl}.sh"
+    source "$THX_INSTALLER/debian/lang/$LANG_CODE.sh"
+    # Every program the installer starts answers in it too.
+    export MEDIA_SERVER_LANGUAGE="$LANG_CODE"
 }
 
 ensure_utf8() {
@@ -180,6 +158,11 @@ main() {
     ensure_utf8
     if [[ -z "$LANG_CODE" ]]; then LANG_CODE="pl"; fi
     load_language
+    if [[ "$MODE" == "help" ]]; then
+        t help.text
+        printf '\n'
+        return 0
+    fi
     trap on_exit EXIT
     # Without these a dropped SSH connection ends bash with the code of the last command - 0 - and
     # on_exit takes a change broken off in the middle for a finished one.

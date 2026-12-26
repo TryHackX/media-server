@@ -104,7 +104,7 @@ def test_one_bad_record_fails_alone_and_the_queue_goes_on(monkeypatch, tmp_path:
     client = _Client({
         "Broken": ValueError("invalid literal for int() with base 10: '2006-2010'"),
         "Good": Match(candidate=None, confidence=0, reasons=["nothing found"]),
-        "Odd": FilmwebError("Filmweb returned an unreadable record for 7"),
+        "Odd": FilmwebError("Nie udało się odczytać odpowiedzi Filmwebu", "7"),
     })
 
     report = run_title_worker(database=DATABASE, cache_path=tmp_path, limit=50, client=client)
@@ -116,7 +116,7 @@ def test_one_bad_record_fails_alone_and_the_queue_goes_on(monkeypatch, tmp_path:
     # Each failure is pinned on its row, with a pause that grows with the streak.
     failures = connection.failures()
     assert [(params[1], params[2], params[3]) for params in failures] == [(1, 3600, 1), (3, 24 * 3600, 3)]
-    assert failures[0][0].startswith("ValueError: invalid literal")
+    assert failures[0][0].startswith("Nie udało się odczytać odpowiedzi Filmwebu\tValueError: invalid literal")
 
 
 def test_when_filmweb_stops_answering_the_run_stops(monkeypatch, tmp_path: Path) -> None:
@@ -124,7 +124,7 @@ def test_when_filmweb_stops_answering_the_run_stops(monkeypatch, tmp_path: Path)
     connection = _Connection()
     lookups = [_lookup(index, f"Title {index}") for index in range(1, 7)]
     _worker(monkeypatch, connection, lookups)
-    down = FilmwebUnavailable("Filmweb request failed: HTTP 503")
+    down = FilmwebUnavailable("Filmweb nie odpowiada", "HTTP 503")
     client = _Client({f"Title {index}": down for index in range(1, 7)})
 
     report = run_title_worker(database=DATABASE, cache_path=tmp_path, limit=50, client=client)

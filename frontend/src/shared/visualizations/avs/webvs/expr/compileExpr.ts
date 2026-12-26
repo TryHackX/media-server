@@ -11,7 +11,6 @@ import keys from "lodash-es/keys";
 import map from "lodash-es/map";
 import { default as pr } from "lodash-es/partialRight";
 import pick from "lodash-es/pick";
-import takeRight from "lodash-es/takeRight";
 import union from "lodash-es/union";
 import uniq from "lodash-es/uniq";
 import values from "lodash-es/values";
@@ -271,15 +270,6 @@ function generateJs(codeAst: ICodeAst, tables: ISymbolTables, jsFuncs: string[])
                         generateNode(ast.args[2]),
                         ")",
                     ].join("");
-                case "select":
-                    const code = ["((function() {"];
-                    code.push("switch(" + generateNode(ast.args[0]) + ") {");
-                    each(takeRight(ast.args, ast.args.length - 1), (arg, i) => {
-                        code.push("case " + i + ": return " + generateNode(arg) + ";");
-                    });
-                    code.push("default : throw new Error('Unknown selector value in select');");
-                    code.push("}}).call(this))");
-                    return code.join("");
                 case "sqr":
                     return "(Math.pow((" + generateNode(ast.args[0]) + "),2))";
                 case "band":
@@ -406,21 +396,6 @@ function generateGlsl(codeAst: ICodeAst, tables: ISymbolTables, glslFuncs: strin
                         generateNode(ast.args[2]),
                         ")",
                     ].join("");
-                case "select": {
-                    const selectExpr = generateNode(ast.args[0]);
-                    const generateSelect = (args, i) => {
-                        if (args.length === 1) {
-                            return generateNode(args[0]);
-                        } else {
-                            return [
-                                "((" + selectExpr + " === " + i + ")?",
-                                "(" + generateNode(args[0]) + "):",
-                                "(" + generateSelect(takeRight(args, args.length - 1), i + 1) + "))",
-                            ].join("");
-                        }
-                    };
-                    return generateSelect(takeRight(ast.args, ast.args.length - 1), 0);
-                }
                 case "sqr":
                     return "(pow((" + generateNode(ast.args[0]) + "), 2))";
                 case "band":
@@ -523,9 +498,6 @@ const funcArgLengths: {[funcName: string]: ArgLength} = {
     min: 2,
     pow: 2,
     rand: 1,
-    select: {
-        min: 2,
-    },
     sin: 1,
     sqr: 1,
     sqrt: 1,
@@ -555,10 +527,10 @@ const glslFuncCode = {
 
 /** Fork: what would make a call fail to compile (unknown function, wrong argument count), or null. */
 function callProblem(ast: Ast.FuncCall): string | null {
-    const requiredArgLength = funcArgLengths[ast.funcName];
-    if (requiredArgLength === undefined) {
+    if (!Object.hasOwn(funcArgLengths, ast.funcName)) {
         return "Unknown function " + ast.funcName;
     }
+    const requiredArgLength = funcArgLengths[ast.funcName];
     if (isNumber(requiredArgLength)) {
         if (ast.args.length !== requiredArgLength) {
             return ast.funcName + " accepts " + requiredArgLength + " arguments";

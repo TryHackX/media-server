@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { english } from "../i18n-en.ts";
+import english from "../i18n-en/visualizers.ts";
 import { provideDictionary, setLanguage, t } from "../i18n.ts";
 import { BUDGET_STEP, BUDGET_WINDOW, PictureBudget, UP_WAIT_MAX_MS, UP_WAIT_MS } from "./geiss/budget.ts";
 import { GEISS_MAPS, geissMap, geissMapId, mapRatings } from "./geiss/maps.ts";

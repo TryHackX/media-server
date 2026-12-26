@@ -36,7 +36,7 @@ final class CatalogTransferGateway
         private readonly string $transferBaseUrl = '/media-transfer'
     ) {
         if ($this->encodedTransferKey === '') {
-            throw new BridgeRequestException('Brak klucza transferowego.');
+            throw new BridgeRequestException();
         }
     }
 
@@ -87,7 +87,7 @@ final class CatalogTransferGateway
         int $maxStreams = 0
     ): array {
         if ($mediaItemId < 1) {
-            throw new BridgeRequestException('Nieprawidłowy identyfikator pliku.');
+            throw new BridgeRequestException();
         }
         $inline = $purpose !== TransferToken::PURPOSE_DOWNLOAD;
         $item = $this->findOne($mediaItemId);
@@ -200,7 +200,7 @@ final class CatalogTransferGateway
             $entry = [
                 'root' => $item['root_slug'],
                 'path' => $item['relative_path'],
-                'archive_name' => $item['root_slug'] . '/' . str_replace('\\', '/', $item['relative_path']),
+                'archive_name' => $item['root_slug'] . '/' . strtr($item['relative_path'], '\\', '_'),
             ];
             if (!PermissionGroups::allowsExtension($allowed, $item['file_extension'])
                 || !TransferToken::sealableItem($entry)) {
@@ -305,7 +305,7 @@ final class CatalogTransferGateway
             'selection' => 'can_download_selection',
             'folder' => 'can_download_folder',
             'library' => 'can_download_library',
-            default => throw new BridgeRequestException('Nieznany rodzaj pobierania.'),
+            default => throw new BridgeRequestException(),
         };
         if (($this->effective($identity)[$flag] ?? false) !== true) {
             throw new BridgeAuthorizationException(match ($scope) {
@@ -328,9 +328,7 @@ final class CatalogTransferGateway
     private function assertExtensionAllowed(LegacyIdentity $identity, ?string $extension): void
     {
         if (!PermissionGroups::allowsExtension($this->allowedExtensions($identity), $extension)) {
-            throw new BridgeAuthorizationException(
-                'Twoja grupa nie może pobierać plików z rozszerzeniem .' . ($extension ?? '?') . '.'
-            );
+            throw new BridgeAuthorizationException('Twoja grupa nie może pobierać plików tego rodzaju.');
         }
     }
 
@@ -549,7 +547,7 @@ final class CatalogTransferGateway
     private static function normalizeIds(array $values): array
     {
         if ($values === [] || count($values) > self::MAX_ARCHIVE_ITEMS) {
-            throw new BridgeRequestException('Nieprawidłowa liczba plików.');
+            throw new BridgeRequestException();
         }
         $ids = [];
         foreach ($values as $value) {
@@ -558,10 +556,10 @@ final class CatalogTransferGateway
             } elseif (is_string($value) && preg_match('/\A[1-9][0-9]*\z/D', $value) === 1) {
                 $id = filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
                 if (!is_int($id)) {
-                    throw new BridgeRequestException('Nieprawidłowy identyfikator pliku.');
+                    throw new BridgeRequestException();
                 }
             } else {
-                throw new BridgeRequestException('Nieprawidłowy identyfikator pliku.');
+                throw new BridgeRequestException();
             }
             $ids[$id] = $id;
         }
@@ -570,8 +568,8 @@ final class CatalogTransferGateway
 
     private static function fileName(string $relativePath): string
     {
-        $normalized = str_replace('\\', '/', $relativePath);
-        $name = basename($normalized);
+        // On Linux a backslash is part of a name, and Windows would not save a file called so.
+        $name = strtr(substr((string) strrchr('/' . $relativePath, '/'), 1), '\\', '_');
         return $name !== '' && $name !== '.' ? $name : 'media.bin';
     }
 
@@ -579,7 +577,7 @@ final class CatalogTransferGateway
     {
         $name = trim($name);
         if ($name === '' || strlen($name) > 512 || strpbrk($name, "\0\r\n") !== false) {
-            throw new BridgeRequestException('Nieprawidłowa nazwa archiwum.');
+            throw new BridgeRequestException();
         }
         return str_ends_with(strtolower($name), '.zip') ? $name : $name . '.zip';
     }

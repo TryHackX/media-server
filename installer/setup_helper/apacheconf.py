@@ -28,6 +28,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from .texts import say
+
 MANAGED_MARKER = "# TRYHACKX-MEDIA-SERVER-MANAGED"
 DOCROOT_MARKER = "#TRYHACKX-PREVIOUS#"
 VHOST_OFF_MARKER = "#TRYHACKX-OFF# "
@@ -47,9 +49,16 @@ PRIVATE_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/
 # nor which program: the product's name is the owner's brand too (audit P2-7).
 ORIGIN_SERVER_NAME = "origin.invalid"
 
+# An address that is a key (a ticket to a file, a guest link of the older kind) must stand in no log, at home or on the VPS.
+UNLOGGED = (
+    'SetEnvIf Request_URI "^/media-transfer/" no_log',
+    'SetEnvIfExpr "%{QUERY_STRING} =~ /(^|&)token=/" no_log',
+)
+LOG_CONDITION = "env=!no_log"
+
 # Directives of the example file → modules that must be loaded for them to parse.
 BASE_MODULES = ("alias_module", "authz_core_module", "authz_host_module", "dir_module", "env_module",
-                "headers_module", "mime_module", "proxy_module", "proxy_http_module")
+                "headers_module", "mime_module", "proxy_module", "proxy_http_module", "setenvif_module")
 TLS_MODULES = ("ssl_module", "socache_shmcb_module")
 
 MODES = ("local", "lan", "direct", "vps")
@@ -66,7 +75,7 @@ def forward_slashes(path: str) -> str:
 def _quote_path(path: str) -> str:
     cleaned = forward_slashes(path)
     if '"' in cleaned or "\n" in cleaned or "\r" in cleaned or "${" in cleaned:
-        raise ApacheConfError(f"Ścieżki nie da się zapisać w konfiguracji Apache: {path!r}")
+        raise ApacheConfError(say("Ścieżki nie da się zapisać w konfiguracji Apache: {path!r}", path=path))
     return cleaned
 
 
@@ -76,7 +85,7 @@ def normalise_addresses(addresses: Sequence[str]) -> list[str]:
         try:
             address = str(ipaddress.ip_address(raw.strip()))
         except ValueError as exc:
-            raise ApacheConfError(f"„{raw}” nie jest adresem IP") from exc
+            raise ApacheConfError(say("„{raw}” nie jest adresem IP", raw=raw)) from exc
         if address not in result:
             result.append(address)
     return result
@@ -86,12 +95,18 @@ def normalise_host_name(name: str) -> str:
     """A public host name as it may appear in ServerName and in a redirect target."""
     candidate = name.strip().rstrip(".").lower()
     try:
+        ipaddress.ip_address(candidate.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        raise ApacheConfError(say("„{name}” to adres IP, a certyfikat wystawia się na nazwę — podaj domenę, np. media.example.org", name=name))
+    try:
         candidate = candidate.encode("idna").decode("ascii")
     except UnicodeError as exc:
-        raise ApacheConfError(f"„{name}” nie jest poprawną nazwą hosta") from exc
+        raise ApacheConfError(say("„{name}” nie jest poprawną nazwą hosta", name=name)) from exc
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if len(candidate) > 253 or re.fullmatch(rf"{label}(?:\.{label})+", candidate) is None:
-        raise ApacheConfError(f"„{name}” nie jest poprawną nazwą hosta (oczekiwano np. media.example.org)")
+        raise ApacheConfError(say("„{name}” nie jest poprawną nazwą hosta (oczekiwano np. media.example.org)", name=name))
     return candidate
 
 
@@ -103,7 +118,7 @@ def access_lines(mode: str, vps_addresses: Sequence[str] = (), allow_lan: bool =
     if mode == "vps":
         addresses = normalise_addresses(vps_addresses)
         if not addresses:
-            raise ApacheConfError("Tryb przez VPS wymaga co najmniej jednego adresu VPS")
+            raise ApacheConfError(say("Tryb przez VPS wymaga co najmniej jednego adresu VPS"))
         lines.append("Require ip " + " ".join(addresses))
     if mode == "lan" or (mode == "vps" and allow_lan):
         lines.append("Require ip " + " ".join(PRIVATE_RANGES))
@@ -133,15 +148,15 @@ def required_modules(mode: str) -> tuple[str, ...]:
 def render_wamp_conf(template: str, conf: WampConf) -> str:
     """The alias file for one installation, built from the project's WAMP example."""
     if conf.mode not in MODES:
-        raise ApacheConfError(f"Nieznany tryb dostępu: {conf.mode}")
+        raise ApacheConfError(say("Nieznany tryb dostępu: {mode}", mode=conf.mode))
     if not 1 <= conf.service_port <= 65535:
-        raise ApacheConfError("Port usługi musi mieścić się w zakresie 1..65535")
+        raise ApacheConfError(say("Port usługi musi mieścić się w zakresie 1..65535"))
     root = _quote_path(conf.root)
     lines = template.replace("\r\n", "\n").split("\n")
 
     define_at = [i for i, line in enumerate(lines) if line.startswith("Define TRYHACKX_MEDIA_ROOT ")]
     if len(define_at) != 1:
-        raise ApacheConfError("Szablon Apache nie ma dokładnie jednej linii Define TRYHACKX_MEDIA_ROOT")
+        raise ApacheConfError(say("Szablon Apache nie ma dokładnie jednej linii Define TRYHACKX_MEDIA_ROOT"))
     body = lines[define_at[0] + 1:]
 
     access = access_lines(conf.mode, conf.vps_addresses, conf.allow_lan)
@@ -158,19 +173,19 @@ def render_wamp_conf(template: str, conf: WampConf) -> str:
     # bridge script, the bridge route and the transfer route. A fifth would be a
     # route this module does not know how to close.
     if grants != 4:
-        raise ApacheConfError(f"Szablon Apache ma {grants} reguł „Require all granted”, oczekiwano 4")
+        raise ApacheConfError(say("Szablon Apache ma {grants} reguł „Require all granted”, oczekiwano 4", grants=grants))
     text = "\n".join(replaced)
 
     upstream = "http://127.0.0.1:8765/"
     if text.count(upstream) != 2:
-        raise ApacheConfError("Szablon Apache nie ma dwóch linii trasy transferu na porcie 8765")
+        raise ApacheConfError(say("Szablon Apache nie ma dwóch linii trasy transferu na porcie 8765"))
     text = text.replace(upstream, f"http://127.0.0.1:{conf.service_port}/")
 
     described = {
-        "local": "tylko ten komputer (localhost)",
-        "lan": "sieć domowa, HTTP bez szyfrowania",
-        "direct": "własna domena wprost na tym komputerze (HTTPS)",
-        "vps": "przez VPS (reverse proxy); HTTPS tylko dla adresów VPS",
+        "local": "Tylko ten komputer (localhost)",
+        "lan": "Sieć domowa, HTTP bez szyfrowania",
+        "direct": "Własna domena, HTTPS",
+        "vps": "Przez VPS, HTTPS tylko dla adresów VPS",
     }[conf.mode]
     header = [
         f"{MANAGED_MARKER} v1",
@@ -186,7 +201,7 @@ def render_wamp_conf(template: str, conf: WampConf) -> str:
     tail: list[str] = []
     if conf.mode in {"direct", "vps"}:
         if not conf.certificate_file or not conf.certificate_key_file:
-            raise ApacheConfError("Tryb z HTTPS wymaga pliku certyfikatu i pliku klucza")
+            raise ApacheConfError(say("Tryb z HTTPS wymaga pliku certyfikatu i pliku klucza"))
         certificate = _quote_path(conf.certificate_file)
         key = _quote_path(conf.certificate_key_file)
         tail += ["", "# ————— HTTPS —————"]
@@ -238,6 +253,11 @@ def render_wamp_conf(template: str, conf: WampConf) -> str:
                 f'    SSLCertificateKeyFile "{key}"',
                 "</VirtualHost>",
             ]
+
+        # Without a line of its own a host writes to WAMP's log, tickets and all. INSTALL_DIR is WAMP's.
+        log = ["", "    <IfDefine INSTALL_DIR>", *(f"        {line}" for line in UNLOGGED),
+               f'        CustomLog "${{INSTALL_DIR}}/logs/access.log" common {LOG_CONDITION}', "    </IfDefine>"]
+        tail = [line for entry in tail for line in ([*log, entry] if entry == "</VirtualHost>" else [entry])]
 
     result = "\n".join(header) + "\n" + text.rstrip("\n") + "\n" + ("\n".join(tail) + "\n" if tail else "")
     return result
@@ -315,8 +335,7 @@ def set_document_root(text: str, document_root: str) -> tuple[str, dict[str, obj
     host = _local_host(find_virtual_hosts(text))
     if host is None or host.document_root_line is None:
         raise ApacheConfError(
-            "W httpd-vhosts.conf nie ma hosta wirtualnego na porcie 80 z linią DocumentRoot — "
-            "kreator nie wie, którą linię zmienić"
+            say("W httpd-vhosts.conf nie ma hosta wirtualnego na porcie 80 z linią DocumentRoot — kreator nie wie, którą linię zmienić")
         )
     at = host.document_root_line
     indent = _DOCROOT.match(lines[at]).group(1)  # type: ignore[union-attr]
@@ -379,6 +398,12 @@ def comment_out_hosts(text: str, port: int = 443) -> tuple[str, list[str]]:
         for index in range(host.start, host.end + 1):
             lines[index] = VHOST_OFF_MARKER + lines[index]
     return newline.join(lines), list(reversed(names))
+
+
+def commented_hosts(text: str) -> list[str]:
+    """The names of the hosts ``comment_out_hosts`` switched off in this file."""
+    marked = [line[len(VHOST_OFF_MARKER):] for line in text.replace("\r\n", "\n").split("\n") if line.startswith(VHOST_OFF_MARKER)]
+    return [host.server_name or " ".join(host.addresses) for host in find_virtual_hosts("\n".join(marked))]
 
 
 def restore_commented_hosts(text: str) -> tuple[str, bool]:

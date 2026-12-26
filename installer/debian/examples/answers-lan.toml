@@ -1,4 +1,4 @@
-# Plik odpowiedzi: kształt D — tylko sieć domowa, zwykłe HTTP.
+# Plik odpowiedzi: „Sieć domowa” (D), zwykłe HTTP.
 #
 # Hasła i sesje lecą wtedy po sieci domowej tekstem. Wolno to zrobić w sieci,
 # którą się kontroluje; aplikacji nie da się wtedy zainstalować na telefonie.

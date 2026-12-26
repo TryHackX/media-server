@@ -1,10 +1,10 @@
+import { createDialog } from "./dialog";
 import { el } from "./dom";
+import { field } from "./fields";
 import { icon } from "./icons";
 import { t } from "./i18n";
-import { openModal } from "./modal";
-import { dismiss } from "./motion";
 
-export interface ConfirmOptions {
+interface ConfirmOptions {
   title: string;
   /** What will happen, in a sentence. Shown under the title. */
   message: string;
@@ -22,22 +22,11 @@ export interface ConfirmOptions {
 
 let sequence = 0;
 
-/**
- * "Are you sure?", asked by the application rather than by the browser.
- *
- * `window.confirm` was the last piece of the interface the browser drew itself:
- * a grey system box in the system's language, naming the server's address,
- * which on a phone covers the page it is asking about — and which a browser may
- * silently stop showing ("prevent this page from creating additional dialogs"),
- * after which every delete button did nothing at all. This is an ordinary dialog
- * of this application: same look, same language, modal, Escape and the backdrop
- * mean "no".
- *
- * Resolves true only when the confirming button was pressed.
- */
+/** "Are you sure?" True only when the confirming button was pressed. */
 export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
-    const id = `confirm-dialog-${++sequence}`;
+    const text = `confirm-text-${++sequence}`;
+    let agreed = false;
     const confirm = el(
       "button",
       { className: `button ${options.danger ? "button--danger" : "button--primary"}`, attrs: { type: "button" } },
@@ -45,62 +34,53 @@ export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
       options.confirmLabel ?? t("Potwierdź")
     );
     const cancel = el("button", { className: "button button--secondary", attrs: { type: "button" } }, t("Anuluj"));
-    const close = el("button", { className: "icon-button", attrs: { type: "button", "aria-label": t("Zamknij") } }, icon("close"));
-    const backdrop = el("button", { className: "dialog__backdrop", attrs: { type: "button", tabindex: "-1", "aria-label": t("Zamknij") } });
-    const typed = options.typeToConfirm
-      ? el("input", { className: "input", attrs: { type: "text", autocomplete: "off", spellcheck: "false", autocapitalize: "off" } }) as HTMLInputElement
-      : null;
-    const typedField = typed && options.typeToConfirm
-      ? el("label", { className: "field" }, el("span", { className: "field__label", text: options.typeToConfirm.label }), typed)
-      : null;
-    if (typed && options.typeToConfirm) {
-      const expected = options.typeToConfirm.expected;
-      const matches = (): boolean => typed.value.trim() === expected;
-      (confirm as HTMLButtonElement).disabled = true;
-      typed.addEventListener("input", () => { (confirm as HTMLButtonElement).disabled = !matches(); });
+    const typed = options.typeToConfirm ? el("input", { className: "input", attrs: { type: "text", autocomplete: "off", spellcheck: "false", autocapitalize: "off" } }) : null;
+    if (typed) {
+      const matches = (): boolean => typed.value.trim() === options.typeToConfirm?.expected;
+      confirm.disabled = true;
+      typed.addEventListener("input", () => { confirm.disabled = !matches(); });
       typed.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && matches()) {
-          event.preventDefault();
-          (confirm as HTMLButtonElement).click();
-        }
+        if (event.key !== "Enter" || !matches()) return;
+        event.preventDefault();
+        confirm.click();
       });
     }
-    const dialog = el(
-      "div",
-      {
-        className: "dialog dialog--confirm",
-        attrs: { role: "alertdialog", "aria-modal": "true", "aria-labelledby": `${id}-title`, "aria-describedby": `${id}-text` }
-      },
-      backdrop,
-      el(
-        "section",
-        { className: "dialog__panel dialog__panel--compact" },
-        el("header", { className: "dialog__header" }, el("h2", { text: options.title, attrs: { id: `${id}-title` } }), close),
-        el(
-          "div",
-          { className: "dialog__body" },
-          el("p", { text: options.message, attrs: { id: `${id}-text` } }),
-          typedField,
-          el("div", { className: "dialog__actions" }, cancel, confirm)
-        )
-      )
-    );
-    let release: () => void = () => undefined;
-    let settled = false;
-    const finish = (answer: boolean): void => {
-      if (settled) return;
-      settled = true;
-      release();
-      dismiss(dialog);
-      resolve(answer);
-    };
-    confirm.addEventListener("click", () => finish(true));
-    cancel.addEventListener("click", () => finish(false));
-    close.addEventListener("click", () => finish(false));
-    backdrop.addEventListener("click", () => finish(false));
-    // A page that is going away takes its question with it.
-    document.addEventListener("media:route-will-change", () => finish(false), { once: true });
-    document.body.append(dialog);
-    release = openModal(dialog, { onEscape: () => finish(false), initialFocus: typed ?? (options.danger ? cancel : confirm) });
+    const dialog = createDialog(
+      { title: options.title, role: "alertdialog", describedBy: text, panelClass: "dialog__panel--compact", closed: () => resolve(agreed) },
+      el("div", { className: "dialog__body" },
+        el("p", { text: options.message, attrs: { id: text } }),
+        typed && options.typeToConfirm ? field(options.typeToConfirm.label, typed) : null,
+        el("div", { className: "dialog__actions" }, cancel, confirm)));
+    confirm.addEventListener("click", () => {
+      agreed = true;
+      dialog.close();
+    });
+    cancel.addEventListener("click", dialog.close);
+    dialog.open(typed ?? (options.danger ? cancel : confirm));
   });
+}
+
+/**
+ * For a window with something in it that would be lost: Escape, Back, a pull or
+ * a press beside it close it at once only while there is nothing to lose.
+ */
+export function closeOrAsk(unsaved: () => boolean, close: () => void): () => void {
+  let asking = false;
+  return () => {
+    if (asking) return;
+    if (!unsaved()) {
+      close();
+      return;
+    }
+    asking = true;
+    void confirmDialog({
+      title: t("Porzucić zmiany?"),
+      message: t("Zmiany w tym oknie nie są jeszcze zapisane."),
+      confirmLabel: t("Porzuć zmiany"),
+      danger: true
+    }).then((agreed) => {
+      asking = false;
+      if (agreed) close();
+    });
+  };
 }

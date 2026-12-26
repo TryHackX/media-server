@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.util
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -61,6 +64,7 @@ def _install_args(**overrides: object) -> argparse.Namespace:
         "ffmpeg_path": "ffmpeg",
         "base_url": None,
         "proxy_trusted": None,
+        "no_title_lookup": False,
     }
     return argparse.Namespace(**{**defaults, **overrides})
 
@@ -182,6 +186,20 @@ def test_a_placeholder_config_stops_the_install_before_the_environment_is_built(
     assert "Klucz transferowy" in capsys.readouterr().err
 
 
+def test_the_settings_can_be_checked_before_anything_is_stopped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "films").mkdir()
+    config = tmp_path / "config.local.toml"
+    assert install.main(["--check-config", "--config", str(config)]) == 1 and "nie ma tego pliku" in capsys.readouterr().err
+    good = install._build_config(_install_args(), {"films": tmp_path / "films"}, "a-long-enough-password", tmp_path / "t", tmp_path / "s")
+    for text, expected in ((good, ""), (good.replace("port = 8765", 'port = "x"', 1), "port"),
+                           (good + '\n[session]\nname = "a b"\n', "session.name")):
+        config.write_text(text, encoding="utf-8")
+        code = install.main(["--check-config", "--config", str(config)])
+        said = capsys.readouterr()
+        assert code == (1 if expected else 0) and expected in said.err and said.out == "", said.err
+        assert config.read_text(encoding="utf-8") == text and sorted(path.name for path in tmp_path.iterdir()) == ["config.local.toml", "films"]
+
+
 def test_a_usable_config_is_accepted_without_being_rewritten(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -197,7 +215,7 @@ def test_a_usable_config_is_accepted_without_being_rewritten(
 
     assert install.main(["--config", str(config), "--config-only", "--dry-run"]) == 0
     assert config.read_text(encoding="utf-8") == before
-    assert "nie zostanie nadpisana" in capsys.readouterr().out
+    assert "zostaje bez zmian" in capsys.readouterr().out
 
 
 def test_generated_config_stores_in_tree_paths_relative_to_project(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -296,6 +314,23 @@ def test_lock_files_pin_runtime_dependencies_with_hashes() -> None:
     assert "--hash=sha256:" in runtime and "--hash=sha256:" in dev
     # Universal resolution keeps platform-specific pins behind environment markers.
     assert "sys_platform" in runtime
+
+
+def test_the_files_github_reads_name_the_versions_of_the_locks(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location("lock_deps", install.PROJECT_ROOT / "scripts" / "lock-deps.py")
+    assert spec is not None and spec.loader is not None
+    lock_deps = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lock_deps)
+    for name in ("requirements.lock", "requirements-dev.lock"):
+        shutil.copy(install.PROJECT_ROOT / name, tmp_path / name)
+    lock_deps.write_pins(tmp_path)
+    for name in ("requirements.txt", "requirements-dev.txt"):
+        assert (tmp_path / name).read_text(encoding="utf-8") == (install.PROJECT_ROOT / name).read_text(encoding="utf-8"), name
+    pinned = [
+        re.findall(r"^([a-z0-9-]+==[^ ;\\\n]+)", (tmp_path / name).read_text(encoding="utf-8"), re.MULTILINE)
+        for name in ("requirements.txt", "requirements.lock")
+    ]
+    assert pinned[0] == pinned[1] and len(pinned[0]) > 20
 
 
 def test_the_private_config_is_restricted_before_anything_is_written_into_it(

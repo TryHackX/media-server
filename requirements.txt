@@ -1,6 +1,29 @@
-aiofiles>=23.2,<26
-cryptography>=48.0.1,<51
-fastapi>=0.110,<1
-PyMySQL>=1.1,<2
-mutagen>=1.47,<2
-uvicorn[standard]>=0.29,<1
+# Generowane przez scripts/lock-deps.py z requirements.lock: te same wersje, bez sum kontrolnych.
+# Czyta je GitHub (Dependabot). Instalator bierze plik .lock.
+aiofiles==25.1.0
+annotated-doc==0.0.5
+annotated-types==0.8.0
+anyio==4.14.2
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+click==8.4.2
+colorama==0.4.6 ; sys_platform == 'win32'
+cryptography==50.0.0
+fastapi==0.141.1
+h11==0.16.0
+httptools==0.8.0
+idna==3.18
+mutagen==1.48.1
+pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+pydantic==2.13.4
+pydantic-core==2.46.4
+pymysql==1.2.0
+python-dotenv==1.2.2
+pyyaml==6.0.3
+setuptools==84.2.1
+starlette==1.6.0
+typing-extensions==4.16.0
+typing-inspection==0.4.4
+uvicorn==0.52.3
+uvloop==0.22.1 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
+watchfiles==1.2.0
+websockets==17.0.1

@@ -5,9 +5,10 @@ import { formatCount } from "../../shared/format";
 import { icon } from "../../shared/icons";
 import { t } from "../../shared/i18n";
 import { decadeLabel } from "../../shared/library-labels";
+import { renamePlace } from "../../shared/places";
 import type { LibraryFilters, LibraryKind } from "../../shared/types";
 
-export interface LibraryFilterBarOptions {
+interface LibraryFilterBarOptions {
   kind: LibraryKind;
   /** The address the page was opened with: a filtered view can be sent on, like a search or a folder. */
   route: URLSearchParams;
@@ -25,13 +26,17 @@ export interface LibraryFilterBarOptions {
   isGone: () => boolean;
 }
 
-export interface LibraryFilterBar {
+interface LibraryFilterBar {
   /** The switch that unfolds the panel on a phone; hidden until the library turns out to have filters. */
   toggle: HTMLElement;
   /** The panel, for the page to place above its grid. */
   wrapper: HTMLElement;
   /** What is chosen now. */
   current(): LibraryFilters;
+  /** Choose what an address names (Back to a filtered view), without asking for the listing. */
+  adopt(route: URLSearchParams): void;
+  /** A playlist is read whole: there the bar and its switch are put away. */
+  setVisible(visible: boolean): void;
   /** Settles when the controls are filled — or when there turned out to be none. */
   mounted: Promise<void>;
   /** The address named a filter: the first listing waits for `mounted`, and is asked for once, with them. */
@@ -41,10 +46,9 @@ export interface LibraryFilterBar {
 const FILTER_NAMES = ["resolution", "hdr", "video_codec", "audio_codec", "genre", "decade", "tag_genre", "format", "quality", "hires"];
 
 /**
- * A function, not a constant: a module-level table would resolve its labels when
- * the bundle loads, which is before the shell has taken the account's language,
- * and the picture filter would then stay Polish whatever the account chose. The
- * same trap the audit-event and permission tables fell into.
+ * A function, not a constant: a module-level table would resolve its labels when the bundle loads, which is before
+ * the shell has taken the account's language, and the picture filter would then stay Polish whatever the account
+ * chose.
  */
 function resolutionLabels(): Array<[NonNullable<LibraryFilters["resolution"]>, string]> {
   return [
@@ -54,16 +58,7 @@ function resolutionLabels(): Array<[NonNullable<LibraryFilters["resolution"]>, s
   ];
 }
 
-/**
- * The library's filters: a row of selects above the grid.
- *
- * Offered only where they mean something. Films get the picture — resolution,
- * HDR, the two codecs — once the library has been through the ffprobe pass, and
- * genre and decade once a title lookup has found any. Music has no resolution;
- * what it has is a format, whether the file kept every sample, and the genre
- * somebody typed into the tag. Every select is filled from what the catalogue
- * actually holds, so none of them offers a codec nobody owns.
- */
+/** The library's filters: a row of selects above the grid. Offered only where they mean something. */
 export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryFilterBar {
   const { kind, route } = options;
   const filterSelect = (label: string): HTMLSelectElement =>
@@ -72,9 +67,7 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
   const hdrFilter = filterSelect(t("Zakres tonalny"));
   const videoCodecFilter = filterSelect(t("Kodek wideo"));
   const audioCodecFilter = filterSelect(t("Kodek audio"));
-  // What the film is about and when it came out. Unlike the four above, these do
-  // not come from the file: they are what the title lookup found, so the selects
-  // appear only once something has been looked up.
+  // What the film is about and when it came out.
   const genreFilter = filterSelect(t("Gatunek"));
   const decadeFilter = filterSelect(t("Dekada"));
   // Music genre is free text from the tag, not a dictionary slug, so it is a
@@ -107,9 +100,7 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
     field(t("Hi-res"), hiresFilter),
     clearFilters
   );
-  // On a phone the panel folds away behind a "Filters" switch that counts what
-  // is set; on a wide screen it stays open and the switch is never shown. Both
-  // stay hidden until this library turns out to have filters at all.
+  // On a phone the panel folds away behind a "Filters" switch that counts what is set; on a wide screen it stays open and the switch is never shown.
   const fold = collapsibleFilters(bar);
   fold.toggle.classList.add("hidden");
 
@@ -126,6 +117,19 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
     ...(hiresFilter.value ? { hires: hiresFilter.value as LibraryFilters["hires"] } : {})
   });
   let filters: LibraryFilters = {};
+  /** The controls this library turned out to have, by the name each goes by in the address. */
+  let offered = new Map<string, HTMLSelectElement>();
+  let wanted = true;
+  const showBar = (): void => {
+    const visible = wanted && offered.size > 0;
+    bar.classList.toggle("hidden", !visible);
+    fold.toggle.classList.toggle("hidden", !visible);
+  };
+  const adopt = (address: URLSearchParams): void => {
+    for (const [name, control] of offered) control.value = address.get(name) ?? "";
+    filters = read();
+    showState();
+  };
 
   const showState = (): void => {
     const count = Object.keys(filters).length;
@@ -139,23 +143,27 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
    * changing one reloads the listing, the address carries the choice so a
    * filtered view can be sent on, and "clear" empties exactly these controls.
    */
-  const wire = (controls: HTMLSelectElement[], names: string[]): void => {
+  const reveal = (controls: Record<string, HTMLSelectElement>): void => {
+    offered = new Map(Object.entries(controls));
     const apply = (): void => {
       filters = read();
       showState();
       const url = new URL(window.location.href);
-      for (const name of names) url.searchParams.delete(name);
+      for (const name of offered.keys()) url.searchParams.delete(name);
       for (const [name, value] of Object.entries(filters)) url.searchParams.set(name, value);
-      window.history.replaceState({}, "", url);
+      renamePlace(url);
       options.onChange();
     };
-    for (const control of controls) control.addEventListener("change", apply);
+    for (const control of offered.values()) {
+      control.closest(".library-filter__field")?.classList.remove("hidden");
+      control.addEventListener("change", apply);
+    }
     clearFilters.addEventListener("click", () => {
-      for (const control of controls) control.value = "";
+      for (const control of offered.values()) control.value = "";
       apply();
     });
-    filters = read();
-    showState();
+    adopt(route);
+    showBar();
   };
 
   const mount = async (): Promise<void> => {
@@ -170,25 +178,8 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
       option("", t("Wszystkie")),
       ...decades.map((entry) => option(String(entry.decade), `${decadeLabel(entry.decade)} (${count(entry.count)})`))
     ];
-    const reveal = (controls: HTMLSelectElement[], names: string[]): void => {
-      for (const control of controls) control.closest(".library-filter__field")?.classList.remove("hidden");
-      bar.classList.remove("hidden");
-      fold.toggle.classList.remove("hidden");
-      wire(controls, names);
-    };
 
     if (kind === "music") {
-      // Each library reveals its own controls; the others stay out of the bar.
-      const controls = [formatFilter, qualityFilter, hiresFilter];
-      const names = ["format", "quality", "hires"];
-      if ((available.tag_genres ?? []).length > 0) {
-        controls.push(tagGenreFilter);
-        names.push("tag_genre");
-      }
-      if (decades.length > 0) {
-        controls.push(decadeFilter);
-        names.push("decade");
-      }
       formatFilter.replaceChildren(
         option("", t("Wszystkie")),
         ...(available.formats ?? []).map((format) =>
@@ -214,27 +205,17 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
         ...(available.unidentified ? [option("none", `${t("Bez gatunku")} (${count(available.unidentified)})`)] : [])
       );
       decadeFilter.replaceChildren(...decadeOptions());
-      tagGenreFilter.value = route.get("tag_genre") ?? "";
-      decadeFilter.value = route.get("decade") ?? "";
-      formatFilter.value = route.get("format") ?? "";
-      qualityFilter.value = route.get("quality") ?? "";
-      hiresFilter.value = route.get("hires") ?? "";
-      reveal(controls, names);
+      // Each library reveals its own controls; the others stay out of the bar.
+      reveal({
+        format: formatFilter,
+        quality: qualityFilter,
+        hires: hiresFilter,
+        ...((available.tag_genres ?? []).length > 0 ? { tag_genre: tagGenreFilter } : {}),
+        ...(decades.length > 0 ? { decade: decadeFilter } : {})
+      });
       return;
     }
 
-    // Genre and decade join the film bar only when a lookup has actually filled
-    // them in; on a library that has never run one they would be empty selects.
-    const controls = [resolutionFilter, hdrFilter, videoCodecFilter, audioCodecFilter];
-    const names = ["resolution", "hdr", "video_codec", "audio_codec"];
-    if ((available.genres ?? []).length > 0) {
-      controls.push(genreFilter);
-      names.push("genre");
-    }
-    if (decades.length > 0) {
-      controls.push(decadeFilter);
-      names.push("decade");
-    }
     // The buckets the server counts are exclusive, the filter is "this or better",
     // so the numbers shown add up from the top.
     let atLeast = 0;
@@ -246,7 +227,7 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
     hdrFilter.replaceChildren(
       option("", t("Wszystkie")),
       option("yes", t("Tylko HDR ({count})", { count: formatCount(available.hdr) })),
-      option("no", t("Bez HDR"))
+      option("no", t("Bez HDR ({count})", { count: formatCount(available.probed - available.hdr) }))
     );
     videoCodecFilter.replaceChildren(
       option("", t("Wszystkie")),
@@ -267,21 +248,19 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
       ...(available.unidentified ? [option("none", `${t("Bez gatunku")} (${count(available.unidentified)})`)] : [])
     );
     decadeFilter.replaceChildren(...decadeOptions());
-    resolutionFilter.value = route.get("resolution") ?? "";
-    hdrFilter.value = route.get("hdr") ?? "";
-    videoCodecFilter.value = route.get("video_codec") ?? "";
-    audioCodecFilter.value = route.get("audio_codec") ?? "";
-    genreFilter.value = route.get("genre") ?? "";
-    decadeFilter.value = route.get("decade") ?? "";
-    reveal(controls, names);
+    // Genre and decade join the film bar only when a lookup has actually filled
+    // them in; on a library that has never run one they would be empty selects.
+    reveal({
+      resolution: resolutionFilter,
+      hdr: hdrFilter,
+      video_codec: videoCodecFilter,
+      audio_codec: audioCodecFilter,
+      ...((available.genres ?? []).length > 0 ? { genre: genreFilter } : {}),
+      ...(decades.length > 0 ? { decade: decadeFilter } : {})
+    });
   };
 
-  // The bar sits above the grid and used to be built after it: the listing
-  // appeared, then the bar arrived over it and pushed every card down. It is
-  // asked for together with the listing now, and its room is held from the
-  // first paint: as many pixels as the bar took the last time this browser
-  // showed this library (nothing on a phone, where the bar is folded away, and
-  // nothing in a library that has no filters).
+  // Asked for together with the listing, its room held from the first paint, so that it does not push the cards down when it arrives.
   const roomKey = `media-${kind}-filter-bar`;
   const rememberedRoom = (): number => {
     try {
@@ -309,6 +288,12 @@ export function createLibraryFilters(options: LibraryFilterBarOptions): LibraryF
     toggle: fold.toggle,
     wrapper: fold.wrapper,
     current: () => filters,
+    adopt,
+    setVisible(visible: boolean): void {
+      wanted = visible;
+      if (!visible) fold.wrapper.style.minHeight = "";
+      showBar();
+    },
     mounted,
     inAddress: FILTER_NAMES.some((name) => route.has(name))
   };

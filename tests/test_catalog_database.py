@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
 from media_server.catalog import CatalogError, _validate_schema
-from media_server.database import lock_name
+from media_server.database import SQL_MODE, connect_rows, lock_name
 from media_server.metadata_worker import run_metadata_worker
 
 FILES = ["Album/01 - One.mp3", "Album/02 - Two.mp3", "Other/Keep.mp3"]
@@ -50,7 +51,7 @@ def test_a_renamed_file_keeps_the_date_it_was_first_catalogued(bridge_db, bridge
     (root / "Other" / "New.mp3").write_bytes(b"never seen before")                             # news
 
     report = bridge_library.scan("music", "music")
-    assert (report["new"], report["missing"], report["fingerprints"]) == (4, 2, 4)
+    assert (report["new"], report["moved"], report["missing"], report["fingerprints"]) == (2, 2, 0, 2)
     after = _dates(bridge_db)
     assert set(after) == {"Album (1999)/01 - One.mp3", "Album (1999)/02 - Two.mp3", "Other/Keep.mp3",
                           "Other/Copy.mp3", "Other/New.mp3"}
@@ -127,8 +128,13 @@ def test_stored_types_are_brought_in_line_with_the_table(bridge_db, bridge_libra
     assert report["unchanged"] == 6 and types() == expected
 
 
-def test_finished_readings_leave_the_queue_and_live_failures_stay(bridge_db) -> None:
+def test_finished_readings_leave_the_queue_and_live_failures_stay(bridge_db, bridge_library) -> None:
     """Nothing ever deleted a row of the metadata queue: 38 949 finished readings for 20 000 files (D-01)."""
+    bridge_library.scan("music", "music", ["a.mp3"])
+    for item in (*range(1, 12), 111):
+        bridge_db.execute(
+            "INSERT IGNORE INTO media_items (id, root_id, relative_path, path_hash, media_kind)"
+            " SELECT %s, root_id, %s, UNHEX(SHA2(%s, 256)), media_kind FROM media_items LIMIT 1", (item, f"{item}.mp3", str(item)))
 
     def job(item: int, status: str, days_ago: int, *, later: bool = False) -> int:
         row = bridge_db.insert(
@@ -137,7 +143,7 @@ def test_finished_readings_leave_the_queue_and_live_failures_stay(bridge_db) -> 
         )
         bridge_db.execute(
             "UPDATE background_jobs SET updated_at = DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL %s DAY),"
-            " available_at = DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL %s DAY) WHERE id = %s",
+            " attempts = 5, available_at = DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL %s DAY) WHERE id = %s",
             (days_ago, 1 if later else 0, row),
         )
         return row
@@ -169,6 +175,18 @@ def test_finished_readings_leave_the_queue_and_live_failures_stay(bridge_db) -> 
     assert again["pruned"] == 0
 
 
+def test_every_connection_works_in_the_same_mode(bridge_db, bridge_php) -> None:
+    """MySQL of WampServer cut a long title without a word where MariaDB refused it and ended the run."""
+    ask = "SELECT @@SESSION.sql_mode AS mode"
+    with connect_rows(bridge_db.config) as connection, connection.cursor() as cursor:
+        cursor.execute(ask)
+        service = cursor.fetchone()["mode"]
+    bridge = bridge_php.run(f'out($db->query("{ask}")->fetchColumn());')
+    assert service == bridge == bridge_db.value(ask) == SQL_MODE
+    php = Path(__file__).resolve().parents[1] / "integrations" / "php"
+    assert [file.name for file in sorted(php.rglob("*.php")) if "new PDO(" in file.read_text(encoding="utf-8")] == ["Database.php"]
+
+
 def test_a_scan_waits_for_its_own_database_only(bridge_db, bridge_library) -> None:
     other = lock_name(replace(bridge_db.config, name="another_library_test"), "catalog:music")
     own = lock_name(bridge_db.config, "catalog:music")
@@ -177,7 +195,7 @@ def test_a_scan_waits_for_its_own_database_only(bridge_db, bridge_library) -> No
         assert bridge_library.scan("music", "music", ["a.mp3"])["new"] == 1
 
         assert bridge_db.value("SELECT GET_LOCK(%s, 0)", (own,)) == 1
-        with pytest.raises(CatalogError, match="already running for root music"):
+        with pytest.raises(CatalogError, match=r"Skan tej biblioteki już trwa \(music\)"):
             bridge_library.scan("music", "music", ["b.mp3"])
     finally:
         bridge_db.value("SELECT RELEASE_LOCK(%s)", (other,))

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
+import os
 import threading
 import time
 import zipfile
@@ -15,6 +17,7 @@ from fastapi.testclient import TestClient
 import media_server.app as app_module
 from media_server.app import _internal_api_key, create_app
 from media_server.config import AppConfig
+from media_server.paths import ResolvedItem
 from media_server.security import GrantItem, TransferGrant, seal_grant
 
 
@@ -304,6 +307,20 @@ def test_an_unknown_range_unit_is_ignored_and_an_if_range_date_must_match_exactl
         assert later.status_code == 200 and later.content == b"0123456789"
 
 
+@pytest.mark.parametrize("seconds", [-86400, 40_000_000_000])
+def test_a_file_with_an_impossible_date_is_served_all_the_same(app_config: AppConfig, media_root: Path, seconds: int) -> None:
+    """Windows has no date before 1970 or after the year 3000, and such a film answered 500."""
+    target = media_root / "sample.bin"
+    target.write_bytes(b"0123456789")
+    try:
+        os.utime(target, (seconds, seconds))
+    except OSError:
+        pytest.skip("This file system holds no such date")
+    with TestClient(create_app(app_config)) as client:
+        answer = client.get(f"/v1/files/{_file_token(app_config, 'sample.bin')}", headers={"Range": "bytes=2-5"})
+    assert answer.status_code == 206 and answer.content == b"2345"
+
+
 def test_the_files_a_grant_names_are_checked_off_the_event_loop(
     app_config: AppConfig, media_root: Path, monkeypatch
 ) -> None:
@@ -548,6 +565,30 @@ def test_thumbnails_do_not_queue_behind_films(app_config: AppConfig, media_root:
         picture = client.get(f"/v1/thumbnails/{token}")
         assert picture.status_code == 200 and picture.content == b"jpeg"
         assert picture.headers["content-type"] == "image/jpeg"
+    counters = application.state.metrics
+    assert (counters.thumbnails_sent, counters.transfers_started, counters.transfers_active) == (1, 0, 0), "a cover is no transfer"
+    assert counters.bytes_streamed == 4
+
+
+def test_a_film_is_counted_minute_by_minute_and_not_when_it_ends(app_config: AppConfig, media_root: Path) -> None:
+    """Two hours of a film went into the minute in which somebody closed it."""
+    film = media_root / "film.mkv"
+    film.write_bytes(b"0123456789" * 10)
+    application = create_app(app_config)
+    counters = application.state.metrics
+
+    class Lease:
+        async def release(self) -> None: ...
+
+    async def watch() -> list[int]:
+        item = ResolvedItem(path=film, archive_name=film.name, size=100, mtime_ns=0)
+        seen = []
+        async for _ in app_module._leased_file_body(item, 0, 99, 40, Lease(), counters):
+            seen.append(counters.bytes_streamed)
+        return [*seen, counters.bytes_streamed]
+
+    assert asyncio.run(watch()) == [40, 80, 100, 100]
+    assert counters.transfers_completed == 1 and counters.transfers_active == 0
 
 
 @pytest.mark.parametrize(
@@ -657,3 +698,53 @@ def test_a_picture_track_with_nothing_in_it_is_read_once(app_config: AppConfig, 
         monkeypatch.setattr(transfer, "_PICTURE_RETRY_SECONDS", patience)
         assert settled(client, 1).json()["status"] == "failed"
         assert renders == [0, 1, 1]
+
+
+@pytest.mark.parametrize(("sleeps", "status"), [(0.4, 200), (30, 503)])
+def test_a_disk_that_does_not_answer_holds_back_only_its_own_files(
+    app_config: AppConfig, media_root: Path, tmp_path: Path, monkeypatch, sleeps: float, status: int
+) -> None:
+    """A share that went silent took every thread there was: films from the other disks started 23 seconds late (M01-11)."""
+    from media_server import disks, paths
+
+    films = tmp_path / "films"
+    films.mkdir()
+    for folder in (media_root, films):
+        (folder / "cover.jpg").write_bytes(b"jpeg")
+    config = replace(app_config, roots={"music": media_root, "movies": films}, transfer=replace(app_config.transfer, max_concurrent_transfers=64))
+    monkeypatch.setattr(disks, "PATIENCE_SECONDS", 1.5)
+    awake = threading.Event()
+    known, asked = paths.resolve_item, time.monotonic()
+
+    def slow(item: GrantItem, roots):
+        if item.root == "movies":
+            awake.wait(max(0, asked + sleeps - time.monotonic()))
+        return known(item, roots)
+
+    monkeypatch.setattr(paths, "resolve_item", slow)
+
+    def address(root: str) -> str:
+        return "/v1/thumbnails/" + seal_grant(
+            key=config.security.transfer_key, kind="file", items=[GrantItem(root=root, path="cover.jpg")],
+            download_name="cover.jpg", disposition="inline", ttl_seconds=300, purpose="thumb", now=int(time.time()),
+        )
+
+    try:
+        with TestClient(create_app(config)) as client:
+            answers: list[int] = []
+            waiting = [threading.Thread(target=lambda: answers.append(client.get(address("movies")).status_code)) for _ in range(40)]
+            for thread in waiting:
+                thread.start()
+            time.sleep(0.2)
+            started = time.monotonic()
+            assert client.get(address("music")).status_code == 200
+            assert time.monotonic() - started < 1
+            if status == 503:
+                late = client.get(address("movies"))
+                assert late.status_code == 503 and late.headers["retry-after"] == "10"
+            awake.set()
+            for thread in waiting:
+                thread.join(20)
+            assert answers == [status] * 40
+    finally:
+        awake.set()

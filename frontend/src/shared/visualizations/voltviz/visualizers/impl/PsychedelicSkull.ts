@@ -20,6 +20,8 @@ const PsychedelicSkull: VisualizerFactory = ({ container }) => {
   }
 
   let time = 0;
+  // Fork: upstream bent the bands with the samples of the moment, and their edges jumped in every frame.
+  const wave = new Float32Array(512);
 
   const drawSkull = (ctx: CanvasRenderingContext2D, cx: number, cy: number, scale: number, bass: number, mid: number, hueShift: number) => {
     ctx.save();
@@ -149,7 +151,7 @@ const PsychedelicSkull: VisualizerFactory = ({ container }) => {
 
   return {
     resize: (w, h, dpr) => c.resize(w, h, dpr),
-    frame({ audio, settings }) {
+    frame({ audio, settings, dt }) {
       const w = canvas.width;
       const h = canvas.height;
       const currentSettings = settings;
@@ -159,6 +161,7 @@ const PsychedelicSkull: VisualizerFactory = ({ container }) => {
       const bufferLength = dataArray.length;
       // The original read time-domain data into a frequencyBinCount-long buffer (first half only)
       const timeDataArray = audio.waveform({ fftSize: 1024, smoothing: 0.8 }).subarray(0, bufferLength);
+      for (let i = 0; i < bufferLength; i++) wave[i] += (timeDataArray[i] / 128 - 1 - wave[i]) * (1 - Math.exp(-dt / 0.25));
 
       const bass = dataArray.slice(0, 10).reduce((a, b) => a + b, 0) / 10;
       const mid = dataArray.slice(10, 100).reduce((a, b) => a + b, 0) / 90;
@@ -188,7 +191,7 @@ const PsychedelicSkull: VisualizerFactory = ({ container }) => {
 
           // Audio distortion from waveform
           const dataIndex = Math.floor((x / w) * bufferLength);
-          const audioDistort = (timeDataArray[dataIndex] / 128 - 1) * 80 * currentSettings.sensitivity;
+          const audioDistort = wave[dataIndex] * 80 * currentSettings.sensitivity;
 
           ctx.lineTo(x, yBase + noise1 + noise2 + audioDistort);
         }

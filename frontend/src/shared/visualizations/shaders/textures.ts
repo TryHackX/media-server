@@ -1,4 +1,5 @@
 import { fetchBlob, FILE_LIMIT_MS } from "../fetching";
+import { NewFrames } from "../new-frames";
 import type { TextureSpec } from "./types";
 
 /**
@@ -361,8 +362,8 @@ export class TextureBank {
 export class VideoTexture {
   public readonly texture: WebGLTexture;
   private readonly element: HTMLVideoElement;
-  /** The position of the frame in the texture; -1 before the first. */
-  private shownTime = -1;
+  private readonly frames: NewFrames;
+  private resting = false;
 
   public constructor(private readonly gl: WebGL2RenderingContext, url: string) {
     const texture = gl.createTexture();
@@ -381,19 +382,32 @@ export class VideoTexture {
     video.preload = "auto";
     video.src = url;
     this.element = video;
-    // A muted video may play without a gesture; refused, its first frame still shows.
-    void video.play().catch(() => undefined);
+    this.frames = new NewFrames(video);
+    this.play();
+  }
+
+  /** A muted video may play without a gesture; refused, its first frame still shows. */
+  private play(): void {
+    void this.element.play().catch(() => undefined);
+  }
+
+  /** Until the next `update`. */
+  public pause(): void {
+    this.resting = true;
+    this.element.pause();
   }
 
   /** The video's frame into the texture, when it has moved on since the last one. */
   public update(): void {
-    const video = this.element;
-    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.currentTime === this.shownTime) return;
-    this.shownTime = video.currentTime;
+    if (this.resting) {
+      this.resting = false;
+      this.play();
+    }
+    if (!this.frames.take()) return;
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, this.element);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   }
 

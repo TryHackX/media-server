@@ -35,11 +35,16 @@ export interface ApeContext {
     makeRand(seed?: number): () => number;
     readonly registers: Float64Array;
     lineBlendMode: number;
-    globalBuffer(index: number, create: boolean): Int32Array | null;
+    /** A buffer Buffer Save shares, changed in place; `write` false when it is only read, and need not go back. */
+    globalBuffer(index: number, create: boolean, write?: boolean): Int32Array | null;
     now(): number;
 }
 
 export interface ApeEffect {
+    /**
+     * One frame: 1 when the picture is in `fbout`, 0 when it is in `framebuffer`, -1 when it is what
+     * it was and need not go back to the graphics card.
+     */
     render(ctx: ApeContext, framebuffer: Int32Array, fbout: Int32Array): number;
     /**
      * The same frame for a port whose render() only adds to pixels, per channel with saturation
@@ -62,7 +67,8 @@ export interface SvpEffect {
 
 export interface ApePort {
     id: string;
-    create(config: Uint8Array, files?: Record<string, string>): ApeEffect;
+    /** null for a plug-in its preset switched off. */
+    create(config: Uint8Array, files?: Record<string, string>): ApeEffect | null;
 }
 
 export interface SvpPort {
@@ -132,6 +138,7 @@ export class CpuFrame {
     public framebuffer: Int32Array | null = null;
     public fbout: Int32Array | null = null;
     private upload: WebGLTexture | null = null;
+    private readonly globals = new Map<number, Int32Array>();
 
     public size(w: number, h: number) {
         if (w !== this.width || h !== this.height || !this.raw) {
@@ -140,7 +147,17 @@ export class CpuFrame {
             this.raw = new Uint8Array(w * h * 4);
             this.framebuffer = new Int32Array(w * h);
             this.fbout = new Int32Array(w * h);
+            this.globals.clear();
         }
+    }
+
+    /** Memory for a global buffer, the same in every frame. */
+    public global(n: number): Int32Array {
+        let pixels = this.globals.get(n);
+        if (!pixels) {
+            this.globals.set(n, (pixels = new Int32Array(this.width * this.height)));
+        }
+        return pixels;
     }
 
     /** gl.readPixels of what is bound, into `out` (default: the framebuffer). */
@@ -215,6 +232,7 @@ function makeContext(main, gl: WebGLRenderingContext, w: number, h: number, fram
     }
     const line = avsLineMode(main);
     const buffers = new Map<number, Int32Array>();
+    const changed = new Set<number>();
     const ctx = {
         w, h,
         isBeat: Boolean(main.getAnalyser().isBeat()),
@@ -225,12 +243,15 @@ function makeContext(main, gl: WebGLRenderingContext, w: number, h: number, fram
         registers,
         lineBlendMode: ((line.avsWidth & 255) << 16) | ((line.adjust & 255) << 8) | (line.mode & 255),
         now: () => Math.floor(typeof main.avsFrameTime === "number" ? main.avsFrameTime : performance.now()),
-        globalBuffer(index: number, create: boolean): Int32Array | null {
+        globalBuffer(index: number, create: boolean, write = true): Int32Array | null {
             const n = Math.trunc(Number(index));
             if (!(n >= 0 && n <= 7)) {
                 return null;
             }
             if (buffers.has(n)) {
+                if (write) {
+                    changed.add(n);
+                }
                 return buffers.get(n);
             }
             const name = avsBufferName(n);
@@ -245,13 +266,20 @@ function makeContext(main, gl: WebGLRenderingContext, w: number, h: number, fram
             } catch (missing) {
                 tsm.addTexture(name);
             }
-            const pixels = new Int32Array(w * h);
+            const pixels = frame.global(n);
             if (exists) {
                 tsm.setAsRenderTarget(name);
                 frame.read(gl, pixels);
                 tsm.unsetAsRenderTarget();
-            } else if (written) {
-                written.add(name);
+            } else {
+                pixels.fill(0);
+                changed.add(n);
+                if (written) {
+                    written.add(name);
+                }
+            }
+            if (write) {
+                changed.add(n);
             }
             buffers.set(n, pixels);
             return pixels;
@@ -266,9 +294,10 @@ function makeContext(main, gl: WebGLRenderingContext, w: number, h: number, fram
                 bank[name] = value;
             }
         }
-        if (buffers.size) {
+        if (changed.size) {
             const tsm = main.getTempTSM();
-            for (const [n, pixels] of buffers) {
+            for (const n of changed) {
+                const pixels = buffers.get(n);
                 const texture = frame.texture(gl, pixels);
                 tsm.setAsRenderTarget(avsBufferName(n));
                 main.getCopier().run(null, { srcTexture: texture });
@@ -277,6 +306,18 @@ function makeContext(main, gl: WebGLRenderingContext, w: number, h: number, fram
         }
     };
     return { ctx, finish };
+}
+
+/** A component's port goes, at its end or when it failed, and takes what it holds (a worker, WebAssembly, a timer) with it. */
+function letGo(component: { effect: { destroy?(): void } | null }): void {
+    const effect = component.effect;
+    component.effect = null;
+    try {
+        effect?.destroy?.();
+    } catch (error) {
+        // tslint:disable-next-line:no-console
+        console.warn("AVS: a plug-in did not end cleanly", error);
+    }
 }
 
 /** An APE component: `apeId` and its config bytes, as the converter kept them. */
@@ -327,7 +368,7 @@ export class Ape extends Component {
             } catch (error) {
                 // tslint:disable-next-line:no-console
                 console.warn(`AVS: ${this.opts.apeId} stopped`, error);
-                this.effect = null;
+                letGo(this);
                 plotter.begin(w, h);
                 return;
             }
@@ -337,27 +378,27 @@ export class Ape extends Component {
         }
         frame.read(gl);
         const { ctx, finish } = makeContext(this.main, gl, w, h, frame);
-        let swapped: boolean;
+        let where: number;
         try {
-            swapped = this.effect.render(ctx, frame.framebuffer, frame.fbout) === 1;
+            where = this.effect.render(ctx, frame.framebuffer, frame.fbout);
         } catch (error) {
             // A port that fails stops (once, with a note) instead of taking the preset down.
             // tslint:disable-next-line:no-console
             console.warn(`AVS: ${this.opts.apeId} stopped`, error);
-            this.effect = null;
+            letGo(this);
             return;
         }
         finish();
-        const texture = frame.texture(gl, swapped ? frame.fbout : frame.framebuffer);
+        if (where === -1) {
+            return;
+        }
+        const texture = frame.texture(gl, where === 1 ? frame.fbout : frame.framebuffer);
         this.main.getCopier().run(this.parent.getTSM(), { srcTexture: texture });
     }
 
     public destroy() {
         super.destroy();
-        if (this.effect && this.effect.destroy) {
-            this.effect.destroy();
-        }
-        this.effect = null;
+        letGo(this);
         if (this.frame) {
             this.frame.destroy(this.main.getRctx().getGl());
             this.frame = null;
@@ -425,7 +466,7 @@ export class SVP extends Component {
         } catch (error) {
             // tslint:disable-next-line:no-console
             console.warn(`AVS: ${this.opts.library} stopped`, error);
-            this.effect = null;
+            letGo(this);
             return;
         }
         finish();
@@ -435,10 +476,7 @@ export class SVP extends Component {
 
     public destroy() {
         super.destroy();
-        if (this.effect && this.effect.destroy) {
-            this.effect.destroy();
-        }
-        this.effect = null;
+        letGo(this);
         if (this.frame) {
             this.frame.destroy(this.main.getRctx().getGl());
             this.frame = null;

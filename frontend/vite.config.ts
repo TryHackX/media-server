@@ -16,20 +16,7 @@ import { voltvizLogos } from "./scripts/voltviz-logos.mjs";
 // jedna deklaracja jest tańsza niż zależność dla jednej zmiennej środowiskowej.
 declare const process: { env: Record<string, string | undefined> };
 
-/**
- * Where the application lives on the host.
- *
- * A dedicated server wants it at the root — that is what somebody typing the
- * bare address expects to reach. An installation sharing a host with something
- * else wants it under a path, so this stays overridable at build time:
- *
- *     MEDIA_APP_BASE=/media-next/ npm run build
- *
- * The value ends up in three places that must agree: the URLs Vite writes into
- * the built HTML, the `media-app-base` meta every page carries (which is what
- * `appUrl()` reads at runtime), and the service worker's scope. Keeping it in
- * one variable is the only reason they cannot drift apart.
- */
+/** Where the application lives on the host: at the root, or under a path beside something else (`MEDIA_APP_BASE=/media-next/ npm run build`). */
 const base = appBase(process.env.MEDIA_APP_BASE);
 
 /** Put the same base into the pages, so nothing has to be edited by hand. */
@@ -85,7 +72,7 @@ export default defineConfig({
     // MilkDrop's preset packs (shared/visualizations/milkdrop.ts) are single
     // chunks of up to 1.3 MB — fetched only when that visualizer is opened.
     chunkSizeWarningLimit: 1400,
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         home: "index.html",
         login: "login/index.html",

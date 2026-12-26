@@ -123,8 +123,44 @@ export function localTextMask(text: string, family: keyof typeof WINDOWS_FONTS, 
     if (pen < width) ctx.fillText(char, pen, ascent);
     pen += advances[index] ?? 0;
   });
+  return covered(ctx, width, height);
+}
+
+/** 1 where at least half of a pixel is the text. */
+function covered(ctx: CanvasRenderingContext2D, width: number, height: number): Uint8Array {
   const data = ctx.getImageData(0, 0, width, height).data;
   const mask = new Uint8Array(width * height);
   for (let index = 0; index < mask.length; index += 1) mask[index] = data[index * 4 + 3]! >= 128 ? 1 : 0;
   return mask;
+}
+
+/** A text in the sans-serif the browser has for it, whatever alphabet it is in. */
+export interface BrowserText {
+  /** As many times as wide as its capitals are tall. */
+  width: number;
+  /** Capitals `cap` pixels tall, the text starting `left` in and its baseline `baseline` down. */
+  mask(cap: number, left: number, baseline: number, height: number): { mask: Uint8Array; width: number; height: number };
+}
+
+/** The share of the em a sans-serif's capitals are tall. */
+const CAP_OF_EM = 0.716;
+
+/** Null where there is no canvas to draw it on. */
+export function browserText(text: string): BrowserText | null {
+  const ctx = canvasContext();
+  if (!ctx) return null;
+  ctx.font = `${PROBE_PX}px sans-serif`;
+  const width = ctx.measureText(text).width / PROBE_PX / CAP_OF_EM;
+  return {
+    width,
+    mask(cap, left, baseline, height) {
+      const across = Math.max(1, Math.ceil(width * cap + left * 2));
+      ctx.canvas.width = across;
+      ctx.canvas.height = height;
+      ctx.font = `${cap / CAP_OF_EM}px sans-serif`;
+      ctx.fillStyle = "#fff";
+      ctx.fillText(text, left, baseline);
+      return { mask: covered(ctx, across, height), width: across, height };
+    }
+  };
 }

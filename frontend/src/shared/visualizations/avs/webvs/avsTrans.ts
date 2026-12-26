@@ -60,15 +60,7 @@ function lower(s: string): string {
 }
 
 function replaceAll(input: string, from: string, to: string): string {
-    if (!from) {
-        return input;
-    }
-    let pos = input.indexOf(from);
-    while (pos !== -1) {
-        input = input.slice(0, pos) + to + input.slice(pos + from.length);
-        pos = input.indexOf(from, pos + to.length);
-    }
-    return input;
+    return from ? input.split(from).join(to) : input;
 }
 
 function replaceInsensitive(input: string, from: string, to: string): string {
@@ -76,14 +68,14 @@ function replaceInsensitive(input: string, from: string, to: string): string {
     if (!from) {
         return input;
     }
-    let low = lower(input);
-    let pos = low.indexOf(from);
-    while (pos !== -1) {
-        input = input.slice(0, pos) + to + input.slice(pos + from.length);
-        low = low.slice(0, pos) + to + low.slice(pos + from.length);
-        pos = low.indexOf(from, pos + to.length);
+    const low = lower(input);
+    let out = "";
+    let last = 0;
+    for (let pos = low.indexOf(from); pos !== -1; pos = low.indexOf(from, last)) {
+        out += input.slice(last, pos) + to;
+        last = pos + from.length;
     }
-    return input;
+    return out + input.slice(last);
 }
 
 /** split() with a limit: at most `limit` parts, the last one the rest. */
@@ -203,6 +195,12 @@ function cStyleReplace(input: string, from: string, to: string): string {
     return out + input;
 }
 
+/**
+ * The longest a section may grow under its macros: a few that use one another several times each
+ * multiply it at every level. The longest of the 186 presets with this plug-in comes to 32,488.
+ */
+const MAX_LENGTH = 1 << 18;
+
 class Translator {
     private replacements: Replacement[] = [];
     private mode = MODE_EXEC;
@@ -222,6 +220,9 @@ class Translator {
                 text = replaceInsensitive(text, r.from, r.to);
             } else {
                 text = cStyleReplace(text, r.from, r.to);
+            }
+            if (text.length > MAX_LENGTH) {
+                throw new Error("AVS Trans Automation: the macros make too much code");
             }
         }
         let out = this.transform(text, 0, this.transFirst) + ";" + NEWLINE;
@@ -461,7 +462,8 @@ export function avsTransPrefix(codes: string[]): string {
     return codes.map((code) => code + ";" + NEWLINE).join("");
 }
 
-function components(node: any, out: any[]): any[] {
+/** Every effect under `node`, those inside effect lists too. */
+export function components(node: any, out: any[]): any[] {
     if (node && typeof node === "object") {
         if (Array.isArray(node.components)) {
             for (const child of node.components) {

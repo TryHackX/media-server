@@ -2,7 +2,7 @@ import { el } from "./dom";
 import { icon } from "./icons";
 import { t } from "./i18n";
 
-export type ToastKind = "info" | "success" | "error";
+type ToastKind = "info" | "success" | "error";
 
 /** How long a message stays; an error a little longer, it is the one worth reading twice. */
 const LIFETIME_MS: Record<ToastKind, number> = { info: 4000, success: 4000, error: 6500 };
@@ -31,15 +31,10 @@ function host(): HTMLElement {
 }
 
 /**
- * A short message that needs no answer: it appears at the top of the screen
- * (where neither the dock nor a phone's keyboard covers it), is read out by a
- * screen reader, and leaves by itself.
- *
- * This is what `window.alert` was being used for ("Nie udało się przygotować
- * pobierania") — a system box that stopped the music's interface dead until it
- * was dismissed, to say something nobody had to decide about.
+ * A short message that needs no answer: it appears at the top of the screen (where neither the dock nor a phone's
+ * keyboard covers it), is read out by a screen reader, and leaves by itself.
  */
-export function showToast(text: string, kind: ToastKind = "info"): void {
+export function showToast(text: string, kind: ToastKind = "info", action?: { label: string; run: () => void }): void {
   const message = text.trim();
   if (!message) return;
   const list = host();
@@ -57,11 +52,13 @@ export function showToast(text: string, kind: ToastKind = "info"): void {
     "div",
     // An error interrupts politely but at once; the rest waits its turn.
     { className: `toast toast--${kind}`, attrs: kind === "error" ? { role: "alert" } : {}, dataset: { text: message } },
-    icon(kind === "error" ? "info" : kind === "success" ? "check" : "info"),
+    icon(kind === "error" ? "warning" : kind === "success" ? "check" : "info"),
     el("p", { className: "toast__text", text: message }),
     close,
     life
   );
+  const press = action ? el("button", { className: "button button--secondary toast__action", attrs: { type: "button" }, text: action.label }) : null;
+  if (press) close.before(press);
   let timer = 0;
   const dismiss = (): void => {
     window.clearTimeout(timer);
@@ -75,6 +72,7 @@ export function showToast(text: string, kind: ToastKind = "info"): void {
   };
   const arm = (): void => {
     window.clearTimeout(timer);
+    if (press) return;
     timer = window.setTimeout(dismiss, LIFETIME_MS[kind]);
     // The line starts over with the time it measures.
     toast.classList.remove("is-held");
@@ -83,6 +81,10 @@ export function showToast(text: string, kind: ToastKind = "info"): void {
     life.classList.add("is-running");
   };
   close.addEventListener("click", dismiss);
+  press?.addEventListener("click", () => {
+    dismiss();
+    action?.run();
+  });
   // A message being read (pointer over it, or focus inside it) does not vanish mid-sentence.
   toast.addEventListener("pointerenter", hold);
   toast.addEventListener("pointerleave", arm);

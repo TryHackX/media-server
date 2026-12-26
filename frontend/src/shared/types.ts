@@ -30,12 +30,9 @@ interface QueueColumnPreferences {
 }
 
 /**
- * What a playlist wants its queue to show, overriding the listening account.
- *
- * `owner` is the person who made the list, `viewer` is whoever is playing it —
- * two values rather than one "own", because "own" names a different person
- * depending on who reads it. `inherit` is the default and means "leave it to the
- * account", which is what every list already existing does.
+ * What a playlist wants its queue to show, overriding the listening account. `owner` is the person who made the
+ * list, `viewer` is whoever is playing it — two values rather than one "own", because "own" names a different
+ * person depending on who reads it.
  */
 export type CollectionQueueRating = "inherit" | "owner" | "viewer" | "average" | "none";
 export type CollectionQueueFavorite = "inherit" | "owner" | "viewer" | "none";
@@ -58,6 +55,8 @@ export interface UserPreferences {
    */
   theme?: Theme;
   queue: QueueColumnPreferences;
+  /** Left out of what others are shown about plays. */
+  uncounted?: boolean;
 }
 
 export const defaultUserPreferences: UserPreferences = {
@@ -68,9 +67,8 @@ export const defaultUserPreferences: UserPreferences = {
 export interface MediaItem {
   id: number;
   /**
-   * Films in a listing (browse, a playlist): where this account left it — between 2 % and 95 % of
-   * its length, the start page's "Kontynuuj" rule (LibraryBrowser::withSavedPositions); absent
-   * otherwise. Drawn as a line along the foot of the card's picture.
+   * Films in a listing (browse, a playlist): where this account left it — between 2 % and 95 % of its length, the
+   * start page's "Kontynuuj" rule (LibraryBrowser::withSavedPositions); absent otherwise.
    */
   position_ms?: number;
   progress?: number;
@@ -95,9 +93,8 @@ export interface MediaItem {
   rating_count: number;
   favorite_count: number;
   /**
-   * The playlist owner's own rating and favourite mark, sent only by a playlist
-   * that asked to show them. Absent — not null — when nobody asked, so "the
-   * owner has not rated this" stays distinguishable from "we never looked".
+   * The playlist owner's own rating and favourite mark, sent only by a playlist that asked to show them. Absent —
+   * not null — when nobody asked, so "the owner has not rated this" stays distinguishable from "we never looked".
    */
   owner_rating?: number | null;
   owner_favorite?: boolean;
@@ -182,14 +179,18 @@ export interface LibraryPage {
   /** Echoed back: only the filters the server accepted and applied. */
   filters: LibraryFilters;
   /** How many files match while filtering; null when nothing is filtered. */
-  filtered_total: number | null;
+  /** How much the search and the filters found, folders and files together; said with the first page, null where there is nothing to say. */
+  found: number | null;
+}
+
+/** A library with nothing to show yet: no folder of media was given to it, or its first scan is still going. */
+export interface EmptyLibrary {
+  state: "no_source" | "first_scan";
 }
 
 /**
- * Picture filters, from what ffprobe wrote into the catalogue.
- *
- * A folder has no resolution, so a filtered listing is a flat list of files
- * gathered from the whole subtree — the same shape a search produces.
+ * Picture filters, from what ffprobe wrote into the catalogue. A folder has no resolution, so a filtered listing
+ * is a flat list of files gathered from the whole subtree — the same shape a search produces.
  */
 export interface LibraryFilters {
   resolution?: "uhd" | "fhd" | "hd";
@@ -197,8 +198,8 @@ export interface LibraryFilters {
   video_codec?: string;
   audio_codec?: string;
   /**
-   * Films: what the story is and when it came out. Neither is in the file —
-   * both come from the title lookup, so both are absent until one has run.
+   * Films: what the story is and when it came out. Neither is in the file — both come from the title lookup, so
+   * both are absent until one has run.
    */
   genre?: string;
   /** Music: the genre its tag states, which is free text rather than a slug. */
@@ -211,7 +212,7 @@ export interface LibraryFilters {
 }
 
 /** One genre from the catalogue dictionary, in both interface languages. */
-export interface GenreOption {
+interface GenreOption {
   id: number;
   slug: string;
   name_pl: string;
@@ -286,21 +287,20 @@ export interface RatingSummary {
 }
 
 /**
- * One minute of server history: what happened *during* that minute.
- *
- * The counters behind these are cumulative and reset with the process, so the
- * service stores differences instead — and marks the sample where it noticed a
+ * One minute of server history: what happened *during* that minute. The counters behind these are cumulative and
+ * reset with the process, so the service stores differences instead — and marks the sample where it noticed a
  * restart, because the minute across a restart is unknowable rather than zero.
  */
+/** One point of the charts: a minute, or several joined together when the range is long. */
 interface ServerStatsSample {
   at: string;
+  minutes?: number;
   active: number;
   requests: number;
   transfers: number;
   bytes: number;
   errors: number;
   restarted: boolean;
-  cache: Record<string, { bytes: number; files: number }>;
 }
 
 export interface ServerStats {
@@ -362,9 +362,7 @@ export interface DigestSubscription {
 }
 
 /**
- * One session that is open right now.
- *
- * `fingerprint` is a hash of the session, never the session itself: it is what
+ * One session that is open right now. `fingerprint` is a hash of the session, never the session itself: it is what
  * "close this one" points at, and it cannot be turned back into a cookie.
  */
 export interface ActiveSession {
@@ -379,12 +377,9 @@ export interface ActiveSession {
 }
 
 /**
- * What one device of this account has in its player.
- *
- * The queue itself is not carried: `source` says where it came from and
- * `offset` how far in it had got, which is enough for any device to rebuild the
- * same list — the same values a page reload already uses. `track` is filled in
- * by the server so a listing can say what is playing without fetching the item.
+ * What one device of this account has in its player. The queue itself is not carried: `source` says where it came
+ * from and `offset` how far in it had got, which is enough for any device to rebuild the same list — the same
+ * values a page reload already uses.
  */
 export interface PlaybackQueueDevice {
   device_id: string;
@@ -408,13 +403,7 @@ export interface PlaybackQueueDevice {
   track: { title: string; artist: string | null; duration_ms: number } | null;
 }
 
-/**
- * The queue's origin: a folder or a playlist, in an order, at a seed.
- *
- * Enough to rebuild the same list anywhere — which is why a reload restores the
- * loaders from it and why it is the only thing a handover carries. The player
- * knows it as `QueueSource`; both names are this type.
- */
+/** The queue's origin: a folder or a playlist, in an order, at a seed. */
 export interface QueueSourceState {
   kind: "directory" | "collection";
   id: number;
@@ -430,13 +419,7 @@ export interface QueueSourceState {
    * the rows are there, but "what comes next" has no order to ask for.
    */
   collectionSort?: CollectionItemSort;
-  /**
-   * A playlist's own display rules, when the queue came from one. Carried with
-   * the source rather than looked up again because the queue outlives the page
-   * that built it: reopen the dock on the start page and there is nobody left to
-   * ask what the playlist wanted, so the rows would quietly fall back to the
-   * reader's stars instead of the author's.
-   */
+  /** A playlist's own display rules, when the queue came from one. */
   queueRating?: CollectionQueueRating;
   queueFavorite?: CollectionQueueFavorite;
   ownerName?: string;
@@ -466,12 +449,8 @@ export interface AccountEntry {
 }
 
 /**
- * The start page, as `GET ?action=home` describes it (HomeShelves.php; the
- * field-by-field contract is tests/test_bridge_home.py on the server's side).
- *
- * One request answers the whole page: the libraries with their counts, the
- * title to carry on with, and every shelf. A shelf is a list of cards and every
- * card has one shape, with a few fields that only some shelves fill in.
+ * The start page, as `GET ?action=home` describes it (HomeShelves.php; the field-by-field contract is
+ * tests/test_bridge_home.py on the server's side).
  */
 export interface HomeLibrary {
   kind: LibraryKind;
@@ -497,7 +476,7 @@ export interface HomeWork {
   genres: Array<{ slug: string; name_pl: string; name_en: string }>;
 }
 
-export interface HomeFolder {
+interface HomeFolder {
   id: number;
   name: string;
   relative_path: string;
@@ -509,7 +488,7 @@ export interface HomeFolder {
 }
 
 /** A whole series behind one card of "Losowe seriale". */
-export interface HomeSeries {
+interface HomeSeries {
   id: number;
   title: string;
   year: number | null;
@@ -574,9 +553,8 @@ export interface HomeSurprise {
 }
 
 /**
- * The answer of `home`. Whole when the page asks for everything; with one shelf
- * (or the surprise) asked for, only that and the three counters come back —
- * hence the optional parts.
+ * The answer of `home`. Whole when the page asks for everything; with one shelf (or the surprise) asked for, only
+ * that and the three counters come back — hence the optional parts.
  */
 export interface HomeData {
   generated_at: string;
@@ -645,11 +623,9 @@ export interface CollectionRules {
 export type CollectionSort = "updated_desc" | "name_asc" | "name_desc" | "rating_desc" | "plays_desc" | "items_desc";
 
 /**
- * Orders a playlist's contents can be read in (server: CatalogActions::COLLECTION_SORTS).
- *
- * These are item orders, not the folder orders of the library: "position" is the
- * order the owner arranged by hand and "random" needs a seed to stay stable
- * while paging.
+ * Orders a playlist's contents can be read in (server: CatalogActions::COLLECTION_SORTS). These are item orders,
+ * not the folder orders of the library: "position" is the order the owner arranged by hand and "random" needs a
+ * seed to stay stable while paging.
  */
 export type CollectionItemSort =
   | "position"
@@ -675,11 +651,11 @@ export interface UserCollection {
   /** How this list wants its playback queue drawn, for everyone who plays it. */
   queue_rating: CollectionQueueRating;
   queue_favorite: CollectionQueueFavorite;
-  item_count: number;
+  /** Null for a smart list asked for by name only: nobody has counted it yet. */
+  item_count: number | null;
   /**
-   * Stars given to the list itself: what this viewer gave it, what everyone
-   * gave it on average, and how many people gave one. Not the same fact as
-   * `items_avg_rating`, which is the average of the tracks on it — a list of
+   * Stars given to the list itself: what this viewer gave it, what everyone gave it on average, and how many
+   * people gave one. Not the same fact as `items_avg_rating`, which is the average of the tracks on it — a list of
    * well-rated songs is not yet a well-made list.
    */
   rating: number | null;
@@ -723,8 +699,6 @@ export interface CollectionPage {
 export interface AccountData {
   profile: { id: number; username: string; is_own: boolean; is_public: boolean };
   summary: { ratings: number; favorites: number; plays: number; collections: number };
-  recent: AccountEntry[];
-  favorites: AccountEntry[];
   collections: UserCollection[];
 }
 export interface ProfileSuggestion { id: number; username: string; is_public: boolean }
@@ -766,7 +740,11 @@ interface AdminScanRow {
   slug: string;
   status: string;
   discovered_count: number;
+  new_count: number;
+  missing_count: number;
+  /** Files and folders the scan stepped over. */
   error_count: number;
+  notes: ToldNote[];
   started_at: string;
   finished_at: string | null;
 }
@@ -794,13 +772,8 @@ export interface ActivityPage {
   retention_days: number;
 }
 
-/**
- * One work the genre lookup could not settle by itself.
- *
- * A candidate carries its genres as well as its name, so confirming one is a
- * local write — the panel never has to go back to Filmweb to apply a choice.
- */
-export interface TitleLookupCandidate {
+/** One work the genre lookup could not settle by itself. */
+interface TitleLookupCandidate {
   filmweb_id: number;
   entity: string;
   title: string;
@@ -808,10 +781,9 @@ export interface TitleLookupCandidate {
   year: number | null;
   duration_minutes: number | null;
   /**
-   * Filmweb's own genre numbers. Kept because the confirm action looks the
-   * chosen candidate up by them, and deliberately NOT used for display: they
-   * are not this catalogue's ids, and reading them as such mislabels every
-   * genre. Use `genres` below, which the server has already resolved.
+   * Filmweb's own genre numbers. Kept because the confirm action looks the chosen candidate up by them, and
+   * deliberately NOT used for display: they are not this catalogue's ids, and reading them as such mislabels every
+   * genre.
    */
   genre_ids: number[];
   genres?: Array<{ slug: string; name_pl: string; name_en: string }>;
@@ -837,7 +809,7 @@ export interface TitleLookupEntry {
   item_count: number;
   reasons: string[];
   candidates: TitleLookupCandidate[];
-  last_error: string | null;
+  last_error: ToldNote | null;
   checked_at: string | null;
   decided_at: string | null;
   decided_by: string | null;
@@ -915,6 +887,12 @@ interface AdminMetadataQueue {
   done: number;
 }
 
+/** What the service wrote down: a sentence the dictionary knows and what it is about (a path, another program's words). */
+export interface ToldNote {
+  text: string;
+  detail: string;
+}
+
 /** One file behind the "failed" counter of the metadata queue, with its last reason. */
 export interface AdminMetadataFailure {
   media_item_id: number;
@@ -923,7 +901,7 @@ export interface AdminMetadataFailure {
   media_kind: string | null;
   /** Gone from the catalogue since; nothing is left to read again. */
   missing: boolean;
-  reason: string;
+  reason: ToldNote;
   /** Failed jobs for this file — a file is queued again whenever it changes. */
   failures: number;
   failed_at: string;
@@ -944,7 +922,12 @@ export interface AdminData {
   schema?: { database: number; program: number | null };
   /** Who the step-up ladder asked, paused or blocked in the last day. */
   stepup?: StepUpSubject[];
-
+  /** Looking titles up is switched off in the server's own file of settings, where the panel cannot reach. */
+  title_lookup_locked?: boolean;
+  /** The last weekly cleaning of the caches; the first one only counts what the next will remove. */
+  cache_cleaning?: { at: string; removed: boolean; bytes: number; refused: boolean } | null;
+  /** What in the server's settings needs somebody's attention. */
+  notices?: Array<{ text: string; detail: string }>;
 }
 export interface SubtitleCacheStatus {
   state: "idle" | "running" | "completed" | "failed" | "cancelled";
@@ -1020,7 +1003,6 @@ export interface AdminSettings {
   visualizer_enabled: string[];
   registration_enabled: boolean;
   registration_requires_activation: boolean;
-  registration_default_role: UserRole;
   captcha_provider: CaptchaProvider;
   captcha_site_key: string;
   captcha_protect_login: boolean;
@@ -1046,6 +1028,12 @@ export interface AdminSettings {
   stepup_thresholds?: Partial<Record<StepUpContext, StepUpThreshold>>;
   /** Panel only: administrators without 2FA set it up at their next sign-in. */
   twofa_require_admins?: boolean;
+  /** Panel only: after how many days without use a browser is signed out. */
+  session_idle_days?: number;
+  title_lookup_enabled?: boolean;
+  cache_cleaning?: boolean;
+  /** Room for music turned into what browsers play; 0 when nothing is turned. */
+  audio_cache_gb?: number;
   /** Global download quota inside download_rate_window_minutes; 0 disables it. */
   download_rate_limit: number;
   download_rate_window_minutes: number;
@@ -1111,7 +1099,7 @@ export interface StepUpSubject {
 
 export type KeyedCaptchaProvider = "recaptcha" | "recaptcha_v3" | "hcaptcha" | "turnstile";
 type CaptchaProvider = "none" | KeyedCaptchaProvider | "pow";
-export type CaptchaLoginMode = "always" | "after" | "never";
+type CaptchaLoginMode = "always" | "after" | "never";
 
 export interface PermissionGroup extends RolePermissions, GroupLimits, GroupTexts {
   id: number;
@@ -1125,7 +1113,7 @@ export interface PermissionGroup extends RolePermissions, GroupLimits, GroupText
 }
 
 /** Rights that actually apply to the signed-in account, resolved from its group. */
-export interface EffectivePermissions extends RolePermissions, GroupLimits, GroupTexts {
+interface EffectivePermissions extends RolePermissions, GroupLimits, GroupTexts {
   group_slug: string;
   group_name: string;
 }

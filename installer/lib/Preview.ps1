@@ -24,7 +24,7 @@ function Get-SetupSampleEnvironment {
         Apache = @{ Found = $true; Httpd = "$apacheDir\bin\httpd.exe"; Dir = $apacheDir; Conf = "$apacheDir\conf\httpd.conf"
             VhostsConf = "$apacheDir\conf\extra\httpd-vhosts.conf"; OpenSsl = "$apacheDir\bin\openssl.exe"; OpenSslConf = "$apacheDir\conf\openssl.cnf"
             Version = '2.4.62'; Modules = $modules; Available = @($modules + @('ssl_module', 'socache_shmcb_module', 'proxy_http_module', 'headers_module'))
-            ConfigOk = $true; ConfigError = ''; Service = $running; HttpsHosts = @() }
+            ConfigOk = $true; ConfigError = ''; Service = $running; HttpsHosts = @(); HttpsEntries = @(); HttpsOff = @(); Files = @() }
         Php = @{ Found = $true; Exe = 'C:\wamp64\bin\php\php8.3.14\php.exe'; Dir = 'C:\wamp64\bin\php\php8.3.14'; Version = '8.3.14'; Extensions = $extensions }
         Databases = @(
             @{ Engine = 'mysql'; Label = 'MySQL 8.4.3'; Version = '8.4.3'; Client = 'C:\wamp64\bin\mysql\mysql8.4.3\bin\mysql.exe'; Port = 3306
@@ -52,7 +52,7 @@ function Get-SetupSampleEnvironment {
         }
         Disk = @{ Drive = 'C:\'; FreeBytes = [long] (182GB); Ready = $true; Type = 'Fixed' }
         Lan = @{ Found = $true; Address = '192.168.1.20'; Prefix = 24; Gateway = '192.168.1.1' }
-        Firewall = @{ Available = $true; Ours = @(); Generic = @(@{ Name = '{4C1B7A8E-0000-4000-8000-000000000001}'; DisplayName = 'Apache HTTP Server'; Enabled = $true; Profile = 'Private, Public' }) }
+        Firewall = @{ Available = $true; Ours = @(); Generic = @(@{ Name = '{4C1B7A8E-0000-4000-8000-000000000001}'; DisplayName = 'Apache HTTP Server'; Enabled = $true; Profile = 'Private, Public' }); Blocking = @() }
     }
     if ($Variant -eq 'missing') {
         $environment.Python = @{ Found = $false; Ok = $false; Exe = $null; Version = '' }
@@ -124,7 +124,7 @@ function Set-SetupSampleMaintain {
         @{ Id = 'filmy'; Path = 'E:\Filmy'; Kind = 'movies'; Known = $true; Gone = $problem }
     )
     $State.ExistingRoots = @(@{ id = 'muzyka'; path = 'E:\Muzyka' }, @{ id = 'filmy'; path = 'E:\Filmy' })
-    $State.SavedState = @{ version = 1; access = @{ mode = 'vps' }; firewall = @{ disabled_rules = @() }; database = @{ created_by_wizard = $true } }
+    $State.SavedState = @{ version = 1; access = @{ mode = 'vps' }; firewall = @{ disabled_rules = @() }; database = @{ created_by_wizard = $true; account_by_wizard = $true } }
     $State.Env.Existing = @{
         Found = $true; Root = $root; SameTree = $false; Config = "$root\config\config.local.toml"; VenvPython = "$root\.venv\Scripts\python.exe"; HasVenv = $true; VenvWorks = $true
         OpenSecrets = $(if ($problem) { @("$root\config\config.local.toml") } else { @() })
@@ -180,6 +180,7 @@ function Get-SetupPreviewShots {
         (& $shot '03-location' 'install' 'location' $null),
         (& $shot '04-database' 'install' 'database' $null),
         (& $shot '04-database-error' 'install' 'database' { param($s) $s.Database.Tested = $false; $s.Database.Test = @{ Ok = $false; Message = "ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)" } }),
+        (& $shot '04-database-existing' 'install' 'database' { param($s) $s.Database.Test.DatabaseExists = $true; $s.Database.Test.Tables = 48; $s.Database.Test.UserExists = $true }),
         (& $shot '05-media' 'install' 'media' $null),
         (& $shot '05-media-problem' 'install' 'media' { param($s)
                 $s.Roots = @(
@@ -196,8 +197,15 @@ function Get-SetupPreviewShots {
         (& $shot '02-requirements-port443' 'install' 'requirements' { param($s)
                 $s.Env.Ports.Https = @{ Port = 443; InUse = $true; Process = 'vmware-hostd.exe'; Path = 'C:\Program Files (x86)\VMware\vmware-hostd.exe'; ProcessId = 5555 }
             }),
+        (& $shot '02-requirements-firewall' 'install' 'requirements' { param($s) $s.Env.Firewall.Available = $false; $s.Env.Ffmpeg.Path = 'C:\Users\Jan\Downloads\ffmpeg-7.1\bin\ffmpeg.exe'; $s.Env.Wamp.OpenToOthers = $true }),
+        (& $shot '05-media-network' 'install' 'media' { param($s) $s.Roots = @(@{ Id = 'muzyka'; Path = 'E:\Muzyka'; Kind = 'music' }, @{ Id = ''; Path = '\\NAS\Filmy'; Kind = 'movies'; Sample = @{ Errors = @(); Warnings = @((T 'media.warn.network')) } }) }),
         (& $shot '07-admin' 'install' 'admin' $null),
-        (& $shot '08-summary' 'install' 'summary' { param($s) Set-SetupSampleAccess $s 'vps'; foreach ($root in $s.Roots) { if (-not $root.Id) { $root.Id = 'nagrania_z_wakacji' } } }),
+        (& $shot '08-summary' 'install' 'summary' { param($s) Set-SetupSampleAccess $s 'vps'; $s.Env.LongPaths = $false; foreach ($root in $s.Roots) { if (-not $root.Id) { $root.Id = 'nagrania_z_wakacji' } } }),
+        (& $shot '08-summary-network' 'install' 'summary' { param($s)
+                Set-SetupSampleAccess $s 'lan'
+                $s.Env.Firewall.Blocking = @(@{ Name = '{B}'; DisplayName = 'Apache HTTP Server'; Enabled = $true; Profile = 'Public' })
+                $s.Env.Wamp.Apache.HttpsOff = @(@{ File = 'C:\wamp64\bin\apache\apache2.4.62\conf\extra\httpd-ssl.conf'; Host = 'home.example.org' })
+            }),
         (& $shot '09-progress-running' 'install' 'progress' { param($s) Set-SetupSampleProgress $s 'db-migrate' $false }),
         (& $shot '09-progress-failed' 'install' 'progress' { param($s) Set-SetupSampleProgress $s 'apache-test' $true }),
         (& $shot '10-finish' 'install' 'finish' { param($s)
@@ -221,13 +229,23 @@ function Get-SetupPreviewShots {
                 $s.Env.Existing.Details.Schema = @{ pending = @('054.sql', '055.sql'); applied = 53; files = 55 }
             }),
         (& $shot '20-status-older' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.Existing.Version = '9.4.0' }),
+        (& $shot '20-status-no-wamp' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.Wamp = @{ Found = $false; Apache = $null; Databases = @() }; $s.Env.Existing.Alias = $null }),
+        (& $shot '20-status-removed' 'status' 'status' { param($s)
+                Set-SetupSampleMaintain $s 'problem'
+                $s.Env.Existing.State.uninstalled = '2026-12-20T18:30:00'
+                $s.Env.Existing.Alias = $null; $s.Env.Existing.HasVenv = $false; $s.Env.Existing.OpenSecrets = @()
+                $s.Env.Existing.ServiceTask.Exists = $false; $s.Env.Existing.MaintenanceTask.Exists = $false
+            }),
         (& $shot '21-folders' 'folders' 'media' { param($s) Set-SetupSampleMaintain $s 'ok' }),
         (& $shot '22-access' 'access' 'access' { param($s) Set-SetupSampleMaintain $s 'ok' }),
         (& $shot '22-access-https' 'access' 'access' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.Wamp.Apache.HttpsHosts = @('home.example.org') }),
         (& $shot '23-admin' 'admin' 'admin' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Admin = @{ Username = 'anna'; Email = ''; Password = 'przykladowe-haslo' } }),
         (& $shot '24-update' 'update' 'update' { param($s) Set-SetupSampleMaintain $s 'problem'; $s.Database.Tested = $false; $s.Database.Test = $null }),
+        (& $shot '24-update-summary' 'update' 'summary' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.LongPaths = $false }),
         (& $shot '25-repair-summary' 'repair' 'summary' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.InPlace = $true }),
         (& $shot '26-uninstall' 'uninstall' 'uninstall' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Uninstall = @{ DropDatabase = $true; RemoveData = $true; RemoveConfig = $false; ConfirmText = 'media_server' } }),
+        (& $shot '26-uninstall-found-database' 'uninstall' 'uninstall' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.SavedState.database.created_by_wizard = $false; $s.Uninstall = @{ DropDatabase = $false; RemoveData = $true; RemoveConfig = $false; ConfirmText = '' } }),
+        (& $shot '28-cleanup-summary' 'cleanup' 'summary' { param($s) $s.Env.Existing.Leftovers = @{ Root = 'C:\TryHackX\MediaServer'; Tasks = $true; Names = @('tryhackx-media-server.conf') } }),
         (& $shot '27-uninstall-summary' 'uninstall' 'summary' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.InPlace = $true; $s.Uninstall = @{ DropDatabase = $true; RemoveData = $true; RemoveConfig = $false; ConfirmText = 'media_server' } })
     )
 }
@@ -236,6 +254,8 @@ function Invoke-SetupPreview {
     param([string] $SourceRoot, [string] $ScreenshotDir, [string[]] $Only = @())
     if (-not (Test-Path -LiteralPath $ScreenshotDir)) { New-Item -ItemType Directory -Path $ScreenshotDir -Force | Out-Null }
     $script:Ui.Preview = $true
+    # There is no folder to look into: two copies of a database that was updated twice.
+    Set-Item -Path function:script:Get-SetupDatabaseCopies -Value { param($State) if ($State.Mode -eq 'maintain') { [pscustomobject] @{ Length = 14MB }; [pscustomobject] @{ Length = 12MB } } }
     $form = New-SetupWindow
     $form.StartPosition = 'Manual'
     $form.Location = New-UiPoint -32000 -32000
@@ -248,7 +268,7 @@ function Invoke-SetupPreview {
             $script:SetupContext.DryRun = $false
             $state = New-SetupSampleState -SourceRoot $SourceRoot -Variant $shot.Variant
             $state.Flow = $shot.Flow
-            if ($shot.Flow -ne 'install' -and $shot.Flow -ne 'status') { $state.Mode = 'maintain' }
+            if (@('install', 'status', 'cleanup') -notcontains $shot.Flow) { $state.Mode = 'maintain' }
             if ($shot.Arrange) { & $shot.Arrange $state }
             $state.Flow = $shot.Flow
             if (@('summary', 'progress') -notcontains $shot.Page -and -not $state.Plan) { $state.Plan = @() }

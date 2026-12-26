@@ -34,7 +34,7 @@ from typing import Any
 
 import pymysql
 
-from .config import DatabaseConfig
+from .config import AppConfig, DatabaseConfig
 from .database import connect_rows as _connect
 from .database import lock_name
 from .filmweb import (
@@ -47,6 +47,7 @@ from .filmweb import (
     candidates_from_stored,
 )
 from .naming import SearchSubject
+from .told import ToldError
 
 LOGGER = logging.getLogger("media_server.title_worker")
 
@@ -64,7 +65,7 @@ __all__ = [
 
 
 
-class TitleWorkerError(RuntimeError):
+class TitleWorkerError(ToldError):
     pass
 
 
@@ -550,8 +551,18 @@ def _root_id(connection: Any, root_slug: str) -> int:
         cursor.execute("SELECT id FROM media_roots WHERE slug = %s", (root_slug,))
         row = cursor.fetchone()
     if not row:
-        raise TitleWorkerError(f"The media root {root_slug} has not been scanned yet")
+        raise TitleWorkerError("To źródło nie było jeszcze skanowane", root_slug)
     return int(row["id"])
+
+
+def lookups_stopped(config: AppConfig) -> str | None:
+    """Why Filmweb is not to be asked, or None when it may be: the file of settings and the panel each have a switch."""
+    if not config.titles_enabled:
+        return "wyłączone w pliku ustawień ([titles] enabled = false)"
+    with _connect(config.database) as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT setting_value FROM app_settings WHERE setting_key = 'title_lookup_enabled'")
+        row = cursor.fetchone()
+    return "wyłączone w panelu" if row and str(row["setting_value"]) == "0" else None
 
 
 def run_title_lookups(
@@ -604,7 +615,7 @@ def run_title_worker(
     `root_id`, only that source's works are looked up.
     """
     if not 1 <= limit <= 5000:
-        raise TitleWorkerError("Title worker limit must be in the range 1..5000")
+        raise TitleWorkerError("Liczba tytułów musi mieścić się w zakresie 1..5000")
 
     started = time.monotonic()
     report: dict[str, Any] = {
@@ -628,7 +639,7 @@ def run_title_worker(
                 cursor.execute("SELECT GET_LOCK(%s, 0) AS acquired", (lock,))
                 row = cursor.fetchone()
             if not row or int(row["acquired"] or 0) != 1:
-                raise TitleWorkerError("Another title lookup worker is already running")
+                raise TitleWorkerError("Inne wyszukiwanie gatunków jeszcze trwa")
             try:
                 # The backlog first: free, local, and it may empty the review list
                 # the owner would otherwise be reading row by row.
@@ -650,7 +661,7 @@ def run_title_worker(
                         # the database refuses. It used to be only FilmwebError,
                         # and anything else ended the run — on the same row, the
                         # first in line, every run until its cached answer expired.
-                        error = str(exc) if isinstance(exc, FilmwebError) else f"{type(exc).__name__}: {exc}"
+                        error = exc.note if isinstance(exc, FilmwebError) else f"Nie udało się odczytać odpowiedzi Filmwebu\t{type(exc).__name__}: {exc}"
                         delay = _record_failure(connection, lookup, error)
                         report["failed"] += 1
                         LOGGER.warning(
@@ -665,7 +676,7 @@ def run_title_worker(
                         unavailable = unavailable + 1 if isinstance(exc, FilmwebUnavailable) else 0
                         if unavailable >= _UNAVAILABLE_STREAK:
                             report["status"] = "interrupted"
-                            report["stopped"] = "Filmweb is not answering"
+                            report["stopped"] = "Filmweb nie odpowiada"
                             break
                         continue
                     unavailable = 0
@@ -678,7 +689,7 @@ def run_title_worker(
     except TitleWorkerError:
         raise
     except pymysql.MySQLError as exc:
-        raise TitleWorkerError(f"Title lookup database operation failed: {exc}") from exc
+        raise TitleWorkerError("Baza odrzuciła zapis wyniku wyszukiwania", str(exc)) from exc
     finally:
         report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     return report

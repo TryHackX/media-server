@@ -21,7 +21,9 @@
 # 2FA code), captcha_failed (a challenge that did not verify), login_limited
 # (the sign-in limit refused the attempt), blocked (the step-up ladder blocked
 # the client). `paused` is logged too but deliberately not matched: a pause is
-# the ladder's ordinary answer to a busy listener, not an attack.
+# the ladder's ordinary answer to a busy listener, not an attack. Neither are
+# `account_blocked` and `account_paused`, which concern somebody signed in: the
+# whole home shares one address, and one person's downloads must not ban it.
 #
 # Check against the real log before enabling the jail:
 #   fail2ban-regex /var/log/apache2/tryhackx-media-error.log /etc/fail2ban/filter.d/tryhackx-media-auth.conf

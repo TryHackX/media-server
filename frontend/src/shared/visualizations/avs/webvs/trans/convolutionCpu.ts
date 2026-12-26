@@ -80,7 +80,7 @@ export function convolutionInPlace(kernel: ArrayLike<number>): boolean {
 }
 
 /** `for (j = 1; j < value; j <<= 1) k++` with unsigned j: k when j ends equal to value, else -1. */
-function powerOfTwo(value: number): number {
+export function powerOfTwo(value: number): number {
     let j = 1;
     let k = 0;
     while (j < value) {

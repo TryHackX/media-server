@@ -52,7 +52,9 @@ import Avi from "./render/Avi";
 import TexerV1 from "./render/TexerV1";
 import { mscopesComponents } from "./mscopes";
 import {checkRequiredOptions} from "./utils";
-import { applyAvsTrans } from "./avsTrans";
+import { trimKept } from "./avsSupport";
+import { applyAvsTrans, components } from "./avsTrans";
+import { windowScale } from "./avsWindow";
 import { presetEelDialect } from "../eel2-parser";
 import Buffer from "./webgl/Buffer";
 import CopyProgram from "./webgl/CopyProgram";
@@ -250,12 +252,15 @@ export default class Main extends Model implements IMain {
     public loadPreset(preset: any, options: { carryFrame?: boolean } = {}) {
         // Fork: as a fresh AVS process (matters only when comparing, see avsRandom.ts).
         restartRandom();
-        preset = clone(preset); // use our own copy
+        preset = structuredClone(preset); // use our own copy, down to the code of every effect
         // Fork: code as AVS compiles it under an AVS Trans Automation (its #define macros).
         preset = applyAvsTrans(preset);
         // Fork: a preset written for EEL2 (chavs, AVS 2.82+) is read the EEL2 way, all of it;
         // every other one as AVS 2.81's ns-eel (eel2-parser.ts). The choice rides with the code.
         markEelDialect(preset, presetEelDialect(preset));
+        // Fork: whether anything is laid over every other pixel of the frame (avsWindow.ts movedFrame).
+        this.everyOtherPixel = components(preset, []).some((each) => each &&
+            [each.input, each.output, each.blendMode].some((mode) => String(mode).startsWith("EVERY_OTHER")));
         preset.id = "root";
         // Fork: AVS 2.81 keeps one framebuffer across presets. Without a transition the new root
         // list renders into the frame the old one left (r_transition.cpp), with one both start as
@@ -272,6 +277,7 @@ export default class Main extends Model implements IMain {
             }
         }
         this.rootComponent.destroy();
+        trimKept(this, 4);
 
         // setup resources
         this.rsrcMan.clear(this.presetResourceKeys);
@@ -303,9 +309,8 @@ export default class Main extends Model implements IMain {
     public notifyResize() {
         const gl = this.rctx.getGl();
         gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-        // Fork: AVS drew lines, dots and sprites in pixels of a window about
-        // 480 lines tall; drawn here at that size relative to the screen.
-        this.avsScale = Math.max(1, gl.drawingBufferHeight / 480);
+        this.avsScale = windowScale(gl.drawingBufferHeight);
+        this.rctx.dropSpares();
         this.tempTSM.resize();
         this.emit("resize", gl.drawingBufferWidth, gl.drawingBufferHeight);
     }
@@ -433,6 +438,11 @@ export default class Main extends Model implements IMain {
     private playback: (() => { position: number; duration: number } | null) | null = null;
     public setPlayback(source: (() => { position: number; duration: number } | null) | null): void { this.playback = source; }
     public getPlayback(): { position: number; duration: number } | null { return this.playback ? this.playback() : null; }
+    public everyOtherPixel: boolean = false;
+    private track: (() => { title: string; artist: string } | null) | null = null;
+    public setTrack(source: (() => { title: string; artist: string } | null) | null): void { this.track = source; }
+    /** Fork: the track's name for Text's $(title), null before the first one. */
+    public getTrack(): { title: string; artist: string } | null { return this.track ? this.track() : null; }
 
     protected setAttribute(key: string, value: any, options: any) {
         if (key === "meta") {
@@ -507,6 +517,8 @@ export default class Main extends Model implements IMain {
             }
             this.rctx = new RenderingContext(gl);
             this.copier = new CopyProgram(this.rctx, true);
+            // Fork: every preset ends on the screen through it; without it there is nothing to start.
+            this.copier.link();
             this.tempTSM = new TextureSetManager(this.rctx, this.copier, true, 0);
         } catch (e) {
             throw new Error("Couldnt get webgl context" + e);
@@ -516,12 +528,18 @@ export default class Main extends Model implements IMain {
     private _setupRoot(preset: any) {
         this.registerBank = {};
         this.bootTime = (new Date()).getTime();
-        this.rootComponent = new EffectList(this, null, preset);
+        try {
+            this.rootComponent = new EffectList(this, null, preset);
+        } catch (error) {
+            // Fork: an empty preset in its place; the one before is destroyed already.
+            this.rootComponent = new EffectList(this, null, { id: "root" });
+            throw error;
+        }
     }
 
     private _startAnimation() {
         let drawFrame = () => {
-            this.analyser.update();
+            this.analyser.update(this.avsFrameTime);
             // Fork: Set render mode lasts until the end of the frame it was set in.
             this.avsRenderMode = null;
             // Fork: no effect list is running yet, so no beat decided in one.

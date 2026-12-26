@@ -1,28 +1,15 @@
-/* Every colour the interface draws is named here, and only here.
-
-   The other stylesheets hold no colour literals: they take a token, or build a
-   translucent colour from one of the `-rgb` triplets (`rgb(var(--color-accent-rgb) / 12%)`).
-   A theme is therefore one block that redefines these names — `:root[data-theme="…"]` —
-   and nothing else has to know it exists. (The one exception is
-   shared/visualizations/voltviz/stage.css, which mirrors the utility classes of a
-   vendored visualizer: there the colour is the class name.)
-
-   Triplets are space-separated channels without a function around them, so the
-   alpha can be chosen where the colour is used. A triplet and its solid token
-   are one colour written twice; change them together. */
+/* Every colour the interface draws is named here, and only here. The other stylesheets hold no colour literals:
+   they take a token, or build a translucent colour from one of the `-rgb` triplets (`rgb(var(--color-accent-rgb) /
+   12%)`). A theme is therefore one block that redefines these names — `:root[data-theme="…"]` — and nothing else
+   has to know it exists. */
 @layer tokens {
-  /* The first theme, and the one a page starts in. Written for `:root` and for
-     any element that names it, so one piece of the page can be drawn in a theme
-     the rest is not in — the two samples of the theme switch in "Moje konto" are
-     each drawn in their own colours, whichever is on. (An element that names a
-     theme gets every token below again, computed from its own values; that is
-     why the translucent ones are spelled out in the second theme too.) */
+  /* The first theme, and the one a page starts in. Written for `:root` and for any element that names it, so one
+     piece of the page can be drawn in a theme the rest is not in — the two samples of the theme switch in "Moje
+     konto" are each drawn in their own colours, whichever is on. */
   :root,
   [data-theme="emerald"] {
     color-scheme: dark;
-    /* The system's own interface font. "Inter" used to stand first and was never
-       shipped: the interface was Inter on the one machine that happened to have
-       it installed and something else everywhere else. */
+    /* The system's own interface font. */
     --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 
@@ -46,9 +33,7 @@
     --color-border-control: #56697f;
     --color-border-contrast: #68788a;
 
-    /* `text-subtle` is the quietest text there is, and still text: 5.5:1 on a
-       surface, 5.0 on a hovered one, 4.5 on a strong one. It was #718092 — 4.25,
-       3.9 and 3.5 — under captions set at 10 to 12 pixels. */
+    /* `text-subtle` is the quietest text there is, and still text: 5.5:1 on a surface, 5.0 on a hovered one, 4.5 on a strong one. */
     --color-text: #f3f6f9;
     --color-text-muted: #9ba9b8;
     --color-text-subtle: #8493a5;
@@ -85,9 +70,7 @@
 
     /* A favourite is its own colour: it is neither an error nor the accent. */
     --color-favorite: #ff7895;
-    --color-favorite-soft: rgb(174 63 92 / 15%);
-    --color-favorite-border: #7e3e50;
-    --color-star-empty: #526172;
+    --color-star-empty: #607185;
 
     /* What is laid over other things. One near-black for all of it — a backdrop
        behind a dialog, a badge on a cover, the controls over a film — at whatever
@@ -108,15 +91,12 @@
     --color-white: #fff;
     --color-black: #000;
 
-    /* The line that says "something is happening" (navigation progress), and the
-       same idea where a line fills up: the player's progress, the ring that counts
-       down to the next episode, the mark beside the open page in the navigation.
-       Thin lines only — a signature, not a surface. */
+    /* The line that says "something is happening" (navigation progress), and the same idea where a line fills up:
+       the player's progress, the ring that counts down to the next episode, the mark beside the open page in the
+       navigation. Thin lines only — a signature, not a surface. */
     --gradient-signature: linear-gradient(90deg, rgb(var(--color-accent-rgb) / 0%), var(--color-accent) 35%, var(--color-focus));
     --gradient-progress: linear-gradient(90deg, var(--color-accent-strong), var(--color-accent) 60%, var(--color-focus));
     /* The two ends of that line as plain colours, for a stroke that cannot take a gradient. */
-    --color-signature-start: var(--color-accent);
-    --color-signature-end: var(--color-focus);
     --glow-accent: 0 0 0.6rem rgb(var(--color-accent-rgb) / 55%);
     /* Light that seems to come from behind the interface. This theme has none:
        both are "nothing", so a rule can name them without asking which theme is on. */
@@ -149,7 +129,6 @@
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-left: env(safe-area-inset-left, 0px);
 
-    --content-max: 112rem;
     --sidebar-width: 17rem;
     --header-height: 5rem;
     --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -167,17 +146,9 @@
     --duration-exit: 150ms;
   }
 
-  /* --- „Estoril Blue” ---------------------------------------------------------
-     The second theme: deep navy surfaces, an electric blue accent and ambient
-     light the colour of a car's cabin at night. The three-colour line — light
-     blue, blue, red — is its signature and is drawn only where a line is thin
-     (see --gradient-signature above).
-
-     Every pair that carries text was measured (WCAG 2.1 contrast, the script is
-     tools/contrast.mjs of the stage-4 notes; the numbers are in FRONTEND.md):
-     text 18.4:1 on the canvas and 16.6 on a surface, muted text 9.3 / 8.4,
-     subtle text 6.6 / 6.0 / 5.0 on a strong surface, the accent 7.5 / 6.8, text
-     on the accent 7.3, control borders 3.4 on a raised canvas. */
+  /* --- „Estoril Blue” --- Deep navy surfaces, an electric blue accent and ambient light. The three-colour line is
+     its signature and is drawn only where a line is thin (--gradient-signature). Every pair that carries text was
+     measured against WCAG 2.1 contrast. */
   [data-theme="blue"] {
     --color-canvas: #060a14;
     --color-canvas-rgb: 6 10 20;
@@ -216,7 +187,7 @@
     --color-on-info-soft: #cfe4ff;
     --color-danger-soft: #3d1a28;
 
-    --color-star-empty: #3c4d70;
+    --color-star-empty: #566b97;
 
     --color-overlay-rgb: 2 5 12;
     --color-overlay: rgb(var(--color-overlay-rgb) / 74%);
@@ -227,8 +198,6 @@
 
     --gradient-signature: linear-gradient(90deg, #6ec1ff 0%, #2f6bff 55%, #ff5266 100%);
     --gradient-progress: linear-gradient(90deg, #6ec1ff 0%, #2f6bff 55%, #ff5266 100%);
-    --color-signature-start: #6ec1ff;
-    --color-signature-end: #ff5266;
     --glow-accent: 0 0 0.8rem rgb(74 163 255 / 55%);
     --glow-ambient: 0 0 2.5rem rgb(47 107 255 / 18%);
     --ambient-light:

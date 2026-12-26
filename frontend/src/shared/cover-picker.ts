@@ -33,7 +33,7 @@ async function blobDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export interface CoverPickerOptions {
+interface CoverPickerOptions {
   /** Sentence under the heading, naming what the cover belongs to. */
   hint: string;
   /** Drawn behind an empty preview. */
@@ -42,14 +42,7 @@ export interface CoverPickerOptions {
   onMessage?: (text: string, error: boolean) => void;
 }
 
-/**
- * Choose, crop and clear a square cover image.
- *
- * Shared by the track tag editor and the playlist view: both send the same
- * 500x500 WebP data URL to their own endpoint, so only the wording and the save
- * call differ. The picker never saves anything itself — the owner reads
- * `change()` when its form is submitted.
- */
+/** Choose, crop and clear a square cover image. The picker never saves anything itself — the owner reads `change()` when its form is submitted. */
 export class CoverPicker {
   public readonly element: HTMLElement;
   private readonly cover: HTMLImageElement;
@@ -129,7 +122,7 @@ export class CoverPicker {
 
     const removeCover = el(
       "button",
-      { className: "button button--danger cover-editor__remove", attrs: { type: "button" } },
+      { className: "button button--danger", attrs: { type: "button" } },
       icon("close"),
       t("Usuń okładkę")
     );
@@ -211,8 +204,9 @@ export class CoverPicker {
     this.pending = undefined;
   }
 
-  public destroy(): void {
-    this.cancelCrop();
+  /** Something here would be lost if the window closed now. */
+  public unsaved(): boolean {
+    return this.pending !== undefined || this.objectUrl !== null;
   }
 
   private message(text: string, error: boolean): void {
@@ -235,10 +229,7 @@ export class CoverPicker {
     this.objectUrl = URL.createObjectURL(file);
     this.cropStage.classList.remove("hidden");
     this.message(t("Ustaw kadr i kliknij „Zastosuj kadr”."), false);
-    // One pair of listeners per file, withdrawn together. The `load` listener
-    // used to wait alone and for ever: a file with the right first bytes that
-    // the browser still could not decode never fired it, the listener stayed,
-    // and the next file that did load built two croppers on one image.
+    // One pair of listeners per file, withdrawn together.
     const loading = new AbortController();
     this.loadingImage = loading;
     this.cropImage.addEventListener("error", () => {
@@ -289,7 +280,9 @@ export class CoverPicker {
     this.message(t("Kadr jest gotowy. Zapisz zmiany, aby zastosować okładkę."), false);
   }
 
-  private cancelCrop(): void {
+  /** False when no picture was being cropped. */
+  public cancelCrop(): boolean {
+    const cropping = this.objectUrl !== null;
     this.loadingImage?.abort();
     this.loadingImage = null;
     this.cropper?.destroy();
@@ -298,5 +291,6 @@ export class CoverPicker {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = null;
     this.cropImage.removeAttribute("src");
+    return cropping;
   }
 }

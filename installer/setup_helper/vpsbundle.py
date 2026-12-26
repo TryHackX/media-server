@@ -1,6 +1,6 @@
 """The folder a home-server owner carries to the VPS: two Apache sites, one certificate, a guide.
 
-Shape A of ``docs/PUBLIC-EXPOSURE.md`` — a VPS in front of the home machine, so
+"Przez VPS" of ``docs/PUBLIC-EXPOSURE.md`` — a VPS in front of the home machine, so
 that the home address appears nowhere — is a dozen decisions that are easy to get
 subtly wrong by hand: which headers the proxy must set and which it must delete,
 where the long timeout belongs, how the proxy knows the machine it reaches is
@@ -30,7 +30,8 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .apacheconf import ApacheConfError, normalise_addresses, normalise_host_name
+from .apacheconf import LOG_CONDITION, UNLOGGED, ApacheConfError, normalise_addresses, normalise_host_name
+from .texts import say
 
 SITE_NAME = "tryhackx-media"
 PLATFORMS = ("windows", "debian")
@@ -172,7 +173,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         ),
         "COPY_STEP_EN": (
             "The installer offers to do this step and the next one for you over SSH — during installation or later:\n"
-            "`sudo bash zainstaluj-debian.sh --zmien vps --lang en`. By hand, on the home server (the first command\n"
+            "`sudo bash zainstaluj-debian.sh --reconfigure vps --lang en`. By hand, on the home server (the first command\n"
             "removes the previous copy of the bundle — without it the new one would land inside the old):\n\n"
             "```bash\nsudo ssh root@{{VPS_PRIMARY}} 'rm -rf /root/tryhackx-bundle'\n"
             "sudo scp -r {{BUNDLE_DIR}} root@{{VPS_PRIMARY}}:/root/tryhackx-bundle\n```"
@@ -195,17 +196,17 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         "STOP_HOME_PL": "`sudo systemctl stop apache2`, a potem `sudo systemctl start apache2`",
         "STOP_HOME_EN": "`sudo systemctl stop apache2`, then `sudo systemctl start apache2`",
         "NEW_BUNDLE_HINT_PL": "po każdej wymianie certyfikatu paczka jest nowa; `--odnow` wymienia go bez przerwy",
-        "NEW_BUNDLE_HINT_EN": "every certificate change produces a new bundle; `--odnow` rotates it without downtime",
+        "NEW_BUNDLE_HINT_EN": "every certificate change produces a new bundle; `--rotate` rotates it without downtime",
         "FIX_VPS_ADDRESS_PL": "uruchom w domu `sudo bash zainstaluj-debian.sh --zmien dostep` i popraw adres VPS",
         "FIX_VPS_ADDRESS_EN": (
-            "at home run `sudo bash zainstaluj-debian.sh --zmien dostep --lang en` and correct the VPS address"
+            "at home run `sudo bash zainstaluj-debian.sh --reconfigure access --lang en` and correct the VPS address"
         ),
         "VPS_CHANGED_PL": (
             "w domu `sudo bash zainstaluj-debian.sh --zmien dostep`\n"
             "  (instalator poprawi zaporę, listę zaufanych proxy i tę paczkę), u dostawcy domeny popraw rekord DNS."
         ),
         "VPS_CHANGED_EN": (
-            "at home run `sudo bash zainstaluj-debian.sh --zmien dostep --lang en` (the\n"
+            "at home run `sudo bash zainstaluj-debian.sh --reconfigure access --lang en` (the\n"
             "  installer corrects the firewall, the trusted-proxy list and this bundle), and fix the DNS record."
         ),
         "CERT_RENEW_PL": (
@@ -215,7 +216,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         ),
         "CERT_RENEW_EN": (
             "Before that date run\n"
-            "  `sudo bash zainstaluj-debian.sh --odnow --lang en` at home — it replaces the certificate without\n"
+            "  `sudo bash zainstaluj-debian.sh --rotate --lang en` at home — it replaces the certificate without\n"
             "  interrupting the site (for a moment the VPS trusts both the old and the new one)."
         ),
         "HOME_NOTE_EXTRA_PL": (
@@ -223,7 +224,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
             "jeszcze raz `vps-setup.sh` na VPS."
         ),
         "HOME_NOTE_EXTRA_EN": (
-            " Without editing by hand: at home run `sudo bash zainstaluj-debian.sh --zmien dostep --lang en` with the "
+            " Without editing by hand: at home run `sudo bash zainstaluj-debian.sh --reconfigure access --lang en` with the "
             "new address, then `vps-setup.sh` on the VPS once more."
         ),
     },
@@ -265,24 +266,38 @@ def home_target(address: str) -> tuple[str, str]:
             return normalise_host_name(candidate), "name"
         except ApacheConfError as exc:
             raise BundleError(
-                f"„{address}” nie jest adresem IP ani nazwą hosta (np. 203.0.113.10 albo dom.example.org)"
+                say("„{address}” nie jest adresem IP ani nazwą hosta (np. 203.0.113.10 albo dom.example.org)", address=address)
             ) from exc
     if parsed.is_loopback or parsed.is_unspecified or parsed.is_multicast:
-        raise BundleError(f"„{address}” nie jest adresem, pod którym VPS znajdzie komputer w domu")
+        raise BundleError(say("„{address}” nie jest adresem, pod którym VPS znajdzie komputer w domu", address=address))
     if parsed.version == 6:
         return f"[{parsed.compressed}]", "ipv6"
     return str(parsed), "ipv4"
+
+
+def home_reach(address: str) -> str:
+    """Why the VPS will hardly find this address: ``private`` (a home or VPN network), ``cgnat`` (the
+    operator's own pool, a line without a public address), or nothing."""
+    try:
+        parsed = ipaddress.ip_address(address.strip().strip("[]"))
+    except ValueError:
+        return ""
+    if parsed.version == 4 and parsed in ipaddress.ip_network("100.64.0.0/10"):
+        return "cgnat"
+    # The documentation ranges are private to Python, too; nobody's home has one.
+    private = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")
+    return "private" if any(parsed in ipaddress.ip_network(network) for network in private) else ""
 
 
 def certificate_fingerprint(pem: str) -> str:
     """SHA-256 of the certificate, written the way ``openssl x509 -fingerprint -sha256`` prints it."""
     match = _PEM_BLOCK.search(pem)
     if match is None:
-        raise BundleError("Plik certyfikatu serwera domowego nie zawiera certyfikatu PEM")
+        raise BundleError(say("Plik certyfikatu serwera domowego nie zawiera certyfikatu PEM"))
     try:
         der = base64.b64decode("".join(match.group(1).split()), validate=True)
     except ValueError as exc:
-        raise BundleError("Certyfikat serwera domowego jest uszkodzony") from exc
+        raise BundleError(say("Certyfikat serwera domowego jest uszkodzony")) from exc
     digest = hashlib.sha256(der).hexdigest().upper()
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
@@ -290,7 +305,7 @@ def certificate_fingerprint(pem: str) -> str:
 def _first_certificate(pem: str) -> str:
     match = _PEM_BLOCK.search(pem)
     if match is None:
-        raise BundleError("Plik certyfikatu serwera domowego nie zawiera certyfikatu PEM")
+        raise BundleError(say("Plik certyfikatu serwera domowego nie zawiera certyfikatu PEM"))
     return match.group(0).strip() + "\n"
 
 
@@ -298,7 +313,7 @@ def render(template: str, values: Mapping[str, str], name: str) -> str:
     def substitute(match: re.Match[str]) -> str:
         key = match.group(1)
         if key not in values:
-            raise BundleError(f"Szablon {name}: brak wartości dla {{{{{key}}}}}")
+            raise BundleError(say("Szablon {name}: brak wartości dla {{{{{key}}}}}", name=name, key=key))
         return values[key]
 
     return _PLACEHOLDER.sub(substitute, template)
@@ -321,25 +336,25 @@ def build_values(
     firewall_managed: bool = True,
 ) -> dict[str, str]:
     if platform not in PLATFORMS:
-        raise BundleError(f"Nieznana platforma serwera domowego: {platform}")
+        raise BundleError(say("Nieznana platforma serwera domowego: {platform}", platform=platform))
     if language not in {"pl", "en"}:
-        raise BundleError(f"Nieznany język paczki: {language}")
+        raise BundleError(say("Nieznany język paczki: {language}", language=language))
     email = acme_email.strip()
     if email and _ACME_EMAIL.fullmatch(email) is None:
-        raise BundleError(f"„{acme_email}” nie wygląda na adres e-mail (potrzebny dla Let's Encrypt)")
+        raise BundleError(say("„{acme_email}” nie wygląda na adres e-mail (potrzebny dla Let's Encrypt)", acme_email=acme_email))
     domain = normalise_host_name(host_name)
     try:
         addresses = normalise_addresses(vps_addresses)
     except ApacheConfError as exc:
         raise BundleError(str(exc)) from exc
     if not addresses:
-        raise BundleError("Podaj co najmniej jeden adres VPS")
+        raise BundleError(say("Podaj co najmniej jeden adres VPS"))
     target, kind = home_target(home_address)
     if kind != "name" and target.strip("[]") in addresses:
-        raise BundleError("Adres domowy i adres VPS są takie same — to muszą być dwie różne maszyny")
+        raise BundleError(say("Adres domowy i adres VPS są takie same — to muszą być dwie różne maszyny"))
     for value in (lan_address, bundle_dir, certificate_not_after, generated):
         if "{{" in value or "\n" in value or "\r" in value:
-            raise BundleError("Niedozwolone znaki w danych paczki")
+            raise BundleError(say("Niedozwolone znaki w danych paczki"))
 
     dns_rows = []
     for address in addresses:
@@ -349,14 +364,16 @@ def build_values(
     site_file = f"{SITE_NAME}-ssl.conf"
     if kind == "name":
         note_pl = (
-            f"VPS łączy się z domem po nazwie `{target}`, więc wystarczy, że dynamiczny DNS nadąża. Apache "
-            "sprawdza nazwę przy starcie — po zmianie adresu wykonaj na VPS `systemctl reload apache2` "
-            "(albo dodaj to polecenie do crona, np. co godzinę)."
+            f"VPS łączy się z domem po nazwie `{target}` i sam sprawdza ją co kilka minut, więc wystarczy, że "
+            "dynamiczny DNS nadąża. Ustawia to `vps-setup.sh`. Przy ustawianiu ręcznym dopisz `addressttl=300` "
+            "na końcu obu linii `ProxyPass`, a gdy `apache2ctl configtest` go nie zna, dodaj do crona "
+            "`systemctl reload apache2`."
         )
         note_en = (
-            f"the VPS reaches home by the name `{target}`, so dynamic DNS only has to keep up. Apache "
-            "resolves the name when it starts — after a change run `systemctl reload apache2` on the VPS "
-            "(or put that command in cron, hourly for instance)."
+            f"the VPS reaches home by the name `{target}` and looks it up again every few minutes, so dynamic "
+            "DNS only has to keep up. `vps-setup.sh` sets that. When you set the server up by hand, add "
+            "`addressttl=300` at the end of both `ProxyPass` lines; if `apache2ctl configtest` does not know it, "
+            "put `systemctl reload apache2` in cron."
         )
     else:
         note_pl = (
@@ -374,6 +391,8 @@ def build_values(
     values = {
         "DOMAIN": domain,
         "SITE": SITE_NAME,
+        "UNLOGGED": "\n    ".join(UNLOGGED),
+        "LOG_CONDITION": LOG_CONDITION,
         "HOME_TARGET": target,
         "HOME_ADDRESS": target.strip("[]"),
         "HOME_NOTE_PL": note_pl,
@@ -420,15 +439,15 @@ def render_setup_script(template: str, values: Mapping[str, str], files: Mapping
     """
     for key in _QUOTED_IN_SCRIPT:
         if any(ch in values[key] for ch in "'\\\n\r"):
-            raise BundleError(f"Wartości {key} nie da się bezpiecznie zapisać w skrypcie dla VPS")
+            raise BundleError(say("Wartości {key} nie da się bezpiecznie zapisać w skrypcie dla VPS", key=key))
     for key in ("GENERATOR", "GENERATED"):
         if "\n" in values[key] or "\r" in values[key]:
-            raise BundleError(f"Wartości {key} nie da się zapisać w komentarzu skryptu dla VPS")
+            raise BundleError(say("Wartości {key} nie da się zapisać w komentarzu skryptu dla VPS", key=key))
     payloads: dict[str, str] = {}
     for placeholder, name, delimiter in _PAYLOADS:
         text = files[name].replace("\r\n", "\n").rstrip("\n")
         if delimiter in text.split("\n"):
-            raise BundleError(f"Plik {name} zawiera linię, która zakończyłaby go w skrypcie przedwcześnie")
+            raise BundleError(say("Plik {name} zawiera linię, która zakończyłaby go w skrypcie przedwcześnie", name=name))
         payloads[placeholder] = text
     return render(template.replace("\r\n", "\n"), {**values, **payloads}, SETUP_SCRIPT_TEMPLATE)
 
@@ -439,7 +458,7 @@ def embedded_payloads(script: str) -> dict[str, str]:
     for _placeholder, name, delimiter in _PAYLOADS:
         match = re.search(rf"<<'{delimiter}'\n(.*?)\n{delimiter}\n", script, re.DOTALL)
         if match is None:
-            raise BundleError(f"Skrypt dla VPS nie zawiera pliku {name}")
+            raise BundleError(say("Skrypt dla VPS nie zawiera pliku {name}", name=name))
         found[name] = match.group(1) + "\n"
     return found
 

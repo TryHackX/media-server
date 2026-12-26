@@ -1,0 +1,745 @@
+@layer pages {
+  /* `minmax(0, 1fr)` rather than the implicit `auto` column: an auto column grows to the widest thing in it,
+     and the section switcher is deliberately a row that does not wrap. */
+  .account-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-5);
+  }
+
+  .account-stat {
+    min-width: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: radial-gradient(circle at 100% 0, rgb(var(--color-accent-rgb) / 7%), transparent 46%),
+      var(--color-surface);
+    box-shadow: var(--shadow-card);
+    display: grid;
+    grid-template-columns: 2.75rem minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .account-stat > .icon {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    grid-row: 1 / span 2;
+    place-items: center;
+    border: 1px solid var(--color-accent-border);
+    border-radius: var(--radius-md);
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+
+  .account-stat > .icon .icon__glyph {
+    font-size: 1.15rem;
+    line-height: 1;
+  }
+
+  .account-stat strong {
+    min-width: 0;
+    font-size: clamp(1.55rem, 3vw, 2rem);
+    line-height: 1;
+  }
+
+  .account-stat span {
+    color: var(--color-text-muted);
+  }
+
+  /* Activity lists: each as tall as it is. A fixed 28rem minimum gave an empty "Ulubione" the height of a full
+     one, and three of them made the page. */
+  .account-columns {
+    display: grid;
+    gap: var(--space-5);
+    --tile-third: calc((100% - 2 * var(--space-5)) / 3 - 0.1px);
+    /* Three lists side by side while a third of the row is at least 13rem, otherwise one under another — never
+       two and a stray third. */
+    grid-template-columns: repeat(auto-fill, minmax(clamp(var(--tile-third), (13rem - var(--tile-third)) * 1000, 100%), 1fr));
+    align-items: start;
+  }
+
+  .account-activity {
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .account-profile__link-row,
+  .account-profile__browser {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .account-profile__link {
+    min-width: 0;
+  }
+
+  .account-profile__share-dialog {
+    display: grid;
+    gap: var(--space-4);
+    padding: var(--space-5);
+  }
+
+  .account-profile__visibility {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    font-weight: 700;
+  }
+
+  .account-profile__share-actions {
+    display: flex;
+    justify-content: center;
+  }
+
+  .account-profile__search {
+    position: relative;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .account-profile__suggestions {
+    position: absolute;
+    top: calc(100% + 0.3rem);
+    right: 0;
+    left: 0;
+    z-index: 25;
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+  }
+
+  .account-profile__suggestions:empty {
+    display: none;
+  }
+
+  .account-profile__suggestions a {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-3);
+  }
+
+  .account-profile__suggestions a:hover {
+    background: var(--color-surface-hover);
+  }
+
+  .account-panel {
+    display: grid;
+    min-width: 0;
+    gap: var(--space-4);
+    padding: var(--space-5);
+  }
+
+  .account-panel--collections {
+    overflow: hidden;
+  }
+
+  .account-list {
+    display: grid;
+  }
+
+  .account-entry {
+    display: grid;
+    min-width: 0;
+    grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-3);
+    padding-block: var(--space-3);
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .account-entry:last-child {
+    border-bottom: 0;
+  }
+
+  .account-entry:hover .account-entry__copy strong {
+    color: var(--color-accent);
+  }
+
+  .account-entry__icon {
+    display: grid;
+    width: 2.5rem;
+    height: 2.5rem;
+    place-items: center;
+    border-radius: var(--radius-md);
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+
+  .account-entry__icon .icon {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  .account-entry__copy,
+  .account-entry__copy strong,
+  .account-entry__copy small {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .account-entry__copy small {
+    margin-top: var(--space-1);
+    color: var(--color-text-muted);
+  }
+
+  .account-entry__artist {
+    display: block;
+    overflow: hidden;
+    margin-top: var(--space-1);
+    color: var(--color-text);
+    font-size: 0.82rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .account-security__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: var(--space-5);
+  }
+
+  .account-security__form {
+    display: grid;
+    align-content: start;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-canvas-raised);
+  }
+
+  .account-security__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  /* One row per signed-in browser. Same card shape as the forms above it, so the security section reads as one
+     thing rather than three. */
+  .account-sessions {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .account-sessions__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-canvas-raised);
+  }
+
+  .account-sessions__copy {
+    display: grid;
+    min-width: 0;
+    gap: 0.1rem;
+  }
+
+  .account-sessions__copy > strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .account-sessions__copy > span {
+    color: var(--color-text-muted);
+    font-size: 0.82rem;
+  }
+
+  .account-sessions__copy > small {
+    color: var(--color-text-subtle);
+    font-size: 0.72rem;
+  }
+
+  .account-sessions__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+  }
+
+  .collection-builder {
+    border-top: 1px solid var(--color-border);
+    padding-top: var(--space-4);
+  }
+
+  .collection-builder > summary {
+    width: fit-content;
+    color: var(--color-accent);
+    cursor: pointer;
+    font-weight: 750;
+  }
+
+  .collection-create,
+  .smart-rules {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+    align-items: end;
+    gap: var(--space-3) var(--space-4);
+  }
+
+  .collection-create {
+    margin-top: var(--space-4);
+  }
+
+  .smart-rules {
+    grid-column: 1 / -1;
+    padding: var(--space-4);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-canvas-raised);
+  }
+
+  .smart-rules__genres,
+  .smart-rules__hint {
+    grid-column: 1 / -1;
+  }
+
+  .smart-rules__hint {
+    color: var(--color-text-muted);
+    font-size: 0.78rem;
+  }
+
+  .collection-create__footer {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  /* Two download buttons side by side, wrapping on a phone. */
+  .account-panel__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  /* --- The theme switch ("Moje konto" → Ustawienia) --- Two samples side by side, one under another where there
+     is no room. */
+  .theme-picker {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12.5rem), 1fr));
+    gap: var(--space-3);
+  }
+
+  .theme-option {
+    position: relative;
+    display: grid;
+    min-width: 0;
+    align-content: start;
+    gap: var(--space-3);
+    padding: var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-canvas-raised);
+    color: var(--color-text);
+    cursor: pointer;
+    text-align: left;
+    transition: border-color var(--duration-fast) var(--ease-standard),
+      box-shadow var(--duration-normal) var(--ease-standard),
+      transform var(--duration-fast) var(--ease-standard);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .theme-option:hover {
+      border-color: var(--color-border-strong);
+      transform: translateY(-2px);
+    }
+  }
+
+  .theme-option:active {
+    transform: scale(0.985);
+  }
+
+  .theme-option[aria-checked="true"] {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 1px var(--color-accent), var(--glow-ambient);
+  }
+
+  .theme-option__preview {
+    position: relative;
+    display: grid;
+    aspect-ratio: 16 / 9;
+    grid-template-columns: 24% minmax(0, 1fr);
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--ambient-light), var(--color-canvas);
+  }
+
+  .theme-option__line {
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    height: 2px;
+    background: var(--gradient-signature);
+  }
+
+  .theme-option__side {
+    display: grid;
+    align-content: start;
+    gap: 0.4rem;
+    padding: 0.75rem 0.5rem;
+    border-right: 1px solid var(--color-border);
+    background: var(--color-canvas-raised);
+  }
+
+  .theme-option__side > span {
+    height: 0.3rem;
+    border-radius: 999px;
+    background: var(--color-border-strong);
+  }
+
+  .theme-option__side > span:first-child {
+    background: var(--color-accent);
+  }
+
+  .theme-option__main {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.4rem;
+    padding: 0.75rem 0.6rem 0.5rem;
+  }
+
+  .theme-option__card {
+    border: 1px solid var(--color-border);
+    border-radius: 0.3rem;
+    background: var(--color-surface);
+  }
+
+  .theme-option__dock {
+    display: flex;
+    align-items: center;
+    grid-column: 1 / -1;
+    gap: 0.4rem;
+    padding: 0.3rem 0.4rem;
+    border: 1px solid var(--color-border);
+    border-radius: 0.3rem;
+    background: var(--color-surface-strong);
+  }
+
+  .theme-option__play {
+    width: 0.75rem;
+    height: 0.75rem;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: var(--color-accent);
+  }
+
+  .theme-option__progress {
+    height: 0.2rem;
+    flex: 1 1 auto;
+    border-radius: 999px;
+    background: var(--gradient-progress);
+  }
+
+  .theme-option__copy {
+    display: grid;
+    min-width: 0;
+    gap: 0.15rem;
+    /* Room for the tick in the corner. */
+    padding-right: 2rem;
+  }
+
+  .theme-option__copy small {
+    color: var(--color-text-muted);
+    font-size: 0.8rem;
+    line-height: 1.35;
+  }
+
+  .theme-option__check {
+    position: absolute;
+    right: var(--space-3);
+    bottom: var(--space-3);
+    display: grid;
+    width: 1.5rem;
+    height: 1.5rem;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    opacity: 0;
+    scale: 0.6;
+    transition: opacity var(--duration-fast) var(--ease-standard),
+      scale var(--duration-normal) var(--ease-out);
+  }
+
+  .theme-option__check .icon {
+    width: 0.8rem;
+    height: 0.8rem;
+    font-size: 0.7rem;
+  }
+
+  .theme-option[aria-checked="true"] .theme-option__check {
+    opacity: 1;
+    scale: 1;
+  }
+
+  /* The upload row. */
+  .import-form {
+    display: grid;
+    grid-template-columns: minmax(9rem, 16rem) auto;
+    align-items: end;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+  }
+
+  /* The drop zone is the panel's own control, not a field in a row. */
+  .import-form__drop {
+    min-height: 6rem;
+  }
+
+  .import-form .field {
+    /* The label sits above its control, and the control fills the cell. */
+    min-width: 0;
+    margin: 0;
+  }
+
+  .import-form > .button {
+    /* Line the button up with the inputs beside it, not with their labels. */
+    min-height: 3rem;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 46rem) {
+    .import-form {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .import-form > .button {
+      justify-content: center;
+    }
+  }
+
+  .account-panel--entries {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .account-panel__heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    margin-bottom: var(--space-2);
+    flex-wrap: wrap;
+  }
+
+  .account-panel__heading h2 {
+    margin: 0;
+  }
+
+  .account-list__sort {
+    width: auto;
+    max-width: 100%;
+  }
+
+  .account-list--paged {
+    flex: 1 1 auto;
+    align-content: start;
+    align-self: stretch;
+  }
+
+  .account-list__more {
+    align-self: center;
+    margin-top: var(--space-4);
+  }
+
+  /* Tiles that come in fours (account numbers, account overview in the admin panel): four in a row when each
+     gets at least --tile-min, otherwise two by two — never three and an orphan, which is what auto-fit
+     produced between those widths. */
+  .account-stats,
+  .admin-metrics--quad {
+    --tile-min: 10.5rem;
+    --tile-quarter: calc((100% - 3 * var(--space-4)) / 4 - 0.1px);
+    --tile-half: calc((100% - var(--space-4)) / 2 - 0.1px);
+    display: grid;
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(clamp(var(--tile-quarter), (var(--tile-min) - var(--tile-quarter)) * 1000, var(--tile-half)), 1fr)
+    );
+    gap: var(--space-4);
+  }
+
+  .account-stat {
+    padding: var(--space-4);
+  }
+
+  /* Profile header: who, then what you can do with it. */
+  .account-profile {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3) var(--space-5);
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .account-profile__identity {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 14rem;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .account-profile__identity h2 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .account-profile__avatar {
+    display: grid;
+    width: 3rem;
+    height: 3rem;
+    flex: 0 0 auto;
+    place-items: center;
+    border: 1px solid rgb(var(--color-accent-rgb) / 35%);
+    border-radius: 50%;
+    background: radial-gradient(circle at 30% 25%, rgb(var(--color-accent-rgb) / 28%), rgb(var(--color-accent-rgb) / 8%));
+    color: var(--color-accent);
+    font-size: 1.2rem;
+    font-weight: 800;
+    text-transform: uppercase;
+  }
+
+  .account-profile > .button {
+    flex: 0 0 auto;
+  }
+
+  .account-profile__browser {
+    flex: 1 1 22rem;
+    max-width: 36rem;
+  }
+
+  /* Settings side by side where there is room for two, each panel as tall as its own content. */
+  .account-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+    align-items: start;
+    gap: var(--space-5);
+  }
+
+  /* A select or a short field is as wide as what it holds, not the panel. */
+  .account-preferences__options {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 20rem));
+    gap: var(--space-3) var(--space-4);
+  }
+
+  /* Account forms: the options, then the button — with room between them. The form had no layout at all, so
+     "Zapisz" sat glued to the select above it. */
+  .account-preferences {
+    display: grid;
+    justify-items: start;
+    gap: var(--space-4);
+  }
+
+  .account-preferences > * {
+    max-width: 100%;
+  }
+
+  /* At most three columns now, the cards of a row as tall as each other, and from two columns on the theme
+     card two wide with its samples side by side: five cards fill two rows of three, or three of two. */
+  .account-grid--settings {
+    container: account-settings / inline-size;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(22rem, (100% - 2 * var(--space-5)) / 3)), 1fr));
+    align-items: stretch;
+  }
+
+  .account-grid--settings > .account-panel {
+    align-content: start;
+  }
+
+  /* Two columns of 22rem and the gap between them. */
+  @container account-settings (min-width: 45.25rem) {
+    .account-grid--settings > .account-panel--theme {
+      grid-column: span 2;
+    }
+  }
+
+  /* Each sample is its miniature beside its name — a third of the height it took with the miniature on top;
+     side by side where the card is wide enough for two, one under the other where it is not (a phone). */
+  .account-panel--theme {
+    container: theme-panel / inline-size;
+  }
+
+  .account-panel--theme .theme-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @container theme-panel (min-width: 36rem) {
+    .account-panel--theme .theme-picker {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .account-panel--theme .theme-option {
+    grid-template-columns: minmax(6.5rem, min(42%, 15rem)) minmax(0, 1fr);
+    align-items: center;
+    column-gap: var(--space-3);
+  }
+
+  /* An empty status line or result list at the end of a panel took a row of the panel's grid, and a gap with
+     it: the import panel ("Oceny i import") stood two gaps taller than what it showed. */
+  .account-panel > .form-status:empty {
+    position: absolute;
+  }
+
+  .account-panel > div:empty {
+    display: none;
+  }
+
+  /* Last, because it wins over the rules above only by coming after them. */
+  @media (max-width: 34rem) {
+    .account-stats {
+      gap: var(--space-3);
+    }
+
+    /* Icon and number on the first line, the word under them at full width. */
+    .account-stat {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-areas: "icon value"
+        "label label";
+      align-items: center;
+      gap: var(--space-2) var(--space-3);
+      padding: var(--space-3);
+    }
+
+    .account-stat > .icon {
+      width: 2.25rem;
+      height: 2.25rem;
+      grid-area: icon;
+      border-radius: var(--radius-sm);
+    }
+
+    .account-stat > strong {
+      grid-area: value;
+    }
+
+    .account-stat > span:not(.icon) {
+      min-width: 0;
+      grid-area: label;
+      font-size: 0.85rem;
+      overflow-wrap: anywhere;
+    }
+  }
+}

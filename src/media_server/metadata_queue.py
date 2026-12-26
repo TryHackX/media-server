@@ -12,7 +12,7 @@ def _chunks(values: list[bytes], size: int = 500) -> Iterable[list[bytes]]:
         yield values[offset : offset + size]
 
 
-def _job_key(item_id: int, mtime_ns: int, media_kind: str) -> str:
+def metadata_job_key(item_id: int, mtime_ns: int, media_kind: str) -> str:
     """
     What makes a queued reading distinct.
 
@@ -55,7 +55,7 @@ def enqueue_metadata_jobs(
                 jobs.append(
                     (
                         "metadata",
-                        _job_key(item_id, mtime_ns, str(row["media_kind"])),
+                        metadata_job_key(item_id, mtime_ns, str(row["media_kind"])),
                         json.dumps({"media_item_id": item_id}, separators=(",", ":")),
                     )
                 )

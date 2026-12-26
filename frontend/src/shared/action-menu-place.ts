@@ -1,16 +1,13 @@
-/**
- * Where a menu goes, given the control that opened it — apart from the page, so
- * it can be tested without one.
- */
+/** Where a menu goes, given the control that opened it — apart from the page, so it can be tested without one. */
 
-export interface MenuBox {
+interface MenuBox {
   left: number;
   top: number;
   right: number;
   bottom: number;
 }
 
-export interface MenuPlace {
+interface MenuPlace {
   left: number;
   top: number;
   /** Placed over the control rather than under it. */
@@ -22,11 +19,9 @@ export const MENU_GAP = 6;
 export const MENU_MARGIN = 8;
 
 /**
- * Under the control and flush with its right edge — a "⋯" stands at the right
- * end of its row, and a menu that opened to the right of it would leave the
- * card. Over the control when there is no room under it and more over it; and
- * in either case pushed back inside the screen, a margin from its edges. A menu
- * larger than the screen starts at the margin: its top is what must be seen.
+ * Under the control and flush with its right edge — a "⋯" stands at the right end of its row, and a menu that
+ * opened to the right of it would leave the card. Over the control when there is no room under it and more over
+ * it; and in either case pushed back inside the screen, a margin from its edges.
  */
 export function placeMenu(anchor: MenuBox, menu: { width: number; height: number }, viewport: { width: number; height: number }): MenuPlace {
   const below = viewport.height - anchor.bottom - MENU_GAP - MENU_MARGIN;

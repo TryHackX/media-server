@@ -1,12 +1,10 @@
 /**
- * The icon styles an administrator can choose, and which one applies.
- *
- * Kept free of the build's virtual module so the rules can be tested in Node;
- * shared/icon-pack.ts is the part that touches the page.
+ * The icon styles an administrator can choose, and which one applies. Kept free of the build's virtual module so
+ * the rules can be tested in Node; shared/icon-pack.ts is the part that touches the page.
  */
 
-export type IconFamily = "classic" | "duotone" | "sharp" | "sharp-duotone";
-export type IconWeight = "solid" | "regular" | "light" | "thin";
+type IconFamily = "classic" | "duotone" | "sharp" | "sharp-duotone";
+type IconWeight = "solid" | "regular" | "light" | "thin";
 
 const FAMILIES: readonly IconFamily[] = ["classic", "duotone", "sharp", "sharp-duotone"];
 const WEIGHTS: readonly IconWeight[] = ["solid", "regular", "light", "thin"];
@@ -38,15 +36,7 @@ export function iconStyleFont(id: string): { font: string; weight: number } | nu
   return parts ? { font: FONTS[parts.family], weight: WEIGHT_VALUES[parts.weight] } : null;
 }
 
-/**
- * The style to draw, or null for Font Awesome Free.
- *
- * Pro only when the administrator chose it *and* this build has it. A setting
- * saved on a server with the package, then a rebuild without it, must not leave
- * every icon an empty square: it falls back to Free. A style the build does not
- * offer (the package was updated and lost one) falls back to Pro's own solid,
- * which is what Free looks like, before giving up on Pro.
- */
+/** The style to draw, or null for Font Awesome Free. Pro only when the administrator chose it *and* this build has it. */
 export function resolveIconStyle(
   settings: { icon_pack?: string; icon_style?: string },
   available: readonly string[] | null

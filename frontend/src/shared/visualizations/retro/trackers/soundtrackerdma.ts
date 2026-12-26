@@ -267,9 +267,8 @@ function drawChrome(): Surface {
 }
 
 /** The song's name as the field holds it: the title without the artist, fourteen characters. */
-function songName(title: string): string {
-  const name = (title.split(/\s[—–-]\s/)[0] ?? "").replace(/\s+/g, " ").trim();
-  return printable(name, small).slice(0, 14);
+function songName(name: string): string {
+  return printable(name.replace(/\s+/g, " ").trim(), small).slice(0, 14);
 }
 
 export function createSoundtrackerDma(): RetroScene {
@@ -412,7 +411,7 @@ export function createSoundtrackerDma(): RetroScene {
         shownLength = length;
         drawPattern(base);
         drawSongList(base, length);
-        drawInfo(base, frame.track.title);
+        drawInfo(base, frame.track.name);
       }
       pixels.set(base.pixels);
       target.close(image);

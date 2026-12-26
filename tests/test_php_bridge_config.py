@@ -47,7 +47,33 @@ def test_toml_is_mapped_to_php_bridge_config(tmp_path: Path) -> None:
     }
     # Our own cookie, not the PHPSESSID the portal in the same DocumentRoot used
     # to share: a session here can no longer be handed to anything else on the host.
+    assert Path(loaded["session"].pop("path")) == LOADER.resolve().parents[2] / "runtime" / "sessions"
     assert loaded["session"] == {"name": "TRYHACKXSESSID", "require_https": True}
+
+
+def test_the_folder_of_the_sessions_is_named_from_the_program_or_outright(tmp_path: Path) -> None:
+    root = LOADER.resolve().parents[2].as_posix()
+    outright = (tmp_path / "sesje").as_posix()
+    for given, meant in (("runtime/other", f"{root}/runtime/other"), (outright, outright)):
+        config = tmp_path / "config.toml"
+        config.write_text(
+            f'[security]\ntransfer_key = "{"A" * 43}"\n\n[session]\npath = "{given}"\n\n'
+            '[database]\nhost = "127.0.0.1"\nport = 3306\nname = "x"\nuser = "media"\npassword = "secret"\n', encoding="utf-8")
+        result = _php_load(config)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["session"]["path"].replace("\\", "/") == meant
+
+
+def test_a_file_saved_by_powershell_or_notepad_is_read_like_on_the_other_side(tmp_path: Path) -> None:
+    text = ('[security]\ntransfer_key = "' + "A" * 43 + '"\n[database]\nhost = "127.0.0.1"\nport = 3306\nname = "x"\nuser = "media"\n'
+            'password = "żółw"\n[mail]\nsecurity = "SSL"\n')
+    config = tmp_path / "config.toml"
+    config.write_text(text, encoding="utf-8-sig")
+    loaded = json.loads(_php_load(config).stdout)
+    assert loaded["database"]["password"] == "żółw" and loaded["mail"]["security"] == "tls"
+    config.write_bytes(text.encode("cp1250"))
+    refused = _php_load(config)
+    assert refused.returncode != 0 and "UTF-8" in refused.stdout + refused.stderr
 
 
 def _php_parse_toml(source: str) -> subprocess.CompletedProcess[str]:

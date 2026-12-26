@@ -1,23 +1,16 @@
-import { createGuestLink } from "./api";
+import { createGuestLink, failureText } from "./api";
 import { copyText } from "./clipboard";
+import { createDialog } from "./dialog";
 import { el } from "./dom";
+import { field } from "./fields";
 import { formatDateTime } from "./format";
 import { icon } from "./icons";
 import { t } from "./i18n";
-import { openModal } from "./modal";
-import { dismiss as dismissDialog } from "./motion";
 
 /**
- * Handing one folder or one playlist to somebody who has no account.
- *
- * The dialog asks the two questions a link actually needs — how long it should
- * work and how many downloads it allows — and then shows the address **once**.
- * Only its hash is kept, so a link that is not copied here cannot be recovered
- * later, only issued again; the dialog says so rather than letting somebody
- * find out afterwards.
- *
- * Playing is not counted against the download budget. A link meant for
- * listening should not run out because it was listened to.
+ * Handing one folder or one playlist to somebody who has no account. Only its hash is kept, so a link that is not
+ * copied here cannot be recovered later, only issued again; the dialog says so rather than letting somebody find
+ * out afterwards.
  */
 export function openGuestLinkDialog(target: {
   kind: "directory" | "collection";
@@ -44,35 +37,29 @@ export function openGuestLinkDialog(target: {
   const status = el("p", { className: "form-status", attrs: { role: "status" } });
   const create = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("share"), t("Utwórz link"));
   const copy = el("button", { className: "button button--secondary hidden", attrs: { type: "button" } }, icon("share"), t("Kopiuj link"));
-  const close = el("button", { className: "icon-button", attrs: { type: "button", "aria-label": t("Zamknij") } }, icon("close"));
-
-  const dialog = el(
-    "div",
-    { className: "dialog", attrs: { role: "dialog", "aria-modal": "true", "aria-hidden": "false", "aria-labelledby": "guest-link-title" } },
-    el("div", { className: "dialog__backdrop" }),
-    el("div", { className: "dialog__panel dialog__panel--compact" },
-      el("header", { className: "dialog__header" }, el("h2", { text: t("Link gościnny"), attrs: { id: "guest-link-title" } }), close),
-      el("div", { className: "dialog__body" },
-        el("p", { text: t("Udostępniasz: {name}", { name: target.name }) }),
-        el("p", { className: "muted", text: t("Link działa bez konta, wygasa sam i pokazuje wyłącznie to jedno miejsce. Odtwarzanie nie zużywa limitu pobrań.") }),
-        el("label", { className: "field" }, el("span", { className: "field__label", text: t("Ważność") }), days),
-        el("label", { className: "field" }, el("span", { className: "field__label", text: t("Pobrania") }), downloads),
-        result,
-        el("div", { className: "dialog__actions" }, create, copy, status)
-      )
-    )
-  );
-
-  let release: (() => void) | null = null;
-  const dismiss = (): void => {
-    release?.();
-    release = null;
-    dismissDialog(dialog);
+  const dialog = createDialog({ title: t("Link gościnny"), panelClass: "dialog__panel--compact", leave: () => leave() },
+    el("div", { className: "dialog__body" },
+      el("p", { text: t("Udostępniasz: {name}", { name: target.name }) }),
+      el("p", { className: "muted", text: t("Link działa bez konta, wygasa sam i pokazuje wyłącznie to jedno miejsce. Odtwarzanie nie zużywa limitu pobrań.") }),
+      field(t("Ważność"), days),
+      field(t("Pobrania"), downloads),
+      result,
+      el("div", { className: "dialog__actions" }, create, copy, status)));
+  // The address is shown once, and by then the link works: nothing but the X
+  // closes the window before somebody has it.
+  let link: "none" | "being made" | "shown" | "copied" = "none";
+  const leave = (): void => {
+    if (link === "none" || link === "copied") dialog.close();
+    if (link !== "shown") return;
+    address.focus();
+    address.select();
+    status.textContent = t("Adres nie jest jeszcze skopiowany, a drugi raz się nie pokaże.");
   };
-  close.addEventListener("click", dismiss);
-  dialog.querySelector(".dialog__backdrop")?.addEventListener("click", dismiss);
+  address.addEventListener("copy", () => { link = "copied"; });
 
   create.addEventListener("click", () => {
+    link = "being made";
+    dialog.cross.disabled = true;
     create.disabled = true;
     status.textContent = t("Tworzenie…");
     void createGuestLink({
@@ -83,23 +70,29 @@ export function openGuestLinkDialog(target: {
       // is the largest budget the server accepts rather than a magic zero.
       max_downloads: Number(downloads.value)
     })
-      .then((link) => {
-        address.value = link.url;
+      .then((made) => {
+        link = "shown";
+        address.value = made.url;
         result.classList.remove("hidden");
         copy.classList.remove("hidden");
         create.classList.add("hidden");
-        status.textContent = t("Link ważny do {when}", { when: formatDateTime(link.expires_at) });
+        status.textContent = t("Link ważny do {when}", { when: formatDateTime(made.expires_at) });
         address.focus();
         address.select();
       })
       .catch((error: unknown) => {
-        status.textContent = error instanceof Error ? error.message : t("Nie udało się utworzyć linku.");
+        link = "none";
+        status.textContent = failureText(error, t("Nie udało się utworzyć linku."));
         create.disabled = false;
-      });
+      })
+      .finally(() => { dialog.cross.disabled = false; });
   });
   copy.addEventListener("click", () => {
     void copyText(address.value)
-      .then(() => { status.textContent = t("Link skopiowany"); })
+      .then(() => {
+        link = "copied";
+        status.textContent = t("Link skopiowany");
+      })
       // The clipboard can be refused (no permission, a page not in front). The
       // address is right there: select it, and say what to do instead.
       .catch(() => {
@@ -109,6 +102,5 @@ export function openGuestLinkDialog(target: {
       });
   });
 
-  document.body.append(dialog);
-  release = openModal(dialog, { onEscape: dismiss, initialFocus: days });
+  dialog.open(days);
 }

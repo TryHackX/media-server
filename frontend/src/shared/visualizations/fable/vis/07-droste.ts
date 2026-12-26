@@ -266,6 +266,8 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
   let surge = 0;
   let punch = 0;
   let sway = 1;
+  /** `sway` on its way over: a turned hand glides, or every copy would jump at once. */
+  let swayed = 1;
   // The fixed point of the fall is not the picture's middle: the frames lean, as on the cocoa tin.
   const lean = 0.2 + 0.2 * random();
   let leanAngle = random() * Math.PI * 2;
@@ -312,7 +314,8 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
       // The fall: a steady glide that the music quickens, and a smooth push from every kick.
       const speed = logRatio * look.zoom * (0.09 + 0.1 * flowRate + (gentle ? 0.55 : 0.9) * surge);
       // The turn of each copy against the next breathes with the bass.
-      const phi = hand * sway * (look.turnRest + look.turnBass * bass);
+      swayed += (sway - swayed) * ease(1.6);
+      const phi = hand * swayed * (look.turnRest + look.turnBass * bass);
       zoom += speed * dt;
       // A level's turn is pinned to the copy, not to its place on the screen: the drift takes the zoom's share out.
       drift -= phi * speed * dt / logRatio;

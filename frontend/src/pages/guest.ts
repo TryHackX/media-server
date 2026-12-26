@@ -3,31 +3,23 @@ import "../styles/core.css";
 import { apiBase } from "../shared/config";
 import { adoptIsoTimes } from "../shared/datetime";
 import { el, requireRoot } from "../shared/dom";
-import { formatDateTime, formatDuration } from "../shared/format";
+import { ApiError, failureText, reach } from "../shared/failure";
+import { downloadsText, formatDateTime, formatDuration } from "../shared/format";
 import { icon, primeIconFont } from "../shared/icons";
-import { DEFAULT_LANGUAGE, isLanguage, loadLanguage, t, tn } from "../shared/i18n";
+import { convertedUrl } from "../shared/audio-kinds";
+import { loadLanguage, t, tn, visitorLanguage } from "../shared/i18n";
 import { RenewedSource } from "../shared/renewed-source";
 
-// A visitor has no account to read a language from, so this page follows the
-// browser, exactly as the sign-in page does. It used to be Polish for everybody,
-// including whoever was sent the link from abroad.
+// A visitor has no account to read a language from, so this page follows the browser, exactly as the sign-in page does.
 primeIconFont();
 
-// English words are a chunk of their own (i18n-en.ts), waited for before anything is drawn.
-const browserLanguage = navigator.language.slice(0, 2).toLowerCase();
-document.documentElement.lang = await loadLanguage(isLanguage(browserLanguage) ? browserLanguage : DEFAULT_LANGUAGE);
+// English words are a chunk of their own (i18n-en/), waited for before anything is drawn.
+document.documentElement.lang = await loadLanguage(visitorLanguage());
+document.title = `${t("Udostępnione")} · TryHackX Media`;
 
 /**
- * What somebody without an account sees when they open a shared link.
- *
- * Deliberately not the application: no shell, no navigation, no session, no
- * player dock. A visitor is here for one folder or one playlist, and everything
- * that is not that list would be either useless to them or something they
- * should not be shown. The page holds one player for sound, one for films and a
- * list of titles.
- *
- * It also asks for nothing. The token in the address is the whole credential,
- * and the server decides from it alone what may be listed and fetched.
+ * What somebody without an account sees when they open a shared link. Deliberately not the application: no shell,
+ * no navigation, no session, no player dock.
  */
 
 interface GuestItem {
@@ -56,23 +48,30 @@ interface GuestTransfer {
   media_kind: string;
 }
 
-const token = new URLSearchParams(window.location.search).get("token") ?? "";
+/** Behind the "#" the key is sent to nobody; an older `?token=` is moved there before a reload writes it into a log again. */
+function takeKey(): string {
+  const old = new URLSearchParams(window.location.search).get("token");
+  if (old !== null) window.history.replaceState(null, "", `${window.location.pathname}#${old}`);
+  return window.location.hash.slice(1);
+}
+const token = takeKey();
 
-async function ask<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, { ...init, credentials: "omit", headers: { Accept: "application/json", ...init?.headers } });
+async function ask<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
+  const response = await reach(`${apiBase}?action=${action}`, {
+    method: "POST",
+    credentials: "omit",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ token, ...payload })
+  });
   if (!response.ok) {
-    const message = await response.json().catch(() => ({}));
-    throw new Error(typeof message.message === "string" ? message.message : t("Ten link wygasł albo nie istnieje."));
+    const refusal = await response.json().catch(() => ({}));
+    throw new ApiError(response.status, typeof refusal.message === "string" ? refusal.message : undefined);
   }
   return adoptIsoTimes((await response.json()) as T);
 }
 
 function transfer(itemId: number, inline: boolean): Promise<{ transfer: GuestTransfer }> {
-  return ask<{ transfer: GuestTransfer }>(`${apiBase}?action=guest_file`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token, media_item_id: itemId, inline })
-  });
+  return ask<{ transfer: GuestTransfer }>("guest_file", { media_item_id: itemId, inline });
 }
 
 export async function mount(): Promise<void> {
@@ -86,17 +85,16 @@ export async function mount(): Promise<void> {
 
   let view: GuestView;
   try {
-    view = (await ask<{ guest: GuestView }>(`${apiBase}?action=guest&token=${encodeURIComponent(token)}`)).guest;
+    view = (await ask<{ guest: GuestView }>("guest")).guest;
   } catch (error) {
-    host.append(el("div", { className: "notice notice--error", text: error instanceof Error ? error.message : t("Ten link wygasł albo nie istnieje.") }));
+    host.append(el("div", { className: "notice notice--error", text: failureText(error, t("Ten link wygasł albo nie istnieje.")) }));
     return;
   }
 
   const status = el("p", { className: "form-status", attrs: { role: "status" } });
   const stage = el("div", { className: "guest-player" });
-  const budget = (): string => view.max_downloads > 0
-    ? t("Pobrania: {used} z {max}", { used: String(view.downloads_used), max: String(view.max_downloads) })
-    : t("Bez limitu pobrań");
+  document.title = `${view.label} · TryHackX Media`;
+  const budget = (): string => downloadsText(view.downloads_used, view.max_downloads);
   const total = view.total ?? view.items.length;
   const meta = el("p", { className: "muted", text: [
     tn(total, { one: "{count} pozycja", few: "{count} pozycje", many: "{count} pozycji" }),
@@ -112,9 +110,9 @@ export async function mount(): Promise<void> {
     : null;
 
   let playing: GuestItem | null = null;
-  const said = (error: unknown, fallback: string): void => {
-    status.textContent = error instanceof Error && !(error instanceof TypeError) ? error.message : fallback;
-  };
+  /** Recordings this browser did not play as they are; the server turns them into what it does. */
+  const foreign = new Set<number>();
+  const playableUrl = (item: GuestItem, url: string): string => foreign.has(item.id) ? convertedUrl(url) : url;
   /**
    * One element per kind for the whole visit. A phone lets a page start sound without a touch
    * only on an element a finger has started already: a new one for each track stopped an album
@@ -123,10 +121,17 @@ export async function mount(): Promise<void> {
   const player = (kind: "audio" | "video"): { media: HTMLMediaElement; source: RenewedSource } => {
     const media = el(kind, { className: "guest-player__media", attrs: { controls: true, playsinline: true } });
     const source = new RenewedSource(media, {
-      address: () => transfer(playing!.id, true).then((answer) => answer.transfer.url),
-      unplayable: () => { status.textContent = t("Tego pliku nie udało się odtworzyć w tej przeglądarce. Spróbuj go pobrać."); },
+      address: () => transfer(playing!.id, true).then((answer) => playableUrl(playing!, answer.transfer.url)),
+      unplayable: () => {
+        if (kind === "audio" && !foreign.has(playing!.id)) {
+          foreign.add(playing!.id);
+          void play(playing!);
+          return;
+        }
+        status.textContent = t("Tego pliku nie udało się odtworzyć w tej przeglądarce. Spróbuj go pobrać.");
+      },
       pictureless: () => { status.textContent = t("Ta przeglądarka nie pokazuje obrazu tego filmu. Spróbuj go pobrać."); },
-      refused: (error) => said(error, t("Nie udało się odtworzyć.")),
+      refused: (error) => { status.textContent = failureText(error, t("Nie udało się odtworzyć.")); },
       unreachable: () => { status.textContent = t("Brak połączenia z serwerem. Próbuję ponownie…"); },
       resumed: () => { status.textContent = ""; }
     });
@@ -156,7 +161,7 @@ export async function mount(): Promise<void> {
         other.media.pause();
       }
       playing = item;
-      source.start(answer.transfer.url);
+      source.start(playableUrl(item, answer.transfer.url));
       if (media.parentElement !== stage || stage.childElementCount !== 2) stage.replaceChildren(el("p", { className: "guest-player__title" }), media);
       stage.firstElementChild!.textContent = item.title;
       for (const row of Array.from(host.querySelectorAll<HTMLElement>(".guest-item"))) {
@@ -169,7 +174,7 @@ export async function mount(): Promise<void> {
       });
     } catch (error) {
       if (request !== playRequest) return;
-      status.textContent = error instanceof Error ? error.message : t("Nie udało się odtworzyć.");
+      status.textContent = failureText(error, t("Nie udało się odtworzyć."));
     }
   };
 
@@ -182,7 +187,7 @@ export async function mount(): Promise<void> {
       window.location.assign(answer.transfer.url);
       status.textContent = "";
     } catch (error) {
-      status.textContent = error instanceof Error ? error.message : t("Nie udało się pobrać pliku.");
+      status.textContent = failureText(error, t("Nie udało się pobrać pliku."));
     }
   };
 
@@ -198,8 +203,9 @@ export async function mount(): Promise<void> {
     el("ol", { className: "guest-list" }, ...view.items.map((item) => {
       const listen = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("play"), el("span", { text: t("Odtwórz") }));
       listen.addEventListener("click", () => void play(item));
-      const save = el("button", { className: "icon-button", attrs: { type: "button", "aria-label": t("Pobierz {title}", { title: item.title }) } }, icon("download"));
-      save.addEventListener("click", () => void download(item));
+      const save = view.max_downloads === 0 ? null
+        : el("button", { className: "icon-button", attrs: { type: "button", "aria-label": t("Pobierz {title}", { title: item.title }) } }, icon("download"));
+      save?.addEventListener("click", () => void download(item));
       return el("li", { className: "guest-item", dataset: { itemId: item.id } },
         el("div", { className: "guest-item__copy" },
           el("strong", { text: item.title }),

@@ -1,6 +1,6 @@
 export type Child = Node | string | number | false | null | undefined;
 
-export interface ElementOptions {
+interface ElementOptions {
   className?: string;
   text?: string;
   attrs?: Record<string, string | number | boolean | null | undefined>;
@@ -39,19 +39,23 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+/** Make these the element's children, touching only what is not in its place: a child taken out and put back loses the focus and its scroll. */
+export function placeChildren(host: Element, wanted: readonly Element[]): void {
+  const staying = new Set(wanted);
+  for (const child of Array.from(host.children)) if (!staying.has(child)) child.remove();
+  let next = host.firstElementChild;
+  for (const node of wanted) {
+    if (node === next) next = next.nextElementSibling;
+    else host.insertBefore(node, next);
+  }
+}
+
 /** The stagger in styles/motion.css: eleven steps of 24 ms, then 300 ms for the last child to land. */
 const ARRIVAL_MS = 11 * 24 + 300 + 60;
 
 /**
- * Let a list that has just been drawn arrive: its children rise into place, the
- * first dozen one after another (styles/motion.css, `[data-entering]`).
- *
- * Called by whoever draws a *new* listing — a page's first paint, a folder
- * walked into. The animation used to hang on the containers themselves, so it
- * ran for every child they were ever given: each keystroke in a search box
- * redrew the grid and every card faded in again, and a panel that refreshes
- * itself every four seconds re-arrived every four seconds. A redraw of the same
- * listing simply does not call this.
+ * Let a list that has just been drawn arrive: its children rise into place, the first dozen one after another
+ * (styles/motion.css, `[data-entering]`). Only a *new* listing calls this; the same one drawn again does not.
  */
 export function arrive<T extends HTMLElement>(container: T): T {
   container.dataset.entering = "true";

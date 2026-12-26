@@ -1,3 +1,4 @@
+import { plainLetters, readable } from "../spelling";
 import type { PixelImage, RetroFrame, RetroScene } from "../types";
 import { ARKOS_MONO, ARKOS_SANS } from "./fonts-arkos";
 import { hex, noteText } from "./notation";
@@ -384,12 +385,11 @@ const big = sans(2.5, 3.9, 1.05, 0);
 const pattern = mono(1, 1, 1.45);
 const playLine = mono(1, 14 / 9, 2.25);
 
-/** Text as the faces show it: accents dropped, unknown characters as spaces. */
+/** Text as the faces show it (spelling.ts), unknown characters as spaces. */
 function plain(text: string): string {
-  const stripped = text.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[łŁ]/g, (c) => (c === "ł" ? "l" : "L"));
   let out = "";
-  for (const char of stripped) out += ui.has(char) ? char : " ";
-  return out;
+  for (const char of plainLetters(text)) out += ui.has(char) ? char : " ";
+  return readable(out) || !readable(text) ? out : "UNTITLED";
 }
 
 function write(s: Surface, face: Face, x: number, y: number, text: string, color: number): number {
@@ -870,7 +870,7 @@ export function createArkosTracker(): RetroScene {
 
   const drawTitle = (s: Surface, title: string): void => {
     s.copy(chrome, 0, 0, 1180, 26, 0, 0);
-    const name = plain((title.split(/\s[—–-]\s/)[0] ?? "").replace(/\s+/g, " ").trim());
+    const name = plain(title.replace(/\s+/g, " ").trim());
     write(s, ui, 12, 6, name ? `Arkos Tracker - ${name}` : "Arkos Tracker", WHITE);
   };
 
@@ -1001,7 +1001,7 @@ export function createArkosTracker(): RetroScene {
       }
       if (frame.track.title !== shownTitle) {
         shownTitle = frame.track.title;
-        drawTitle(base, frame.track.title);
+        drawTitle(base, frame.track.name);
       }
       pixels.set(base.pixels);
       listen();

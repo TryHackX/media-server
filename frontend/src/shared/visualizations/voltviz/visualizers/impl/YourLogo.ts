@@ -177,6 +177,8 @@ const YourLogo: VisualizerFactory = ({ container }) => {
 
       const cx = w / 2;
       const cy = h / 2;
+      // Fork: far enough for the whole body, which grows with the window; at 500 it reached behind the camera.
+      const camera = Math.max(500, Math.min(w, h) * 0.7);
       const baseRadius = Math.min(w, h) * 0.3 * currentSettings.scale;
       const radius = baseRadius * (1 + (bass / 255) * 0.3 * currentSettings.sensitivity);
 
@@ -253,7 +255,7 @@ const YourLogo: VisualizerFactory = ({ container }) => {
         }
 
         const [rx, ry, rz] = rotate(p.x, p.y, p.z);
-        const scale = 500 / (500 + rz);
+        const scale = camera / (camera + rz);
         const px = cx + rx * scale;
         const py = cy + ry * scale;
 
@@ -314,7 +316,7 @@ const YourLogo: VisualizerFactory = ({ container }) => {
           const pz = v[2];
 
           const [rx, ry, rz] = rotate(px * radius, py * radius, pz * radius + (item.zOffset || 0));
-          const scale = 500 / (500 + rz);
+          const scale = camera / (camera + rz);
           const screenX = cx + rx * scale;
           const screenY = cy + ry * scale;
 

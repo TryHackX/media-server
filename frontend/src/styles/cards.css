@@ -1,21 +1,6 @@
 @layer pages {
-  /* The library's grid and the cards in it (pages/library/cards.ts,
-     grid-window.ts, previews.ts).
-
-     A card is its picture: a track's cover whole and square, a film's still in
-     16:9 with what the picture is and how long it runs laid on it, a folder's
-     pictures turning over under a small mark in the corner. Pressing the card
-     opens or plays it; the footer holds what is done to it rather than with it.
-
-     The rules for all of it used to stand in four files — pages.css, library.css
-     and refinements.css each undoing a part of the one before — with covers
-     cropped to a strip at three-quarters opacity under a glyph. They are here,
-     once. */
-
-  /* ======================================================================
-     The grid
-     ====================================================================== */
-
+  /* The library's grid and the cards in it (pages/library/cards.ts, grid-window.ts, previews.ts). */
+  /* --- The grid --- */
   .media-grid {
     --card-min: 12rem;
     --card-ratio: 1;
@@ -24,14 +9,16 @@
     gap: var(--space-4);
   }
 
+  .media-grid > .empty-state {
+    grid-column: 1 / -1;
+  }
+
   .media-grid--movies {
     --card-min: 17rem;
     --card-ratio: 16 / 9;
   }
 
-  /* A phone: two cards a row (three once there is room). One column gave every
-     folder a card taller than half the screen, so twelve thousand tracks meant
-     scrolling one cover at a time. */
+  /* A phone: two cards a row (three once there is room). */
   @media (max-width: 46rem) {
     .media-grid {
       --card-min: 9rem;
@@ -43,8 +30,6 @@
     }
   }
 
-  /* The ends of the window (grid-window.ts): a control that brings the earlier
-     or the later cards, pressed by hand or by scrolling near it. */
   .media-grid__window-control {
     width: 100%;
     min-height: 3.25rem;
@@ -64,10 +49,7 @@
     color: var(--color-text);
   }
 
-  /* ======================================================================
-     The card
-     ====================================================================== */
-
+  /* --- The card --- */
   .media-card {
     position: relative;
     display: grid;
@@ -78,8 +60,8 @@
     border-radius: var(--radius-lg);
     background: var(--color-surface);
     box-shadow: var(--shadow-card);
-    /* A long listing is hundreds of cards, most of them off screen: they are
-       not laid out or painted until they come near. */
+    /* A long listing is hundreds of cards, most of them off screen: they are not laid out or painted until
+       they come near. */
     content-visibility: auto;
     contain: layout style paint;
     contain-intrinsic-size: auto 19rem;
@@ -90,9 +72,8 @@
     contain-intrinsic-size: auto 17rem;
   }
 
-  /* One scale of elevation: a card at rest casts the card's shadow, a card
-     pointed at adds the theme's glow (nothing in the first theme, a blue halo in
-     the second). Switched, not animated — what moves is the picture. */
+  /* One scale of elevation: a card at rest casts the card's shadow, a card pointed at adds the theme's glow
+     (nothing in the first theme, a blue halo in the second). */
   @media (hover: hover) and (pointer: fine) {
     .media-card:hover {
       border-color: var(--color-border-strong);
@@ -104,12 +85,8 @@
     border-color: var(--color-border-strong);
   }
 
-  /* --- The picture ------------------------------------------------------------------
-     One cell: the button that is the picture, and over it — in its corners —
-     the tick, the mark of what kind of thing this is, the disc that plays it,
-     and a film's facts. Grid placement, not `position: absolute`: the button's
-     pressable area is stretched over the whole card (below), and that takes its
-     bearings from the card. */
+  /* --- The picture --- One cell: the button that is the picture, and over it — in its corners — the tick, the
+     mark of what kind of thing this is, the disc that plays it, and a film's facts. */
   .media-card__picture,
   .media-card__open {
     display: grid;
@@ -121,9 +98,8 @@
     grid-area: 1 / 1;
   }
 
-  /* It clips its picture (which comes a little closer under the pointer); the
-     pressable area below is not its to clip — that one takes its bearings from
-     the card. */
+  /* It clips its picture (which comes a little closer under the pointer); the pressable area below is not its
+     to clip — that one takes its bearings from the card. */
   .media-card__open {
     width: 100%;
     padding: 0;
@@ -133,9 +109,8 @@
     text-align: inherit;
   }
 
-  /* Pressed anywhere, the card does what its picture does: the names under the
-     picture are part of the same target. What stands in the footer and in the
-     picture's corners lies over it and keeps its own presses. */
+  /* Pressed anywhere, the card does what its picture does: the names under the picture are part of the same
+     target. */
   .media-card__open::after {
     position: absolute;
     inset: 0;
@@ -158,8 +133,7 @@
     aspect-ratio: var(--card-ratio);
     place-items: center;
     overflow: hidden;
-    background:
-      radial-gradient(circle at 75% 25%, rgb(var(--color-accent-rgb) / 10%), transparent 40%),
+    background: radial-gradient(circle at 75% 25%, rgb(var(--color-accent-rgb) / 10%), transparent 40%),
       var(--color-canvas-raised);
     color: var(--color-text-subtle);
   }
@@ -170,17 +144,11 @@
     font-size: 2.4rem;
   }
 
-  /* With a picture in, the glyph that stood in for it is gone: it used to show
-     through the cover. */
   .media-card__preview.has-image > .icon {
     visibility: hidden;
   }
 
-  /* The picture as it is. Each one fades in over the one before (a folder's
-     turn over, previews.ts) — opacity and scale only. No `will-change`: it kept
-     a compositing layer alive for every picture on the page, all the time, for
-     a cross-fade that runs once in ten seconds on a few; the browser promotes a
-     layer for the length of a transition by itself. */
+  /* The picture as it is. */
   .media-card__preview .media-preview__image {
     position: absolute;
     inset: 0;
@@ -217,10 +185,9 @@
     content: "";
   }
 
-  /* --- What lies on the picture --------------------------------------------------- */
-
-  /* What kind of thing the card is — a folder, a playlist — as a small mark in
-     the corner, not a glyph over the middle of the cover. */
+  /* --- What lies on the picture --- */
+  /* What kind of thing the card is — a folder, a playlist — as a small mark in the corner, not a glyph over
+     the middle of the cover. */
   .media-card__kind {
     z-index: 3;
     display: grid;
@@ -242,9 +209,7 @@
     font-size: 0.85rem;
   }
 
-  /* The disc that plays. On a folder or a playlist it is a button of its own
-     (the card walks in, the disc plays); on a track or a film it is part of the
-     picture's own button and only says what a press will do. */
+  /* The disc that plays. */
   .media-card__play {
     z-index: 3;
     display: grid;
@@ -296,9 +261,7 @@
     scale: 1.06;
   }
 
-  /* Nothing hovers under a finger. A disc that is a button of its own has to be
-     there to be pressed; one that only repeats "the picture plays" on every
-     cover of a listing would be forty of them on a screen, and is left out. */
+  /* Nothing hovers under a finger. */
   @media (hover: none) {
     button.media-card__play {
       width: 2.75rem;
@@ -330,8 +293,8 @@
     gap: 0.25rem;
   }
 
-  /* How far this account got into the film (`progress` from the bridge, the start
-     page's rule): a thin line along the foot of the picture, the start page's fill. */
+  /* How far this account got into the film (`progress` from the bridge, the start page's rule): a thin line
+     along the foot of the picture, the start page's fill. */
   .media-card__progress {
     z-index: 3;
     align-self: end;
@@ -361,8 +324,8 @@
     line-height: 1.3;
   }
 
-  /* The track that is playing: three bars in the corner of its cover (they run
-     with the music — styles/player.css), and its title in the accent. */
+  /* The track that is playing: three bars in the corner of its cover (they run with the music —
+     styles/player-dock.css), and its title in the accent. */
   .media-card__playing {
     z-index: 3;
     align-self: end;
@@ -446,9 +409,7 @@
     outline-offset: 0.15rem;
   }
 
-  /* Out of the way until the card is pointed at or something is ticked — on a
-     screen that can point. A finger gets it always, at a finger's size, and a
-     tick it can see. */
+  /* Out of the way until the card is pointed at or something is ticked — on a screen that can point. */
   @media (hover: hover) and (pointer: fine) {
     .media-check {
       opacity: 0;
@@ -462,8 +423,8 @@
     }
   }
 
-  /* A finger's target is 44 px; what is drawn is only the tick's own box, so
-     a square that size does not sit on every cover of a listing. */
+  /* A finger's target is 44 px; what is drawn is only the tick's own box, so a square that size does not sit
+     on every cover of a listing. */
   @media (pointer: coarse) {
     .media-check {
       width: 2.75rem;
@@ -481,8 +442,7 @@
     }
   }
 
-  /* --- The names --------------------------------------------------------------------- */
-
+  /* --- The names --- */
   .media-card__body {
     display: grid;
     min-width: 0;
@@ -567,13 +527,7 @@
     gap: 0.3rem;
   }
 
-  /* The eye read as glued to the count and sitting above it. Two causes, the same
-     pair the playback queue met: Font Awesome 7 draws its glyphs about 1.25em wide,
-     so a fixed box let the eye spill into the gap on both sides — the box sizes to
-     the glyph instead and the spacing is left to the flex gap. And the glyph's ink
-     is centred on the em square while digits stand on a baseline, so boxes sharing
-     a centre still look misaligned: measured on this line, with the icon at the
-     size of the text, 0.05em down balances it. */
+  /* The eye read as glued to the count and sitting above it. */
   .media-card__plays .icon {
     display: inline-flex;
     width: auto;
@@ -590,9 +544,7 @@
     transform: translateY(0.05em);
   }
 
-  /* --- The footer -------------------------------------------------------------------
-     What is done to the thing rather than with it: its stars, its heart, and
-     "⋯" for the rest. It lies over the card's own pressable area. */
+  /* --- The footer --- What is done to the thing rather than with it: its stars, its heart, and "⋯" for the rest. */
   .media-card__footer {
     z-index: 2;
     display: flex;
@@ -614,8 +566,8 @@
     white-space: nowrap;
   }
 
-  /* A track's stars stand alone: how many voted, and their average, is what the
-     row says when pointed at. A folder's carry their average beside them. */
+  /* A track's stars stand alone: how many voted, and their average, is what the row says when pointed at. A
+     folder's carry their average beside them. */
   .media-card__footer > .rating-picker .rating-picker__label {
     display: none;
   }
@@ -673,8 +625,8 @@
     transform: rotate(90deg);
   }
 
-  /* While a list is being arranged its cards' own row holds the two arrows; the
-     stars move behind "⋯" (cards.ts looks at what is shown before it builds the menu). */
+  /* While a list is being arranged its cards' own row holds the two arrows; the stars move behind "⋯"
+     (cards.ts looks at what is shown before it builds the menu). */
   .media-card.is-reorderable .media-card__footer > .rating-picker {
     display: none;
   }
@@ -688,9 +640,8 @@
     display: inline-flex;
   }
 
-  /* A finger: 44 px targets, which leaves the row no room for five stars — they
-     stand at the top of the "⋯" menu instead, at a size a thumb can use — nor
-     for the two arrows, which become entries of it. */
+  /* A finger: 44 px targets, which leaves the row no room for five stars — they stand at the top of the "⋯"
+     menu instead, at a size a thumb can use — nor for the two arrows, which become entries of it. */
   @media (pointer: coarse) {
     .media-card__footer {
       min-height: 2.75rem;
@@ -710,10 +661,9 @@
     .media-card__more[data-only-stars] {
       display: inline-flex;
     }
-
   }
 
-  /* --- While a listing loads ------------------------------------------------------- */
+  /* --- While a listing loads --- */
   .media-card--skeleton {
     box-shadow: none;
     pointer-events: none;
@@ -724,7 +674,7 @@
     padding-bottom: var(--space-4);
   }
 
-  /* --- Motion ------------------------------------------------------------------------- */
+  /* --- Motion --- */
   @media (prefers-reduced-motion: no-preference) {
     /* The picture comes a little closer when its card is pointed at. */
     @media (hover: hover) and (pointer: fine) {
@@ -740,9 +690,19 @@
         scale: 1.035;
       }
     }
+  }
 
-    /* Cards that joined a listing already on screen fade in, and nothing more:
-       the stagger is for a new place (shared/dom.ts, `arrive`). */
+  /* What is added to a listing already on screen ("load more", "Zobacz wszystkie") fades in where it stands:
+     it does not rise, and it does not wait its turn. */
+  @keyframes surface-fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    /* Cards that joined a listing already on screen fade in, and nothing more: the stagger is for a new place
+       (shared/dom.ts, `arrive`). */
     .media-grid > [data-appended] {
       animation: surface-fade var(--duration-normal) var(--ease-out) backwards;
     }

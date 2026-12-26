@@ -12,7 +12,7 @@ const vertexShader = `
 const fragmentShader = `
   uniform float iTime;
   uniform vec2 iResolution;
-  uniform float u_speed;
+  uniform float u_depth;
   uniform float u_glowIntensity;
   uniform float u_exposure;
   uniform float u_voxelResolution;
@@ -40,7 +40,7 @@ const fragmentShader = `
   void main() {
     vec2 uv = (gl_FragCoord.xy * 2.0 - iResolution.xy) / iResolution.y;
 
-    vec3 rayOrigin = vec3(0.0, 0.0, iTime * u_speed);
+    vec3 rayOrigin = vec3(0.0, 0.0, u_depth);
     vec3 rayDir = normalize(vec3(uv, 1.0));
 
     vec3 foldingAxis = normalize(tan(u_foldingAxis));
@@ -135,7 +135,7 @@ const Shambhala: VisualizerFactory = ({ container, width: w, height: h, dpr }) =
   const uniforms = {
     iTime: { value: 0.0 },
     iResolution: { value: new THREE.Vector2(w * DPR, h * DPR) },
-    u_speed: { value: BASE_SPEED },
+    u_depth: { value: 0.0 },
     u_glowIntensity: { value: BASE_GLOW },
     u_exposure: { value: BASE_EXPOSURE },
     u_voxelResolution: { value: BASE_VOXEL },
@@ -200,7 +200,8 @@ const Shambhala: VisualizerFactory = ({ container, width: w, height: h, dpr }) =
 
       uniforms.iTime.value += delta * s.speed;
 
-      uniforms.u_speed.value = BASE_SPEED * s.speed * (1.0 + smoothedBass * 2.5);
+      // Fork: added up. Upstream multiplied the whole time since the start by the bass, and jumped more the longer it ran.
+      uniforms.u_depth.value += delta * s.speed * BASE_SPEED * s.speed * (1.0 + smoothedBass * 2.5);
       uniforms.u_glowIntensity.value = BASE_GLOW + smoothedSubBass * 35.0;
       // Lower exposure = brighter image, so highs drive a treble bloom.
       uniforms.u_exposure.value = Math.max(60.0, BASE_EXPOSURE - smoothedHighs * 140.0);

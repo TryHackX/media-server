@@ -3,8 +3,8 @@ import { formatCount } from "./format";
 import { icon } from "./icons";
 import { t } from "./i18n";
 
-export interface CollapsibleFilters {
-  /** Goes where the panel used to be appended; it holds the panel. */
+interface CollapsibleFilters {
+  /** Stands where the panel would, and holds it. */
   wrapper: HTMLElement;
   /** The "Filters" switch. CSS shows it only on narrow screens. */
   toggle: HTMLButtonElement;
@@ -15,22 +15,8 @@ export interface CollapsibleFilters {
 let sequence = 0;
 
 /**
- * Fold a panel of filters away on a phone.
- *
- * Every library page opened with its filters spread out in full: six selects on
- * the film library, five on music, four on collections. On a desktop that is a
- * strip under the toolbar; on a phone it was the entire first screen, so the
- * page showed controls for a list without showing one item of the list.
- *
- * On narrow screens the panel now starts folded behind a "Filters" switch that
- * counts how many filters are set, so a filtered view never looks unfiltered.
- * On wide screens the CSS ignores the folded state and the switch is not shown,
- * so nothing changes there.
- *
- * The fold animates its height — `grid-template-rows` from `0fr` to `1fr`, the
- * one height transition that needs no measuring — and the folded content is
- * `visibility: hidden` once it has closed, which also takes it out of the tab
- * order, so a keyboard never lands in a select nobody can see.
+ * Fold a panel of filters away on a phone, behind a "Filters" switch that counts how many are set, so a filtered
+ * view never looks unfiltered. On wide screens the CSS ignores the folded state.
  */
 export function collapsibleFilters(panel: HTMLElement): CollapsibleFilters {
   const id = panel.id || `filter-panel-${++sequence}`;

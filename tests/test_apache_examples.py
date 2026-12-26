@@ -124,3 +124,55 @@ def test_the_bridge_names_its_own_caching(config: Path) -> None:
     assert cache == ['Header always set Cache-Control "no-store" "expr=-z %{resp:Cache-Control}"'], (
         f"{config.name}: {cache}"
     )
+
+
+def _directives(path: Path) -> list[tuple[str, str]]:
+    """Every directive of a file with the innermost section it stands in ("" for none)."""
+    sections: list[str] = []
+    found = []
+    for line in (raw.strip() for raw in _lines(path)):
+        if line.startswith("</"):
+            sections.pop()
+        elif line.startswith("<"):
+            sections.append(line.strip("<>"))
+        elif line and not line.startswith("#"):
+            found.append((sections[-1] if sections else "", line))
+    return found
+
+
+@pytest.mark.parametrize("config", TRANSFER_CONFIGS, ids=lambda p: p.name)
+def test_nothing_a_visitor_claims_about_himself_reaches_the_service(config: Path) -> None:
+    """With the word "early" Apache never ran the rule inside a <Location>, and the forged header went through (measured on 2.4.65)."""
+    rules = [directive for section, directive in _directives(config) if section.startswith("Location") and "media-transfer" in section]
+    assert {"RequestHeader unset Proxy", "ProxyAddHeaders Off", 'RequestHeader set X-Forwarded-For "expr=%{REMOTE_ADDR}"'} <= set(rules)
+    assert not [rule for rule in rules if rule.split()[-1] == "early"]
+
+
+def test_the_limits_stand_where_apache_accepts_them() -> None:
+    """Pasted into the host, as the guide said, the limits of processes were a syntax error on Debian and ignored on Windows."""
+    server_wide = {"ServerTokens", "ServerLimit", "StartServers", "ThreadsPerChild", "MaxRequestWorkers", "MaxConnectionsPerChild",
+                   "MinSpareServers", "MaxSpareServers", "LimitRequestLine", "LimitRequestFields", "LimitRequestFieldSize"}
+    host = {directive.split()[0] for _, directive in _directives(APACHE / "media-hardening-vhost.conf.example")}
+    everywhere = {directive.split()[0] for _, directive in _directives(APACHE / "media-hardening.conf.example")}
+    assert host == {"RequestReadTimeout", "KeepAlive", "KeepAliveTimeout", "MaxKeepAliveRequests", "LimitRequestBody"}
+    assert server_wide <= everywhere and not host & everywhere
+
+
+def test_the_question_of_lets_encrypt_is_answered_and_the_rest_goes_to_https() -> None:
+    """The redirect took the question too, so the certificate of a server set up by hand was never renewed."""
+    rules = _directives(APACHE / "media-vhost.conf.example")
+    [redirect] = [directive for _, directive in rules if directive.startswith("RedirectMatch")]
+    pattern = re.compile(redirect.split('"')[1])
+    assert pattern.match("/") and pattern.match("/music/") and not pattern.match("/.well-known/acme-challenge/x")
+    assert any(directive.startswith("Alias /.well-known/acme-challenge/ /var/www/html/") for _, directive in rules)
+
+
+@pytest.mark.parametrize("config", BRIDGE_CONFIGS, ids=lambda p: p.name)
+def test_a_file_that_keeps_its_name_is_asked_about(config: Path) -> None:
+    """Icons were kept for a year with the scripts, whose names change with their content; theirs do not."""
+    public = PROJECT_ROOT / "frontend" / "public"
+    rules = [(re.compile(section.split('"')[1]), directive) for section, directive in _directives(config)
+             if section.startswith("FilesMatch") and "Cache-Control" in directive]
+    for file in public.glob("*.png"):
+        assert [directive for pattern, directive in rules if pattern.search(file.name)][-1] == 'Header always set Cache-Control "no-cache"', file.name
+    assert [directive for pattern, directive in rules if pattern.search("main-Ab12.js")][-1].endswith('immutable"')

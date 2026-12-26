@@ -36,7 +36,8 @@ frontend/
   public/theme-boot.js   motyw przed pierwszą klatką (zwykły skrypt z tego samego źródła)
   src/
     router.ts       miękki router SPA
-    pages/          logika poszczególnych stron; pages/library/ — części strony biblioteki
+    pages/          logika poszczególnych stron; pages/library/ i pages/account/ — części stron,
+                    pages/admin/ — panel, jeden plik na zakładkę
     shared/         API, bezpieczny DOM, ikony, viewer, wizualizacje;
                     shared/player/ — trzy powierzchnie odtwarzacza (dok, kolejka, wizualizacja)
     styles/         core.css (każda strona) + app.css (aplikacja) — patrz „Arkusze stylów i tokeny”
@@ -66,7 +67,7 @@ pobranie sesji nie jest buforowane — kolejna nawigacja ponawia próbę.
 - **pierwsze wejście (od 11.11.2026)**: każde wejście HTML aplikacji nazywa skrypt swojej strony
   obok routera (`<script type="module" src="/src/pages/<strona>.ts">`), więc Vite wypisuje w HTML
   wszystkie statyczne chunki i przeglądarka pobiera je jedną falą, a nie po odkryciu w routerze;
-  angielski słownik (`shared/i18n-en.ts`, ok. 100 kB) i wizualizacje (`visualizations/kit.ts`:
+  angielskie słowniki (`shared/i18n-en/`) i wizualizacje (`visualizations/kit.ts`:
   rejestr, silnik, wyszukiwarka presetów, ok. 68 kB) są osobnymi chunkami pobieranymi dopiero, gdy
   są potrzebne. JS pierwszego wejścia na strony aplikacji: 353–437 → 201–319 kB (start 245 kB,
   79 kB gzip), logowanie: JS 138 → 46 kB i CSS 125 → 23 kB, strona gościa: JS 104 → 11 kB.
@@ -90,7 +91,7 @@ urządzeniach (przegląd 08.11.2026):
   (`@container dock`, progi 68 i 92 rem — obok paska bocznego szerokość okna mówi niewiele),
   a `shared/player/dock.ts` czyta tę samą szerokość (`DOCK_TWO_ROWS_REM` w `player/contracts.ts`).
   „Telefon” dla odtwarzacza to jedno zapytanie zapisane dwa razy — `PHONE_PLAYER` w `contracts.ts`
-  i `@media` w `player.css` — zmieniać razem. 78 rem zostało tylko jako „od tej szerokości okna dok
+  i `@media` w `player-dock.css` — zmieniać razem. 78 rem zostało tylko jako „od tej szerokości okna dok
   startuje zwinięty, jeśli nikt nie wybrał inaczej”.
 
 Decyzja 09.11.2026: zostaje jak jest — ujednolicenie nic by widzowi nie poprawiło, a zmieniłoby
@@ -106,20 +107,20 @@ i pola 16 px (bez przybliżania przez iOS).
 
 ## Arkusze stylów i tokeny (od 11.11.2026)
 
-- **Dwa wejścia zamiast jednego.** `styles/core.css` ładuje każda strona: ikony, `tokens`, `reset`,
-  `base`, `components`, `utilities` i `public.css` (logowanie, strona gościa oraz to, co aplikacja
-  z nimi dzieli: konfiguracja 2FA, widżet anty-bot, `.form-status`, wyłącznik animacji przy
-  `prefers-reduced-motion`). `styles/app.css` ładuje tylko aplikacja (`router.ts`): `pages`,
-  `library`, `metadata-editor`, `player`, `admin`, `collections`, `video-viewer`, `cards`,
-  `action-menu`, `home`, `motion`, a na końcu `refinements`, `list-picker`, `panels`. Oba pliki zaczynają się
-  od `@layer tokens, reset, base, components, utilities, pages;`, więc kolejność warstw nie zależy
-  od tego, który arkusz przeglądarka przeczyta pierwszy. Logowanie i strona gościa nie pobierają
-  `app.css`; sprawdzone na żywym DOM-ie: dołożenie arkuszy aplikacji nie zmienia stylu obliczonego
-  żadnego elementu tych stron (poza niewidocznym paskiem postępu nawigacji).
+- **Dwa wejścia.** `styles/core.css` ładuje każda strona: ikony, `tokens`, `reset`, `base`,
+  `components`, `utilities`, `dialog` (okna) i `public` (logowanie, strona gościa oraz to, co aplikacja
+  z nimi dzieli). `styles/app.css` ładuje tylko aplikacja (`router.ts`), po jednym pliku na część ekranu:
+  `controls` (gwiazdki, podpowiedzi, drobne pola), `shell` (menu i nagłówek), `library`, `cover-editor`,
+  `player-dock`, `player-queue`, `player-visualizer`, `sections` (zakładki konta i panelu), `account`,
+  `collections`, `viewer` (film), `cards`, `action-menu`, `home`, `motion`, `list-picker`. Oba pliki
+  zaczynają się od `@layer tokens, reset, base, components, utilities, pages;`, więc kolejność warstw
+  nie zależy od tego, który arkusz przeglądarka przeczyta pierwszy.
+- **`admin-panel.css`** przychodzi razem z kodem panelu, czyli tylko do administratora.
+- **Strona zaczyna się równo z tytułem w nagłówku i zajmuje całą szerokość okna.** Szerokość
+  ograniczają same treści: akapity w `ch`, siatki przez `auto-fill` z najmniejszą szerokością karty.
 - **Wszystko w `app.css` to `@layer pages`**, gdzie przy równej specyficzności wygrywa późniejsza
-  reguła — kolejność importów jest częścią stylów. `refinements.css`, `panels.css`
-  i `list-picker.css` są świadomie ostatnie: to nadpisania. Każdy plik ma jeden blok
-  `@layer pages` (wcześniej `library.css` miał pięć).
+  reguła — kolejność importów jest częścią stylów. Reguła stoi w pliku swojej części ekranu i nigdzie
+  indziej: poprawki dopisuje się do niej, a nie do osobnego pliku na końcu.
 - **Kolory tylko w `tokens.css`.** Pozostałe arkusze nie mają literałów koloru: biorą token albo
   składają przezroczystość z trójki kanałów, np. `rgb(var(--color-accent-rgb) / 12%)`. Trójki:
   `--color-accent-rgb`, `-canvas-rgb`, `-canvas-raised-rgb`, `-surface-hover-rgb`, `-overlay-rgb`,
@@ -176,20 +177,25 @@ i pola 16 px (bez przybliżania przez iOS).
   (`base.css`: `overflow: hidden`, `overscroll-behavior: none`, przy pasku przewijania
   `scrollbar-gutter: stable`). `inert` nie zatrzymuje przewijania — kółko i palec nad nagłówkiem,
   tłem albo treścią przewiniętą do końca przewijały stronę pod okienkiem. Ramka okienka
-  (`library.css`): nagłówek i treść w wierszach `auto minmax(0, 1fr)`, treść przewija się sama;
+  (`dialog.css`): nagłówek i treść w wierszach `auto minmax(0, 1fr)`, treść przewija się sama;
   panel stoi w środkowym z trzech wierszy `1fr auto 1.15fr`, więc jest nieco powyżej środka, ale
   nigdy ponad krawędzią ekranu (12.11.2026 (2)).
 - `tooltips.ts` — dymek pokazuje się po fokusie tylko przy `:focus-visible`, nie po dotknięciu;
   żyje w elemencie pełnoekranowym, jeśli taki jest.
-- `media-session.ts` — to, co system wie o muzyce: tytuł z okładką, pozycja (`setPositionState`),
-  przyciski. Bez `seekbackward`/`seekforward` — iOS rysuje je w miejscu „poprzedni/następny”.
+- `media-session.ts` — to, co system wie o tym, co gra: tytuł z okładką, pozycja, przyciski
+  słuchawek i ekranu blokady. `SystemMedia` ma muzyka i film; słychać ostatniego, a po `release()`
+  sterowanie wraca do poprzedniego razem z jego opisem.
 - `library-labels.ts`, `media-labels.ts` — czyste funkcje nazw (dekada, klasa obrazu, kontener
   MKV/MP4/TS, identyfikator z adresu) z testami w Node.
-- `i18n.ts` + `i18n-en.ts` — tłumacz i osobny chunk ze słownikiem. Aplikacja woła
-  `loadLanguage(język)` (przełącza i czeka na słownik; nigdy nie rzuca — bez słownika zostaje
-  polski); powłoka woła wcześniej `preloadLanguage()` z podpowiedzią z `localStorage`
+- `i18n.ts` + `i18n-en/` — tłumacz i angielskie słowniki, po jednym na część strony: `app.ts` (wszystko, co
+  rysuje się od razu, w sekcjach po ekranach), `server.ts` (zdania mostu PHP), `genres.ts`, `admin.ts` (panel
+  i powody z `told.py`), `visualizers.ts`. Pierwsze trzy idą razem (`pages.ts`) z każdą stroną, `admin` i
+  `visualizers` pobiera dopiero to, co ich potrzebuje: `needWords("admin", "visualizers")` obok importu kodu.
+  Aplikacja woła `loadLanguage(język)` (przełącza i czeka na słowniki; nigdy nie rzuca — bez słownika
+  zostaje polski); powłoka woła wcześniej `preloadLanguage()` z podpowiedzią z `localStorage`
   (`media-language`), żeby słownik szedł równolegle z sesją. `setLanguage()` tylko przełącza.
-  Testy, które sprawdzają angielski, importują `english` i wołają `provideDictionary("en", english)`.
+  `i18n-texts.test.ts` pilnuje, że każdy tekst ma tłumaczenie w słowniku, który przychodzi razem z jego
+  kodem, i tylko w jednym. Testy, które sprawdzają angielski, importują słownik i wołają `provideDictionary("en", …)`.
 - `visualizations/kit.ts` — rejestr, silnik i wyszukiwarka presetów w jednym module, pobieranym
   przy pierwszym otwarciu panelu wizualizacji (`loadVisualizers()` w `player/visualizer-panel.ts`); do tego
   czasu lista w panelu mówi „Wczytywanie wizualizacji…”, a `AudioContext` powstaje nadal w tym
@@ -197,15 +203,30 @@ i pola 16 px (bez przybliżania przez iOS).
 
 ## Zachowania, które warto znać (od 11.11.2026)
 
-- **Brak sesji.** `401` → strona logowania z `?next=` zawierającym też `#fragment`; `403` →
-  logowanie; każda inna awaria → ekran „Serwer nie odpowiada / Brak połączenia” z przyciskiem
+- **Brak sesji.** Odczyt z `401` → strona logowania z `?next=` zawierającym też `#fragment`. Zapis →
+  okno „Sesja wygasła” na tej samej stronie (`shared/password-dialogs.ts`), a po zalogowaniu żądanie
+  idzie jeszcze raz; zalogowanie na inne konto przeładowuje stronę i niczego nie powtarza. Zapisy
+  w tle (`background`: miejsce w filmie, kolejka, statystyki) tylko raz pokazują komunikat, więc film
+  gra dalej. Przy wejściu na stronę `403` → logowanie; każda inna awaria → ekran „Serwer nie odpowiada / Brak połączenia” z przyciskiem
   ponowienia i samoczynnym odświeżeniem po zdarzeniu `online` (bez pętli przekierowań).
 - **Klawiatura.** Pierwszy element strony to „Przejdź do treści”; po miękkiej nawigacji fokus
   dostaje nagłówek strony (bez obwódki). Schowany pasek boczny jest `inert`; otwarty przenosi
   fokus do siebie, a treść pod nim jest `inert`.
-- **Historia w bibliotece.** Wejście do folderu i do playlisty to wpis historii (`pushState`);
-  „Wstecz” wraca do poprzedniego miejsca bez przeładowania. Router wysyła przed przerysowaniem
-  anulowalne `media:popstate` — strona biblioteki obsługuje je sama.
+- **Historia.** Strona, folder i playlista to osobne wpisy, każdy z numerem, pod którym
+  `shared/places.ts` pamięta przewinięcie; „Wstecz” wraca w to samo miejsce. Adres zmienia się
+  tylko przez `goTo()` i `renamePlace()` (filtr, wyszukiwanie, sekcja): `pushState` wołany wprost
+  gubi ten numer. Foldery biblioteki obsługuje sama strona (`media:popstate`).
+- **„Wstecz” zamyka to, co na wierzchu.** Każde okno z `openModal()`, arkusz, kolejka i menu na
+  telefonie to warstwa (`openLayer()` w `places.ts`) z własnym wpisem o tym samym adresie. Warstwa
+  zamknięta swoim przyciskiem zabiera wpis ze sobą, a przejście na inną stronę zamyka wszystkie.
+- **Okno z niezapisanymi zmianami** zamyka się przez `closeOrAsk()` (`confirm.ts`): Escape, „Wstecz”,
+  tło i pociągnięcie w dół najpierw pytają. X i „Anuluj” zamykają od razu.
+- **Porzuconej strony nikt nie dokańcza.** Kliknięcie w menu nie czeka na dane poprzedniej strony,
+  więc `mount()` po własnym `await` sprawdza, czy jeszcze jest na ekranie, zanim zmieni tytuł, adres
+  albo przewinięcie.
+- **Kawałek programu, który nie przyszedł.** Router pyta serwer o `manifest.json`: odpowiada, więc
+  jest nowa wersja i docelowa strona otwiera się od nowa; milczy, więc zostaje bieżąca strona
+  i komunikat. W trakcie muzyki albo filmu nic się samo nie przeładowuje.
 - **Otwarcie „Muzyki” niczego nie odtwarza.** Wraca kolejka, którą słuchacz miał; gdy nic nie było
   zapisane i nic nie wybrano, nie powstaje kolejka 160 utworów i dok się nie pokazuje (wyjątek:
   link `?play=`). Decyzja właściciela z 11.11.2026.
@@ -213,19 +234,31 @@ i pola 16 px (bez przybliżania przez iOS).
   jego wysokość trafia do `localStorage` (`media-<biblioteka>-filter-bar`, piksele) i przy
   następnym wejściu to miejsce jest trzymane od pierwszej klatki. Na telefonie pasek jest zwinięty
   i nic nie rezerwuje.
-- **Ładowanie.** Nowe miejsce po 150 ms pokazuje szkielet kart; błąd listy ma „Spróbuj ponownie”.
+- **Ładowanie.** Nowe miejsce po 150 ms pokazuje szkielet kart; błąd listy ma „Spróbuj ponownie”,
+  a nieudana dalsza część zostawia na końcu listy przycisk, który pyta o nią jeszcze raz (numer
+  strony rośnie dopiero po udanej odpowiedzi). `browse` bez źródła albo przed końcem pierwszego skanu
+  oddaje samo `state` (`no_source`, `first_scan`).
+- **Karta, która zostaje, nie wychodzi z dokumentu** (`place()` w `grid-window.ts`): wyjęta
+  i włożona z powrotem gubi fokus.
+- **Link do jednej pozycji** to `?play=ID`. Pozycję i jej folder podaje akcja `item`.
 - **Telefon.** Pasek biblioteki to jeden rząd: kolejność, filtry, odtwarzanie („Odtwórz”) i „⋯”
   (pobieranie, okładka, eksport); „Pobierz wybrane” pojawia się dopiero, gdy coś zaznaczono.
+- **Sterowanie filmem.** Oba tryby (własny odtwarzacz przeglądarki i zgodny) podają te same
+  czynności (`FilmControls` w `shared/film-keys.ts`); z nich korzystają klawisze i przyciski na
+  słuchawkach. Klawisz, który odtwarzacz przeglądarki obsługuje sam, jest zostawiony jemu (`KEPT`),
+  bo druga odpowiedź cofa pierwszą. Napisy i ścieżki są w pełnym ekranie pod osobnym przyciskiem.
+- **Okno filmu** ma proporcje obrazu (`--film-ratio`) i wysokość pomniejszoną o to, co stoi pod
+  obrazem (`--film-room` w `viewer.css`), więc pasek sterowania zawsze się mieści.
 - **Następny odcinek.** Panel leży w ramce wideo (w pełnym ekranie — w scenie), nagłówek
   z odliczaniem jest przyklejony, następny odcinek to osobna karta nad propozycjami; przejście do
   kolejnego odcinka zostaje w pełnym ekranie; natywny pełny ekran `<video>` jest najpierw opuszczany.
   Od 12.11.2026 odliczanie widać też jako pierścień wokół znaku odtwarzania na kadrze następnego
   odcinka (12 s, zatrzymany i przygaszony po pierwszym znaku życia w pokoju), karta odcinka wjeżdża,
   propozycje dochodzą po kolei, a panel znika wygaszeniem.
-- **PWA.** `sw.js` (`shell-v3`) nie odpowiada na nawigacje do `/media-next-api` i `/media-transfer`
-  (przy bazie `/` przechwytywał pobieranie), strony trzyma bez parametrów adresu, a pamięć zasobów
-  czyści po nowym buildzie i ogranicza do 700 wpisów. Ikona `icon-maskable-512.png` jest pełnym
-  kaflem ze znakiem w strefie bezpiecznej.
+- **PWA.** `sw.js` odpowiada tylko na adresy stron aplikacji (lista `PAGES`; przy bazie `/` obok
+  mogą stać inne programy). Bez sieci oddaje kopię strony, gdy ma też wszystkie jej skrypty, inaczej
+  ekran „Brak połączenia”. Po nowym buildzie znikają pliki, do których nie prowadzi już żadna
+  zapisana strona. Ikona `icon-maskable-512.png` jest pełnym kaflem ze znakiem w strefie bezpiecznej.
 
 ## Motyw, ruch, strona startowa, dok i karty (od 12.11.2026)
 
@@ -319,13 +352,14 @@ Druga fala etapu 4. Każdy punkt mówi, gdzie to jest i czego pilnować przy zmi
 
 ### Biblioteka: części strony i karty
 
-- `pages/library-page.ts` (1386 wierszy zamiast 2421) trzyma stan miejsca, pasek, nawigację,
-  budowanie kolejek i wczytywanie list. Reszta jest w `pages/library/`: `cards.ts` (trzy rodzaje
+- `pages/library-page.ts` łączy części strony i przechodzi między miejscami. Reszta jest
+  w `pages/library/`: `listing.ts` (co jest na liście i jak się ją wczytuje, bez elementów strony, z testem
+  w Node), `toolbar.ts`, `places.ts` (adres), `sources.ts` (kolejki z folderu i playlisty), `cards.ts` (trzy rodzaje
   kart; czego potrzebują od strony, mówi `CardContext`), `previews.ts` (obrazy kart: leniwe,
   z kolejnymi kandydatami, obracane w folderach), `grid-window.ts` (okno 240 kart), `filters.ts`
-  (pasek filtrów i adres), `collection-picker.ts`, `cover-dialog.ts`, `transfers.ts`.
-- Karty (`styles/cards.css` — reguły zebrane z `pages.css`, `library.css` i `refinements.css`;
-  `grid-window.css` wszedł do tego pliku): okładka utworu cała i kwadratowa, kadr filmu 16:9
+  (pasek filtrów i adres), `cover-dialog.ts`, `transfers.ts`. „Dodaj do kolekcji” jest wspólne dla
+  wszystkich stron (`shared/collection-picker.ts`), a ramkę każdego okna składa `shared/dialog.ts`.
+- Karty (`styles/cards.css`): okładka utworu cała i kwadratowa, kadr filmu 16:9
   z klasą obrazu, HDR i czasem na obrazie, folder i playlista ze znakiem w rogu zamiast glifu na
   środku. Naciśnięcie karty gdziekolwiek robi to, co jej obraz (rozciągnięty obszar przycisku);
   ścieżka pliku jest podpowiedzią karty, nie trzecim wierszem tekstu. Stopka: gwiazdki, serce
@@ -339,12 +373,19 @@ Druga fala etapu 4. Każdy punkt mówi, gdzie to jest i czego pilnować przy zmi
 
 ### Czego nie ruszono
 
-- `refinements.css` i `panels.css` nadal istnieją: zostały w nich reguły części, których ta fala
-  nie dotykała (nakładka podglądu filmu, panele konta i administracji, edytor okładki). Reguły
-  doku, wizualizacji, zakładek sekcji, kart i paska biblioteki wróciły do plików swoich komponentów.
 - Font ikon bez zmian (decyzja właściciela).
 - Linia postępu na kartach filmów w bibliotece czeka na most: lista `browse` nie podaje pozycji
   oglądania (strona startowa ją ma z `home`).
+
+### Okno filmu
+
+- `shared/media-viewer.ts` trzyma okno i strumień trybu zgodnego: otwieranie, zmianę miejsca, ponawianie
+  i zapis postępu. Części są w `shared/viewer/`: `controls.ts` (pasek pod filmem, gesty i klawisze; film
+  widzi przez `SteeredFilm`), `subtitles.ts` (napisy tekstowe i obrazkowe; film widzi przez
+  `SubtitledFilm`), `tracks.ts` (nazwy ścieżek), `technical-details.ts`, `rating-row.ts`, `up-next.ts`,
+  `playback-state.ts`, `addresses.ts` (adresy usługi).
+- Po każdym `await` strona sprawdza, czy to nadal ten sam film (`videoRevision`) i ten sam wybór
+  napisów (`revision` w `subtitles.ts`): odpowiedź na coś, czego już nie ma, przepada.
 
 ## Sesja i transfer
 
@@ -355,7 +396,8 @@ pliku. ZIP jest uruchamiany formularzem POST, dzięki czemu duży token listy ni
 Przekroczenie godzinowego limitu pobierania kończy się odpowiedzią `429` i czytelnym
 komunikatem w interfejsie.
 
-Wylogowanie korzysta z POST chronionego CSRF i usuwa cookie sesji. Uprawnienia interfejsu
+Wylogowanie korzysta z POST chronionego CSRF i usuwa cookie sesji; gdy się nie uda, strona to
+mówi i zostaje na miejscu. Uprawnienia interfejsu
 (pobieranie, oceny, kolekcje, udostępnianie) wynikają z pola `permissions` sesji, rozwiązanego
 z grupy uprawnień konta.
 
@@ -368,7 +410,10 @@ captcha_required` obsługuje **jedno miejsce**: `request()` w `shared/api.ts` �
 `shared/step-up.ts` (proof-of-work i v3 bez klikania, widżet z przyciskiem „Dalej”), wymienia
 rozwiązanie na przepustkę (`captcha_pass`), a potem powtarza odrzucone żądanie z bieżącym tokenem
 CSRF. Równoczesne odmowy czekają na jedno okno; zamknięcie okna to `ApiError(428)`. Żądania
-`keepalive` nie pytają. W aplikacji serwer zawsze każe proof-of-work (CSP stron aplikacji to
+`keepalive` nie pytają. W tej samej tabeli (`remedies`) stoją `csrf_invalid` (w innej karcie
+zalogowano się od nowa: bierzemy nowy token), `confirm_password` (okno z hasłem) i zapis bez sesji;
+każda odpowiedź powtarza żądanie najwyżej raz. Skrypt dostawcy, który się nie wczytał albo milczy
+10 sekund, to tekst i przycisk w miejscu widżetu, a proof-of-work starszy niż 8 minut liczy się od nowa. W aplikacji serwer zawsze każe proof-of-work (CSP stron aplikacji to
 `script-src 'self'`); dostawcy zewnętrzni działają tylko na stronie logowania. `429` niesie
 `retry_after` i komunikat mostu (pauza albo blokada).
 
@@ -429,7 +474,7 @@ Stan po poprawkach z audytu (08.11.2026; pomiary w przeglądarce, kolejka 160 wi
   urządzenia pamięta sesję, która ją zapisała (`playback_queues.session_hash`, migracja 045; skrót
   SHA-256 jak w `user_sessions`, nigdy sam identyfikator), a most dzieli wiersze
   (`CatalogActions::visibleQueueDevices`, test `tests/test_php_queue_devices.py`):
-  - sesja otwarta (widziana w czasie życia sesji PHP, jak w panelu sesji) — „Na innych
+  - sesja otwarta (używana w ciągu `session_idle_days`, jak w panelu sesji) — „Na innych
     urządzeniach”, przycisk „Przejmij” (tamto urządzenie się zatrzymuje);
   - sesja zamknięta (wylogowanie, „Wyloguj wszystkie oprócz tej”, nowe hasło) — wcale;
   - reszta (sesja wygasła sama albo wiersz sprzed migracji) — przez 7 dni w „Ostatnio na innych
@@ -487,6 +532,22 @@ Stan po poprawkach z audytu (08.11.2026; pomiary w przeglądarce, kolejka 160 wi
 - **Miejsce w filmie** (`saved-place.ts`) zapisuje się co 20 s filmu w obie strony, przy pauzie
   i przy znikaniu strony (`keepalive`). Karty rysują z niego linię postępu od razu, bez pytania
   serwera (`media:place-changed`). „Od początku” kasuje je dopiero po dwóch minutach oglądania.
+- **Panel administratora** (`pages/admin/panel.ts`) pobiera się dopiero po sprawdzeniu uprawnień.
+  Każda zakładka powstaje raz (`Section`), a nowe dane zmieniają ją w miejscu (`update`). Listy
+  idą przez `rowList()`: karta z niezapisanymi zmianami (`fieldChanges()`) zachowuje pola, reszta
+  się odświeża. Jeden odczyt `?action=admin` służy wszystkim zakładkom otwartym w ciągu 30 s.
+  Zapis i odświeżenie listy to dwie osobne rzeczy: `panel.refresh()` nigdy nie zamienia udanego
+  zapisu w błąd.
+- **Zapisane ustawienia działają od razu na otwartej stronie** (`settingsSaved()` dopisuje je do
+  sesji i woła `AudioPlayer.settingsChanged()`); inni dostają je przy następnym otwarciu.
+- **Pola formularzy** (`shared/fields.ts`): `setShown()` ukryte pole także wyłącza, bo przeglądarka
+  sprawdza je dalej i odmawia wysłania bez słowa; `passwordPair()` pilnuje zgodności haseł.
+- **Ustawienia konta wysyłają tylko zmieniony kawałek** (`saveUserPreferences(Partial)`), a most
+  nakłada go na zapisane. Karta otwarta od tygodnia nie cofa więc zmian z innego urządzenia.
+- **Nazwy playlist przychodzą przed ich licznikami** (`getCollections(…, { namesOnly: true })`):
+  policzenie inteligentnej listy czyta całą bibliotekę. Biblioteka i konto rysują karty z nazwami,
+  a gwiazdki, okładki i liczby dochodzą drugim zapytaniem, gdy karty są na ekranie.
+- **Karta playlisty** jest jedna (`shared/collection-card.ts`), na stronie „Kolekcje” i na koncie.
 - **„Moje konto” buduje się raz.** Zmiana odmalowuje tylko swój panel: widoczność profilu — okno
   udostępniania (bez zapytań), edycja, anulowanie i usunięcie listy — jej kartę (licznik
   kolekcji lokalnie), nowa lista z formularza albo z importu — jedno zapytanie `account`
@@ -497,7 +558,9 @@ Stan po poprawkach z audytu (08.11.2026; pomiary w przeglądarce, kolejka 160 wi
 
 ## Komendy developerskie
 
-Wymagany jest Node zgodny z aktualnym Vite. Zależności są przypięte przez `package-lock.json`.
+Wymagany jest Node 20.19 (z linii 20) albo 22.12 lub nowszy; na innym `npm ci` kończy się jasnym
+błędem. Zależności są przypięte przez `package-lock.json`, a skrypty instalacyjne cudzych pakietów
+się nie uruchamiają (`frontend/.npmrc`).
 
 ```powershell
 cd frontend
@@ -505,6 +568,14 @@ npm ci
 npm run build
 npm test
 ```
+
+Nowa strona powstaje w `public/assets/build.next` i dopiero gotowa zajmuje miejsce
+`public/assets/build` (`scripts/build.mjs`). Nieudane budowanie zostawia więc działającą stronę
+w spokoju także w folderze instalacji. Na dysku trzeba na chwilę miejsca na dwie kopie strony, z paczkami
+wizualizacji około 2 GB.
+
+Świadomy wyjątek: `hlslparser-js` i `milkdrop-preset-utils` to pakiety z 2018 roku, które ciągną
+wycofany `core-js` 2. Nie mają następcy, a działają tylko przy budowaniu; na stronę nie trafiają.
 
 Na Debianie polecenia są identyczne. Node jest potrzebny do budowania ze źródeł, ale nie do
 serwowania gotowych statycznych plików wydania.
@@ -632,13 +703,72 @@ samych modułów, więc zachowuje się tak samo:
   i 20 s, na tym samym presecie. Po czwartym razie w ciągu minuty panel pokazuje „Spróbuj ponownie”.
   Presety Fable, VoltViz i „Ulubione” wracają same w obrębie swojej wizualizacji. Przypięty preset,
   przy którym karta znika za każdym razem, trafia do pominiętych.
+- **Panel zamknięty albo karta w tle**: silnik nie prosi o klatki i woła `pause()` wizualizacji, więc
+  film (własny w Fable, z paczki w Shaderach) staje. Rusza sam z następną klatką. Do karty graficznej
+  idzie tylko nowa klatka filmu (`new-frames.ts`), a nie ta sama przy każdym odświeżeniu ekranu.
 - **Komunikat nad pustym obrazem** (`PresetState.problem`): brak WebGL 2 lub WebAssembly, nieudane
   pobranie, utrata karty albo lista bez działającego presetu, zawsze z przyciskiem, gdy próba ma sens.
   Ponowne otwarcie panelu też próbuje jeszcze raz.
 
 Testy uruchamiają prawdziwe wizualizacje na atrapie strony, karty graficznej i zegara
-(`frontend/scripts/test-fakes.mjs`): `choice`, `stage`, `failed-presets`, `engine`, `favorites`,
-`preset-catalogs`, `internal` oraz `*-player.test.ts`.
+(`frontend/scripts/test-fakes.mjs`): `choice`, `stage`, `calm`, `failed-presets`, `adaptive`, `frame-limit`, `track`, `engine`,
+`favorites`, `preset-catalogs`, `internal` oraz `*-player.test.ts`.
+
+### To samo tempo na każdym ekranie, wielkość obrazu na słabszym sprzęcie
+
+- **Tempo** (`frame-limit.ts`). MilkDrop, AVS, Shadery i część pozostałych przesuwa obraz o stały krok na
+  klatkę, tak jak oryginały na ekranie 60 Hz. `FrameLimit` daje im średnio 60 klatek na sekundę na ekranie
+  o dowolnym odświeżaniu (przy 75, 90 i 100 Hz odstępy są nierówne), a na ekranach do ok. 62 Hz
+  przepuszcza każdą klatkę. W VoltViz i Internal włącza go pole `perFrame`. Reszta liczy ruch z czasu
+  (`dt`) i rysuje przy każdym odświeżeniu.
+- **Nowa wizualizacja z muzyką w tempie:** tempo zależne od głośności trzeba sumować (`faza += dt * tempo`),
+  nigdy nie mnożyć przez nie czasu od startu. Inaczej po kilku minutach obraz skacze i miga.
+- **Wielkość** (`adaptive.ts`, Fable i Shadery, każdy preset osobno). `AdaptiveScale` zmniejsza obraz (do 0,35
+  boku), gdy klatka trwa za długo, i ostrożnie powiększa z powrotem. Patrzy na czas karty, a bez niego na
+  odstęp między klatkami. Trzy zmniejszenia, które nie skróciły klatki o 10%, są cofane: to ekran albo
+  oszczędzanie energii daje 30 klatek, a nie karta.
+
+### Dźwięk, tytuł i okładka
+
+- **Lewy i prawy kanał** daje jedna funkcja, `stereoTap()` w `audio-rate.ts`. Nagranie mono trafia na oba
+  kanały, jak w Winampie; sam rozdzielacz przeglądarki zostawia prawy pusty. Każdy, kto dzieli dźwięk na
+  kanały, ma jej używać.
+- **Uszkodzone próbki.** `decimate()` zamienia próbki, które nie są liczbami, na ciszę. Bez tego zostają
+  w średnich na zawsze, a rysowanie linii do takiego punktu się nie kończy.
+- **Utwór** (`track.ts`). Tytuł i wykonawcę wizualizacja bierze osobno z `options.track()`, kiedy chce;
+  `announce()` mówi tylko, że zaczął się nowy utwór, także po otwarciu panelu zamkniętego w czasie zmiany.
+- **Okładkę** podaje `trackCover()` z obrazka w dolnym pasku, bo tylko on wie, czy okładka naprawdę jest: adres
+  ma każdy utwór. Trzy odpowiedzi: adres, `null` (nie ma, więc obrazek zastępczy) i `undefined` (jeszcze się
+  wczytuje, więc zostaje poprzednia).
+- **Tytuły na ekranach trackerów** idą przez `retro/spelling.ts`: drukarskie znaki i litery spoza alfabetu
+  łacińskiego są zapisywane literami, które stare kroje mają. Czego się nie da, to „UNTITLED”, a litery
+  w Cthugha-4-Winamp rysuje wtedy czcionka przeglądarki.
+
+### Błyski i tryb łagodny
+
+Więcej niż trzy błyski na sekundę na ćwiartce obrazu mogą wywołać napad u osoby z padaczką
+światłoczułą (WCAG 2.3.1; błysk to zmiana jasności względnej o 0,1 i powrót). Wiele presetów
+MilkDropa i AVS ten próg przekracza, dlatego:
+
+- **Pytanie na początku.** Przy pierwszym otwarciu panelu w danej przeglądarce, zanim cokolwiek
+  się narysuje, panel pyta, czy pokazywać wizualizacje łagodnie, czy tak, jak są
+  (`media-visualizer-flashes`).
+- **Tryb łagodny** (`calm.ts`) włącza listek na pasku (`media-visualizer-calm`). Bez własnego
+  wyboru idzie za ustawieniem systemu „mniej ruchu”, od razu, bez odświeżania strony.
+- **Co robi:** w miejscu obrazu wizualizacji stoi obraz, który idzie za nim powoli
+  (`calm-picture.ts`: dwa kroki po 0,2 s). Zatrzymuje błyski od trzech na sekundę wzwyż i zostawia
+  smugi, więc nie jest włączony u wszystkich. Robi to jedno miejsce, `paintExternal()` w `engine.ts`,
+  a tam, gdzie presety mają osobne płótna, scena (`stage.ts`), dla każdego płótna osobno.
+- **Wyjątki** (`calmsItself`): presety Fable mają własny tryb, bez smug (niżej), a Formy dźwięku
+  nie błyskają, więc tylko zwalniają: czas płynie o połowę wolniej, a zrywy cząstek są trzy razy
+  słabsze.
+- **Auto** pomija w trybie łagodnym to, co błyska z natury (pole `flashing`: presety Atari Video
+  Music, „Słupki” z VSG+, Glitch Databend). Wybrane z listy grają wygładzone.
+
+Pomiar: `tests/flash_meter.js` przejmuje zegar i dźwięk strony, więc liczy każdą klatkę także na
+wolnym komputerze, i zlicza błyski osobno w 144 polach obrazu. Uruchamia go
+`tests/test_browser_visualizers.py --browser` (przed wydaniem, które rusza wizualizacje); presety
+z własnych paczek dopisuje się zmienną `MEDIA_SERVER_TEST_FLASHES`.
 
 ## Wizualizacje Fable w „Internal” (WebGL 2)
 
@@ -659,20 +789,19 @@ odległości, parkietaże hiperboliczne).
 | `fable/core/audio.ts` | `AudioAnalysis` — pasma, obwiednie, wykrywanie stopy, faza taktu, „czas muzyczny”; tekstura `uSpec` (128 pasm + przebieg). |
 | `fable/core/post.ts` | Od obrazu HDR do ekranu: bloom na sześciu oktawach, krzywa tonalna zachowująca barwę, **regulator luminancji**, gradacja, ziarno i dithering. |
 | `fable/core/source.ts` | Obraz źródłowy: okładka / obraz / klatka wideo jako tekstura sRGB, a bez nich — rysowany na bieżąco „obraz zastępczy”. |
-| `fable/core/adaptive.ts` | `AdaptiveScale` — skala rozdzielczości roboczej według czasu klatki. |
 | `fable/core/glsl.ts`, `fable/core/types.ts` | Wspólny GLSL (szum, palety, interferencja cienkiej warstwy) i kontrakt wizualizacji (`FvDefinition`, `FvInstance`, `FvFrame`). |
 | `fable/vis/01…10-*.ts` | Wizualizacje; każda eksportuje `definition` i jest osobnym kawałkiem builda (4,5–12 kB gzip). |
 | `internal.ts`, `internal-plugin.ts` | „Internal”: lista, Auto, przenikanie, a teraz także warstwa Fable. |
 
 Testy (w `test:ui`): `fable/catalog.test.ts` (kształt listy, identyfikatory, tłumaczenia, zgodność listy z modułami i
-z katalogiem wyszukiwania), `fable/core/adaptive.test.ts`, `fable/core/audio.test.ts`.
+z katalogiem wyszukiwania), `fable/core/audio.test.ts`.
 
 ### Jak to działa
 
 - **Lista.** `internalPresetGroups()` zwraca grupę bez nagłówka (16 wizualizacji 2D, jak dotąd) i — gdy przeglądarka
   potrafi je narysować — dziesięć grup z nagłówkiem (nazwa wizualizacji) po cztery presety. Tę samą funkcję wywołuje
   lista wizualizatora (`presetGroups`) i katalog wyszukiwania (`catalog` we wtyczce), więc obie pokazują to samo. Nazwy
-  po polsku są kluczami i18n; angielskie są w jednym bloku `i18n-en.ts`.
+  po polsku są kluczami i18n; angielskie są w `i18n-en/visualizers.ts`.
 - **Jedno płótno.** Host tworzy się przy pierwszym presecie Fable. Moduł wizualizacji pobierany jest dynamicznie przy
   pierwszym pokazaniu jej presetu; programy kompilują się w tle (`KHR_parallel_shader_compile`), a obraz na ekranie
   gra dalej. Dopiero gotowy preset wchodzi na ekran.
@@ -727,20 +856,22 @@ falowanie i wir, środek — turbulencję i tempo pełzania, góra — iskry i p
 
 Kolejność: obraz lub wideo wybrane przez słuchacza → okładka granego utworu → obraz zastępczy rysowany w shaderze.
 
-- Okładka jest czytana tam, gdzie pokazuje ją odtwarzacz — `navigator.mediaSession.metadata.artwork`, a bez niej
-  obrazek w doku (`.audio-dock__artwork-image`) — raz na sekundę, tak samo jak robi to VoltViz.
+- Okładka to obrazek z doku odtwarzacza (`track.ts`, `trackCover`), sprawdzany raz na sekundę, jak w VoltViz.
+  Czeka, gdy wczytuje się własny plik: zmiana utworu w tym czasie nie robi z dobrego pliku nieczytelnego.
 - Własny plik (`image/*`, `video/*`) czytany jest przez `URL.createObjectURL`: **nie jest nigdzie wysyłany ani
   zapisywany**. Zostaje do zamknięcia strony albo do „Wróć do okładki”. Wideo gra wyciszone w pętli i tylko wtedy, gdy
-  pokazuje je preset. Pliku, którego przeglądarka nie umie pokazać, przycisk odmawia komunikatem na 3 s.
+  pokazuje je preset, przy otwartym panelu. Pliku, którego przeglądarka nie umie pokazać, przycisk odmawia
+  komunikatem na 3 s.
+- Obraz i klatka wideo mają na karcie najwyżej 2048 pikseli po dłuższym boku (`core/source.ts`), a większe są
+  zmniejszane: panorama z telefonu bywa szersza niż największa tekstura, a karta odmawia wtedy bez słowa.
 - Przycisk jest widoczny tylko nad presetami, które używają obrazu; chowa się razem z paskiem panelu
   (`.visualizer-panel__overlay`). Kamery nie ma.
 
 ### Wydajność
 
-Adaptacyjna rozdzielczość: `AdaptiveScale` obniża skalę roboczą (do 0,35), gdy klatka trwa za długo, i ostrożnie ją
-podnosi; kieruje się czasem GPU klatki (`EXT_disjoint_timer_query_webgl2`), a gdzie go nie ma — odstępem między
-klatkami. Budżet: 16,7 ms, na urządzeniach z dotykiem 33,3 ms. Płótno ma najwyżej 2560×1440 pikseli i współczynnik
-pikseli do 2. Mgławica i Płomienie zmniejszają też liczbę cząstek.
+Adaptacyjna rozdzielczość (`adaptive.ts`) ma budżet klatki 16,7 ms, a na urządzeniach z dotykiem 33,3 ms i start od
+0,6 boku. Płótno ma najwyżej 2560×1440 pikseli i współczynnik pikseli do 2. Mgławica i Płomienie zmniejszają też
+liczbę cząstek.
 
 Czas GPU jednej klatki (mediana, RTX 3080 Ti, ANGLE D3D11, GPU zajęte w ok. 55–60 % innymi programami):
 
@@ -763,14 +894,14 @@ katedry **ok. 6 s** — przez ten czas gra dotychczasowy obraz.
 
 ### Bezpieczeństwo dla osób wrażliwych na błyski
 
-- Regulator luminancji w `post.ts` mierzy średnią luminancję gotowej klatki i ogranicza tempo jej zmian: obraz może
-  szybko pojaśnieć, ale ciemnieje nie szybciej niż 0,3 na sekundę, więc para przeciwnych zmian o 10 % pełnej
-  luminancji („błysk” z WCAG 2.3.1) nie zmieści się więcej niż trzy razy w sekundzie. W trybie łagodnym ograniczone
-  jest też rozjaśnianie.
-- Tryb łagodny jest domyślny dla presetów 6–10 (pole `gentle` w `catalog.ts`) i dla wszystkich, gdy system prosi o
-  mniej ruchu (`prefers-reduced-motion`). Przełącznika w panelu nie ma.
-- Filmy pokazowe (16–20 s na preset, `scratch/renders/fable-vis/`) przeszły pomiar: najwyżej dwie przeciwne zmiany
-  luminancji o 10 % na sekundę w którejkolwiek ćwiartce kadru.
+- Regulator luminancji w `post.ts` łagodzi zmiany średniej jasności: obraz może szybko pojaśnieć, ale ciemnieje
+  nie szybciej niż o 0,3 na sekundę, a w presetach „łagodnych” (6–10, pole `gentle` w `catalog.ts`) wolniej też
+  jaśnieje. Zmienia przy tym jasność najwyżej około dwa razy i widzi tylko średnią całego kadru, więc mocniejszych
+  ani miejscowych błysków nie zatrzyma, na przykład ze stroboskopu na własnym filmie.
+- W trybie łagodnym (rozdział „Błyski i tryb łagodny”) regulator pilnuje osobno każdego pola siatki, dokłada
+  brakującą jasność, a własny film przechodzi wygładzony. Wszystkie presety są wtedy „łagodne”.
+- Fala światła w Katedrze i kręgi na wodzie w Oceanie są dla wszystkich tak słabe, jak dawniej tylko w trybie
+  łagodnym: mocniejsze migotały miejscami do siedmiu razy na sekundę.
 
 ### Czego nie sprawdzono
 
@@ -1788,6 +1919,20 @@ opisane słowem „Fork:”. Nasze są adapter (`voltviz/index.ts`, `catalog.ts`
   właściciela, do sześciu z `vendor/voltviz-extra/`, a Halftone Pulse ze swoimi 51 wyborami, niżej),
   alfabetycznie. Auto rozdaje je jak przetasowaną talię co 30 s: nowa rysuje się 0,3 s niewidocznie (shadery), potem przez 0,5 s
   przenika się z poprzednią. Wybór zapamiętuje `media-visualizer-preset:voltviz`.
+- **Poprawki obrazu** (opisane w plikach słowem „Fork:”):
+  - Cyber Matrix: wielkość punktu rośnie z wysokością okna, a jasność na basie jest dziesięć razy
+    mniejsza; światło 20 000 punktów sumuje się i obraz był przy muzyce biały.
+  - Fireworks Show: trzaskająca iskra jest biała i dwa razy większa przez jedną klatkę. Wcześniej
+    zapisywała to w swoim stanie i podwajała się bez końca.
+  - Defqon Mainstage: kamera drży tylko przy głośnym basie, a lasery wychodzą też z boków sceny.
+  - Poly Sphere, Icons, Your Logo: kamera odsuwa się razem z oknem. Stała odległość 500 pikseli
+    była od 1440p wewnątrz bryły.
+  - MS Defrag: gdy wolna jest mniej niż ćwiartka dysku, zapisany blok zwalnia inny, a po 100% dysk
+    zaczyna od nowa, więc rytm zawsze ma gdzie pisać.
+  - Winyl: tło powstaje raz na okładkę, bez `ctx.filter`, którego nie ma Safari. W pionowym oknie
+    okładka jest nad tytułem.
+  - Napisy w wąskim oknie (MS Defrag, Raw Audio, Sungalizer, winyl) mieszczą się i nie nachodzą na
+    siebie; wspólne skracanie i łamanie to `canvas-text.ts`, a pilnuje tego `voltviz-scenes.test.ts`.
 - **WebGPU i WebGL 2:** Pulsar, Oscilloscope, Daybreak i Blob Tracker są w voltviz napisane
   wprost w WebGPU i WGSL. Gdzie przeglądarka daje urządzenie WebGPU (strona HTTPS albo localhost),
   rysują w WebGPU i nazywają się „… (WebGPU)”; gdzie nie (Firefox, starszy Safari, zwykłe HTTP
@@ -1873,7 +2018,7 @@ opisane słowem „Fork:”. Nasze są adapter (`voltviz/index.ts`, `catalog.ts`
     klasy Tailwinda (ich reguły w `stage.css`, wartości i kolejność z Tailwinda 4.3.3, którego
     używa voltviz), ikony lucide i czcionka skórki „modern”. W voltviz nakładkę chowa „Hide UI”
     aplikacji; tu ma klasę `.visualizer-panel__overlay` i chowa się razem z paskiem panelu
-    (`panels.css`), na komputerze i na dotyku, a dwuklik na niej nie przełącza presetu. Teksty
+    (`player-visualizer.css`), na komputerze i na dotyku, a dwuklik na niej nie przełącza presetu. Teksty
     przez `t()`: po polsku „Losuj”, „Pokaż/Ukryj przyciski” i nazwy 40 ikon („Słuchawki”…), po
     angielsku słowa voltviz.
   - **Porównanie z voltviz** 10.11.2026 w Chrome: komponent `Overlay` voltviz 0.35.1 w React
@@ -1955,7 +2100,7 @@ opisane słowem „Fork:”. Nasze są adapter (`voltviz/index.ts`, `catalog.ts`
   Bez okładki pokazują zastępczą okładkę voltviz albo scenę generowaną.
 - **Warstwy:** scena (`.voltviz-stage`) ma `isolation: isolate`, więc `z-index` wizualizacji
   (Vinyl, Background Image, Dutch Grid, Dutch Grid WebGL) zostaje w scenie, a pasek panelu ma
-  własny `z-index` (`styles/player.css`). Wcześniej płótno Vinyla przykrywało menu i przycisk
+  własny `z-index` (`styles/player-visualizer.css`). Wcześniej płótno Vinyla przykrywało menu i przycisk
   zamykania (08.11.2026).
 - **Dźwięk:** silnik audio voltviz (`voltviz/audio/`) podpina się pod `AnalyserNode` odtwarzacza
   (`analyser.connect(…)`) i nie zmienia tego, co słychać. Analiza (onsety stopy, werbla
@@ -2205,8 +2350,7 @@ forka są opisane w plikach słowem „Fork:”. Najważniejsze:
     nie jest przez to wolniejsza (Raz — 10 Wireframe, 163 instancje: 152 ms przed, 162 ms po;
     Hboy — 01 Intro, 181: 119 i 112 ms); wszystkie instancje liczą w wasm po kilku klatkach.
   - Z powrotem do domknięć — dokładnie, ze zmiennymi i `megabuf` — gdy czegoś nie da się odbić
-    w pamięci: zmienna, która przy pierwszym uruchomieniu nie jest liczbą (nazwa składowej
-    instancji, np. `init` czy `analyser`: 30 instancji w całym zbiorze), zapis przez efekt wartości,
+    w pamięci: zmienna, która przy pierwszym uruchomieniu nie jest liczbą, zapis przez efekt wartości,
     która nie jest liczbą, inny bank rejestrów z `setup()`. Klony z `CodeInstance.clone` liczą
     domknięciami na swoich właściwościach, jak dotąd. Bez WebAssembly, przy błędzie kompilacji albo
     gdy strona nie dostanie już pamięci wasm — liczą domknięcia. Przełączniki:
@@ -2230,6 +2374,34 @@ forka są opisane w plikach słowem „Fork:”. Najważniejsze:
     `vendor/avs-presets` (12 755 presetów z kodem, 80 516 instancji, z czego 69 648 w wasm, reszta
     bez sekcji do uruchomienia) oboma drogami w Node, wywoływany jak w efektach — 0 różnic. Sumy
     klatek w przeglądarce: „Stan”, runda 4.
+- **Pamięć karty graficznej i zmiana presetu:**
+  - Programy są wspólne (`webgl/RenderingContext.ts`, `takeProgram`): jeden na każdy różny tekst
+    shaderów, dla wszystkich efektów i następnych presetów, kompilowany dopiero przy pierwszym
+    rysowaniu. Zostaje do 512, usuwane są tylko te, których nikt nie używa. Błąd shadera wychodzi
+    więc w pierwszej klatce presetu, a nie przy wczytaniu.
+  - Lista efektów ma własną jedną teksturę, a drugą pożycza na czas rysowania (`takeSpare`). Leży
+    na niej cudzy obraz, więc efekt, który przełącza teksturę, maluje cały kadr albo kopiuje
+    poprzedni (`copyOver`).
+  - Klatki trzymane przez opóźnienia (`keepFrame`) oddają tekstury przy zmianie presetu
+    (`trimKept`, zostają cztery). Jeden efekt trzyma najwyżej 128 MB klatek (`keptFrames`).
+  - Preset, który się nie zbuduje, zwalnia to, co zdążył utworzyć (`Container.init`).
+- **Kod presetu nie zawiesi strony.** Preset to program z cudzego pliku, więc każda droga, na
+  której rośnie bez końca, ma granicę. Preset, który na nią trafi, idzie na listę pominiętych.
+  - Pętle całej klatki mają wspólną pulę pracy (`WORK` i `workLeft` w `eel.ts`): obrót kosztuje
+    tyle, ile działań ma treść pętli (`weigh`), a `memset`, `memcpy` i `freembuf` tyle, ile pól
+    ruszają. Tak samo w domknięciach i w wasm, gdzie licznik jest wspólnym `WebAssembly.Global`.
+    Pula to co najmniej pół sekundy samych pętli. Z 15 202 presetów najcięższy (PAK-9 — The CWT)
+    bierze jedną czwartą, następny jedną pięćdziesiątą.
+  - Tablica Movement ma własną, czterokrotnie większą pulę (kod biegnie dla każdego piksela).
+    Gdy nie starcza, efekt zostaje na siatce.
+  - Funkcje EEL2: najwyżej 4096 wklejeń w sekcji. Makra AVS Trans: najwyżej 262 144 znaki kodu
+    po podstawieniu; najdłuższy prawdziwy ma 32 488.
+  - Na to, czego nie przewidzieliśmy: gdy kod presetu biegnie pierwszy raz (wczytanie i pierwsza
+    klatka), jego nazwa leży w `media-visualizer-trying:avs`. Jeśli strona zastanie ją przy
+    otwarciu, preset ją zawiesił i zostaje pominięty. Między klatkami wpisu nie ma, więc zwykłe
+    zamknięcie karty nikogo nie skreśla.
+  - Zmienna o nazwie, którą silnik ma u siebie (`init`, `setup`, `analyser`…), jest trzymana
+    wielkimi literami (`TAKEN` w `eel.ts`), a nazwy funkcji sprawdza się przez `Object.hasOwn`.
 - **Składnia EEL2** (`avs/eel2-parser.ts`) dla presetów pisanych pod chavs albo AVS 2.82+:
   `a ? b : c` (każdą część można pominąć), `x[y]` (pamięć pod x + y), `gmem[y]`, funkcje
   użytkownika (`function f(a b) local(…) instance(…) ( … );`, wklejane w miejsce wywołań, jak
@@ -2266,8 +2438,10 @@ forka są opisane w plikach słowem „Fork:”. Najważniejsze:
   - tablica „skąd bierze się każdy piksel” liczona jak w AVS: wbudowane efekty z wzorów C,
     własny kod per piksel z `d`, `r`, `x`, `y`, `sw`, `sh`;
   - pozycje z dokładnością 1/32 piksela, „source mapped” i przełączanie na beacie;
-  - tablicę liczy Web Worker; zanim wróci (albo bez tekstur float w GPU), działa przybliżenie
-    na siatce Dynamic Movement (`GridMovement`).
+  - tablicę liczy Web Worker, kodem w WebAssembly od drugiego piksela (`compileAtOnce`); zanim
+    wróci (albo bez tekstur float w GPU), działa przybliżenie na siatce Dynamic Movement
+    (`GridMovement`). Kod, który czyta rejestry albo `gmegabuf`, liczy się na stronie. Podczas
+    przeciągania krawędzi okna tablice czekają, aż rozmiar ustali się na 0,3 s.
 - **Dynamic Movement** (`CpuDynamicMovement.ts`, `dmoveTable.ts`) liczy jak `r_dmove.cpp` co do
   bitu: punkty siatki co (w << 16)/gridW, kod daje pozycje 16.16 przez `(int)`, a między punktami
   AVS szedł w liczbach całkowitych (krok na wiersz i na piksel to różnica przez liczbę pikseli,
@@ -2392,7 +2566,9 @@ forka są opisane w plikach słowem „Fork:”. Najważniejsze:
 - **Wtyczki (APE) i SVP Loader** (`ape/apeHost.ts`): interfejs wtyczek AVS-a w przeglądarce.
   Port dostaje to, co AVS dawał APE: `render(visdata, isBeat, framebuffer, fbout, w, h)` na
   pikselach 0x00RRGGBB od górnego wiersza oraz z APEinfo rejestry reg00–reg99, tryb linii
-  i bufory globalne (czytane z karty graficznej i odsyłane, gdy port w nie pisze). Klatka idzie
+  i bufory globalne (czytane z karty graficznej i odsyłane, chyba że port prosi o bufor tylko do
+  odczytu: trzeci argument `globalBuffer`). Port, który nic nie zmienił, zwraca -1 i klatka nie
+  wraca na kartę. Klatka idzie
   na procesor i z powrotem raz na komponent (`readPixels`, jak w Texerze II), chyba że port tylko
   dodaje do pikseli z nasyceniem i ma `additive(ctx, plot)` (FyrewurX): wtedy jego zapisy idą przez
   plotter (`avsDraw.ts`) jako dodawanie GL, co liczy się dokładnie na 8-bitowych kanałach, bez
@@ -2510,7 +2686,8 @@ forka są opisane w plikach słowem „Fork:”. Najważniejsze:
   od klatki („add to input”), a „colorize” mnoży bitmapę przez kolor piksela, (c · m) >> 8.
   Wynik zastępuje klatkę. Do 09.11 converter dawał te presety webvsowemu „Texerowi” (sprite'y
   z kodem, w rodzaju Texera II) z polami, których on nie zna, więc rysowały co innego albo nic.
-  Powyżej okna AVS (~480 linii) bitmapa rośnie z klatką.
+  Powyżej okna AVS (~480 linii) bitmapa rośnie z klatką, a liczone są piksele okna, nie klatki:
+  pole okna liczy się, gdy świeci większa jego część, więc kropka i linia dostają tyle bitmap co w AVS.
 - **AVS Trans Automation** (`avsTrans.ts`, translator wtyczki TomyLobo w wersji 1.25, sprawdzony
   z jej binarką: `scratch/avs-reference/apes/eeltrans.md`): wtyczka podpinała się pod kompilację
   ns-eel, więc gdy w presecie jest włączona (flaga ostatnio wczytanej konfiguracji),
@@ -2706,6 +2883,8 @@ forka są opisane w plikach słowem „Fork:”. Najważniejsze:
   czcionki z Text build odczytuje z samego pliku `.avs`, bo webvsc go pomija. Przesunięcie Text
   (x i y w procentach) ma znak i liczy się jak w `r_text.cpp`: `(int)(przesunięcie · rozmiar /
   100)`; webvsc czytał je bez znaku, więc tekst przesunięty w lewo albo w górę wypadał za ekran.
+  Znaczniki `$(title)`, `$(playpos)`, `$(playlen)` i `$(reg00)`–`$(reg99)` zastępują tytuł, czas
+  i rejestry, zapisane tak jak w AVS (`render/textMarkers.ts`).
 
   **Bump** jak `r_bump.cpp`: `fbout` zaczyna czarne, a liczą się tylko wiersze 1…h−2
   i kolumny 1…w−2, więc ramka szerokości piksela (AVS) zostaje czarna. Światło stoi w całych
@@ -2793,9 +2972,24 @@ forka są opisane w plikach słowem „Fork:”. Najważniejsze:
     zamiast 20 (the great escape: 1 600 zamiast 22). W odtwarzaczu, gdzie presety zmieniają się w jednej
     stronie, to był główny powód „wolnych” presetów; świeża strona tego nie pokazywała.
 
-  To, co AVS liczył w pikselach okna (rozstaw Dot Grid, kolumny Timescope, Water Bump,
-  przesunięcia Interferences, kropki, szerokość linii), działa w rozmiarze okna AVS (~480 linii)
-  i jest skalowane. Do 480 linii daje to dokładnie klatkę AVS.
+  **Okno AVS** (`avsWindow.ts`). Klatka do 480 linii jest klatką AVS co do piksela. Wyższa (silnik
+  rysuje do 720) zastępuje okno AVS o 480 liniach. Wszystko, co AVS liczył w pikselach, liczy się
+  w tym oknie i jest skalowane jedną liczbą: rozstaw Dot Grid, kolumny Timescope, Water Bump,
+  przesunięcia Interferences i Dynamic Shift, kropki, linie (także domyślna w Super Scope i limit
+  255 pikseli), obrazki Texerów, Starfield i napisy.
+  - Kod każdego efektu dostaje w `w` i `h` (Movement w `sw` i `sh`) rozmiar okna, nie klatki.
+    Inaczej to, co z niego policzy (`sizex=w/iw`, `linesize=h/10`), urosłoby dwa razy, a preset,
+    który jednym efektem rysuje kilka pikseli, a drugim je powiększa, trafiałby obok nich.
+  - Wyjątek (`movedFrame`): Movement i Dynamic Movement dostają rozmiar klatki, gdy preset kładzie
+    coś na co drugim pikselu albo wierszu (`EVERY_OTHER_…`, 1485 presetów z 15 202). Ten wzór jest
+    z pikseli klatki, a takie presety powiększają kilka z nich na cały ekran (`x=x/(sw/8)` to
+    osiem pól szachownicy).
+  - Kropka ma bok `round(skala)`, czyli przy 720 liniach 2×2 i zawsze zawiera dokładny piksel swojego
+    miejsca: są presety, które zapalają jeden piksel na środku i rozlewają go Movementem. W Dot
+    Plane i Dot Fountain tysiące kropek leżą obok siebie i 2×2 daje obraz za jasny, więc tam kropka
+    ma tyle pikseli, ile wychodzi z jej światła (`plotDenseDot`, przy 720 dwa).
+  - Dobrane pomiarem: obraz przy 720 liniach porównany z tym samym presetem przy 480, na 250 presetach
+    i na 164 takich, w których rozmiar okna ma znaczenie.
 
   Porównanie ze wzorcem przy 640×360 (izolowane presety):
   - Dot Grid, Water Bump, Interferences („replace”), Moving Particle i Rotating Stars w ciszy

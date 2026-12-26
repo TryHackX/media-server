@@ -398,17 +398,8 @@ test("instances share their preset's registers, and the effect's writes reach th
   assert.equal(clone.y, 8);
 });
 
-test("what wasm cannot mirror stays with the closures: member names, values that are no numbers, a new bank", () => {
+test("what wasm cannot mirror stays with the closures: values that are no numbers, a new bank", () => {
   const bank: Record<string, number> = {};
-  const program = eel.parse("x = init + 1; y = analyser");
-  const scope: Scope = { registerBank: bank, x: 0, y: 0, analyser: { getWaveform: () => [], getSpectrum: () => [] } };
-  scope.perFrame = eel.compileProgram(program);
-  scope.init = scope.perFrame;
-  backend.attachWasm(scope, { perFrame: program }, ["perFrame"]);
-  (scope.perFrame as () => void).call(scope);
-  assert.equal(Object.getOwnPropertyDescriptor(scope, "x")?.get, undefined, "closures");
-  assert.equal(scope.x, 0);
-
   const other = eel.parse("x = x + 1; megabuf(2) = x");
   const plain: Scope = { registerBank: bank, x: 0 };
   plain.perFrame = eel.compileProgram(other);
@@ -489,4 +480,41 @@ test("gettime(0) is whole milliseconds since the start over 1000, in the closure
   } finally {
     Date.now = realNow;
   }
+});
+
+/** Runs a section as closures or as WebAssembly with that much work left; gives what it left in x, in y and of the work. */
+function withWork(source: string, work: number, wasm: boolean, options = {}): number[] {
+  const program = eel.parse(source, options);
+  const scope: Scope = { registerBank: {}, x: 0, y: 0 };
+  scope.perFrame = eel.compileProgram(program);
+  if (wasm) backend.attachWasm(scope, { perFrame: program }, ["perFrame"]);
+  eel.workLeft.value = work;
+  (scope.perFrame as () => void).call(scope);
+  if (wasm) assert.ok(Object.getOwnPropertyDescriptor(scope, "y")?.get, `${source}: ran as wasm`);
+  return [scope.x as number, scope.y as number, eel.workLeft.value];
+}
+
+test("all loops of a frame share its work, in closures and in wasm alike", () => {
+  // What a turn costs: x = x + 1 is five steps with `assign`, four with `=`.
+  const nested = "loop(10, loop(20, x = x + 1)); loop(5, y = y + 1)";
+  const eel2 = { dialect: "eel2" };
+  const inner = 1 + 1; // loop(20, …) in the outer body: the call and its count
+  const cases: [string, number, number[], object?][] = [
+    [nested, 10_000, [200, 5, 10_000 - 10 * inner - 200 * 4 - 5 * 4]],
+    [nested, 10 * inner + 60 * 4 + 3, [60, 0, 0]],
+    ["loop(0-3, x = 1); loop(2.9, y = y + 1)", 100, [0, 2, 100 - 2 * 4]],
+    ["loop(10, x = sin(0) + 1); y = 1", 21 * 3, [1, 1, 0]],
+    ["while(x = x + 1; x < 50); y = 1;", 10_000, [50, 1, 10_000 - 49 * 8], eel2],
+    ["while(x = x + 1; 1); y = 1;", 6 * 30 + 5, [31, 1, 0], eel2],
+    ["loop(100, memset(0, 7, 800); x = x + 1); y = megabuf(799);", 1_000_000, [100, 7, 1_000_000 - 100 * 9 - 100 * 800], eel2],
+    ["loop(100, memset(x, 7, 800); x = x + 1); y = megabuf(860);", 100 * 9 + 50 * 800, [100, 0, 0], eel2],
+    ["megabuf(3) = 5; loop(4, memcpy(8 + x, 0, 80); x = x + 1); y = megabuf(14);", 4 * 11 + 3 * 80, [4, 0, 0], eel2],
+    ["megabuf(900000) = 5; freembuf(0); y = megabuf(900000);", 1000, [0, 5, 0], eel2],
+    ["megabuf(900000) = 5; freembuf(0); y = megabuf(900000);", 2_000_000, [0, 0, 2_000_000 - eel.BUFFER], eel2]
+  ];
+  for (const [source, work, expected, options] of cases) {
+    assert.deepEqual(withWork(source, work, false, options), expected, `closures, ${work}: ${source}`);
+    assert.deepEqual(withWork(source, work, true, options), expected, `wasm, ${work}: ${source}`);
+  }
+  eel.workLeft.value = eel.WORK;
 });

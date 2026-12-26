@@ -1,5 +1,6 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
-// Fork: no React overlay (image upload); the image is the playing track's cover.
+// Fork: no React overlay (image upload); the image is the playing track's cover. Upstream dealt a new
+// glitch every frame, and the whole screen flashed up to 34 times a second: here one stays half a second.
 import type { ServerStateMetadata } from '../runtime/types';
 import dummyCover from '../../images/dummycover.jpg';
 import { mountCanvas2D } from '../lib/canvas2d';
@@ -10,7 +11,10 @@ interface GlitchSlice {
   height: number;
   offset: number;
   filter: string;
+  split: boolean;
 }
+
+const HOLD_SECONDS = 0.5;
 
 const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: initialMetadata }) => {
   const wrapper = document.createElement('div');
@@ -51,7 +55,7 @@ const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: init
     active: false,
     intensity: 0,
     slices: [] as GlitchSlice[],
-    timer: 0,
+    stays: 0,
     globalShiftX: 0,
     globalShiftY: 0,
     rgbSplit: false
@@ -60,7 +64,7 @@ const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: init
   return {
     resize: (w, h, dpr) => c.resize(w, h, dpr),
     metadata: applyMetadata,
-    frame({ audio, settings, metadata }) {
+    frame({ audio, settings, metadata, dt }) {
       applyMetadata(metadata);
       const w = canvas.width;
       const h = canvas.height;
@@ -85,9 +89,16 @@ const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: init
       const thresholdHigh = 0.5 / sens;
       const thresholdExtreme = 0.7 / sens;
 
-      if (normalizedIntensity > thresholdLow) {
-        glitchParams.active = true;
-
+      glitchParams.stays -= dt;
+      const change = glitchParams.stays <= 0;
+      if (change) {
+        glitchParams.stays = HOLD_SECONDS;
+        glitchParams.active = false;
+        glitchParams.globalShiftX = 0;
+        glitchParams.globalShiftY = 0;
+        glitchParams.rgbSplit = false;
+      }
+      if (change && normalizedIntensity > thresholdLow) {
         let tier: number;
         let triggerChance: number;
         let rgbChance: number;
@@ -131,8 +142,8 @@ const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: init
         }
 
         if (Math.random() < triggerChance) {
+          glitchParams.active = true;
           glitchParams.intensity = normalizedIntensity * scale;
-          glitchParams.timer = Math.floor(Math.random() * (tier + 1)) + 1;
           glitchParams.globalShiftX = (Math.random() - 0.5) * shiftScale * glitchParams.intensity;
           glitchParams.globalShiftY = (Math.random() - 0.5) * (shiftScale / 2) * glitchParams.intensity;
           glitchParams.rgbSplit = Math.random() > (1 - rgbChance);
@@ -146,24 +157,11 @@ const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: init
               y: Math.random() * h,
               height: sliceHeight,
               offset: (Math.random() - 0.5) * w * sliceOffsetScale * glitchParams.intensity,
-              filter: Math.random() > colorChance ? `hue-rotate(${Math.random() * 360}deg) saturate(${150 + tier * 50}%)` : 'none'
+              filter: Math.random() > colorChance ? `hue-rotate(${Math.random() * 360}deg) saturate(${150 + tier * 50}%)` : 'none',
+              split: Math.random() > 0.5
             });
           }
-        } else if (glitchParams.timer > 0) {
-          glitchParams.timer--;
-        } else {
-          glitchParams.active = false;
-          glitchParams.globalShiftX = 0;
-          glitchParams.globalShiftY = 0;
-          glitchParams.rgbSplit = false;
         }
-      } else if (glitchParams.timer > 0) {
-        glitchParams.timer--;
-      } else {
-        glitchParams.active = false;
-        glitchParams.globalShiftX = 0;
-        glitchParams.globalShiftY = 0;
-        glitchParams.rgbSplit = false;
       }
 
       ctx.clearRect(0, 0, w, h);
@@ -201,6 +199,11 @@ const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: init
         ctx.filter = 'sepia(100%) hue-rotate(50deg) saturate(500%)';
         drawCoverImage(ctx, glitchParams.globalShiftX, glitchParams.globalShiftY + 5 * glitchParams.intensity);
 
+        // As bright as the cover on its own: three layers of light over each other are no flash then.
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.filter = 'none';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        ctx.fillRect(0, 0, w, h);
         ctx.restore();
       } else {
         drawCoverImage(ctx, glitchParams.globalShiftX, glitchParams.globalShiftY);
@@ -217,7 +220,7 @@ const GlitchBackgroundSendspin: VisualizerFactory = ({ container, metadata: init
           ctx.filter = slice.filter;
           ctx.translate(slice.offset, 0);
 
-          if (glitchParams.rgbSplit && Math.random() > 0.5) {
+          if (glitchParams.rgbSplit && slice.split) {
              ctx.globalCompositeOperation = 'screen';
              ctx.filter = 'sepia(100%) hue-rotate(-50deg) saturate(500%)';
              drawCoverImage(ctx, -5, 0);

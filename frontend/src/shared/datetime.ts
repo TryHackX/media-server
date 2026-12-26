@@ -1,20 +1,6 @@
 /**
- * Times the bridge sends, read and written out for a person.
- *
- * The bridge answers in two shapes. The old one is what MySQL prints —
- * `2026-11-11 20:14:03`, the database's wall clock with no zone on it. The new
- * one (audit ACC-09) is ISO 8601 with an offset, `2026-11-11T19:14:03+00:00`,
- * which names an instant. The pages used to cut either to sixteen characters and
- * show it raw, and compared the zoneless one against the browser's clock as if
- * both stood in the same room — true at home, wrong on a phone abroad, and a
- * link "expired" an hour early or late.
- *
- * A value with an offset is the instant it names. One without is read as local
- * time, which is the old behaviour and still the best guess for a home server
- * and a household in one time zone.
- *
- * No imports on purpose, so `node --test` can load it as it is; `format.ts`
- * supplies the interface language.
+ * Times the bridge sends, read and written out for a person. An ISO 8601 one names an instant; one as the database
+ * prints it (`2026-11-11 20:14:03`) is the server's wall clock, with no zone on it.
  */
 
 const STAMP = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,9}))?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/i;
@@ -55,11 +41,8 @@ function formatter(locale: string, detail: TimeDetail): Intl.DateTimeFormat {
 }
 
 /**
- * "11 lis 2026, 20:14" / "11 Nov 2026, 20:14", in the reader's own time zone.
- *
- * A value that is not a time comes back as it was (cut to the minute, as the
- * pages used to show it) rather than as "Invalid Date": a strange value on
- * screen is a bug report, an empty one is a mystery.
+ * "11 lis 2026, 20:14" / "11 Nov 2026, 20:14", in the reader's own time zone. A value that is not a time comes
+ * back as it was rather than as "Invalid Date".
  */
 export function formatServerTime(value: string | null | undefined, locale: string, detail: TimeDetail = true): string {
   const stamp = parseServerTime(value);
@@ -80,19 +63,8 @@ export function isPast(value: string | null | undefined, now: number = Date.now(
 }
 
 /**
- * Let an answer's times be the instants they are.
- *
- * Beside every timestamp the bridge sends the way the database prints it —
- * `created_at: "2026-11-11 20:19:17"`, the server's wall clock — it sends the
- * same moment with its zone: `created_at_iso: "2026-11-11T19:19:17+00:00"`.
- * This writes the second over the first, everywhere in the answer, so that the
- * pages go on reading `created_at` and get a value nobody can misread. Done
- * once, where answers arrive (api.ts), instead of at each of the thirty places
- * a time is shown.
- *
- * Only where both are present and the `_iso` one is a string: an older bridge
- * sends no siblings and its answers pass through untouched, and a time that is
- * null stays null. The `_iso` fields themselves are left in place.
+ * Writes every `..._iso` twin of an answer over the field it belongs to, so that the pages go on reading
+ * `created_at` and get a value nobody can misread.
  */
 export function adoptIsoTimes<T>(answer: T): T {
   const walk = (node: unknown): void => {

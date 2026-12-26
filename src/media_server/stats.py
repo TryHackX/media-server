@@ -233,6 +233,25 @@ def _timestamp(value: object) -> float | None:
     return parsed.timestamp()
 
 
+def thinned(rows: list[dict[str, object]], most: int = 720) -> list[dict[str, object]]:
+    """The series for a chart: neighbouring minutes joined until there are no more points than pixels.
+
+    What is counted adds up, what is measured keeps its peak, and ``minutes``
+    says how many went into a point. The cache sizes are not repeated in each.
+    """
+    size = -(-len(rows) // most) or 1
+    return [
+        {
+            "at": group[0].get("at"),
+            "minutes": len(group),
+            "active": max(int(row.get("active", 0) or 0) for row in group),
+            **{name: sum(int(row.get(name, 0) or 0) for row in group) for name in ("requests", "transfers", "bytes", "errors")},
+            "restarted": any(row.get("restarted") is True for row in group),
+        }
+        for group in (rows[start : start + size] for start in range(0, len(rows), size))
+    ]
+
+
 def summarise(rows: list[dict[str, object]]) -> dict[str, object]:
     """Totals for the window, so the panel does not add up hundreds of rows."""
     return {

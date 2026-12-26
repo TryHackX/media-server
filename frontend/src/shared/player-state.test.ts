@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { supportsThumbnail } from "./library-state.ts";
 import {
   cycleRepeat,
   nextTrackIndex,
@@ -92,14 +91,6 @@ test("queue pages merge in both directions without duplicates", () => {
   assert.deepEqual(mergeQueueItems(current, [{ id: 4 }, { id: 5 }, { id: 6 }], "after"), [
     { id: 3 }, { id: 4 }, { id: 5 }, { id: 6 }
   ]);
-});
-
-test("thumbnail requests support lazy audio artwork", () => {
-  assert.equal(supportsThumbnail("audio"), true);
-  assert.equal(supportsThumbnail("other"), false);
-  assert.equal(supportsThumbnail(null), false);
-  assert.equal(supportsThumbnail("image"), true);
-  assert.equal(supportsThumbnail("video"), true);
 });
 
 test("queue memory window drops only the opposite edge", () => {

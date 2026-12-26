@@ -1,27 +1,21 @@
 /**
- * What this browser is called in the device list of the playback queue.
- *
- * The name read from the user agent ("Windows · Chrome") tells the desktop from
- * the phone, but not three browsers on one machine apart; a name chosen by hand
- * wins over it. The name is kept in this browser, not with the account: it
- * belongs to the device, which is the whole point of having it.
- *
- * No imports on purpose, so `node --test` can load it as it is. The translated
- * pieces come from the caller (`queue-sync.ts` composes the final name).
+ * What this browser is called in the device list of the playback queue. The name is kept in this browser, not with
+ * the account: it belongs to the device, which is the whole point of having it.
  */
+import { t } from "./i18n";
 
 const LABEL_KEY = "media-device-label";
 /** What the bridge stores: `device_label` is checked with `strlen`, so 64 bytes, not characters. */
 const LABEL_MAX_BYTES = 64;
+const TELEVISION = "Telewizor";
+const UNKNOWN = "Nieznane urządzenie";
 
 const listeners = new Set<() => void>();
 
 /**
- * A name as the bridge will take it: one line, single spaces, at most 64 bytes.
- *
- * The cut falls between characters, never inside one. A name over the limit
- * would be refused by the bridge, and a refused queue save is silent — that
- * device would simply stop showing up on the others.
+ * A name as the bridge will take it: one line, single spaces, at most 64 bytes. A name over the limit would be
+ * refused by the bridge, and a refused queue save is silent — that device would simply stop showing up on the
+ * others.
  */
 export function normaliseDeviceLabel(value: string): string {
   const clean = value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
@@ -38,22 +32,37 @@ export function normaliseDeviceLabel(value: string): string {
 
 /**
  * The name read from a user agent, coarse on purpose: anything finer would be
- * guesswork dressed up as fact. `unknownSystem` names a system it cannot tell.
+ * guesswork dressed up as fact. The list of sessions reads the same ones
+ * (LegacySessionBridge::deviceLabel, tests/device-names.json). An iPad signs
+ * itself as a Mac; that it is one shows only in the screen it has.
  */
-export function agentLabel(agent: string, unknownSystem: string): string {
+export function agentLabel(agent: string, touch: boolean): string {
+  if (/Tizen|Web0S|SMART-?TV|BRAVIA|Google ?TV|Android TV|CrKey|\bAFT[A-Z]/i.test(agent)) return TELEVISION;
   const system = /Android/i.test(agent) ? "Android"
-    : /iPhone|iPad|iPod/i.test(agent) ? "iOS"
-      : /Windows/i.test(agent) ? "Windows"
-        : /Mac OS X/i.test(agent) ? "macOS"
-          : /Linux/i.test(agent) ? "Linux"
-            : unknownSystem;
-  const browser = /Edg\//i.test(agent) ? "Edge"
-    : /OPR\//i.test(agent) ? "Opera"
-      : /Firefox\//i.test(agent) ? "Firefox"
-        : /Chrome\//i.test(agent) ? "Chrome"
-          : /Safari\//i.test(agent) ? "Safari"
-            : "";
-  return normaliseDeviceLabel(browser ? `${system} · ${browser}` : system);
+    : /iPhone|iPod/i.test(agent) ? "iPhone"
+      : /iPad/i.test(agent) ? "iPad"
+        : /Windows/i.test(agent) ? "Windows"
+          : /CrOS/.test(agent) ? "Chromebook"
+            : /Mac OS X/i.test(agent) ? (touch ? "iPad" : "macOS")
+              : /Linux/i.test(agent) ? "Linux"
+                : UNKNOWN;
+  const browser = /Edg(A|iOS)?\//.test(agent) ? "Edge"
+    : /OP[RT]\//.test(agent) ? "Opera"
+      : /SamsungBrowser\//.test(agent) ? "Samsung Internet"
+        : /(Firefox|FxiOS)\//.test(agent) ? "Firefox"
+          : /(Chrome|CriOS)\//.test(agent) ? "Chrome"
+            : /Safari\//.test(agent) ? "Safari"
+              : "";
+  return browser ? `${system} · ${browser}` : system;
+}
+
+/** Whether this is an iPad's screen or a phone's rather than a computer's. */
+export const hasTouchScreen = (): boolean => navigator.maxTouchPoints > 1;
+
+/** A stored name in the reader's language: the two words of ours are kept in Polish. */
+export function deviceName(label: string): string {
+  const word = [TELEVISION, UNKNOWN].find((ours) => label === ours || label.startsWith(`${ours} · `));
+  return word ? t(word) + label.slice(word.length) : label || t(UNKNOWN);
 }
 
 /** The name somebody gave this browser, or "" when it has none of its own. */

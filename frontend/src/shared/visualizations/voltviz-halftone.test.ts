@@ -6,7 +6,7 @@ import "../../../scripts/test-hooks.mjs";
 
 const { HALFTONE_MODES, HALFTONE_SHAPES, halftoneVariants } = await import("./voltviz/halftone.ts");
 const { provideDictionary, setLanguage } = await import("../i18n.ts");
-provideDictionary("en", (await import("../i18n-en.ts")).english);
+for (const { default: words } of [await import("../i18n-en/pages.ts"), await import("../i18n-en/visualizers.ts")]) provideDictionary("en", words);
 
 /** The entries of an object literal `const NAME = { id: 'Name', … } as const;` in the vendored file. */
 function literal(source: string, name: string): [string, string][] {

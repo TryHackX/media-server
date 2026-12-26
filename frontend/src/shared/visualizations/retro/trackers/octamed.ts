@@ -456,7 +456,7 @@ export function createOctaMED(): RetroScene {
     const instrument = Math.max(1, song.instrumentOf(last) || 1);
     s.text(cells, 334, 68, decimal(instrument, 2), BLACK);
     s.text(font, 357, 68, INSTRUMENTS[(instrument - 1) % INSTRUMENTS.length]!, BLACK);
-    let name = printable(frame.track.title.replace(/[\u2012-\u2015]/g, "-"), font).replace(/\s+/g, " ").trim();
+    let name = printable(frame.track.title, font).replace(/\s+/g, " ").trim();
     if (name.length > 24) name = name.slice(0, 24);
     s.text(font, 408, 198, name, TEXT);
     // PLAY SONG is held down while the song plays.

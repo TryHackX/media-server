@@ -34,8 +34,12 @@ void main() {
     p = vec3((u - 0.5) * uSize.x, 0.0, -0.5 - w * uSize.y);
     float music = hist(abs(u * 2.0 - 1.0) * 0.85, w * ages).r;
     float swell = noise3(vec3(p.x * 0.11, p.z * 0.11 + uTime * 0.12, uTime * 0.04)) - 0.5;
-    p.y = music * uAmp + swell * (0.7 + 0.9 * uLevel);
-    glow = 0.12 + 3.2 * music * music + 0.3 * max(swell, 0.0);
+    // The rows just before the camera are large and bright: they follow the last moments' mean, or they flash.
+    float held = 0.0;
+    for (int i = 0; i < 8; i++) held += hist(abs(u * 2.0 - 1.0) * 0.85, w * ages + float(i) * 3.0).r / 8.0;
+    float lift = mix(held, music, smoothstep(0.05, 0.4, w));
+    p.y = lift * uAmp + swell * (0.7 + 0.9 * uLevel);
+    glow = 0.12 + 3.2 * lift * lift + 0.3 * max(swell, 0.0);
     tone = clamp(music * 1.3 + 0.15, 0.0, 1.0);
   } else {
     vec2 g = (vec2(u, w) - 0.5) * uSize;

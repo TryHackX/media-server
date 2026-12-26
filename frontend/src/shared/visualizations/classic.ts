@@ -172,6 +172,7 @@ function createFlowField(): VisualizerPlugin {
   };
   return {
     id: "flow-field",
+    perFrame: true,
     label: "Audio Flow Field",
     fftSize: 2048,
     smoothing: 0.9,

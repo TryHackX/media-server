@@ -1,4 +1,4 @@
-# Plik odpowiedzi: wersja P — prywatny serwer domowy za publicznym VPS-em.
+# Plik odpowiedzi: „Przez VPS” (P), serwer domowy za publicznym VPS-em.
 #
 #   sudo bash zainstaluj-debian.sh --answers installer/debian/examples/answers-private-vps.toml
 #        bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-private-vps.toml
@@ -52,3 +52,4 @@ run = "manual"                        # "ssh": wyślij vps-setup.sh i uruchom (b
 
 [options]
 start_scan = true                     # pierwsze indeksowanie rusza w tle, instalator na nie nie czeka
+title_lookup = true                   # pytaj filmweb.pl o gatunki i lata filmów: raz na dobę wysyła tytuły z nazw plików, nic o osobach

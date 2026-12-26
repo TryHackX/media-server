@@ -1,6 +1,7 @@
 import { el } from "./dom";
 import { icon, type IconName } from "./icons";
 import { flipFrom, prefersReducedMotion } from "./motion";
+import { renamePlace } from "./places";
 
 export interface SectionTab {
   id: string;
@@ -9,27 +10,9 @@ export interface SectionTab {
 }
 
 /**
- * A row of section buttons over one stage: a page that is really several pages.
- *
- * The administration panel split itself this way first, because one long page
- * hid everything below the fold; the account page had the same problem — the
- * sessions list and the import sat nine screens down — and now shares the
- * pattern and its styles. The open section is the URL hash, so a link or a
- * reload lands on it.
- *
- * On a phone the row does not fit and scrolls sideways. It used to say nothing
- * about that: icons without names, cut off at the edge of the screen, with
- * three sections of the panel and its refresh button out of sight. The names
- * stay now (small, under the icons), the open section is brought into view, and
- * the row tells the stylesheet which of its ends has more beyond it
- * (`data-more-start` / `data-more-end`), so that edge fades instead of ending
- * in half a button.
- *
- * The mark of the open section is one element that travels: it slides from the
- * section that was open to the one that is, instead of going out in one place
- * and coming on in another. Given the `stage`, what the section shows arrives
- * with a short rise — a change of section should read as one page turning, not
- * as the page being cut.
+ * A row of section buttons over one stage: a page that is really several pages. The open section is the URL hash,
+ * so a link or a reload lands on it. On a phone the row scrolls sideways and tells the stylesheet which of its
+ * ends has more beyond it (`data-more-start`, `data-more-end`).
  */
 export function sectionTabs(options: {
   label: string;
@@ -94,7 +77,7 @@ export function sectionTabs(options: {
     const changed = opened !== null && opened !== tab.id;
     placePill(changed);
     opened = tab.id;
-    if (window.location.hash.slice(1) !== tab.id) window.history.replaceState(null, "", `#${tab.id}`);
+    if (window.location.hash.slice(1) !== tab.id) renamePlace(`#${tab.id}`);
     options.onOpen(tab.id);
     const stage = options.stage;
     if (changed && stage && !prefersReducedMotion() && typeof stage.animate === "function") {

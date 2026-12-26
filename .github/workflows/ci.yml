@@ -7,7 +7,8 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Weekly dependency audit even when nothing changed.
+    # The dependency audit alone. GitHub stops it after 60 days without a commit; the alerts of
+    # Dependabot (.github/dependabot.yml) go on.
     - cron: "17 5 * * 1"
 
 permissions:
@@ -20,6 +21,7 @@ concurrency:
 jobs:
   backend:
     name: Backend (Python ${{ matrix.python }}, PHP ${{ matrix.php }}, ${{ matrix.database }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -70,6 +72,7 @@ jobs:
 
   windows:
     name: Backend on Windows (Python ${{ matrix.python }}, PHP ${{ matrix.php }})
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -101,6 +104,7 @@ jobs:
 
   frontend:
     name: Frontend (Node ${{ matrix.node }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -133,6 +137,7 @@ jobs:
 
   installer:
     name: Installer dry run (${{ matrix.os }})
+    if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -183,6 +188,7 @@ jobs:
 
   secrets:
     name: Secret scan (gitleaks)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

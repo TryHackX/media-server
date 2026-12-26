@@ -15,13 +15,13 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 const VIRTUAL_ID = "virtual:voltviz-extra";
 const RESOLVED_ID = `\0${VIRTUAL_ID}`;
 
-/** voltviz's registry entries for them (src/visualizers/registry.ts), with the credit. */
+/** voltviz's registry entries for them (src/visualizers/registry.ts), with the credit; `perFrame` as in voltviz/catalog.ts. */
 export const EXTRA_VISUALIZATIONS = {
   MossBall: { id: "mossball", name: "Moss Ball (ledhieu)" },
   Flame: { id: "flame", name: "Flame (kuvkar)" },
-  InsideQuantum: { id: "insidequantum", name: "Inside Quantum" },
-  AuroraWaves: { id: "aurorawaves", name: "Aurora Waves" },
-  ParticlesStream: { id: "particlesstream", name: "Particles Stream" },
+  InsideQuantum: { id: "insidequantum", name: "Inside Quantum", perFrame: true },
+  AuroraWaves: { id: "aurorawaves", name: "Aurora Waves", perFrame: true },
+  ParticlesStream: { id: "particlesstream", name: "Particles Stream", perFrame: true },
   GlowSphere: { id: "glowsphere", name: "Glow Sphere" }
 };
 
@@ -53,7 +53,7 @@ export function voltvizExtra(options) {
       if (id !== RESOLVED_ID) return null;
       const entries = found.map(([file, entry]) =>
         `{ id: ${JSON.stringify(entry.id)}, name: ${JSON.stringify(entry.name)}, ` +
-        `load: () => import(${JSON.stringify(slashes(join(directory, `${file}.ts`)))}) }`);
+        `load: () => import(${JSON.stringify(slashes(join(directory, `${file}.ts`)))})${entry.perFrame ? ", perFrame: true" : ""} }`);
       return `export default [${entries.join(", ")}];`;
     }
   };

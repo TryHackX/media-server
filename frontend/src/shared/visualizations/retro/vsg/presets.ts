@@ -14,7 +14,7 @@ function vsg(id: string, name: string, effect: VsgEffectId | "auto", translate =
 export const VSG_PRESETS: readonly ScenePreset[] = [
   vsg("vsg-auto", "VSG+", "auto", false),
   vsg("vsg-two-circles", "Dwa okręgi", "two-circles"),
-  vsg("vsg-bars", "Słupki", "bars"),
+  { ...vsg("vsg-bars", "Słupki", "bars"), flashing: true },
   vsg("vsg-two-traces", "Dwa przebiegi", "two-traces"),
   vsg("vsg-scope", "Oscyloskop", "scope"),
   vsg("vsg-rolling-circles", "Toczące się okręgi", "rolling-circles"),
