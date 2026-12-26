@@ -41,9 +41,9 @@ from media_server.naming import (
             "Merry Tea Time (2017 - 2019)/Merry Tea Time 2U (2019)/[4K] [10 Bit] [HDR]/00001.m2ts",
             2019,
         ),
-        ("Avatar - 2009 - Lektor PL.mkv", 2009),
-        ("Avatar.2009-GRP.mkv", 2009),
-        ("Blade Runner 2049 (2017).mkv", 2017),
+        ("Alabaster - 2009 - Lektor PL.mkv", 2009),
+        ("Alabaster.2009-GRP.mkv", 2009),
+        ("Kettle Runner 2049 (2017).mkv", 2017),
     ],
 )
 def test_reads_the_year_a_name_states(path: str, expected: int) -> None:
@@ -63,7 +63,7 @@ def test_reads_the_year_a_name_states(path: str, expected: int) -> None:
         "Rook (2002 - 2009) [S01 - S08]/S03/Rook (2002 - 2009) [S03E04] [1080p 8 bits] [AVC] [AC-3] [WEB-DL].mkv",
         # A series still running, and a title from the future.
         "Robokéty (2023 -)/Robokéty S01E02.mkv",
-        "Blade Runner 2049 [1080p].mkv",
+        "Kettle Runner 2049 [1080p].mkv",
         # Nothing anywhere in the path claims a year.
         "Kolejarze/S06/Kolejarze [S06E07] - Ten, w którym Basia śpiewa.mkv",
         "Życie Według Kowalskich/S11/Życie.Według.Kowalskich.S11E01.Wichura.480p.Lektor.PL.DVDRip.x264-BS.mkv",
@@ -142,41 +142,41 @@ def test_an_empty_or_bare_path_is_handled() -> None:
         # A file that is only a disc stream number borrows the folder's name.
         ("Merry Tea Time 2U (2019)/[4K] [10 Bit] [HDR]/00001.m2ts", "Merry Tea Time 2U"),
         ("Grumbo (2001)/VIDEO_TS/VTS_01_1.VOB", "Grumbo"),
-        ("Matrix 1999 BluRay/BDMV/STREAM/00800.m2ts", "Matrix"),
+        ("Meteor 1999 BluRay/BDMV/STREAM/00800.m2ts", "Meteor"),
         ("Lamplighter (2000)/film.mkv", "Lamplighter"),
-        ("Avatar [2009]/CD1/film.avi", "Avatar"),
+        ("Alabaster [2009]/CD1/film.avi", "Alabaster"),
         # What looks like packaging inside a title is the title's.
-        ("T-34.mkv", "T-34"),
-        ("K-PAX.avi", "K-PAX"),
-        ("K-PAX 2001 1080p.mkv", "K-PAX"),
-        ("U-571 [720p].mkv", "U-571"),
-        ("Catch-22.mkv", "Catch-22"),
-        ("BATMAN - BEGINS.mkv", "BATMAN - BEGINS"),
-        ("A Complete Unknown (2024).mkv", "A Complete Unknown"),
-        ("A.Complete.Unknown.2024.WEBRip.x264-GRP.mkv", "A Complete Unknown"),
+        ("T-47.mkv", "T-47"),
+        ("K-LOG.avi", "K-LOG"),
+        ("K-LOG 2001 1080p.mkv", "K-LOG"),
+        ("U-632 [720p].mkv", "U-632"),
+        ("Batch-22.mkv", "Batch-22"),
+        ("BATBOY - BEGINS.mkv", "BATBOY - BEGINS"),
+        ("A Complete Umbrella (2024).mkv", "A Complete Umbrella"),
+        ("A.Complete.Umbrella.2024.WEBRip.x264-GRP.mkv", "A Complete Umbrella"),
         ("The Collection.mkv", "The Collection"),
         ("Ocean's 8 (2018).mkv", "Ocean's 8"),
         ("Ocean's 11.mkv", "Ocean's 11"),
         ("Lektor (2008).mkv", "Lektor"),
         ("Lektor (2008) [Lektor PL].mkv", "Lektor"),
-        ("Movie 43 (2013).mkv", "Movie 43"),
+        ("Movie 58 (2013).mkv", "Movie 58"),
         ("Dr.Wolny.mkv", "Dr Wolny"),
         # What stands after it is not.
-        ("Avatar - 2009 - Lektor PL.mkv", "Avatar"),
-        ("Avatar.2009-GRP.mkv", "Avatar"),
+        ("Alabaster - 2009 - Lektor PL.mkv", "Alabaster"),
+        ("Alabaster.2009-GRP.mkv", "Alabaster"),
         ("Jakis.Film-GRP4.mkv", "Jakis Film"),
         ("Jakis Film Napisy PL.mkv", "Jakis Film"),
         ("[GRP] Jakis Film [1080p].mkv", "Jakis Film"),
         ("Grumbo Collection.mkv", "Grumbo"),
         # A number is a title when a year stands beside it, and the future is one too.
-        ("Kino/300 (2006).mkv", "300"),
-        ("Kino/21 (2008) [1080p].mkv", "21"),
+        ("Kino/640 (2006).mkv", "640"),
+        ("Kino/47 (2008) [1080p].mkv", "47"),
         ("Kino/1408 (2007).mkv", "1408"),
         ("2012 (2009).mkv", "2012"),
-        ("Blade Runner 2049 [1080p].mkv", "Blade Runner 2049"),
-        ("Blade Runner 2049 (2017).mkv", "Blade Runner 2049"),
-        ("Trylogia (1977) - Powrót Jedi (1983) [1080p].mkv", "Trylogia - Powrót Jedi"),
-        ("Star Wars Episode 4 - A New Hope (1977).mkv", "Star Wars Episode 4 - A New Hope"),
+        ("Kettle Runner 2049 [1080p].mkv", "Kettle Runner 2049"),
+        ("Kettle Runner 2049 (2017).mkv", "Kettle Runner 2049"),
+        ("Trylogia (1977) - Powrót Jeża (1983) [1080p].mkv", "Trylogia - Powrót Jeża"),
+        ("Tin Stars Episode 4 - A New Kettle (1977).mkv", "Tin Stars Episode 4 - A New Kettle"),
     ],
 )
 def test_reads_a_searchable_title_for_a_film(path: str, title: str) -> None:
@@ -213,7 +213,7 @@ def test_an_episode_is_looked_up_as_its_series(path: str, title: str) -> None:
 def test_films_from_discs_and_without_a_name_are_each_a_work_of_its_own() -> None:
     """One decision about "VTS 01 1" gave its year and genres to every film kept as a disc."""
     paths = ["Grumbo (2001)/VIDEO_TS/VTS_01_1.VOB", "Lamplighter (2000)/VIDEO_TS/VTS_01_1.VOB", "A/Remake/film.mkv", "B/Remake/film.mkv",
-             "Kino/300 (2006).mkv", "Kino/21 (2008).mkv", "Star Wars Episode 4 - A New Hope (1977).mkv", "Star Wars Episode 5 - Empire (1980).mkv"]
+             "Kino/640 (2006).mkv", "Kino/47 (2008).mkv", "Tin Stars Episode 4 - A New Kettle (1977).mkv", "Tin Stars Episode 5 - Enamel (1980).mkv"]
     subjects = [search_subject_from_path(path) for path in paths]
     assert not any(subject.is_episode for subject in subjects) and len({subject.group_key for subject in subjects}) == len(paths)
     # A film kept twice is still one, and so is a disc of many files.

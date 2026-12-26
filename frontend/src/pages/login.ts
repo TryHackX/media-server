@@ -107,9 +107,11 @@ function render(mode: Mode): void {
   phone = null;
   const registering = mode === "register";
   const heading = registering ? t("Załóż konto") : t("Zaloguj się");
-  const lead = registering
-    ? t("Po wysłaniu formularza potwierdź adres e-mail linkiem, który do Ciebie wyślemy.")
-    : t("Użyj obecnego konta. Hasło nie jest zapisywane w przeglądarce.");
+  const nameRule = t("3–32 znaki: litery bez polskich znaków, cyfry, kropka, myślnik, podkreślenie");
+  const lead = !registering ? t("Użyj obecnego konta. Hasło nie jest zapisywane w przeglądarce.")
+    : !authState?.requires_activation ? t("Zalogujesz się od razu po założeniu konta.")
+    : authState.sends_mail ? t("Po wysłaniu formularza potwierdź adres e-mail linkiem, który do Ciebie wyślemy.")
+    : t("Konto uruchomi administrator. Ten serwer nie wysyła poczty.");
 
   document.title = `${registering ? t("Rejestracja") : t("Logowanie")} · TryHackX Media`;
   const username = field("username", t("Użytkownik"), {
@@ -117,8 +119,9 @@ function render(mode: Mode): void {
     autocomplete: "username",
     required: true,
     maxlength: 32,
-    ...(registering ? { pattern: "[A-Za-z0-9._-]{3,32}" } : {})
+    ...(registering ? { pattern: "[A-Za-z0-9._\\-]{3,32}", title: nameRule, "aria-describedby": "username-rule" } : {})
   });
+  if (registering) username.wrap.append(el("small", { className: "field__hint", text: nameRule, attrs: { id: "username-rule" } }));
   const email = field("email", t("Adres e-mail"), { type: "email", autocomplete: "email", required: true, maxlength: 254 });
   const password = field("password", registering ? t("Hasło (min. 12 znaków)") : t("Hasło"), {
     type: "password",
@@ -160,7 +163,8 @@ function render(mode: Mode): void {
   if (!registering) {
     const byPhone = el("button", { className: "link-button", attrs: { type: "button" } }, t("Zaloguj telefonem"));
     byPhone.addEventListener("click", renderPhone);
-    footer.append(activationResend(), byPhone);
+    if (authState?.sends_mail) footer.append(activationResend());
+    footer.append(byPhone);
   }
 
   card.replaceChildren(
@@ -197,6 +201,7 @@ function render(mode: Mode): void {
         say(
           result.status === "active"
             ? t("Konto gotowe. Możesz się zalogować.")
+            : result.spooled ? t("Konto założone. Ten serwer nie wysyła poczty, więc konto uruchomi administrator.")
             : t("Konto założone. Sprawdź pocztę i kliknij link aktywacyjny."),
           "success"
         );

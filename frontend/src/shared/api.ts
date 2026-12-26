@@ -37,6 +37,7 @@ import type {
   PendingImport,
   LibraryFilterOptions,
   LibraryFilters,
+  ItemWords,
   LibraryKind,
   LibraryPage,
   LibrarySort,
@@ -241,8 +242,10 @@ export interface AuthState {
   user_id: number | null;
   registration_enabled: boolean;
   requires_activation: boolean;
+  /** False: letters stay in files on the server, and a new account waits for an operator. */
+  sends_mail: boolean;
   /** `login`/`register`: the form carries the provider's widget every time. */
-  captcha: { provider: string; site_key: string; login: boolean; register: boolean; login_mode?: string };
+  captcha: { provider: string; site_key: string; login: boolean; register: boolean };
   csrf_token: string;
 }
 
@@ -323,6 +326,7 @@ export async function signUp(
     username,
     email,
     password,
+    language: currentLanguage(),
     captcha_token: captchaToken ?? ""
   });
 }
@@ -425,8 +429,9 @@ export async function getLibraryFilters(kind: LibraryKind): Promise<LibraryFilte
   return response.filters;
 }
 
-export function previewUrl(mediaItemId: number): string {
-  const query = new URLSearchParams({ action: "preview", media_item_id: String(mediaItemId) });
+/** The picture of a file. `revision` names the cover somebody gave it, so that another one has another address. */
+export function previewUrl(mediaItemId: number, revision?: string | null): string {
+  const query = new URLSearchParams({ action: "preview", media_item_id: String(mediaItemId), ...(revision ? { revision } : {}) });
   return `${apiBase}?${query}`;
 }
 
@@ -681,11 +686,9 @@ export async function recordPlayback(
   await tell("playback", { media_item_id: mediaItemId, event, position_ms: Math.max(0, Math.round(positionMs)) }, slot, { keepalive: leaving, background: true });
 }
 
-export async function saveMetadata(
-  mediaItemId: number,
-  metadata: { title: string; artist: string; album: string; year: string; genre: string }
-): Promise<void> {
-  await post<{ success: true }>("metadata", { media_item_id: mediaItemId, ...metadata });
+/** Changes only the fields it is given (empty text means none), or takes every change back with `restore`; the words shown from now on. */
+export async function saveMetadata(mediaItemId: number, changes: Partial<Record<keyof ItemWords, string>> | { restore: true }): Promise<ItemWords> {
+  return (await post<{ metadata: ItemWords }>("metadata", { media_item_id: mediaItemId, ...changes })).metadata;
 }
 
 export async function getAccount(username?: string): Promise<AccountData> {
@@ -917,8 +920,9 @@ export async function setCollectionShared(collectionId: number, shared: boolean)
   await post<{ success: true }>("collection_share", { collection_id: collectionId, shared });
 }
 
-export async function saveArtwork(mediaItemId: number, dataUrl: string | null): Promise<void> {
-  await post<{ success: true }>("artwork", { media_item_id: mediaItemId, data_url: dataUrl });
+/** The mark of the cover that is there now, or null when it is the file's own again. */
+export async function saveArtwork(mediaItemId: number, dataUrl: string | null): Promise<string | null> {
+  return (await post<{ artwork_revision: string | null }>("artwork", { media_item_id: mediaItemId, data_url: dataUrl })).artwork_revision;
 }
 
 /** One page of the audit trail, newest first. */
@@ -1201,7 +1205,7 @@ export async function activateUser(userId: number): Promise<void> {
   await post<{ success: true }>("admin_user_activate", { user_id: userId });
 }
 
-/** What deleting an account takes with it (CatalogActions::deleteUser). */
+/** What deleting an account takes with it (UserAdmin::deleteUser). */
 interface AccountFootprint {
   ratings: number;
   favorites: number;

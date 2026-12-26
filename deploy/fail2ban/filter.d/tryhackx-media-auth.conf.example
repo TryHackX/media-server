@@ -4,7 +4,7 @@
 # The Debian installer (zainstaluj-debian.sh) installs it for a standalone public
 # server (S); by hand, copy it as above.
 #
-# The bridge (integrations/php/stage/bridge.php, bridgeAuthLog) writes one line
+# The bridge (integrations/php/Gate.php) writes one line
 # per event with PHP's error_log(). Under Apache with mod_php and PHP's
 # `error_log` setting left unset (the Debian default), the line lands in the
 # virtual host's ErrorLog, and Apache itself puts the peer address in front of

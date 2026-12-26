@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import io
 import re
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from php_runner import php, php_binary
 
 from media_server import accounts, cli
 
@@ -51,19 +50,10 @@ def test_passwords_and_addresses_are_checked_like_the_bridge_checks_them() -> No
 
 
 def test_php_makes_a_hash_its_own_password_verify_accepts() -> None:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
     password = "zażółć gęślą jaźń 2026"
-    hashed = accounts.php_password_hash(password, php)
+    hashed = accounts.php_password_hash(password, php_binary())
     assert hashed.startswith("$") and password not in hashed
-    check = subprocess.run(
-        [php, "-r", "[$p, $h] = explode(\"\\n\", stream_get_contents(STDIN), 2); echo password_verify($p, $h) ? 'yes' : 'no';"],
-        input=f"{password}\n{hashed}".encode("utf-8"),
-        capture_output=True,
-        check=True,
-    )
-    assert check.stdout == b"yes"
+    assert php("out(password_verify($data['password'], $data['hashed']));", password=password, hashed=hashed) is True
 
 
 class _Stdin:
@@ -112,10 +102,21 @@ def test_the_password_comes_from_stdin_and_is_never_printed(monkeypatch, capsys)
     assert secret not in out and secret not in err
 
 
-def test_there_is_no_way_to_put_the_password_on_the_command_line(monkeypatch, capsys) -> None:
-    for command in ("account-create", "account-password"):
-        with pytest.raises(SystemExit):
-            cli._parser().parse_args([command, "--username", "owner", "--password", "hunter2hunter2"])
+@pytest.mark.parametrize("command", ["account-create", "account-password"])
+@pytest.mark.parametrize("typed", [["--password"], ["--password", "hunter2hunter2"], ["--password=hunter2hunter2"]])
+def test_there_is_no_way_to_put_the_password_on_the_command_line(capsys, command: str, typed: list[str]) -> None:
+    """Shortened to --password it meant --password-stdin: the program waited without a word and the password was typed in sight."""
+    with pytest.raises(SystemExit) as refused:
+        cli._parser().parse_args([command, "--username", "owner", *typed])
+    said = capsys.readouterr().err
+    assert refused.value.code == 2 and "hunter2" not in said
+    assert "Hasła nie podaje się w wierszu polecenia" in said
+
+
+def test_an_option_counts_only_by_its_full_name() -> None:
+    assert cli._parser().parse_args(["cache-prune", "--apply"]).apply is True
+    with pytest.raises(SystemExit):
+        cli._parser().parse_args(["cache-prune", "--appl"])
 
 
 def test_a_new_password_is_read_the_same_way(monkeypatch, capsys) -> None:

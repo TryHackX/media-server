@@ -1,12 +1,4 @@
-"""The I/O priority a process reads the disk at (Windows; elsewhere nothing is known or changed).
-
-The staging service is started by a scheduled task, and a task at the default
-priority (7) runs at low I/O priority — the service logs it when it starts
-(``io_priority``) — as does every FFmpeg it starts. A read
-at low priority waits for every ordinary reader of the same disk: describing a
-film behind one sequential reader took 4.7–26 s at low priority and 0.2–1.2 s at
-normal. The background pass gives a description a minute.
-"""
+"""The I/O priority a process reads the disk at (Windows; elsewhere nothing is known or changed)."""
 
 from __future__ import annotations
 
@@ -87,14 +79,7 @@ def set_io_priority(pid: int, level: int) -> bool:
 
 
 def read_at_normal_priority(pid: int) -> bool:
-    """Lift a process just started to ordinary I/O priority if it was started below it.
-
-    For FFmpeg runs that read a few megabytes somebody is waiting for — the
-    description of a film, where a seek lands. The long reads of the background
-    pass keep whatever the service runs at. Done right after the process starts —
-    FFmpeg takes longer than that to reach the film; a process already at normal
-    or above is left alone. Failing changes nothing but the speed of that one read.
-    """
+    """Lift a process just started to ordinary I/O priority if it was started below it."""
     level = io_priority_level(pid)
     if level is None or level >= NORMAL:
         return level is not None

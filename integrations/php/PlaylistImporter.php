@@ -6,27 +6,7 @@ namespace TryHackX\Media\Integration;
 
 use PDO;
 
-/**
- * Turning a parsed upload into catalogue entries a person has agreed to.
- *
- * Nothing an upload says reaches user_collection_items or user_ratings on its
- * own. It lands in playlist_imports first, matched as far as it can be matched,
- * and what could not be settled waits with its candidates until somebody picks
- * one. That is the same rule the genre lookup follows and for the same reason:
- * a wrong pick here is silent — the playlist simply plays the wrong recording,
- * and nothing on screen ever explains why.
- *
- * Three ways an entry finds its item, tried in this order because that is the
- * order of how much they prove:
- *
- *   1. **fingerprint** — the file itself, in any installation. Several items
- *      sharing one fingerprint means the same file is filed twice, which is an
- *      answer, not an ambiguity.
- *   2. **item id** — our own export coming home, and only then: the file has to
- *      carry this installation's mark. In any other the number is another title.
- *   3. **names** — somebody else's playlist: the file's name, then the artist and
- *      the title. One hit is a match, several are a question, none is a miss.
- */
+/** Turning a parsed upload into catalogue entries a person has agreed to. */
 final class PlaylistImporter
 {
     /** Candidates offered per ambiguous entry; more than this is not a choice, it is a list. */
@@ -44,8 +24,15 @@ final class PlaylistImporter
     private const CLOSED_KEEP_DAYS = 30;
     private const OPEN_KEEP_DAYS = 90;
 
-    public function __construct(private readonly PDO $database, private readonly CatalogActions $actions)
+    private readonly Access $access;
+    private readonly CollectionExport $collectionExport;
+    private readonly Collections $collections;
+
+    public function __construct(private readonly PDO $database)
     {
+        $this->access = new Access($database);
+        $this->collectionExport = new CollectionExport($database);
+        $this->collections = new Collections($database);
     }
 
     /**
@@ -53,10 +40,10 @@ final class PlaylistImporter
      *
      * @return array<string, mixed>
      */
-    public function start(LegacyIdentity $identity, string $body, string $sourceName, string $mediaKind): array
+    public function start(Identity $identity, string $body, string $sourceName, string $mediaKind): array
     {
         $mediaKind = in_array($mediaKind, ['music', 'movies'], true) ? $mediaKind : 'music';
-        $this->actions->assertLibraryAccess($identity, $mediaKind);
+        $this->access->assertLibraryAccess($identity, $mediaKind);
         $this->prune();
         $open = $this->database->prepare(
             "SELECT COUNT(*) FROM playlist_imports WHERE user_id = :user_id AND status = 'review'"
@@ -71,7 +58,7 @@ final class PlaylistImporter
             throw new BridgeRequestException('W pliku nie ma żadnych pozycji.');
         }
         if ($parsed['kind'] === 'playlist') {
-            $this->actions->assertCanCreateCollections($identity);
+            $this->access->assertCanCreateCollections($identity);
         } else {
             // Said now, so nobody resolves a long file only to be refused at the
             // end; apply() checks again, and that check is the one that counts.
@@ -138,7 +125,7 @@ final class PlaylistImporter
             array_values(array_filter(array_map(static fn (array $e): ?string => $e['fingerprint'], $entries))),
             $mediaKind
         );
-        $installation = $this->actions->installation();
+        $installation = $this->collectionExport->installation();
         $ownNumber = static fn (array $entry): int => $entry['source'] === $installation ? (int) $entry['item_id'] : 0;
         $ids = $this->existingIds(array_map($ownNumber, $entries), $mediaKind);
         $certain = static function (array $entry) use ($byFingerprint, $ids, $ownNumber): ?array {
@@ -202,16 +189,11 @@ final class PlaylistImporter
         // An "é" is one letter here and two on a Mac. The names of the HTML entities say which letter it is, without the intl extension.
         $plain = (string) preg_replace('/&([a-z])(?:acute|grave|circ|uml|cedil|tilde|ring|caron|breve|macr|dot|ogon|dblac|strok|slash);/i', '$1',
             htmlentities($name, ENT_NOQUOTES | ENT_HTML5, 'UTF-8'));
-        return implode(' ', LibraryBrowser::words(html_entity_decode($plain, ENT_NOQUOTES | ENT_HTML5, 'UTF-8')));
+        return implode(' ', LibrarySearch::words(html_entity_decode($plain, ENT_NOQUOTES | ENT_HTML5, 'UTF-8')));
     }
 
     /**
      * Items carrying one of the fingerprints, inside the import's library.
-     *
-     * The same library rule the other two lookups follow: a fingerprint is a
-     * file, but the file still belongs to one library, and an upload made for
-     * the music library must not resolve to — and so put a title from — the
-     * film library, which the uploading account may not even have.
      *
      * @param list<string> $fingerprints
      * @return array<string, int>
@@ -231,21 +213,19 @@ final class PlaylistImporter
                  INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
                  WHERE mi.deleted_at IS NULL
                    AND mi.catalog_status = 'ready'
-                   AND mi.media_kind = ?
-                   AND mr.media_kind IN (?, 'mixed')
+                   AND " . LibraryRules::filesSql($mediaKind) . "
                    AND mi.content_fingerprint IN ({$placeholders})
                  GROUP BY mi.content_fingerprint"
             );
-            $statement->execute([$mediaKind === 'music' ? 'audio' : 'video', $mediaKind, ...$chunk]);
+            $statement->execute($chunk);
             $found += $statement->fetchAll(PDO::FETCH_KEY_PAIR);
         }
         return $found;
     }
 
     /**
-     * What of the library answers to the names in these entries: to a file's
-     * name, to an artist with a title, and to a title alone. No index can help
-     * with any of them, so it is one pass over the library for the whole upload.
+     * What of the library answers to the names in these entries: to a file's name, to an artist with a title, and to a
+     * title alone.
      *
      * @param array<int, array<string, mixed>> $entries
      * @return array{file:array<string, list<array<string, mixed>>>,whole:array<string, list<array<string, mixed>>>,title:array<string, list<array<string, mixed>>>}
@@ -272,12 +252,9 @@ final class PlaylistImporter
              LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
              WHERE mi.deleted_at IS NULL
                AND mi.catalog_status = 'ready'
-               AND mi.media_kind = :media_kind
-               AND mr.media_kind IN (:root_kind, 'mixed')
+               AND " . LibraryRules::filesSql($mediaKind) . "
              ORDER BY mi.id"
         );
-        $statement->bindValue(':media_kind', $mediaKind === 'music' ? 'audio' : 'video', PDO::PARAM_STR);
-        $statement->bindValue(':root_kind', $mediaKind, PDO::PARAM_STR);
         $statement->execute();
 
         while (($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
@@ -313,11 +290,10 @@ final class PlaylistImporter
                 "SELECT mi.id FROM media_items mi
                  INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
                  WHERE mi.deleted_at IS NULL AND mi.catalog_status = 'ready'
-                   AND mi.media_kind = ?
-                   AND mr.media_kind IN (?, 'mixed')
+                   AND " . LibraryRules::filesSql($mediaKind) . "
                    AND mi.id IN ({$placeholders})"
             );
-            $statement->execute([$mediaKind === 'music' ? 'audio' : 'video', $mediaKind, ...$chunk]);
+            $statement->execute($chunk);
             foreach ($statement->fetchAll(PDO::FETCH_COLUMN) as $id) {
                 $found[(int) $id] = true;
             }
@@ -345,7 +321,7 @@ final class PlaylistImporter
      *
      * @return array<string, mixed>
      */
-    public function status(LegacyIdentity $identity, int $importId): array
+    public function status(Identity $identity, int $importId): array
     {
         $import = $this->ownImport($identity, $importId);
         $statement = $this->database->prepare(
@@ -408,7 +384,7 @@ final class PlaylistImporter
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
-    public function resolve(LegacyIdentity $identity, array $payload): array
+    public function resolve(Identity $identity, array $payload): array
     {
         $entryId = filter_var($payload['entry_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if (!is_int($entryId)) {
@@ -465,17 +441,14 @@ final class PlaylistImporter
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
-    public function apply(LegacyIdentity $identity, int $importId, array $payload): array
+    public function apply(Identity $identity, int $importId, array $payload): array
     {
         $import = $this->ownImport($identity, $importId);
         // The items were matched inside this library; writing them still needs it.
-        $this->actions->assertLibraryAccess($identity, (string) $import['media_kind']);
+        $this->access->assertLibraryAccess($identity, (string) $import['media_kind']);
         $name = self::optionalName($payload['name'] ?? null) ?? (string) ($import['collection_name'] ?? 'Import');
 
-        // Claimed under a row lock, and the whole write in that one
-        // transaction. Read-then-write let two "apply" clicks (a double click,
-        // a retried request) both see "review" and each make a playlist; now
-        // the second waits for the first and then finds the import applied.
+        // Claimed under a row lock, and the whole write in that one transaction.
         $this->database->beginTransaction();
         try {
             $claim = $this->database->prepare(
@@ -532,12 +505,12 @@ final class PlaylistImporter
     }
 
     /**
-     * The same rights as rating by hand, asked only for what the rows actually
-     * carry: a file of favourites needs `can_favorite`, not `can_rate`.
+     * The same rights as rating by hand, asked only for what the rows actually carry: a file of favourites needs
+     * `can_favorite`, not `can_rate`.
      *
      * @param list<array<string, mixed>> $rows
      */
-    private function assertRatingRights(LegacyIdentity $identity, array $rows): void
+    private function assertRatingRights(Identity $identity, array $rows): void
     {
         $rates = false;
         $favourites = false;
@@ -546,31 +519,25 @@ final class PlaylistImporter
             $favourites = $favourites || ((int) ($row['favorite'] ?? 0) === 1 || ($row['favorite'] ?? false) === true);
         }
         if ($rates) {
-            $this->actions->assertCanRate($identity);
+            $this->access->assertCanRate($identity);
         }
         if ($favourites) {
-            $this->actions->assertCanFavorite($identity);
+            $this->access->assertCanFavorite($identity);
         }
     }
 
     /** @param list<array<string, mixed>> $rows */
-    private function applyRatings(LegacyIdentity $identity, array $rows): void
+    private function applyRatings(Identity $identity, array $rows): void
     {
         $this->assertRatingRights($identity, $rows);
-        // This account's ratings and nobody else's. Writing an imported file
-        // onto another account would be a way to speak in their name, which is
-        // not a setting anybody should be able to turn on.
+        // This account's ratings and nobody else's.
         $statement = $this->database->prepare(
             'INSERT INTO user_ratings (user_id, media_item_id, rating, favorite)
              VALUES (:user_id, :item_id, :rating, :favorite)
              ON DUPLICATE KEY UPDATE rating = COALESCE(VALUES(rating), rating),
                                      favorite = GREATEST(favorite, VALUES(favorite))'
         );
-        // An import adds what the file says; it takes nothing away. A file of
-        // ratings carries no favourites and a file of favourites no ratings,
-        // and writing both columns from every row made the first kind clear
-        // every favourite it touched and the second null every rating.
-        // Inside apply()'s transaction, which owns commit and rollback.
+        // An import adds what the file says; it takes nothing away.
         foreach ($rows as $row) {
             $statement->execute([
                 'user_id' => $identity->userId,
@@ -582,11 +549,11 @@ final class PlaylistImporter
     }
 
     /** @param list<array<string, mixed>> $rows */
-    private function applyPlaylist(LegacyIdentity $identity, string $name, string $mediaKind, array $rows): int
+    private function applyPlaylist(Identity $identity, string $name, string $mediaKind, array $rows): int
     {
         // A hand-arranged list, never a smart one: a smart list's contents are
         // computed from a rule, so there would be nowhere to put these.
-        $created = $this->actions->createCollection($identity, [
+        $created = $this->collections->createCollection($identity, [
             'name' => $name,
             'description' => '',
             'media_kind' => $mediaKind,
@@ -608,14 +575,7 @@ final class PlaylistImporter
         return $collectionId;
     }
 
-    /**
-     * Forget imports nobody needs any more.
-     *
-     * Nothing ever deleted one: every upload, applied or thrown away, kept its
-     * rows for good. What was applied lives on as
-     * the playlist or the ratings it wrote; the import itself is only the
-     * review screen's memory. Its entries go with it (ON DELETE CASCADE).
-     */
+    /** Forget imports nobody needs any more. */
     private function prune(): void
     {
         $this->database->exec(
@@ -628,7 +588,7 @@ final class PlaylistImporter
     }
 
     /** Throw the whole thing away without writing anything. */
-    public function discard(LegacyIdentity $identity, int $importId): array
+    public function discard(Identity $identity, int $importId): array
     {
         $this->ownImport($identity, $importId);
         $this->database
@@ -642,7 +602,7 @@ final class PlaylistImporter
      *
      * @return list<array<string, mixed>>
      */
-    public function pending(LegacyIdentity $identity): array
+    public function pending(Identity $identity): array
     {
         $statement = $this->database->prepare(
             "SELECT id, kind, source_name, media_kind, total_entries, matched_entries, created_at
@@ -666,7 +626,7 @@ final class PlaylistImporter
     }
 
     /** @return array<string, mixed> */
-    private function ownImport(LegacyIdentity $identity, int $importId): array
+    private function ownImport(Identity $identity, int $importId): array
     {
         $statement = $this->database->prepare('SELECT * FROM playlist_imports WHERE id = :id LIMIT 1');
         $statement->execute(['id' => $importId]);

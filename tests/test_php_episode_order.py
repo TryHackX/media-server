@@ -1,64 +1,20 @@
 """Episode order read out of file names (integrations/php/EpisodeOrder.php).
 
-Nothing in the catalogue marks a folder as a series, so the "watch next"
-suggestion leans entirely on naming habits. These cases are taken from the real
-library: what must be recognised, and — more importantly — what must not, since
-a wrong guess proposes a bonus feature as the next episode.
+Nothing in the catalogue marks a folder as a series. These cases are taken from a real library: what must be recognised, and what
+must not, since a wrong guess proposes a bonus feature as the next episode.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import shutil
-import subprocess
-from pathlib import Path
-
-import pytest
-
-EPISODE_ORDER = Path(__file__).resolve().parents[1] / "integrations" / "php" / "EpisodeOrder.php"
-
-
-def _php() -> str:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
-    return php
-
-
-def _run(code: str) -> object:
-    environment = os.environ.copy()
-    environment["MEDIA_EPISODE_ORDER"] = str(EPISODE_ORDER)
-    result = subprocess.run(
-        [_php(), "-r", "require getenv('MEDIA_EPISODE_ORDER');" + code],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=environment,
-        check=True,
-    )
-    return json.loads(result.stdout)
+from php_runner import php
 
 
 def _parse(names: list[str]) -> list[dict[str, object] | None]:
-    payload = json.dumps(names)
-    return _run(
-        "$names = json_decode(<<<'JSON'\n"
-        + payload
-        + "\nJSON, true);"
-        "echo json_encode(array_map("
-        "static fn (string $n) => TryHackX\\Media\\Integration\\EpisodeOrder::parse($n), $names));"
-    )
+    return php("out(array_map(EpisodeOrder::parse(...), $data['names']));", names=names)
 
 
 def _scheme(names: list[str]) -> str | None:
-    payload = json.dumps(names)
-    return _run(
-        "$names = json_decode(<<<'JSON'\n"
-        + payload
-        + "\nJSON, true);"
-        "echo json_encode(TryHackX\\Media\\Integration\\EpisodeOrder::scheme($names));"
-    )
+    return php("out(EpisodeOrder::scheme($data['names']));", names=names)
 
 
 def test_explicit_markers_are_read_in_every_spelling() -> None:
@@ -66,7 +22,7 @@ def test_explicit_markers_are_read_in_every_spelling() -> None:
         [
             "Dr.Wolny.S01E02 1080p.AVC.DTS.Lektor PL.mkv",
             "1685 [S03E05] - Dar dla Tatarow.mkv",
-            "Firefly - 1x02 - The Train Job.mkv",
+            "Fernway - 1x02 - The Tram Stop.mkv",
             "Serial.E07.Tytul.mkv",
             "Show S2.E11 [1080p].mkv",
         ]
@@ -86,7 +42,7 @@ def test_technical_tags_are_never_mistaken_for_an_episode() -> None:
         [
             "Blue Amber (2006) [1080p] [AVC] [AC-3] [BluRay] [Lektor PL].mkv",
             "1923 (2019) [1080p 8 bits] [AVC 12.0 Mbs] [AC-3 192 kbs] [Bluray] [LP].mkv",
-            "Back to the Future Part II (1989).mkv",
+            "Back to the Farm Part II (1989).mkv",
             "Ni9ht (1995) 1920x1080 x264.mkv",
             "Felek Wraca (2005) [1080p60 8 bits] [HEVC 6 200 kbs] [DTS XLL 4 300 kbs].mkv",
         ]
@@ -118,9 +74,9 @@ def test_a_film_collection_is_not_a_series() -> None:
     assert (
         _scheme(
             [
-                "Back to the Future (1985).mkv",
-                "Back to the Future Part II (1989).mkv",
-                "Back to the Future Part III (1990).mkv",
+                "Back to the Farm (1985).mkv",
+                "Back to the Farm Part II (1989).mkv",
+                "Back to the Farm Part III (1990).mkv",
             ]
         )
         is None
@@ -128,9 +84,9 @@ def test_a_film_collection_is_not_a_series() -> None:
     assert (
         _scheme(
             [
-                "I Spit on Your Grave (2010) [1080p] [AVC] [MLP FBA] [BluRay] [Lektor PL].mkv",
-                "I Spit on Your Grave 2 (2013) [1080p] [AVC] [DTS] [Bluray] [Lektor PL].mkv",
-                "I Spit on Your Grave 3 (2015) [1080p] [AVC] [DTS XLL] [Bluray] [Lektor PL].mkv",
+                "I Step on Your Gravel (2010) [1080p] [AVC] [MLP FBA] [BluRay] [Lektor PL].mkv",
+                "I Step on Your Gravel 2 (2013) [1080p] [AVC] [DTS] [Bluray] [Lektor PL].mkv",
+                "I Step on Your Gravel 3 (2015) [1080p] [AVC] [DTS XLL] [Bluray] [Lektor PL].mkv",
             ]
         )
         is None
@@ -139,9 +95,6 @@ def test_a_film_collection_is_not_a_series() -> None:
 
 
 def test_rank_orders_seasons_before_episodes() -> None:
-    ranks = _run(
-        "$order = static fn (string $n) => TryHackX\\Media\\Integration\\EpisodeOrder::rank("
-        "TryHackX\\Media\\Integration\\EpisodeOrder::parse($n));"
-        "echo json_encode([$order('S01E09.mkv'), $order('S01E10.mkv'), $order('S02E01.mkv')]);"
-    )
+    ranks = php("out(array_map(static fn (string $name) => EpisodeOrder::rank(EpisodeOrder::parse($name)), $data['names']));",
+                names=["S01E09.mkv", "S01E10.mkv", "S02E01.mkv"])
     assert ranks == sorted(ranks)

@@ -52,9 +52,12 @@ let mounts = 0;
 let sessionPromise: Promise<SessionResponse> | null = null;
 
 /** Open the shared tag/artwork editor (one dialog per document, any page). */
-export function openMetadataEditor(item: MediaItem): void {
-  // Edited tags and artwork must show up wherever the track is visible, so the player (dock and open queue) is told.
-  editMetadata(item, (saved) => persistentShell?.result.player.applyItemUpdate({ ...saved }));
+export function openMetadataEditor(item: MediaItem, onClosed?: () => void): void {
+  // Edited tags and artwork must show up wherever the title is visible: the player (dock and open queue) is told, and the page.
+  editMetadata(item, (saved) => {
+    persistentShell?.result.player.applyItemUpdate(saved);
+    document.dispatchEvent(new CustomEvent("media:item-edited", { detail: saved }));
+  }, onClosed);
 }
 
 const roleLabels: Record<UserRole, string> = {
@@ -191,7 +194,7 @@ async function buildShell(active: ActivePage, title: string, eyebrow: string): P
   adoptTheme(session);
   applyIconPack(session.settings);
   const player = new AudioPlayer(session);
-  player.setEditHandler(canEditMetadata(session) ? openMetadataEditor : null);
+  player.setEditHandler(canEditMetadata(session) ? (item) => openMetadataEditor(item) : null);
   player.setCollectionHandler(addToCollection);
   await player.ready();
   installFloatingTooltips();

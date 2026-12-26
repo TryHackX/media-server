@@ -225,30 +225,30 @@ def test_a_refusal_to_us_stops_the_run_and_no_film_pays_for_it(monkeypatch, tmp_
 def test_films_that_were_found_but_could_not_be_read_are_asked_about_again(tmp_path: Path) -> None:
     from media_server.naming import SearchSubject
 
-    client, _ = _client(tmp_path, [{"searchHits": [{"id": 1, "type": "film", "matchedTitle": "Matrix"}]}, _http(404)])
+    client, _ = _client(tmp_path, [{"searchHits": [{"id": 1, "type": "film", "matchedTitle": "Meteor"}]}, _http(404)])
     with pytest.raises(FilmwebError):
-        client.lookup(SearchSubject(title="Matrix", year=1999, is_episode=False, group_key="matrix"))
+        client.lookup(SearchSubject(title="Meteor", year=1999, is_episode=False, group_key="meteor"))
 
 
 def test_a_wait_filmweb_asks_for_is_kept_when_it_is_short(tmp_path: Path) -> None:
     client, pauses = _client(tmp_path, [_http(429, Retry_After="30"), {"searchHits": []}])
-    assert client.search("Matrix") == [] and pauses == [30]
+    assert client.search("Meteor") == [] and pauses == [30]
     client, pauses = _client(tmp_path / "long", [_http(429, Retry_After="3600")])
     with pytest.raises(FilmwebUnavailable):
-        client.search("Matrix")
+        client.search("Meteor")
     assert pauses == []
 
 
 def test_the_film_itself_is_read_though_it_stands_behind_its_sequels(tmp_path: Path) -> None:
     from media_server.naming import SearchSubject
 
-    titles = ["Matrix Reaktywacja", "Matrix Rewolucje", "Matrix Zmartwychwstania", "Matrix: Fenomen", "Matrix"]
+    titles = ["Meteor Renowacja", "Meteor Rezerwacje", "Meteor Zaokrąglenia", "Meteor: Felieton", "Meteor"]
     client, _ = _client(tmp_path, [
         {"searchHits": [{"id": number, "type": "film", "matchedTitle": title} for number, title in enumerate(titles, 1)]},
-        {"title": {"title": "Matrix"}, "year": 1999, "duration": 136, "genres": [{"id": 28}]},
+        {"title": {"title": "Meteor"}, "year": 1999, "duration": 136, "genres": [{"id": 28}]},
         *({"title": {"title": title}, "year": 2003, "duration": 130, "genres": []} for title in titles[:3]),
     ])
-    match = client.lookup(SearchSubject(title="Matrix", year=1999, is_episode=False, group_key="matrix"))
+    match = client.lookup(SearchSubject(title="Meteor", year=1999, is_episode=False, group_key="meteor"))
     assert match.accepted and match.candidate.filmweb_id == 5
 
 
@@ -273,25 +273,25 @@ def test_one_unreadable_candidate_is_one_candidate_fewer(tmp_path: Path) -> None
     from media_server.naming import SearchSubject
 
     client, _ = _client(tmp_path, [
-        {"searchHits": [{"id": 1, "type": "film", "matchedTitle": "Matrix"},
-                        {"id": 2, "type": "film", "matchedTitle": "Matrix"}]},
+        {"searchHits": [{"id": 1, "type": "film", "matchedTitle": "Meteor"},
+                        {"id": 2, "type": "film", "matchedTitle": "Meteor"}]},
         {"title": "not an object"},
-        {"title": {"title": "Matrix"}, "year": 1999, "duration": 136, "genres": [{"id": 28}]},
+        {"title": {"title": "Meteor"}, "year": 1999, "duration": 136, "genres": [{"id": 28}]},
     ])
-    match = client.lookup(SearchSubject(title="Matrix", year=1999, is_episode=False, group_key="matrix"))
+    match = client.lookup(SearchSubject(title="Meteor", year=1999, is_episode=False, group_key="meteor"))
     assert isinstance(match.candidate, Candidate) and match.candidate.filmweb_id == 2
 
 
 def test_a_dropped_connection_is_tried_once_more(tmp_path: Path) -> None:
     client, pauses = _client(tmp_path, [urllib.error.URLError("reset"), {"searchHits": []}])
-    assert client.search("Matrix") == []
+    assert client.search("Meteor") == []
     assert client.requests_made == 2 and len(pauses) == 1
 
 
 def test_filmweb_not_answering_is_told_apart_from_a_bad_record(tmp_path: Path) -> None:
     client, _ = _client(tmp_path, [_http(503), _http(503)])
     with pytest.raises(FilmwebUnavailable):
-        client.search("Matrix")
+        client.search("Meteor")
 
     missing, pauses = _client(tmp_path / "missing", [_http(404)])
     with pytest.raises(FilmwebError) as failure:
@@ -302,9 +302,9 @@ def test_filmweb_not_answering_is_told_apart_from_a_bad_record(tmp_path: Path) -
 
 def test_a_cache_entry_with_a_broken_date_is_a_miss_not_a_crash(tmp_path: Path) -> None:
     client, _ = _client(tmp_path, [{"searchHits": []}])
-    client._cache_file("search-matrix").parent.mkdir(parents=True, exist_ok=True)
-    client._cache_file("search-matrix").write_text(json.dumps({"stored_at": "yesterday", "body": {}}), encoding="utf-8")
-    assert client.search("Matrix") == []
+    client._cache_file("search-meteor").parent.mkdir(parents=True, exist_ok=True)
+    client._cache_file("search-meteor").write_text(json.dumps({"stored_at": "yesterday", "body": {}}), encoding="utf-8")
+    assert client.search("Meteor") == []
     assert client.requests_made == 1
 
 

@@ -9,7 +9,7 @@ type IconWeight = "solid" | "regular" | "light" | "thin";
 const FAMILIES: readonly IconFamily[] = ["classic", "duotone", "sharp", "sharp-duotone"];
 const WEIGHTS: readonly IconWeight[] = ["solid", "regular", "light", "thin"];
 
-/** Every style id; the same list as scripts/icon-packs.mjs and CatalogActions::ICON_STYLES. */
+/** Every style id; the same list as scripts/icon-packs.mjs and AppSettings::ICON_STYLES. */
 export const ICON_STYLE_IDS: readonly string[] = FAMILIES.flatMap((family) => WEIGHTS.map((weight) => `${family}-${weight}`));
 
 export const DEFAULT_ICON_STYLE = "classic-solid";

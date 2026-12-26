@@ -67,7 +67,7 @@ export class UpNext {
     this.abort = abort;
     const card = (entry: UpNextEntry, primary: boolean, turn = 0): HTMLButtonElement => {
       const thumb = el("span", { className: "viewer__up-next-thumb" });
-      const image = el("img", { attrs: { alt: "", loading: "lazy", decoding: "async", src: previewUrl(entry.item.id) } });
+      const image = el("img", { attrs: { alt: "", loading: "lazy", decoding: "async", src: previewUrl(entry.item.id, entry.item.artwork_revision) } });
       // A film with no still yet (or one the server could not draw) keeps its
       // place with the film glyph rather than the browser's broken-image mark.
       image.addEventListener("error", () => image.replaceWith(icon("film")), { once: true });

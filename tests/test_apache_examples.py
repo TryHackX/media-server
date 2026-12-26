@@ -5,6 +5,7 @@ Pomyłki nie zgłasza nic: ``configtest`` mówi „Syntax OK”, a zwykłe trasy
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -61,18 +62,19 @@ def test_the_closing_block_comes_after_the_opening_one(config: Path) -> None:
 
 def _internal_routes() -> list[str]:
     """Trasy usługi, które wymagają klucza wewnętrznego, czytane z kodu."""
-    source = (PROJECT_ROOT / "src" / "media_server" / "app.py").read_text(encoding="utf-8")
     routes = []
-    for match in re.finditer(r'@app\.post\("/(v1/[a-z0-9-]+)"\)', source):
-        body = source[match.end(): match.end() + 600]
-        if "_internal_key_matches(" in body.split("@app.", 1)[0]:
-            routes.append(match.group(1))
+    for module in (PROJECT_ROOT / "src" / "media_server").glob("*.py"):
+        for function in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
+            if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and "job_payload" in {
+                node.id for part in function.body for node in ast.walk(part) if isinstance(node, ast.Name)
+            }:
+                routes += [str(ast.literal_eval(call.args[0])).lstrip("/") for call in function.decorator_list if isinstance(call, ast.Call)]
     return routes
 
 
 def test_the_internal_routes_are_found_at_all() -> None:
     # The test below must not turn into a loop over nothing.
-    assert {"v1/catalog-scan", "v1/title-worker"} <= set(_internal_routes())
+    assert sorted(_internal_routes()) == ["v1/catalog-scan", "v1/metadata-worker", "v1/stats", "v1/subtitle-cache", "v1/title-worker"]
 
 
 @pytest.mark.parametrize("config", TRANSFER_CONFIGS, ids=lambda p: p.name)

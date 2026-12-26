@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import os
+import re
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
@@ -19,10 +23,8 @@ _EXTRA_FIELDS = (
     "transfer_kind",
     "outcome",
     "bytes_streamed",
-    # What went wrong, and with what: a failed scan's root and error, a failed
-    # subtitle track's film (relative to its root), track, codec, state and
-    # reason. Fields not listed here are dropped — which is what happened to the
-    # root and error every failed scan and metadata run has logged so far.
+    # What went wrong, and with what: a failed scan's root and error, a failed subtitle track's film (relative to its
+    # root), track, codec, state and reason.
     "root",
     "path",
     "track",
@@ -41,30 +43,12 @@ _EXTRA_FIELDS = (
 )
 
 
-# Every token-bearing route: the trailing path segment is a capability token
-# (a bearer credential) and must never reach the logs verbatim. Longest prefixes
-# first so /v1/stereo-keyframe/ is matched before /v1/stereo/.
-_TOKEN_ROUTE_PREFIXES = (
-    "/v1/files/",
-    "/v1/archives/",
-    "/v1/thumbnails/",
-    "/v1/subtitles/",
-    # Bitmap subtitles poll these while a film plays, so a missing entry wrote a
-    # live token into the log on every poll — fifteen minutes of replayable
-    # access for anyone who can read the log or the journal.
-    "/v1/subtitle-pictures/",
-    "/v1/subtitle-picture/",
-    "/v1/stereo-info/",
-    "/v1/stereo-keyframe/",
-    "/v1/stereo/",
-)
+# What stands after the name of a route is a token: a key that opens a file for anybody who can read the log.
+_TOKEN_ROUTE = re.compile(r"(/v1/[^/]+/).+", re.DOTALL)
 
 
 def sanitize_route(path: str) -> str:
-    for prefix in _TOKEN_ROUTE_PREFIXES:
-        if path.startswith(prefix):
-            return prefix + "{token}"
-    return path
+    return _TOKEN_ROUTE.sub(r"\1{token}", path)
 
 
 class JsonFormatter(logging.Formatter):
@@ -182,3 +166,35 @@ class RuntimeMetrics:
             "max_concurrent_transfers": max_concurrent_transfers,
             "bytes_streamed": self.bytes_streamed,
         }
+
+
+@contextlib.contextmanager
+def accounted(kind: str, metrics: RuntimeMetrics, *, thumbnail: bool = False) -> Iterator[Callable[[int], None]]:
+    """Keep the books of one transfer: each part that went out is counted with what this gives, and how it ended goes to the log."""
+    log = logging.getLogger("media_server.transfer")
+    sent = 0
+    outcome = "cancelled"
+
+    def add(count: int) -> None:
+        nonlocal sent
+        sent += count
+        metrics.add_bytes(count)
+
+    if thumbnail:
+        metrics.thumbnails_sent += 1
+    else:
+        metrics.start_transfer()
+    try:
+        yield add
+        outcome = "completed"
+    except (asyncio.CancelledError, GeneratorExit):
+        raise
+    except BaseException:
+        # Raised on: the connection has to break off, or a player takes the break for the end.
+        outcome = "failed"
+        log.exception(f"{kind} transfer failed", extra={"event": "transfer_failed", "transfer_kind": kind, "bytes_streamed": sent})
+        raise
+    finally:
+        if not thumbnail:
+            metrics.finish_transfer(outcome)
+        log.info(f"{kind} transfer finished", extra={"event": "transfer_finished", "transfer_kind": kind, "outcome": outcome, "bytes_streamed": sent})

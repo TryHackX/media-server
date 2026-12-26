@@ -25,7 +25,8 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
-from bridge_harness import PROJECT_ROOT, TEST_PASSWORD, BridgeDatabase, BridgeServer, PhpRunner, unavailable
+from bridge_harness import PROJECT_ROOT, TEST_PASSWORD, BridgeDatabase, BridgeServer, PhpRunner
+from php_runner import unavailable
 
 from media_server.catalog import scan_catalog
 from media_server.metadata_worker import run_metadata_worker
@@ -506,8 +507,11 @@ class Viewer:
         def apart(seconds: float) -> float:
             return (seconds + 30) % 60 - 30
 
+        # The bar moves four times a second: at four times the speed it stands a whole second behind the picture.
+        self.hurry(1)
+        self.page.wait_for_timeout(500)
         for _ in range(3):
-            # The film runs on between one reading and the next, four times as fast in some tests.
+            # The film runs on between one reading and the next.
             before, picture, caption, after = self.clock(), self.picture(), self.caption() if captions else -1, self.clock()
             assert apart(before - picture) <= 1.6 and apart(after - picture) >= -0.6, f"zegar {before:.1f}, na obrazie sekunda {picture:.0f}"
             assert caption < 0 or -1.2 <= apart(caption - picture) <= 1.2 + after - before, f"napis z sekundy {caption}, na obrazie {picture:.0f}"

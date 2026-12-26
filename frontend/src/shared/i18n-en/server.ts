@@ -1,6 +1,7 @@
 /** The Polish sentences the PHP bridge sends, as English readers see them. */
 export default {
   "Moje": "Mine",
+  "Baza danych nie odpowiada. Spróbuj za chwilę.": "The database is not answering. Try again in a moment.",
   "Usługa serwera multimediów nie odpowiada. Sprawdź, czy jest uruchomiona.": "The media server's service does not answer. Check that it is running.",
   "Baza danych nie jest zaktualizowana. Administrator musi dokończyć aktualizację.": "The database is not up to date. An administrator has to finish the update.",
   "pozycji": "items",
@@ -29,7 +30,6 @@ export default {
   "Konto gościa nie może udostępniać.": "A guest account cannot share.",
   "Konto gościa nie zapisuje ukrytych propozycji.": "A guest account does not keep hidden suggestions.",
   "Nieprawidłowe uprawnienie.": "Invalid right.",
-  "Ta operacja wymaga uprawnień administratora.": "This needs an administrator’s rights.",
   "Ten link nie pozwala na pobieranie.": "This link does not allow downloads.",
   "Tylko superadministrator może zamykać sesje administratorów.": "Only a super administrator can close administrators’ sessions.",
   "Ulubione wizualizacji należą do konta.": "Favourite visualisers belong to an account.",
@@ -105,6 +105,9 @@ export default {
   "Zbyt wiele żądań.": "Too many requests.",
   "To konto jest wyłączone. Włączyć je może administrator.": "This account is switched off. An administrator can switch it on.",
   "Konto nie zostało jeszcze potwierdzone. Otwórz link z listu, który wysłaliśmy.": "The account has not been confirmed yet. Open the link in the message we sent.",
+  "To konto czeka, aż uruchomi je administrator.": "This account is waiting for an administrator to open it.",
+  "Nie udało się wysłać wiadomości. Sprawdź ustawienia poczty.": "The message could not be sent. Check the mail settings.",
+  "Ostatni list z serwera nie wyszedł": "The server's last letter did not go out",
   "Hasło zawiera znak, którego nie można użyć.": "The password contains a character that cannot be used.",
   "Klucz serwera się zmienił. Administrator musi zresetować weryfikację dwuetapową tego konta.": "The server's key has changed. An administrator has to reset two-step verification for this account.",
   "Podaj swoje hasło, aby to zrobić.": "Give your password to do this.",

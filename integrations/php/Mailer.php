@@ -4,31 +4,28 @@ declare(strict_types=1);
 
 namespace TryHackX\Media\Integration;
 
+use PDO;
+use PDOException;
 use RuntimeException;
 
-/**
- * Delivers account mail over SMTP, or writes it to a spool directory when no
- * mail server is configured.
- *
- * The spool is not a stub: activation links are written in full, so the whole
- * sign-up flow can be exercised and an operator can complete an activation by
- * hand before any credentials exist.
- */
+/** Delivers account mail over SMTP, or writes it to a spool directory when no mail server is configured. */
 final class Mailer
 {
     public const SECURITY = ['starttls', 'tls', 'none'];
     public const SPOOL_DAYS = 14;
+    /** app_settings: why the last letter did not go out; gone once one does. */
+    public const FAILURE_SETTING = 'mail_last_failure';
     private const TIMEOUT_SECONDS = 12;
 
     /** @param array<string, mixed> $mail */
-    public function __construct(private readonly array $mail)
+    public function __construct(private readonly array $mail, private readonly ?PDO $database = null)
     {
     }
 
     /** @param array<string, array<string, mixed>> $config */
-    public static function fromConfig(array $config): self
+    public static function fromConfig(array $config, ?PDO $database = null): self
     {
-        return new self(is_array($config['mail'] ?? null) ? $config['mail'] : []);
+        return new self(is_array($config['mail'] ?? null) ? $config['mail'] : [], $database);
     }
 
     public function usesSpool(): bool
@@ -46,7 +43,40 @@ final class Mailer
             $this->spool($recipient, $message);
             return;
         }
-        $this->transmit($recipient, $message);
+        try {
+            $this->transmit($recipient, $message);
+        } catch (RuntimeException $failure) {
+            $this->noteFailure($failure->getMessage());
+            throw $failure;
+        }
+        $this->noteFailure(null);
+    }
+
+    /** @return list<array{text:string,detail:string,at:string}> why the last letter did not go out, for the panel */
+    public function failures(): array
+    {
+        if ($this->database === null || $this->usesSpool()) {
+            return [];
+        }
+        $statement = $this->database->prepare('SELECT setting_value AS detail, updated_at AS at FROM app_settings WHERE setting_key = ?');
+        $statement->execute([self::FAILURE_SETTING]);
+        return array_map(static fn (array $row): array => ['text' => 'Ostatni list z serwera nie wyszedł'] + $row, $statement->fetchAll(PDO::FETCH_ASSOC));
+    }
+
+    /** For the panel: whoever signs up is told nothing of a letter that did not go out. */
+    private function noteFailure(?string $reason): void
+    {
+        try {
+            if ($reason === null) {
+                $this->database?->prepare('DELETE FROM app_settings WHERE setting_key = ?')->execute([self::FAILURE_SETTING]);
+                return;
+            }
+            $this->database?->prepare(
+                'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
+                 ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = CURRENT_TIMESTAMP(6)'
+            )->execute([self::FAILURE_SETTING, mb_substr(mb_scrub($reason), 0, 500)]);
+        } catch (PDOException) {
+        }
     }
 
     private function compose(string $recipient, string $subject, string $body): string
@@ -69,14 +99,7 @@ final class Mailer
         return implode("\r\n", $headers) . "\r\n\r\n" . str_replace("\n", "\r\n", $body) . "\r\n";
     }
 
-    /**
-     * The right-hand side of Message-ID: the domain the message is from.
-     *
-     * It used to be `tryhackx.local` for everybody — a domain that does not
-     * exist, on every installation alike, which is one of the things a spam
-     * filter counts against a message. The sender's own domain is what a mail
-     * server would have put there.
-     */
+    /** The right-hand side of Message-ID: the domain the message is from. */
     private static function messageIdDomain(string $fromAddress): string
     {
         $domain = strtolower((string) substr((string) strrchr($fromAddress, '@'), 1));
@@ -102,10 +125,8 @@ final class Mailer
             }
         }
         $safeRecipient = self::fileRecipient($recipient);
-        // The name carried a timestamp to the second and the address, so two
-        // messages to the same person inside one second overwrote each other and
-        // one simply vanished. Rare while the only mail was an activation link;
-        // ordinary once a digest run can be repeated. The suffix ends that.
+        // The name carried a timestamp to the second and the address, so two messages to the same person inside one
+        // second overwrote each other and one simply vanished.
         $path = sprintf(
             '%s/%s-%s-%s.eml',
             rtrim($directory, '/\\'),
@@ -174,7 +195,11 @@ final class Mailer
             $escaped = preg_replace('/^\./m', '..', $message) ?? $message;
             fwrite($socket, $escaped . "\r\n.\r\n");
             $this->expect($socket, 250);
-            $this->command($socket, 'QUIT', [221, 250]);
+            // The mail server has the letter from here on, whatever it says to the farewell.
+            try {
+                $this->command($socket, 'QUIT', [221, 250]);
+            } catch (RuntimeException) {
+            }
         } finally {
             fclose($socket);
         }
@@ -182,9 +207,7 @@ final class Mailer
 
     private function heloName(): string
     {
-        // `[mail] helo_name`, or the host of `[app] base_url`; the config loader
-        // validates both. Guessing from the request is only the last resort:
-        // it differs per visitor and is empty for the digest run from the CLI.
+        // `[mail] helo_name`, or the host of `[app] base_url`; the config loader validates both.
         $configured = $this->mail['helo_name'] ?? null;
         if (is_string($configured) && $configured !== '') {
             return $configured;

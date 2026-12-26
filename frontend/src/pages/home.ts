@@ -4,7 +4,7 @@ import { arrive, el } from "../shared/dom";
 import { formatCount, formatDuration } from "../shared/format";
 import {
   cardLook, cardTitle, daysSince, dismissKind, episodeCode, expectedShelves, fileTitle, homeSignature, hoursAndMinutes, progressPercent,
-  rowCapacity, visibleShelves, withShelf, withoutCard, type LibraryAccess, type ShelfDefinition, type VisibleShelf
+  rowCapacity, visibleShelves, withEdited, withShelf, withoutCard, type LibraryAccess, type ShelfDefinition, type VisibleShelf
 } from "../shared/home-model";
 import { icon, type IconName } from "../shared/icons";
 import { currentLanguage, t, tn } from "../shared/i18n";
@@ -16,7 +16,7 @@ import { playSource } from "../shared/queue-loaders";
 import { randomId } from "../shared/random-id";
 import { mountShell } from "../shared/shell";
 import { showToast } from "../shared/toast";
-import type { HomeCard, HomeData, HomeLibrary, HomeSurprise, LibraryKind, MediaItem } from "../shared/types";
+import type { HomeCard, HomeData, HomeLibrary, HomeSurprise, ItemEdited, LibraryKind, MediaItem } from "../shared/types";
 
 /**
  * The start page answers one question, what to play now: the title to carry on with, the libraries, then the
@@ -153,7 +153,7 @@ function cover(card: HomeCard, className: string, eager = false): HTMLElement {
     if (!candidate) return;
     const image = el("img", {
       className: `${className}-image`,
-      attrs: { alt: "", loading: eager ? "eager" : "lazy", decoding: "async", src: previewUrl(candidate.id) }
+      attrs: { alt: "", loading: eager ? "eager" : "lazy", decoding: "async", src: previewUrl(candidate.id, candidate.id === card.item.id ? card.item.artwork_revision : null) }
     });
     image.addEventListener("load", () => visual.classList.add("has-image"), { once: true });
     image.addEventListener("error", () => {
@@ -199,6 +199,9 @@ export async function mount(): Promise<void> {
   // What was just watched is first on "continue" now, or gone from it.
   const viewer = new MediaViewer(session, () => player.pause(), () => void refresh());
   const leaving = new AbortController();
+  document.addEventListener("media:item-edited", (event) => {
+    if (current) paint(withEdited(current, (event as CustomEvent<ItemEdited>).detail), false);
+  }, { signal: leaving.signal });
   document.addEventListener("media:route-will-change", () => {
     leaving.abort();
     void viewer.destroy();

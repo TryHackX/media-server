@@ -1,9 +1,7 @@
 """MySQL-backed harness for the PHP bridge (``tests/test_bridge_*.py``).
 
-The bridge classes speak MySQL — ``ON DUPLICATE KEY``, ``JSON_EXTRACT``, ``FOR UPDATE``,
-generated columns — so SQLite cannot stand in for it, and the classes that carry the
-authorisation rules (CatalogActions, LibraryBrowser, GuestLinks, ...) had no test at all.
-This harness gives them a database of their own:
+The bridge classes speak MySQL (``ON DUPLICATE KEY``, ``JSON_EXTRACT``, ``FOR UPDATE``, generated
+columns), so SQLite cannot stand in for it. This harness gives them a database of their own:
 
 * ``media_server_test`` on the server ``MEDIA_SERVER_TEST_DB_PORT`` names (host, name, user and
   password have variables of the same shape), **never** the installation's database: without
@@ -20,6 +18,7 @@ failure. Runs side by side need a ``MEDIA_SERVER_TEST_DB_NAME`` each.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import http.cookiejar
@@ -28,26 +27,26 @@ import json
 import os
 import re
 import secrets
-import shutil
 import socket
 import struct
 import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Iterable, NoReturn
+from typing import Any, Iterable
 
 import pymysql
 import pytest
+from php_runner import PHP_INTEGRATION, php_binary, run_php, unavailable
 
 from media_server.catalog import scan_catalog
 from media_server.config import DatabaseConfig
 from media_server.database import SQL_MODE, apply_migrations
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PHP_INTEGRATION = PROJECT_ROOT / "integrations" / "php"
 MIGRATIONS = PROJECT_ROOT / "migrations"
 
 # Filled by migrations and never touched by a test.
@@ -60,13 +59,6 @@ _BUSY_SECONDS = 300
 
 # The password every test account shares; hashed once per session by PHP itself.
 TEST_PASSWORD = "correct horse battery staple"
-
-
-def unavailable(reason: str) -> NoReturn:
-    """Skip what this machine cannot run, or fail it where everything is promised to be there."""
-    if os.environ.get("MEDIA_SERVER_TEST_DB_REQUIRED") == "1":
-        pytest.fail(reason, pytrace=False)
-    pytest.skip(reason)
 
 
 def database_config() -> DatabaseConfig:
@@ -83,13 +75,6 @@ def database_config() -> DatabaseConfig:
         user=os.environ.get("MEDIA_SERVER_TEST_DB_USER", "root"),
         password=os.environ.get("MEDIA_SERVER_TEST_DB_PASSWORD", ""),
     )
-
-
-def php_binary() -> str:
-    php = shutil.which("php")
-    if php is None:
-        unavailable("PHP nie jest dostępne w PATH")
-    return php
 
 
 class BridgeDatabase:
@@ -141,12 +126,7 @@ class BridgeDatabase:
         for table in _RESTORED_TABLES:
             self._snapshot[table] = self.rows(f"SELECT * FROM `{table}`")
         self._prepare_app_account()
-        php = php_binary()
-        hashed = subprocess.run(
-            [php, "-r", "echo password_hash(stream_get_contents(STDIN), PASSWORD_DEFAULT);"],
-            input=TEST_PASSWORD, capture_output=True, text=True, check=True, timeout=30,
-        )
-        self.password_hash = hashed.stdout.strip()
+        self.password_hash = run_php("-r", "echo password_hash(stream_get_contents(STDIN), PASSWORD_DEFAULT);", input=TEST_PASSWORD, check=True).stdout.strip()
 
     def _prepare_app_account(self) -> None:
         """The bridge refuses an empty database password, and should not test as an administrator.
@@ -316,6 +296,8 @@ class Library:
     def __init__(self, database: BridgeDatabase, base: Path) -> None:
         self.database = database
         self.base = base
+        # The order of a draw is made of a seed and these numbers: a test has to get the same ones whatever ran before it.
+        database.execute("ALTER TABLE media_items AUTO_INCREMENT = 1")
 
     def root_path(self, slug: str) -> Path:
         return self.base / slug
@@ -342,29 +324,45 @@ class PhpRunner:
 
     PRELUDE = r"""<?php
 declare(strict_types=1);
-foreach (['BridgeException.php', 'LegacyIdentity.php', 'LegacySessionBridge.php', 'TransferToken.php',
-          'TrustedProxy.php', 'CatalogTransferGateway.php', 'LibraryBrowser.php', 'CatalogActions.php',
-          'BridgeConfigLoader.php', 'Mailer.php', 'AccountGateway.php', 'ProofOfWork.php', 'CaptchaGuard.php',
-          'StepUpGuard.php', 'Totp.php', 'TwoFactor.php', 'PermissionGroups.php', 'GuestLinks.php',
-          'LibraryDigest.php', 'PlaylistParser.php', 'PlaylistImporter.php'] as $file) {
-    require_once __INTEGRATION__ . '/' . $file;
+require __INTEGRATION__ . '/autoload.php';
+use TryHackX\Media\Integration\{Access, AccountGateway, AppSettings, ArchiveSelection, ArtworkAndTags, AuditLog, BridgeAccountStateException,
+    BridgeAuthenticationException, BridgeAuthorizationException, BridgeCache, BridgeCaptchaRequiredException,
+    BridgeException, BridgeRateLimitException, BridgeRequestException, BridgeTime, CaptchaGuard,
+    CatalogItemNotFoundException, CatalogTransferGateway, CollectionExport, CollectionRules, Collections, Database,
+    GuestLinks, HomeCards, HomeDismissals, HomePicks, HomeShelves, Identity, IndexingStatus, Input, LibraryBrowser,
+    LibraryDigest, LibraryFilters, LibraryFolders, LibrarySearch, Mailer, MediaItem, NextUp, PermissionGroups,
+    PlaybackActions, PlaybackQueues, PlaylistImporter, PlaylistParser, PlayQueue, Preferences, Profiles,
+    ProofOfWork, RandomDraw, SessionBridge, Sessions, SessionStore, StepUpGuard, TitleReview, TransferToken,
+    TrustedProxy, TwoFactor, UserAdmin, Visualizers};
+/** Every part of the bridge that a snippet may ask, under one name. */
+final class CatalogActions {
+    private const PARTS = [Access::class, AuditLog::class, Visualizers::class, PlaybackActions::class, PlaybackQueues::class, Sessions::class, Profiles::class, Preferences::class, CollectionRules::class, Collections::class, CollectionExport::class, ArtworkAndTags::class, TitleReview::class, IndexingStatus::class, AppSettings::class, UserAdmin::class];
+    public function __construct(private readonly PDO $database) {
+    }
+    public function __call(string $name, array $arguments): mixed {
+        $part = self::part($name);
+        return (new $part($this->database))->$name(...$arguments);
+    }
+    public static function __callStatic(string $name, array $arguments): mixed {
+        return self::part($name)::$name(...$arguments);
+    }
+    private static function part(string $name): string {
+        foreach (self::PARTS as $part) {
+            if (method_exists($part, $name)) {
+                return $part;
+            }
+        }
+        throw new BadMethodCallException($name);
+    }
 }
-foreach (glob(__INTEGRATION__ . '/*.php') ?: [] as $file) {
-    require_once $file;
-}
-use TryHackX\Media\Integration\{AccountGateway, BridgeAuthenticationException, BridgeAuthorizationException,
-    BridgeAccountStateException, BridgeCaptchaRequiredException, BridgeException, BridgeRateLimitException, BridgeRequestException, BridgeTime,
-    CaptchaGuard, CatalogActions, CatalogItemNotFoundException, CatalogTransferGateway, Database, GuestLinks, HomeShelves,
-    LegacyIdentity, LegacySessionBridge, LibraryBrowser, LibraryDigest, Mailer, PermissionGroups,
-    PlaylistImporter, PlaylistParser, ProofOfWork, SessionStore, StepUpGuard, TransferToken, TrustedProxy, TwoFactor};
 $db = Database::open((string) getenv('MEDIA_TEST_DSN'), (string) getenv('MEDIA_TEST_DB_USER'), (string) getenv('MEDIA_TEST_DB_PASSWORD'));
 $transferKey = (string) getenv('MEDIA_TEST_TRANSFER_KEY');
 $spool = (string) getenv('MEDIA_TEST_SPOOL');
 $mailer = new Mailer(['spool_path' => $spool]);
-function identity(PDO $db, string $username): LegacyIdentity {
+function identity(PDO $db, string $username): Identity {
     $statement = $db->prepare('SELECT id, username, role, is_guest FROM users WHERE username = :name');
     $statement->execute(['name' => $username]);
-    return LegacyIdentity::fromDatabaseRow($statement->fetch());
+    return Identity::fromDatabaseRow($statement->fetch());
 }
 /** What a call did, as data: its value, or the class and message of what it refused with. */
 function attempt(callable $call): array {
@@ -381,15 +379,10 @@ function out(mixed $value): void {
 """
 
     def __init__(self, database: BridgeDatabase, work: Path, transfer_key: bytes) -> None:
-        self.php = php_binary()
         self.work = work
         self.spool = work / "mail"
         self.spool.mkdir(parents=True, exist_ok=True)
-        # What the classes say through error_log() — a mail that could not be sent, a
-        # digest that failed — is kept with the run. Left to php.ini it went to the
-        # installation's own PHP log (on WAMP: logs/php_error.log), where a test's
-        # deliberate failure reads like the live bridge's; with no error_log set at
-        # all it goes to stderr, which fails the test.
+        # What the classes say through error_log() is kept with the run, and stays out of the log of the machine's own PHP.
         self.error_log = work / "php-cli-error.log"
         self.transfer_key = transfer_key
         self.encoded_key = base64.urlsafe_b64encode(transfer_key).rstrip(b"=").decode("ascii")
@@ -437,16 +430,10 @@ function out(mixed $value): void {
     def run(self, body: str, timeout: float = 60) -> Any:
         script = self.work / f"case-{next(self._counter)}.php"
         script.write_text(
-            self.PRELUDE.replace("__INTEGRATION__", json.dumps(str(PHP_INTEGRATION))) + body,
+            self.PRELUDE.replace("__INTEGRATION__", _php_string(str(PHP_INTEGRATION))) + body,
             encoding="utf-8",
         )
-        # Warnings and notices go to stderr, and anything on stderr fails the
-        # test: a snippet's answer is its JSON and nothing else.
-        result = subprocess.run(
-            [self.php, "-d", "display_errors=stderr", "-d", "log_errors=1", "-d", f"error_log={self.error_log}",
-             str(script)],
-            capture_output=True, text=True, encoding="utf-8", env=self.environment, timeout=timeout,
-        )
+        result = run_php(str(script), error_log=self.error_log, env=self.environment, timeout=timeout)
         if result.returncode != 0 or result.stderr.strip():
             raise AssertionError(f"PHP failed ({result.returncode}):\n{result.stdout[-2000:]}\n{result.stderr[-4000:]}")
         return json.loads(result.stdout)
@@ -470,6 +457,7 @@ class BridgeServer:
     def __init__(self, runner: PhpRunner, database: BridgeDatabase, work: Path, *, behind_proxy: bool = False, sessions: Path | None = None,
                  settings: dict[str, dict[str, str]] | None = None) -> None:
         self.work = work
+        work.mkdir(parents=True, exist_ok=True)
         self.sessions = sessions or work / "sessions"
         config = database.config
         config_file = work / "bridge-config.php"
@@ -479,12 +467,14 @@ class BridgeServer:
                     "dsn": f"mysql:host={config.host};port={config.port};dbname={config.name};charset=utf8mb4",
                     "user": database.app_user,
                     "password": database.app_password,
+                    **(settings or {}).get("database", {}),
                 },
                 "transfer": {
                     "key": runner.encoded_key,
                     "base_url": "/media-transfer",
                     # Nothing listens there: the jobs these tests ask for must fail closed.
                     "internal_url": "http://127.0.0.1:9",
+                    **(settings or {}).get("transfer", {}),
                 },
                 "session": {"name": "TRYHACKXTESTSESSID", "require_https": True, "path": str(self.sessions)},
                 "mail": {"spool_path": str(runner.spool), **(settings or {}).get("mail", {})},
@@ -497,7 +487,7 @@ class BridgeServer:
         router.write_text(
             "<?php\n"
             "if (parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) === '/media-next-api') {\n"
-            f"    require {json.dumps(str(PHP_INTEGRATION / 'stage' / 'bridge.php'))};\n"
+            f"    require {_php_string(str(PHP_INTEGRATION / 'stage' / 'bridge.php'))};\n"
             "    return true;\n"
             "}\n"
             "http_response_code(404);\n",
@@ -509,12 +499,13 @@ class BridgeServer:
         environment = os.environ.copy()
         environment["TRYHACKX_BRIDGE_CONFIG"] = str(config_file)
         environment["TRYHACKX_BRIDGE_ALLOW_HTTP_LOCAL"] = "0" if behind_proxy else "1"
-        # Nothing of a test leaves this machine: to these servers a provider of puzzles is always out of reach.
+        # Nothing of a test leaves this machine: to these servers a provider of puzzles is always out of reach,
+        # by curl and by the way around it for a PHP without certificates (allow_url_fopen below).
         environment["https_proxy"] = environment["HTTPS_PROXY"] = "http://127.0.0.1:9"
         self.error_log = work / "php-error.log"
         self.process = subprocess.Popen(
-            [runner.php, "-d", f"session.save_path={work}", "-d", "log_errors=1",
-             "-d", f"error_log={self.error_log}", "-d", "display_errors=0",
+            [php_binary(), "-d", f"session.save_path={work}", "-d", "log_errors=1",
+             "-d", f"error_log={self.error_log}", "-d", "display_errors=0", "-d", "allow_url_fopen=0",
              "-S", f"127.0.0.1:{self.port}", str(router)],
             env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(work),
         )
@@ -553,6 +544,17 @@ class BridgeServer:
 
     def errors(self) -> str:
         return self.error_log.read_text(encoding="utf-8", errors="replace") if self.error_log.exists() else ""
+
+    @contextlib.contextmanager
+    def watched(self) -> Iterator["BridgeServer"]:
+        """No warning of PHP goes unseen. A test that breaks something on purpose names it in ``expected``."""
+        self.expected: list[str] = []
+        read = len(self.errors())
+        yield self
+        faults = [line for line in self.errors()[read:].splitlines()
+                  if re.search(r"PHP (?:Warning|Notice|Deprecated|Fatal error|Parse error)|TryHackX bridge failure", line)]
+        faults = [line for line in faults if not any(part in line for part in self.expected)]
+        assert not faults, "ostrzeżenia PHP w dzienniku:\n" + "\n".join(faults)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

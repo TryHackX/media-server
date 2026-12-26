@@ -12,10 +12,7 @@ class ByteRangeError(ValueError):
         self.content_range = f"bytes */{max(0, size)}"
 
 
-# More digits than any file's length has. A position written longer than this is
-# past the end of everything, and is treated so without being parsed: Python
-# refuses to turn more than 4300 digits into a number, and that refusal used to
-# leave here as a 500.
+# More digits than any file's length has.
 _MAX_POSITION_DIGITS = 19
 _PAST_ANY_FILE = 10**_MAX_POSITION_DIGITS
 
@@ -28,9 +25,8 @@ def parse_single_range(value: str | None, size: int) -> tuple[int, int] | None:
     if not value:
         return None
     unit, separator, spec = value.strip().partition("=")
-    # A unit this server does not speak is not a mistake to answer with 416: the
-    # header is ignored and the whole file goes out (RFC 9110, 14.2). Range unit
-    # names are case-insensitive.
+    # A unit this server does not speak is not a mistake to answer with 416: the header is ignored and the whole file
+    # goes out (RFC 9110, 14.2).
     if not separator or unit.strip().lower() != "bytes":
         return None
     if "," in spec:
@@ -71,10 +67,7 @@ def if_range_matches(value: str | None, etag: str, mtime_ns: int) -> bool:
         parsed = parsedate_to_datetime(candidate)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        # Only the exact Last-Modified date matches (RFC 9110, 13.1.5). "Not newer
-        # than" let a client holding the start of an older file — any date after
-        # it, its own clock included — splice a range of the new one onto it.
-        # Whole seconds, floored, the way Last-Modified is written.
+        # Only the exact Last-Modified date matches (RFC 9110, 13.1.5).
         return mtime_ns // 1_000_000_000 == int(parsed.timestamp())
     except (TypeError, ValueError, OverflowError):
         return False

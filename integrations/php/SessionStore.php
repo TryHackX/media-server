@@ -6,7 +6,7 @@ namespace TryHackX\Media\Integration;
 
 use RuntimeException;
 
-/** Whether a session is still good is said by `user_sessions`, not by its file (LegacySessionBridge::trackSession). */
+/** Whether a session is still good is said by `user_sessions`, not by its file (SessionBridge::trackSession). */
 final class SessionStore
 {
     public const SETTING = 'session_idle_days';

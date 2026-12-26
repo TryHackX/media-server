@@ -7,27 +7,7 @@ namespace TryHackX\Media\Integration;
 use PDO;
 use RuntimeException;
 
-/**
- * Two-factor sign-in for an account: its TOTP secret and recovery codes.
- *
- * The three ways 2FA goes wrong, and what this class does about them:
- *
- *  - locking yourself out while turning it on: the secret stays *pending*
- *    until a code made from it has been accepted (confirmSetup), and a pending
- *    secret nobody confirmed expires after a quarter of an hour;
- *  - losing the phone: ten single-use recovery codes, shown once, stored only
- *    as keyed digests; an operator can also reset 2FA for an account;
- *  - a code used twice: the last accepted step is kept and verification only
- *    accepts a later one, by a conditional UPDATE, so two requests racing with
- *    the same code cannot both win.
- *
- * The secret is a credential — whoever has it makes valid codes for ever — so
- * it is stored encrypted (AES-256-GCM, a key derived from the bridge's transfer
- * key, which lives in the private configuration, never in the repository or in
- * the database), bound to the account it belongs to as associated data.
- *
- * Times are unix seconds from PHP's clock.
- */
+/** Two-factor sign-in for an account: its TOTP secret and recovery codes. */
 final class TwoFactor
 {
     public const RECOVERY_COUNT = 10;

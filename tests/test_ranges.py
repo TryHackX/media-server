@@ -31,6 +31,12 @@ def test_invalid_range_returns_total_size(header: str) -> None:
     assert error.value.content_range == "bytes */100"
 
 
+def test_an_empty_file_has_no_part_to_send() -> None:
+    with pytest.raises(ByteRangeError) as error:
+        parse_single_range("bytes=0-", 0)
+    assert error.value.content_range == "bytes */0"
+
+
 @pytest.mark.parametrize("header", ["items=0-1", "seconds=0-10", "none", "bytes"])
 def test_a_range_unit_the_server_does_not_know_is_ignored_not_refused(header: str) -> None:
     """RFC 9110, 14.2: an unknown unit is ignored and the whole file goes out — not a 416."""

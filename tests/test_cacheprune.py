@@ -16,9 +16,9 @@ from media_server.cacheprune import PruneError, prune_caches
 from media_server.config import AppConfig, StereoConfig, ThumbnailConfig
 from media_server.paths import resolve_item
 from media_server.security import GrantItem
-from media_server.stereo import embedded_subtitle_cache_names, subtitle_cache_file
 from media_server.subtitle_jobs import _catalog_videos
 from media_server.subtitle_pictures import picture_cache_dir
+from media_server.webvtt import embedded_subtitle_cache_names, subtitle_cache_file
 
 FILES = ["Album/01 - One.mp3", "Album/02 - Two.mp3", "Film (2001)/Film (2001).mkv", "Series/Show S01E01.mkv"]
 DAY = 86400.0
@@ -108,7 +108,7 @@ def _fill(config: AppConfig) -> dict[str, Path]:
         "audio_half_written": _aged(caches / "audio" / ("9" * 64 + ".m4a." + "a" * 32 + ".tmp"), 2 * DAY),
         "audio_foreign": _aged(caches / "audio" / "mine.m4a", OLD),
         # Filmweb answers
-        "filmweb_old": _aged(cacheprune.PROJECT_ROOT / "runtime" / "filmweb-cache" / "search-matrix-0123.json", 60 * DAY),
+        "filmweb_old": _aged(cacheprune.PROJECT_ROOT / "runtime" / "filmweb-cache" / "search-meteor-0123.json", 60 * DAY),
         "filmweb_recent": _aged(cacheprune.PROJECT_ROOT / "runtime" / "filmweb-cache" / "film-603-4567.json", 5 * DAY),
     }
 

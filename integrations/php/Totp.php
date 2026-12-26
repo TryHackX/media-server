@@ -4,15 +4,7 @@ declare(strict_types=1);
 
 namespace TryHackX\Media\Integration;
 
-/**
- * Time-based one-time passwords, RFC 6238 with the parameters every
- * authenticator app assumes: HMAC-SHA1, 30-second steps, 6 digits.
- *
- * Pure functions only; where the secret lives and which step was last used is
- * TwoFactor's business. verify() accepts one step either side of now for clock
- * drift — any wider and a code somebody saw stays good for minutes — and never
- * a step at or before the last one accepted, so a code cannot be used twice.
- */
+/** Time-based one-time passwords, RFC 6238 with the parameters every authenticator app assumes: HMAC-SHA1, 30-second steps, 6 digits. */
 final class Totp
 {
     public const PERIOD = 30;
@@ -85,12 +77,7 @@ final class Totp
         return self::hotp($key, self::step($time), $digits);
     }
 
-    /**
-     * The step the code belongs to, or null when it matches none that may still be used.
-     *
-     * Steps are tried newest first, so a code valid for two steps (impossible
-     * in practice) resolves to the later one and leaves nothing to replay.
-     */
+    /** The step the code belongs to, or null when it matches none that may still be used. */
     public static function verify(string $secret, string $code, int $time, ?int $lastStep = null): ?int
     {
         $code = preg_replace('/\s+/', '', $code) ?? '';

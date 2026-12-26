@@ -4,6 +4,7 @@ import json
 import logging
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from media_server.app import create_app
@@ -11,12 +12,13 @@ from media_server.config import AppConfig
 from media_server.observability import JsonFormatter, RuntimeMetrics, configure_logging, sanitize_route
 
 
-def test_token_routes_are_sanitized() -> None:
-    assert sanitize_route("/v1/files/secret-token") == "/v1/files/{token}"
-    assert sanitize_route("/v1/archives/secret-token") == "/v1/archives/{token}"
-    assert sanitize_route("/v1/stereo/secret-token") == "/v1/stereo/{token}"
-    assert sanitize_route("/v1/subtitles/secret-token") == "/v1/subtitles/{token}"
-    assert sanitize_route("/v1/stereo-info/secret-token") == "/v1/stereo-info/{token}"
+@pytest.mark.filterwarnings("ignore:Duplicate Operation ID")
+def test_no_route_leaves_its_token_in_the_log(app_config: AppConfig) -> None:
+    """Read from the application: a route missing in the list wrote a live token into the log every few seconds."""
+    routes = [path for path in create_app(app_config).openapi()["paths"] if "{token}" in path]
+    assert len(routes) >= 9
+    for route in routes:
+        assert sanitize_route(route.replace("{token}", "secret-token")) == route
     assert sanitize_route("/health/live") == "/health/live"
 
 

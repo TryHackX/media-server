@@ -2,19 +2,7 @@
 
 declare(strict_types=1);
 
-/**
- * Weekly library digest, from the command line.
- *
- * Run by hand or from a scheduler:
- *
- *     php integrations/php/stage/digest.php            # send what is due
- *     php integrations/php/stage/digest.php --force    # ignore the weekly wait
- *
- * The configuration comes from TRYHACKX_BRIDGE_CONFIG, exactly as the bridge
- * reads it, so there is one set of credentials and one mail configuration
- * rather than a second copy that drifts. Refuses to run over the web: this is a
- * CLI entry point, and a scheduled job is not a request.
- */
+/** Weekly library digest, from the command line. */
 
 use TryHackX\Media\Integration\BridgeConfigLoader;
 use TryHackX\Media\Integration\Database;
@@ -26,12 +14,7 @@ if (PHP_SAPI !== 'cli') {
     exit;
 }
 
-require_once __DIR__ . '/../BridgeException.php';
-require_once __DIR__ . '/../BridgeConfigLoader.php';
-require_once __DIR__ . '/../Database.php';
-require_once __DIR__ . '/../PermissionGroups.php';
-require_once __DIR__ . '/../Mailer.php';
-require_once __DIR__ . '/../LibraryDigest.php';
+require __DIR__ . '/../autoload.php';
 
 $configPath = getenv('TRYHACKX_BRIDGE_CONFIG');
 if (!is_string($configPath) || $configPath === '') {
@@ -52,7 +35,7 @@ $database = Database::open(
 
 $digest = new LibraryDigest(
     $database,
-    Mailer::fromConfig($config),
+    Mailer::fromConfig($config, $database),
     (string) ($config['app']['base_url'] ?? '/')
 );
 
@@ -66,9 +49,8 @@ printf(
     $result['empty'],
     $result['spooled'] ? ' — wiadomości zapisane w ' . $config['mail']['spool_path'] : ''
 );
-// A run in which a message could not be sent is a failed run: the timer's unit
-// (and whoever reads its status) must see it. It used to print three numbers,
-// leave the failures out and exit 0 even when every single send had failed.
+// A run in which a message could not be sent is a failed run: the timer's unit (and whoever reads its status) must
+// see it.
 if ($result['failed'] > 0) {
     fwrite(STDERR, 'Nie wysłano do: ' . implode(', ', $result['failed_recipients']) . "\n");
     exit(1);

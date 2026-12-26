@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace TryHackX\Media\Integration;
 
-final class LegacyIdentity
+final class Identity
 {
     private const ROLES = ['user', 'admin', 'super_admin'];
 
@@ -21,27 +21,6 @@ final class LegacyIdentity
         if (!in_array($this->role, self::ROLES, true)) {
             throw new BridgeAuthenticationException('Nieprawidłowa sesja.');
         }
-    }
-
-    /** @param array<string, mixed> $session */
-    public static function fromLegacySession(array $session): self
-    {
-        if (($session['logged_in'] ?? null) !== true) {
-            throw new BridgeAuthenticationException('Wymagane jest logowanie.');
-        }
-
-        $userId = self::positiveInteger($session['user_id'] ?? null);
-        $username = $session['username'] ?? null;
-        if (!is_string($username)) {
-            throw new BridgeAuthenticationException('Nieprawidłowa sesja.');
-        }
-        self::assertUsername($username);
-
-        $role = self::flag($session['is_super_admin'] ?? false)
-            ? 'super_admin'
-            : (self::flag($session['is_admin'] ?? false) ? 'admin' : 'user');
-
-        return new self($userId, $username, $role, self::flag($session['is_guest'] ?? false));
     }
 
     /** @param array<string, mixed> $row */
@@ -62,11 +41,7 @@ final class LegacyIdentity
         return (string) $this->userId;
     }
 
-    /**
-     * An administrator or superadministrator — and not a guest account, which
-     * is never an operator whatever its role column says. The one place this
-     * is spelt out; it used to be written inline wherever it was asked.
-     */
+    /** An administrator or superadministrator — and not a guest account, which is never an operator whatever its role column says. */
     public function isOperator(): bool
     {
         return in_array($this->role, ['admin', 'super_admin'], true) && !$this->isGuest;

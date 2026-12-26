@@ -1,9 +1,4 @@
-"""Accounts, limits and the step-up ladder against MySQL (AccountGateway, StepUpGuard, CatalogActions).
-
-The sign-in limits and the rules about who may change whose account are only
-as good as the keys they count under and the cases they refuse — both are
-checked here against the real schema and its collations.
-"""
+"""Accounts, limits and the step-up ladder against MySQL (AccountGateway, StepUpGuard, CatalogActions)."""
 from __future__ import annotations
 
 import base64
@@ -19,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pytest
-from bridge_harness import TEST_PASSWORD, php_binary, settle_code, solve, totp
+from bridge_harness import TEST_PASSWORD, settle_code, solve, totp
+from php_runner import php_binary
 
 from media_server import accounts
 
@@ -43,7 +39,7 @@ def _png(width: int = 64, height: int = 64) -> bytes:
 
 
 def test_every_spelling_of_a_name_counts_towards_the_same_account(bridge_db, bridge_php) -> None:
-    """`ádmin`, `ADMIN` and `admin ` are the row `admin` to the database, and one account to the limit (S-01)."""
+    """`ádmin`, `ADMIN` and `admin ` are the row `admin` to the database, and one account to the limit."""
     user = bridge_db.user("admin")
     result = bridge_php.run(GATEWAY + r"""
     $spellings = ['admin', 'ADMIN', 'ádmin', 'Àdmin', 'admin '];
@@ -75,7 +71,7 @@ def test_every_spelling_of_a_name_counts_towards_the_same_account(bridge_db, bri
 
 
 def test_an_ipv6_client_is_counted_by_its_network_not_by_one_of_its_addresses(bridge_db, bridge_php) -> None:
-    """A line gets a /64 and may use a new address from it per request (S-06)."""
+    """A line gets a /64 and may use a new address from it per request."""
     bridge_db.user("listener")
     result = bridge_php.run(GATEWAY + r"""
     $hash = fn (string $address): string => $gateway->clientDigest($address);
@@ -108,7 +104,7 @@ def test_an_ipv6_client_is_counted_by_its_network_not_by_one_of_its_addresses(br
 
 
 def test_only_a_signed_device_cookie_is_counted_and_old_counts_are_pruned(bridge_db, bridge_php) -> None:
-    """The cookie as it arrives is the visitor's choice of bytes (S-05)."""
+    """The cookie as it arrives is the visitor's choice of bytes."""
     user = bridge_db.user("listener")
     result = bridge_php.run(GATEWAY + r"""
     $cookie = $gateway->deviceCookieFor(USER);
@@ -165,13 +161,13 @@ def test_sign_up_answers_and_mail(bridge_db, bridge_php) -> None:
     without = bridge_php.run(script)
     assert without["fresh"] == {"ok": True, "value": {"status": "active", "spooled": False}}
     assert without["name_taken"]["message"] == "Ta nazwa użytkownika jest już zajęta."
-    # It used to answer {"status": "active"} although nothing had been created (S-08).
+    # Nothing was created, so the answer is not "active".
     assert without["address_taken"]["message"] == "Ten adres e-mail ma już konto."
     assert bridge_php.mail() == []
 
 
 def test_a_mail_server_that_fails_does_not_decide_the_answer(bridge_db, bridge_php, tmp_path) -> None:
-    """The account is committed before the mail goes out; a failed send used to answer 500 and leave it behind (S-14)."""
+    """The account is committed before the mail goes out, so a failed send must not look like a failed sign-up."""
     bridge_db.setting("registration_enabled", "1")
     blocked = tmp_path / "not-a-directory"
     blocked.write_text("a file where the spool directory should be", encoding="utf-8")
@@ -229,7 +225,7 @@ def test_the_current_password_may_not_be_guessed_without_end(bridge_db, bridge_p
 
 
 def test_twenty_wrong_passwords_at_one_moment_are_ten(bridge_db, bridge_php) -> None:
-    """Each was counted after it had been checked, so all of them saw the count from before."""
+    """A guess counted only after it was checked would let all of them see the count from before."""
     bridge_db.user("listener")
     body = GATEWAY + r"""
     while (microtime(true) < START) { usleep(200); }
@@ -300,7 +296,7 @@ def test_the_operators_release_lets_the_right_password_in_at_once(bridge_behind_
 
 
 def test_a_stranger_with_the_password_cannot_keep_the_owner_out(bridge_behind_proxy, bridge_db) -> None:
-    """Ten wrong codes from anywhere used to close the change of password, and every device's code, for a quarter of an hour."""
+    """Ten wrong codes from anywhere close neither the change of password nor every device's code."""
     bridge_db.setting("captcha_login_mode", "never")
     bridge_db.user("listener")
     owner = bridge_behind_proxy.client(proto="https", address="203.0.113.1")
@@ -337,7 +333,7 @@ def test_an_address_change_tells_the_address_it_is_leaving(bridge_db, bridge_php
     $ask = fn (string $address) => $gateway->requestEmailChange(USER, $address, PASSWORD, '192.0.2.1', 'mine');
     out(['asked' => $ask('new@example.test'), 'again' => $ask('listener2@example.test')]);
     """.replace("USER", str(user)).replace("PASSWORD", json.dumps(TEST_PASSWORD)))
-    assert result["asked"] == {"spooled": True}
+    assert result == {"asked": {"spooled": True}, "again": {"spooled": True}}
     mail = bridge_php.mail()
     to = sorted(line for message in mail for line in message.splitlines() if line.startswith("To: "))
     assert to == ["To: <listener2@example.test>", "To: <new@example.test>", "To: <old@example.test>", "To: <old@example.test>"]
@@ -365,7 +361,7 @@ def test_nobody_learns_from_a_change_of_address_who_has_an_account(bridge_db, br
 
 
 def test_messages_kept_on_disk_go_after_two_weeks_or_as_the_settings_say(bridge_php) -> None:
-    """They hold addresses and links that open an account, and lay there for ever."""
+    """They hold addresses and links that open an account."""
     for days, name in ((15, "20261201-100000-a@example.test-abc123.eml"), (13, "20261203-100000-b@example.test-abc123.eml"), (90, "notes.txt")):
         file = bridge_php.spool / name
         file.write_text("x", encoding="utf-8")
@@ -379,7 +375,7 @@ def test_messages_kept_on_disk_go_after_two_weeks_or_as_the_settings_say(bridge_
 
 
 def test_the_address_of_a_deleted_account_is_nowhere_any_more(bridge_http, bridge_db, bridge_php) -> None:
-    """It stayed in the counters of sign-ups for months and in the folder of messages for ever."""
+    """Not in the counters of sign-ups, and not in the folder of messages."""
     bridge_db.setting("registration_enabled", "1")
     bridge_db.setting("captcha_protect_registration", "0")
     bridge_db.user("owner", role="super_admin")
@@ -415,7 +411,7 @@ def test_mistakes_in_a_new_address_do_not_use_up_the_day(bridge_http, bridge_db)
 
 @pytest.mark.parametrize("way", ["the owner's new password", "the operator's new password", "the account switched off"])
 def test_a_link_somebody_else_asked_for_dies_with_the_password(bridge_http, bridge_db, bridge_php, way: str) -> None:
-    """The warning about a change of address says to change the password; the link in the stranger's mailbox went on working."""
+    """The warning about a change of address says to change the password, so that has to end the link in the stranger's mailbox."""
     user = bridge_db.user("listener", email="old@example.test")
     bridge_db.user("owner", role="super_admin")
     client, owner, stranger = (bridge_http.client() for _ in range(3))
@@ -596,7 +592,7 @@ def test_somebody_asked_to_prove_they_are_a_person_goes_on_once_they_have(bridge
 
 
 def test_what_an_operator_may_not_do_to_their_own_account(bridge_db, bridge_php) -> None:
-    """Own second factor, own password and own role are not the panel's to change (S-03, S-12)."""
+    """Own second factor, own password and own role are not the panel's to change."""
     root = bridge_db.user("root", role="super_admin")
     second = bridge_db.user("second", role="super_admin")
     admin = bridge_db.user("admin", role="admin")
@@ -635,13 +631,13 @@ def test_what_an_operator_may_not_do_to_their_own_account(bridge_db, bridge_php)
     assert result["demote_other_super"] == {"ok": True, "value": True}
     assert result["admin_edits_admin_password"]["error"] == "BridgeAuthorizationException"
     assert result["admin_promotes_user"]["error"] == "BridgeAuthorizationException"
-    # One ceiling for every form that sets a password: what sign-up accepts, the panel accepts (C-13).
+    # One ceiling for every form that sets a password: what sign-up accepts, the panel accepts.
     assert result["long_password"] == {"ok": True, "value": True}
     assert result["roles"] == {"admin": "admin", "listener": "user", "root": "super_admin", "second": "admin"}
 
 
 def test_closing_a_session_by_its_fingerprint_follows_the_account_rules(bridge_db, bridge_php) -> None:
-    """A plain administrator could close a superadministrator's session; the audit entry named nobody (S-11)."""
+    """A plain administrator cannot close a superadministrator's session, and the audit entry names whose it was."""
     ids = {name: bridge_db.user(name, role=role) for name, role in
            (("root", "super_admin"), ("admin", "admin"), ("listener", "user"), ("other", "user"))}
     prints = {}
@@ -678,7 +674,7 @@ def test_closing_a_session_by_its_fingerprint_follows_the_account_rules(bridge_d
 
 
 def test_a_cover_is_stored_as_what_it_is_and_an_export_cannot_carry_a_formula(bridge_db, bridge_library, bridge_php) -> None:
-    """The claimed type was stored; a title beginning with `=` was a formula in a spreadsheet (S-10)."""
+    """The type stored is the one the picture has, and a title beginning with `=` is no formula in a spreadsheet."""
     bridge_library.scan("music", "music", ["=cmd.mp3", "Plain.mp3"])
     user = bridge_db.user("editor", role="admin")
     item = bridge_db.tag("=cmd.mp3", title="=HYPERLINK(\"http://x\")", artist="+Plus")
@@ -707,7 +703,7 @@ def test_a_cover_is_stored_as_what_it_is_and_an_export_cannot_carry_a_formula(br
 
 
 def test_a_pass_earned_with_a_puzzle_does_not_open_a_form_the_operator_gave_another_lock(bridge_http, bridge_db) -> None:
-    """In the application every pass is proof of work; the sign-in forms want the provider chosen for them (S-02)."""
+    """In the application every pass is proof of work; the sign-in forms want the provider chosen for them."""
     bridge_db.user("listener")
     bridge_db.user("victim")
     bridge_db.setting("captcha_pow_max_number", "1000")
@@ -794,26 +790,25 @@ def test_interface_preferences_are_kept_with_the_account(bridge_http, bridge_db)
 
 
 def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_library, bridge_php) -> None:
-    """The owner's "Usuń konto" (12.11.2026): one account's ratings leave the averages with it.
+    """One account's ratings leave the averages with it.
 
-    What is the account's own goes — by its foreign keys, and by hand where a row names the
-    account without one (a guest link to its playlist, step-up and sign-in counters). What
-    is somebody else's stays, and so do the catalogue's play totals and the audit trail.
+    What is the account's own goes: by its foreign keys, and by hand where a row names the account without one (a guest link to its
+    playlist, step-up and sign-in counters). What is somebody else's stays, and so do the play totals and the audit trail.
     """
-    bridge_library.scan("music", "music", ["Abba/Waterloo.mp3", "Abba/SOS.mp3"])
+    bridge_library.scan("music", "music", ["Abel/Waterhen.mp3", "Abel/SOS.mp3"])
     later = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
     root = bridge_db.user("root", role="super_admin")
     admin = bridge_db.user("admin", role="admin")
     listener = bridge_db.user("listener")
     other = bridge_db.user("other")
-    waterloo = bridge_db.item_id("Abba/Waterloo.mp3", "music")
-    sos = bridge_db.item_id("Abba/SOS.mp3", "music")
-    bridge_db.insert("user_ratings", user_id=listener, media_item_id=waterloo, rating=5, favorite=1)
+    waterhen = bridge_db.item_id("Abel/Waterhen.mp3", "music")
+    sos = bridge_db.item_id("Abel/SOS.mp3", "music")
+    bridge_db.insert("user_ratings", user_id=listener, media_item_id=waterhen, rating=5, favorite=1)
     bridge_db.insert("user_ratings", user_id=listener, media_item_id=sos, rating=1, favorite=0)
-    bridge_db.insert("user_ratings", user_id=other, media_item_id=waterloo, rating=2, favorite=0)
+    bridge_db.insert("user_ratings", user_id=other, media_item_id=waterhen, rating=2, favorite=0)
     mine = bridge_db.insert("user_collections", user_id=listener, name="Moja", media_kind="music")
     theirs = bridge_db.insert("user_collections", user_id=other, name="Cudza", media_kind="music")
-    bridge_db.insert("user_collection_items", collection_id=mine, media_item_id=waterloo, position=1)
+    bridge_db.insert("user_collection_items", collection_id=mine, media_item_id=waterhen, position=1)
     bridge_db.insert("user_collection_ratings", user_id=other, collection_id=mine, rating=4)
     bridge_db.insert("user_collection_ratings", user_id=listener, collection_id=theirs, rating=3)
     bridge_db.insert("guest_links", token_hash=hashlib.sha256(b"to-mine").digest(), created_by=other,
@@ -822,7 +817,7 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
                      target_kind="collection", target_id=theirs, expires_at=later)
     bridge_db.insert("guest_links", token_hash=hashlib.sha256(b"by-listener").digest(), created_by=listener,
                      target_kind="collection", target_id=theirs, expires_at=later)
-    bridge_db.insert("playback_stats", user_id=listener, media_item_id=waterloo, last_position_ms=1000, play_count=3)
+    bridge_db.insert("playback_stats", user_id=listener, media_item_id=waterhen, last_position_ms=1000, play_count=3)
     bridge_db.insert("playback_queues", user_id=listener, device_id="phone")
     bridge_db.insert("user_sessions", user_id=listener, session_hash=hashlib.sha256(b"listener").digest())
     bridge_db.insert("stepup_counters", context="request", subject=f"u:{listener}", bucket=1)
@@ -832,7 +827,7 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
     bridge_db.insert("user_activation_tokens", user_id=listener, purpose="email_change", token_hash="0" * 64, expires_at=later)
     bridge_db.insert("download_events", user_id=listener, kind="file", item_count=1)
     bridge_db.insert("user_two_factor", user_id=listener, secret_ciphertext="x", pending_since=1)
-    bridge_db.insert("media_play_totals", media_item_id=waterloo, play_count=7)
+    bridge_db.insert("media_play_totals", media_item_id=waterhen, play_count=7)
     bridge_db.insert("audit_log", actor_user_id=listener, action="collection.create", target_type="collection",
                      target_id=str(mine))
     result = bridge_php.run(r"""
@@ -863,15 +858,15 @@ def test_deleting_an_account_takes_everything_that_is_its_own(bridge_db, bridge_
             'stepup' => $count("SELECT COUNT(*) FROM stepup_counters WHERE subject = 'u:LISTENER'")
                 + $count("SELECT COUNT(*) FROM stepup_subjects WHERE subject = 'u:LISTENER'"),
             'attempts' => $count("SELECT COUNT(*) FROM auth_attempts WHERE identifier IN ('listener', 'user:LISTENER')"),
-            'average' => (float) $db->query('SELECT AVG(rating) FROM user_ratings WHERE media_item_id = WATERLOO')->fetchColumn(),
-            'totals' => $count('SELECT play_count FROM media_play_totals WHERE media_item_id = WATERLOO'),
+            'average' => (float) $db->query('SELECT AVG(rating) FROM user_ratings WHERE media_item_id = WATERHEN')->fetchColumn(),
+            'totals' => $count('SELECT play_count FROM media_play_totals WHERE media_item_id = WATERHEN'),
             'others_collection' => $count('SELECT COUNT(*) FROM user_collections WHERE id = THEIRS'),
             'orphaned_audit' => $count("SELECT COUNT(*) FROM audit_log WHERE action = 'collection.create' AND actor_user_id IS NULL"),
             'audit' => $db->query("SELECT actor_user_id, target_id FROM audit_log WHERE action = 'user.delete'")->fetchAll(PDO::FETCH_NUM),
         ],
     ]);
     """.replace("LISTENER", str(listener)).replace("ROOT", str(root)).replace("MINE", str(mine))
-        .replace("THEIRS", str(theirs)).replace("WATERLOO", str(waterloo)))
+        .replace("THEIRS", str(theirs)).replace("WATERHEN", str(waterhen)))
     assert result["preview"]["ok"] is True
     assert result["preview"]["value"]["removes"] == {
         "ratings": 2, "favorites": 1, "collections": 1, "collection_votes": 1, "history": 1, "guest_links": 1, "sessions": 1,

@@ -237,3 +237,15 @@ with a certificate carrying the name of the page, and other services on the same
 7. On a phone the page **can be installed**, and without a network it says so.
 8. Only with packs of your own (`VENDOR.md`): the address of any file under `/assets/milkdrop/` or `/assets/avs/`, opened in a private window after
    the first sign-in, answers **403**. When it gives the file, the path at `TRYHACKX_PACKS_KEY` in the Apache file is not the folder of the sessions.
+
+## A watcher from outside
+
+When the power, the connection or the computer at home goes down, nothing at home can say so. A service that looks at the site from
+elsewhere every few minutes (UptimeRobot, for one) can. Give it this address and let it watch the status code:
+
+```text
+https://YOUR-SITE/media-next-api?action=health
+```
+
+`200` means that the site, the database and the media service answer, and `503` that one of them does not. The answer says nothing more to
+strangers; what exactly has stopped is in the error log of the web server.

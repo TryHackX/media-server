@@ -67,8 +67,8 @@ def test_colon_and_backslash_are_ordinary_characters_on_posix(monkeypatch: pytes
 
     monkeypatch.setattr(paths, "_WINDOWS", False)
     # The colon rule guards Windows drive letters only.
-    assert paths._relative_parts("Mission: Impossible (1996)/film.mkv") == ("Mission: Impossible (1996)", "film.mkv")
-    assert paths._relative_parts(r"AC\DC/Back In Black.flac") == (r"AC\DC", "Back In Black.flac")
+    assert paths._relative_parts("Mission: Implausible (1996)/film.mkv") == ("Mission: Implausible (1996)", "film.mkv")
+    assert paths._relative_parts(r"AB\CD/Grey On Grey.flac") == (r"AB\CD", "Grey On Grey.flac")
 
 
 @pytest.mark.parametrize("path", ["C:/secret", "Folder/film.mkv:hidden", r"Folder\..\..\secret"])

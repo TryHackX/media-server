@@ -1,6 +1,6 @@
 import type { MediaItem } from "./types";
 
-/** Between these parts of its length a film counts as left in the middle (LibraryBrowser::withSavedPositions). */
+/** Between these parts of its length a film counts as left in the middle (MediaItem::withSavedPositions). */
 const FLOOR = 0.02;
 const CEILING = 0.95;
 

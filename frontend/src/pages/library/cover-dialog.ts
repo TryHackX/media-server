@@ -27,21 +27,23 @@ export function openCoverDialog(collectionId: number, hasArtwork: boolean, onSav
     },
     el("div", { className: "metadata-form metadata-form--status" }, cover.element, el("div", { className: "metadata-form__actions" }, status, cancel, save)));
   cancel.addEventListener("click", dialog.close);
-  save.addEventListener("click", () => {
+  const store = async (): Promise<void> => {
+    await cover.finishCrop();
     const change = cover.change();
     if (change === undefined) {
       status.textContent = t("Najpierw wybierz nową okładkę albo ją usuń.");
       return;
     }
-    save.disabled = true;
     status.textContent = t("Zapisywanie…");
-    void saveCollectionArtwork(collectionId, change)
-      .then(() => {
-        cover.markSaved();
-        status.textContent = change === null ? t("Okładka usunięta.") : t("Okładka zapisana.");
-        return onSaved();
-      })
-      .then(() => window.setTimeout(dialog.close, 700))
+    await saveCollectionArtwork(collectionId, change);
+    cover.markSaved();
+    status.textContent = change === null ? t("Okładka usunięta.") : t("Okładka zapisana.");
+    await onSaved();
+    window.setTimeout(dialog.close, 700);
+  };
+  save.addEventListener("click", () => {
+    save.disabled = true;
+    store()
       .catch((error: unknown) => { status.textContent = failureText(error, t("Nie udało się zapisać okładki.")); })
       .finally(() => { save.disabled = false; });
   });

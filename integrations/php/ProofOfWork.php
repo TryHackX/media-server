@@ -7,26 +7,7 @@ namespace TryHackX\Media\Integration;
 use PDO;
 use PDOException;
 
-/**
- * Our own challenge: a proof of work the browser solves, nobody else involved.
- *
- * The scheme is ALTCHA's. The server picks a secret number below `maxnumber`
- * and publishes `challenge = SHA-256(salt . number)` together with an HMAC of
- * that challenge; the page tries numbers until the digest matches and sends the
- * number back. Finding it costs the page, on average, half of `maxnumber`
- * digests; checking it costs the server one. The expiry sits inside the salt,
- * so it is covered by the challenge and the HMAC and cannot be moved.
- *
- * What it buys is cost, not identity: a script pays it too, only faster. That
- * is why this is the provider the step-up ladder uses inside the application
- * (no third-party script is allowed there by the CSP) and the fallback on the
- * sign-in page when no third-party provider is configured, and why a solved
- * challenge is accepted exactly once — spent challenges are kept until they
- * expire, so one solution cannot be replayed into many passes.
- *
- * Times are unix seconds from PHP's clock on both ends (issue and check),
- * which no time zone can reinterpret.
- */
+/** Our own challenge: a proof of work the browser solves, nobody else involved. */
 final class ProofOfWork
 {
     public const ALGORITHM = 'SHA-256';
@@ -78,13 +59,7 @@ final class ProofOfWork
         ];
     }
 
-    /**
-     * Check a solution and spend it.
-     *
-     * The payload is what the page sends: base64 of a JSON object carrying the
-     * challenge's fields and the number found. True once per challenge — a
-     * second presentation of the same solution is a replay and answers false.
-     */
+    /** Check a solution and spend it. */
     public function verify(string $payload): bool
     {
         if ($payload === '' || strlen($payload) > 2048) {

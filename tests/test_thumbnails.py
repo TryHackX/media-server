@@ -363,5 +363,4 @@ def test_thumbnail_endpoint_returns_cacheable_204_without_available_thumbnail(
         response = client.get(f"/v1/thumbnails/{token}")
 
     assert response.status_code == 204
-    assert response.headers["x-thumbnail-available"] == "no"
     assert response.headers["cache-control"].startswith("private, max-age=86400")

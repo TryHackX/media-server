@@ -16,12 +16,12 @@ from fastapi.testclient import TestClient
 from media_tools import ticket
 
 import media_server.app as app_module
-from media_server import disks, paths
+from media_server import disks, grants, paths, routes_compat, routes_files, routes_jobs, slots
 from media_server.app import create_app
 from media_server.config import AppConfig, StereoConfig
+from media_server.ffmpeg_process import StereoTranscodeError
 from media_server.paths import ResolvedItem
 from media_server.security import GrantItem, TransferGrant
-from media_server.stereo import StereoTranscodeError
 from media_server.subtitle_pictures import EmptySubtitleTrack
 
 
@@ -75,7 +75,6 @@ def test_archive_get_and_post(app_config: AppConfig, media_root: Path) -> None:
             client.post("/v1/archives", data={"token": token}),
         ):
             assert response.status_code == 200
-            assert response.headers["x-archive-entries"] == "2"
             with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
                 assert archive.read("folder/one.txt") == b"one"
                 assert archive.read("folder/two.txt") == b"two"
@@ -103,8 +102,8 @@ def test_catalog_scan_requires_internal_key_and_runs_in_background(
         completed.set()
         return {"status": "completed"}
 
-    monkeypatch.setattr(app_module, "scan_catalog", fake_scan_catalog)
-    internal_key = app_module._internal_api_key(app_config)
+    monkeypatch.setattr(routes_jobs, "scan_catalog", fake_scan_catalog)
+    internal_key = routes_jobs.internal_api_key(app_config)
     # The internal key must be derived from, not equal to, the raw transfer key.
     raw_key = base64.urlsafe_b64encode(app_config.security.transfer_key).rstrip(b"=").decode("ascii")
     with TestClient(create_app(app_config)) as client:
@@ -146,8 +145,8 @@ def test_catalog_scan_accepts_tuning_and_rejects_bad_values(app_config: AppConfi
         completed.set()
         return {"status": "completed"}
 
-    monkeypatch.setattr(app_module, "scan_catalog", fake_scan_catalog)
-    headers = {"X-Media-Internal-Key": app_module._internal_api_key(app_config)}
+    monkeypatch.setattr(routes_jobs, "scan_catalog", fake_scan_catalog)
+    headers = {"X-Media-Internal-Key": routes_jobs.internal_api_key(app_config)}
     with TestClient(create_app(app_config)) as client:
         bad_batch = client.post(
             "/v1/catalog-scan", headers=headers, json={"root": "music", "kind": "music", "batch_size": 5}
@@ -339,8 +338,8 @@ def test_the_files_a_grant_names_are_checked_off_the_event_loop(
         return resolve
 
     # A file's grant and an archive's are resolved by two functions; neither may run on the loop.
-    monkeypatch.setattr(app_module, "resolve_grant", watched(app_module.resolve_grant))
-    monkeypatch.setattr(app_module, "resolve_available", watched(app_module.resolve_available))
+    monkeypatch.setattr(grants, "resolve_grant", watched(grants.resolve_grant))
+    monkeypatch.setattr(routes_files, "resolve_available", watched(routes_files.resolve_available))
     archive = ticket(app_config, "one.txt", "two.txt", kind="archive")
     with TestClient(create_app(app_config)) as client:
         assert client.get(f"/v1/archives/{archive}").status_code == 200
@@ -417,11 +416,11 @@ def test_viewers_and_the_background_pass_wait_on_different_subtitle_slots(
         async with semaphore:
             return b"WEBVTT\n\n00:00.000 --> 00:01.000\nHej\n"
 
-    monkeypatch.setattr(app_module, "warm_subtitle_cache", warm)
-    monkeypatch.setattr(app_module, "probe_media_info", info)
-    monkeypatch.setattr(app_module, "extract_subtitle_webvtt", subtitles)
+    monkeypatch.setattr(routes_jobs, "warm_subtitle_cache", warm)
+    monkeypatch.setattr(routes_compat, "probe_media_info", info)
+    monkeypatch.setattr(routes_compat, "extract_subtitle_webvtt", subtitles)
     application = create_app(config)
-    headers = {"X-Media-Internal-Key": app_module._internal_api_key(config)}
+    headers = {"X-Media-Internal-Key": routes_jobs.internal_api_key(config)}
     try:
         with TestClient(application) as client:
             assert client.post("/v1/subtitle-cache", headers=headers, json={"operation": "start"}).status_code == 202
@@ -449,7 +448,6 @@ def test_an_archive_goes_on_without_a_file_that_is_gone(app_config: AppConfig, m
     with TestClient(create_app(app_config)) as client:
         partial = client.get(f"/v1/archives/{archive('one.txt', 'deleted.txt', 'two.txt', 'now-a-folder.txt')}")
         assert partial.status_code == 200
-        assert partial.headers["x-archive-entries"] == "2" and partial.headers["x-archive-missing"] == "2"
         with zipfile.ZipFile(io.BytesIO(partial.content)) as packed:
             assert packed.namelist() == ["album/one.txt", "album/two.txt", "_BRAKUJACE-PLIKI.txt"]
             assert packed.read("album/two.txt") == b"two"
@@ -459,10 +457,9 @@ def test_an_archive_goes_on_without_a_file_that_is_gone(app_config: AppConfig, m
         assert str(media_root) not in note
 
         head = client.head(f"/v1/archives/{archive('one.txt', 'deleted.txt')}")
-        assert head.status_code == 200 and head.headers["x-archive-missing"] == "1"
+        assert head.status_code == 200 and head.headers["content-type"] == "application/zip"
 
         whole = client.get(f"/v1/archives/{archive('one.txt', 'two.txt')}")
-        assert "x-archive-missing" not in whole.headers
         with zipfile.ZipFile(io.BytesIO(whole.content)) as packed:
             assert packed.namelist() == ["album/one.txt", "album/two.txt"]
 
@@ -476,31 +473,31 @@ def test_an_archive_goes_on_without_a_file_that_is_gone(app_config: AppConfig, m
 def test_one_account_cannot_play_on_every_slot(app_config: AppConfig, media_root: Path) -> None:
     """A playback grant is good for any number of connections, so they are counted."""
 
-    assert [app_module._inline_ceiling(slots) for slots in (1, 2, 4, 8, 32)] == [2, 2, 2, 6, 30]
+    assert [slots.subject_ceiling(places) for places in (1, 2, 4, 8, 32)] == [2, 2, 2, 6, 30]
     (media_root / "song.txt").write_text("song", encoding="utf-8")
 
     def grant(subject: str | None, disposition: str = "inline") -> TransferGrant:
         token = ticket(app_config, "song.txt", disposition=disposition, subject=subject, purpose="play" if disposition == "inline" else "download")
-        return app_module._open_token(token, app_config)
+        return grants.open_token(token, app_config)
 
-    playing = app_module._SubjectDownloadRegistry()
-    held = [app_module._inline_slot(playing, grant("42"), 2) for _ in range(2)]
+    playing = slots.SubjectTransfers()
+    held = [slots.inline_slot(playing, grant("42"), 2) for _ in range(2)]
     assert all(callable(release) for release in held) and playing.active("42") == 2
     with pytest.raises(HTTPException) as refused:
-        app_module._inline_slot(playing, grant("42"), 2)
+        slots.inline_slot(playing, grant("42"), 2)
     assert refused.value.status_code == 429 and refused.value.headers == {"Retry-After": "5"}
     # Another account is not held up, a download is counted elsewhere, and a grant without a subject is not counted at all.
-    assert callable(app_module._inline_slot(playing, grant("43"), 2))
-    assert app_module._inline_slot(playing, grant("42", "attachment"), 2) is None
-    assert app_module._inline_slot(playing, grant(None), 2) is None
+    assert callable(slots.inline_slot(playing, grant("43"), 2))
+    assert slots.inline_slot(playing, grant("42", "attachment"), 2) is None
+    assert slots.inline_slot(playing, grant(None), 2) is None
     held[0]()
-    assert playing.active("42") == 1 and callable(app_module._inline_slot(playing, grant("42"), 2))
+    assert playing.active("42") == 1 and callable(slots.inline_slot(playing, grant("42"), 2))
     # Guests of all links together have the places of one account, and take none of anybody else's.
-    guests = [app_module._inline_slot(playing, grant(f"link:{number}"), 2) for number in (1, 2)]
+    guests = [slots.inline_slot(playing, grant(f"link:{number}"), 2) for number in (1, 2)]
     with pytest.raises(HTTPException):
-        app_module._inline_slot(playing, grant("link:3"), 2)
+        slots.inline_slot(playing, grant("link:3"), 2)
     guests[0]()
-    assert callable(app_module._inline_slot(playing, grant("link:3"), 2))
+    assert callable(slots.inline_slot(playing, grant("link:3"), 2))
 
     # Over HTTP: the place is given back when the file has been sent.
     application = create_app(app_config)
@@ -545,7 +542,7 @@ def test_a_film_is_counted_minute_by_minute_and_not_when_it_ends(app_config: App
     async def watch() -> list[int]:
         item = ResolvedItem(path=film, archive_name=film.name, size=100, mtime_ns=0)
         seen = []
-        async for _ in app_module._leased_file_body(item, 0, 99, 40, Lease(), counters):
+        async for _ in routes_files.leased_file_body(item, 0, 99, 40, Lease(), counters):
             seen.append(counters.bytes_streamed)
         return [*seen, counters.bytes_streamed]
 
@@ -582,9 +579,9 @@ def test_a_worker_that_dies_is_named_in_the_log(app_config: AppConfig, monkeypat
     def broken(**_: object) -> None:
         raise RuntimeError("the queue is on fire")
 
-    monkeypatch.setattr(app_module, "run_metadata_worker", broken)
-    monkeypatch.setattr(app_module, "run_title_lookups", broken)
-    key = {"x-media-internal-key": app_module._internal_api_key(app_config)}
+    monkeypatch.setattr(routes_jobs, "run_metadata_worker", broken)
+    monkeypatch.setattr(routes_jobs, "run_title_lookups", broken)
+    key = {"x-media-internal-key": routes_jobs.internal_api_key(app_config)}
     with caplog.at_level("ERROR", logger="media_server.transfer"), TestClient(create_app(app_config)) as client:
         assert client.post("/v1/metadata-worker", json={}, headers=key).status_code == 202
         assert client.post("/v1/title-worker", json={"root": "music"}, headers=key).status_code == 202
@@ -614,9 +611,9 @@ def test_a_picture_track_with_nothing_in_it_is_read_once(app_config: AppConfig, 
             raise EmptySubtitleTrack("Subtitle track produced no pictures to show")
         raise StereoTranscodeError("Subtitle rendering failed")
 
-    monkeypatch.setattr(app_module, "probe_media_info", fake_info)
-    monkeypatch.setattr(app_module, "render_subtitle_pictures", fake_render)
-    monkeypatch.setattr(app_module, "find_picture_track", lambda *_args: (None, None))
+    monkeypatch.setattr(routes_compat, "probe_media_info", fake_info)
+    monkeypatch.setattr(routes_compat, "render_subtitle_pictures", fake_render)
+    monkeypatch.setattr(routes_compat, "find_picture_track", lambda *_args: (None, None))
     config = replace(app_config, stereo=StereoConfig(ffmpeg_path="ffmpeg"))
     token = ticket(config, "movie.mkv", purpose="compat")
 
@@ -645,11 +642,11 @@ def test_a_picture_track_with_nothing_in_it_is_read_once(app_config: AppConfig, 
         assert renders == [0, 1]
 
         # A failure is tried again once it is old enough; an empty track stays empty.
-        patience = app_module._PICTURE_RETRY_SECONDS
-        monkeypatch.setattr(app_module, "_PICTURE_RETRY_SECONDS", 0)
+        patience = routes_compat._PICTURE_RETRY_SECONDS
+        monkeypatch.setattr(routes_compat, "_PICTURE_RETRY_SECONDS", 0)
         assert ask(client, 1).status_code == 202
         assert ask(client, 0).status_code == 422
-        monkeypatch.setattr(app_module, "_PICTURE_RETRY_SECONDS", patience)
+        monkeypatch.setattr(routes_compat, "_PICTURE_RETRY_SECONDS", patience)
         assert settled(client, 1).json()["status"] == "failed"
         assert renders == [0, 1, 1]
 

@@ -76,7 +76,7 @@ export interface MediaItem {
   id: number;
   /**
    * Films in a listing (browse, a playlist): where this account left it — between 2 % and 95 % of its length, the
-   * start page's "Kontynuuj" rule (LibraryBrowser::withSavedPositions); absent otherwise.
+   * start page's "Kontynuuj" rule (MediaItem::withSavedPositions); absent otherwise.
    */
   position_ms?: number;
   progress?: number;
@@ -87,6 +87,8 @@ export interface MediaItem {
   title: string;
   artist: string | null;
   album: string | null;
+  /** The mark of the cover somebody gave it; null while it shows what the file has. */
+  artwork_revision?: string | null;
   year: string | null;
   genre: string | null;
   duration_ms: number | null;
@@ -117,6 +119,11 @@ export interface MediaItem {
   /** The rest of what ffprobe found, for the technical details panel. */
   probe?: MediaProbeDetails | null;
 }
+
+export type ItemWords = Pick<MediaItem, "title" | "artist" | "album" | "year" | "genre">;
+
+/** What an edit left a title with: the event `media:item-edited` carries it to whoever shows the title. */
+export type ItemEdited = ItemWords & Pick<MediaItem, "id" | "artwork_revision">;
 
 /** One selectable track inside a container, as ffprobe described it. */
 export interface MediaProbeTrack {
@@ -634,7 +641,7 @@ export interface CollectionRules {
 export type CollectionSort = "updated_desc" | "name_asc" | "name_desc" | "rating_desc" | "plays_desc" | "items_desc";
 
 /**
- * Orders a playlist's contents can be read in (server: CatalogActions::COLLECTION_SORTS). These are item orders,
+ * Orders a playlist's contents can be read in (server: Collections::COLLECTION_SORTS). These are item orders,
  * not the folder orders of the library: "position" is the order the owner arranged by hand and "random" needs a
  * seed to stay stable while paging.
  */
@@ -949,7 +956,9 @@ export interface AdminData {
   /** The last weekly cleaning of the caches; the first one only counts what the next will remove. */
   cache_cleaning?: { at: string; removed: boolean; bytes: number; refused: boolean } | null;
   /** What in the server's settings needs somebody's attention. */
-  notices?: Array<{ text: string; detail: string }>;
+  notices?: Array<{ text: string; detail: string; at?: string }>;
+  /** False when no mail server is set up: letters stay in files on the server, and a new account waits for an operator. */
+  sends_mail?: boolean;
 }
 export interface SubtitleCacheStatus {
   state: "idle" | "running" | "completed" | "failed" | "cancelled";
@@ -1052,6 +1061,7 @@ export interface AdminSettings {
   twofa_require_admins?: boolean;
   /** Panel only: after how many days without use a browser is signed out. */
   session_idle_days?: number;
+  unconfirmed_account_days?: number;
   title_lookup_enabled?: boolean;
   cache_cleaning?: boolean;
   /** Room for music turned into what browsers play; 0 when nothing is turned. */

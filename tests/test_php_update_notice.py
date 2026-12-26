@@ -3,19 +3,16 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+from php_runner import PHP_INTEGRATION, run_php
 
-BRIDGE = Path(__file__).resolve().parents[1] / "integrations" / "php" / "stage" / "bridge.php"
+BRIDGE = PHP_INTEGRATION / "stage" / "bridge.php"
 
 
 @pytest.fixture
 def ask(tmp_path: Path):
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
     # Only the entry point: an update in progress may have replaced no other file yet.
     stage = tmp_path / "integrations" / "php" / "stage"
     stage.mkdir(parents=True)
@@ -28,9 +25,9 @@ def ask(tmp_path: Path):
             marker.write_text(content, encoding="utf-8")
         code = (
             "register_shutdown_function(static function (): void { fwrite(STDERR, 'status=' . http_response_code()); });"
-            f"require {json.dumps(str(stage / 'bridge.php'))};"
+            "require $argv[1];"
         )
-        result = subprocess.run([php, "-r", code], capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+        result = run_php("-r", code, str(stage / "bridge.php"))
         status = result.stderr.rpartition("status=")[2]
         return int(status) if status.isdigit() else None, result.stdout
 

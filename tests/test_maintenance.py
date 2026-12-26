@@ -212,9 +212,7 @@ def test_the_command_line_rejects_an_unknown_step(
 def test_out_of_range_limits_are_refused_before_any_work_starts(
     option: str, two_roots: AppConfig, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The workers carry their own ranges and reject a bad value only once they
-    are reached — that is, after the scan and the metadata queue already ran.
-    Found on a clean install, where a wrong limit failed the run at its last step."""
+    """The workers carry their own ranges and reject a bad value only once they are reached, after the scan and the metadata queue."""
     from media_server import cli
 
     started: list[str] = []

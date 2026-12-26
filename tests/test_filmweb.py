@@ -48,7 +48,7 @@ def subject(title: str, year: int | None) -> SearchSubject:
         ("Apollo 13", "Apollo 13", False),
         ("Scary Movie 2", "Scary Movie 2", False),
         # Four digits are a title, not a part.
-        ("Blade Runner 2049", "Blade Runner", False),
+        ("Kettle Runner 2049", "Kettle Runner", False),
         ("2012", "2012", False),
         ("Batman Forever", "Batman", False),
     ],
@@ -164,9 +164,9 @@ def test_the_sole_match_rule_stays_narrow(candidates: list[Candidate], minutes: 
 
 
 def test_a_series_without_a_year_still_goes_to_a_person() -> None:
-    witcher = Candidate(40, "serial", "Wiedzmin", "The Witcher", 2019, None, (5,))
-    episode = SearchSubject(title="Wiedzmin", year=None, is_episode=True, group_key="wiedzmin")
-    assert not best_match(episode, [witcher]).accepted
+    herbalist = Candidate(40, "serial", "Zielarz", "The Herbalist", 2019, None, (5,))
+    episode = SearchSubject(title="Zielarz", year=None, is_episode=True, group_key="zielarz")
+    assert not best_match(episode, [herbalist]).accepted
 
 
 def test_cached_answers_do_not_share_a_file_across_alphabets_or_long_titles(tmp_path) -> None:
@@ -177,13 +177,13 @@ def test_cached_answers_do_not_share_a_file_across_alphabets_or_long_titles(tmp_
     client = FilmwebClient(cache_path=tmp_path, min_interval=0)
     long_title = "search-" + "a" * 200
     keys = ["search-война и мир", "search-七人の侍", "search-братья", long_title, long_title + "b",
-            "search-matrix", "search-matrix 2", "film-603"]
+            "search-meteor", "search-meteor 2", "film-603"]
     names = [client._cache_file(key).name for key in keys]
     assert len(set(names)) == len(keys)
     assert all(len(name) <= 90 and name.endswith(".json") for name in names)
     # Still readable where the key is, and the same name in every process (no hash()).
-    expected = "search-matrix-" + hashlib.sha256(b"search-matrix").hexdigest()[:20] + ".json"
-    assert client._cache_file("search-matrix").name == expected
+    expected = "search-meteor-" + hashlib.sha256(b"search-meteor").hexdigest()[:20] + ".json"
+    assert client._cache_file("search-meteor").name == expected
     assert client._cache_file("search-война и мир").name.startswith("search-")
 
     # An answer stored for one title is not read back for another.

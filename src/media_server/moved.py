@@ -1,9 +1,4 @@
-"""A file under a new name or in a new folder keeps its row, and with it everything people left on it.
-
-The catalogue knows a file by its path. What is inside says that a file nobody finds any more and one
-nobody has seen before are the same; only a pair with nothing to choose from is joined, because two
-copies share their content and a wrong guess would mix up the ratings of two files.
-"""
+"""A file under a new name or in a new folder keeps its row, and with it everything people left on it."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -95,8 +90,7 @@ def move_items(cursor: Any, moves: Iterable[tuple[Lost, Place]]) -> None:
         UPDATE media_items
         SET root_id = %s, relative_path = %s, path_hash = %s, directory_hash = %s, mime_type = %s, file_extension = %s,
             title = COALESCE(%s, title), mtime_ns = %s, last_seen_scan_id = %s,
-            catalog_status = IF(catalog_status = 'missing', 'ready', catalog_status),
-            indexed_at = CURRENT_TIMESTAMP(6), deleted_at = NULL
+            catalog_status = 'ready', deleted_at = NULL
         WHERE id = %s
         """,
         [
@@ -132,12 +126,7 @@ def _belongings(connection: Any, item_ids: Sequence[int]) -> set[int]:
 
 
 def join_earlier_moves(*, database: DatabaseConfig, apply: bool = False) -> dict[str, Any]:
-    """
-    Files whose name changed before scans recognised them, or whose library was taken off the list and added again.
-
-    Their ratings and places lie under a row nobody sees. The new row goes, and the old one takes its
-    place, only when nobody has left anything on the new one yet: the database deletes such things with it.
-    """
+    """Files whose name changed before scans recognised them, or whose library was taken off the list and added again."""
     report: dict[str, Any] = {"mode": "apply" if apply else "dry-run", "joined": 0, "folders": [], "left_alone": []}
     moves: dict[tuple[str, str], int] = defaultdict(int)
 

@@ -89,9 +89,7 @@ _DATABASE_NAME = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 # As BridgeConfigLoader::mailSecurity() reads them.
 _MAIL_SECURITY = frozenset({"starttls", "tls", "ssl", "smtps", "ssl/tls", "none"})
 
-# Base for relative project-internal paths (caches, bundled FFmpeg). Resolving them
-# against the source tree — not the CWD or the config file — keeps one private config
-# valid when the whole tree is moved out of DocumentRoot or deployed to /opt.
+# Base for relative project-internal paths (caches, bundled FFmpeg).
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 

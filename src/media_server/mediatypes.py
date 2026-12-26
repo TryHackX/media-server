@@ -1,18 +1,4 @@
-"""
-Which files are what, and what to call them over HTTP: one table for the whole server.
-
-Three lists used to answer the first question — the catalogue's, the
-thumbnailer's and the subtitle finder's — and they had drifted: a ``.vob`` was a
-film to the scanner and nothing at all to the thumbnailer, so 26 catalogued films
-could never get a picture. The second question was put to the operating system
-(``mimetypes``), which reads the Windows registry on one machine and
-``/etc/mime.types`` on another: the same ``.flac`` was ``audio/x-flac`` here and
-``audio/flac`` there, a transport stream was ``video/vnd.dlna.mpeg-tts``, a
-``.vob`` had no type, and on some systems an ``.ass`` subtitle was ``audio/aac``.
-
-Everything here is keyed by the lower-case extension with its dot, the way
-``Path.suffix.lower()`` gives it.
-"""
+"""Which files are what, and what to call them over HTTP: one table for the whole server."""
 
 from __future__ import annotations
 

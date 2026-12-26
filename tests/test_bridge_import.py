@@ -13,8 +13,8 @@ import unicodedata
 
 import pytest
 
-SONGS = ["Abba/Arrival/01 - Intro.mp3", "Abba/Arrival/02 - Money.mp3", "Queen/01 - Intro.mp3", "Queen/02 - Radio.mp3", "Loose.mp3"]
-MAC = unicodedata.normalize("NFD", "Queen/Łąka, Beyoncé & Žižka.mp3")
+SONGS = ["Abel/Arcades/01 - Intro.mp3", "Abel/Arcades/02 - Money.mp3", "Quill/01 - Intro.mp3", "Quill/02 - Radio.mp3", "Loose.mp3"]
+MAC = unicodedata.normalize("NFD", "Quill/Łąka, Bérénice & Žižka.mp3")
 SETUP = r"""
 $actions = new CatalogActions($db);
 $importer = new PlaylistImporter($db, $actions);
@@ -28,10 +28,10 @@ $found = static fn (array $import): array => array_map(static fn (array $e): arr
 def library(bridge_db, bridge_library):
     bridge_library.scan("music", "music", [*SONGS, MAC])
     bridge_db.user("author")
-    bridge_db.tag("Abba/Arrival/01 - Intro.mp3", title="Intro", artist="Abba")
-    bridge_db.tag("Abba/Arrival/02 - Money.mp3", title="Zły\x0btytuł; <b>", artist="Abba")
-    bridge_db.tag("Queen/01 - Intro.mp3", title="Intro", artist="Queen")
-    bridge_db.tag("Queen/02 - Radio.mp3", title="Radio", artist="Queen")
+    bridge_db.tag("Abel/Arcades/01 - Intro.mp3", title="Intro", artist="Abel")
+    bridge_db.tag("Abel/Arcades/02 - Money.mp3", title="Zły\x0btytuł; <b>", artist="Abel")
+    bridge_db.tag("Quill/01 - Intro.mp3", title="Intro", artist="Quill")
+    bridge_db.tag("Quill/02 - Radio.mp3", title="Radio", artist="Quill")
     bridge_db.execute("UPDATE media_items SET content_fingerprint = IF(relative_path = 'Loose.mp3', NULL, MD5(relative_path))")
     return bridge_db
 
@@ -46,7 +46,7 @@ def _list(bridge_db, *paths: str) -> int:
 
 @pytest.mark.parametrize("kind", ["m3u", "xspf"])
 def test_a_list_written_here_comes_back_whole_also_after_its_tags_changed(library, bridge_php, kind: str) -> None:
-    paths = ["Queen/02 - Radio.mp3", "Loose.mp3", "Abba/Arrival/02 - Money.mp3", "Abba/Arrival/01 - Intro.mp3"]
+    paths = ["Quill/02 - Radio.mp3", "Loose.mp3", "Abel/Arcades/02 - Money.mp3", "Abel/Arcades/01 - Intro.mp3"]
     made = _list(library, *paths)
     result = bridge_php.run(SETUP + f"""
     $file = $actions->exportCollection($me, {made}, '{kind}')['body'];
@@ -63,14 +63,14 @@ def test_a_list_written_here_comes_back_whole_also_after_its_tags_changed(librar
 
 @pytest.mark.parametrize("mark", ["#TRYHACKX-SOURCE:ms-another\n", ""])
 def test_a_number_from_another_catalogue_means_nothing_here(library, bridge_php, mark: str) -> None:
-    """A friend's list played whatever had those numbers here, and said that every track had been matched."""
+    """The numbers in a friend's list belong to the friend's catalogue."""
     ids = [library.item_id(path) for path in SONGS]
-    lines = [("Queen - Radio", ids[0]), ("Obcy - Nieznany", ids[1]), ("Intro", ids[3]), ("Loose", ids[2])]
+    lines = [("Quill - Radio", ids[0]), ("Obcy - Nieznany", ids[1]), ("Intro", ids[3]), ("Loose", ids[2])]
     file = "#EXTM3U\n" + mark + "".join(f"#EXTINF:9,{label}\n#TRYHACKX-FINGERPRINT:{'f' * 32}\ntryhackx:item:{number}\n" for label, number in lines)
     result = bridge_php.run(SETUP + f"$import = $read({json.dumps(file)}); out([$found($import), $import['counts']]);")
     found = {label: rest for label, *rest in result[0]}
     assert found == {
-        "Queen - Radio": [library.item_id("Queen/02 - Radio.mp3"), "title", "matched"], "Obcy - Nieznany": [None, None, "missing"],
+        "Quill - Radio": [library.item_id("Quill/02 - Radio.mp3"), "title", "matched"], "Obcy - Nieznany": [None, None, "missing"],
         # Two artists have an "Intro", and the file does not say whose it is.
         "Intro": [None, None, "ambiguous"], "Loose": [library.item_id("Loose.mp3"), "title", "matched"],
     }
@@ -79,15 +79,15 @@ def test_a_number_from_another_catalogue_means_nothing_here(library, bridge_php,
 
 def test_a_title_alone_is_a_question_even_when_only_one_artist_has_it(library, bridge_php) -> None:
     result = bridge_php.run(SETUP + r"""$e = $read("#EXTM3U\n#EXTINF:9,Radio\nnie/ma.mp3\n")['entries'][0]; out([$e['state'], array_column($e['candidates'], 'artist')]);""")
-    assert result == ["ambiguous", ["Queen"]]
+    assert result == ["ambiguous", ["Quill"]]
 
 
 def test_the_tags_tell_two_files_of_one_name_apart(library, bridge_php) -> None:
-    file = "#EXTM3U\n#EXTINF:9,Queen - Intro\nC:\\Muzyka\\01 - Intro.mp3\n01 - Intro.mp3\n" + unicodedata.normalize("NFC", MAC) + "\n"
+    file = "#EXTM3U\n#EXTINF:9,Quill - Intro\nC:\\Muzyka\\01 - Intro.mp3\n01 - Intro.mp3\n" + unicodedata.normalize("NFC", MAC) + "\n"
     result = bridge_php.run(SETUP + f"out($found($read({json.dumps(file, ensure_ascii=False)})));")
     assert sorted(result) == sorted([
-        ["Queen - Intro", library.item_id("Queen/01 - Intro.mp3"), "file_name", "matched"], ["01 - Intro.mp3", None, None, "ambiguous"],
-        ["Łąka, Beyoncé & Žižka.mp3", library.item_id(MAC), "file_name", "matched"],
+        ["Quill - Intro", library.item_id("Quill/01 - Intro.mp3"), "file_name", "matched"], ["01 - Intro.mp3", None, None, "ambiguous"],
+        ["Łąka, Bérénice & Žižka.mp3", library.item_id(MAC), "file_name", "matched"],
     ])
 
 
@@ -100,7 +100,7 @@ def test_a_title_named_twice_is_written_once_and_said(library, bridge_php) -> No
     assert result == [[[2, 1], [2, 1]], 2]
 
 
-RATED = {"Abba/Arrival/01 - Intro.mp3": (4.5, 0), "Abba/Arrival/02 - Money.mp3": (None, 1), "Queen/02 - Radio.mp3": (0.5, 1), "Loose.mp3": (3.0, 0)}
+RATED = {"Abel/Arcades/01 - Intro.mp3": (4.5, 0), "Abel/Arcades/02 - Money.mp3": (None, 1), "Quill/02 - Radio.mp3": (0.5, 1), "Loose.mp3": (3.0, 0)}
 
 
 @pytest.mark.parametrize(("kind", "separator"), [("csv", "semicolon"), ("csv", "comma"), ("json", "comma")])

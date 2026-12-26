@@ -210,7 +210,7 @@
       paint.fillRect(0, 0, 600, 600);
       paint.fillStyle = "#111";
       paint.font = "bold 160px sans-serif";
-      paint.fillText("ABBA", 60, 330);
+      paint.fillText("ABEL", 60, 330);
       // Where the visualizers look for it (visualizations/track.ts).
       document.querySelector(".audio-dock__artwork-image").src = canvas.toDataURL("image/png");
     },

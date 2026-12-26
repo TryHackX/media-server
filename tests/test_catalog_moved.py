@@ -97,14 +97,14 @@ def test_most_of_a_library_moved_at_once_goes_through_in_one_scan(bridge_db, bri
 
 def test_the_title_follows_the_file_only_where_it_came_from_it(bridge_db, bridge_library) -> None:
     bridge_library.scan("films", "mixed", ["film.mkv", "Song.mp3", "Tagged.mp3"])
-    bridge_db.tag("Tagged.mp3", title="Dancing Queen", artist="Abba")
+    bridge_db.tag("Tagged.mp3", title="Dancing Quill", artist="Abel")
     root = bridge_library.root_path("films")
-    for old, new in (("film.mkv", "Matrix (1999).mkv"), ("Song.mp3", "02 Song.mp3"), ("Tagged.mp3", "03 Tagged.mp3")):
+    for old, new in (("film.mkv", "Meteor (1999).mkv"), ("Song.mp3", "02 Song.mp3"), ("Tagged.mp3", "03 Tagged.mp3")):
         (root / old).rename(root / new)
     report = bridge_library.scan("films", "mixed", metadata_enabled=True)
     titles = {row["relative_path"]: row["title"] for row in bridge_db.rows("SELECT relative_path, title FROM media_items")}
     assert report["moved"] == 3
-    assert titles == {"Matrix (1999).mkv": "Matrix (1999)", "02 Song.mp3": "02 Song", "03 Tagged.mp3": "Dancing Queen"}
+    assert titles == {"Meteor (1999).mkv": "Meteor (1999)", "02 Song.mp3": "02 Song", "03 Tagged.mp3": "Dancing Quill"}
     assert bridge_db.value("SELECT release_year FROM media_items WHERE media_kind = 'video'") == 1999
 
 
@@ -203,7 +203,7 @@ def test_a_file_with_a_date_from_before_1970_does_not_stop_the_scan(bridge_db, b
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows takes a backslash for a folder")
 def test_a_file_under_a_name_with_a_backslash_is_known_by_its_content(bridge_db, bridge_library) -> None:
-    bridge_library.scan("music", "music", ["AC\\DC/Live/song.mp3"])
+    bridge_library.scan("music", "music", ["AB\\CD/Live/song.mp3"])
     assert bridge_db.value("SELECT content_fingerprint FROM media_items") is not None
 
 

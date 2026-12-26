@@ -525,8 +525,8 @@ export class AudioPlayer {
     const current = this.current();
     if (current?.id === update.id) {
       this.renderRating(current, !wasFavorite && current.favorite);
-      this.dock.updateTrack(current, previewUrl(current.id) + "&revision=" + Date.now());
-      this.describeToSystem(current, String(Date.now()));
+      this.dock.updateTrack(current, previewUrl(current.id, current.artwork_revision));
+      this.describeToSystem(current);
     }
     this.queuePanel.repaintRow(update.id);
     // The stored queue carries the track too, and is written only on changes now.
@@ -538,8 +538,8 @@ export class AudioPlayer {
   }
 
   /** The system's "now playing", with the cover the dock shows. */
-  private describeToSystem(item: MediaItem, revision = String(item.id)): void {
-    this.system.describe(item, new URL(`${previewUrl(item.id)}&revision=${revision}`, window.location.href).href);
+  private describeToSystem(item: MediaItem): void {
+    this.system.describe(item, new URL(previewUrl(item.id, item.artwork_revision), window.location.href).href);
   }
 
   private reportPosition(): void {
@@ -778,7 +778,7 @@ export class AudioPlayer {
     this.applyVolume();
     this.lastProgressSent = resumeSeconds;
     this.visualizer.announce({ title: item.title, artist: item.artist ?? "" });
-    this.dock.showTrack(item, previewUrl(item.id) + "&revision=" + item.id);
+    this.dock.showTrack(item, previewUrl(item.id, item.artwork_revision));
     this.renderRating(item);
     this.queuePanel.markCurrent();
     // Whoever shows this track elsewhere (a card of the library) marks it as the one playing.

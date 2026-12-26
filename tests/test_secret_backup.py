@@ -85,11 +85,12 @@ def test_a_wrong_passphrase_and_a_changed_file_are_both_refused() -> None:
     flipped[-1] ^= 1
     with pytest.raises(backup.BackupError, match="zmieniony"):
         backup.decrypt_bytes(bytes(flipped), PASSPHRASE)
-    # The header is authenticated too: weakening a parameter in it is a failed decryption.
-    weakened = sealed.replace(b'"n": 16384', b'"n": 32768')
-    assert weakened != sealed
-    with pytest.raises(backup.BackupError):
-        backup.decrypt_bytes(weakened, PASSPHRASE)
+    # The header is authenticated too: also a word in it that changes nothing about the key.
+    for word in (b'"n": 32768', b'"x": 1, "n": 16384'):
+        changed = sealed.replace(b'"n": 16384', word)
+        assert changed != sealed
+        with pytest.raises(backup.BackupError, match="zmieniony"):
+            backup.decrypt_bytes(changed, PASSPHRASE)
     with pytest.raises(backup.BackupError, match="THXBAK1"):
         backup.decrypt_bytes(b"PK\x03\x04 not ours", PASSPHRASE)
     with pytest.raises(backup.BackupError, match="nagłówek"):
@@ -244,12 +245,13 @@ def test_the_archive_restores_into_an_empty_folder_and_overwrites_nothing(tmp_pa
     assert (target / "database/dump.sql").read_bytes() == b"something newer"
 
 
-@pytest.mark.parametrize("name", ["../outside.txt", "/etc/passwd", "C:/Windows/x", "a\\..\\b"])
+@pytest.mark.parametrize("name", ["../outside.txt", "/etc/passwd", "C:/Windows/x", "a\\..\\b", "link"])
 def test_an_archive_that_tries_to_leave_its_folder_is_refused(tmp_path: Path, name: str) -> None:
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode="wb") as compressed, tarfile.open(fileobj=compressed, mode="w") as archive:
         info = tarfile.TarInfo(name)
-        info.size = 1
+        info.type, info.linkname = (tarfile.SYMTYPE, "/etc/passwd") if name == "link" else (tarfile.REGTYPE, "")
+        info.size = 0 if name == "link" else 1
         archive.addfile(info, io.BytesIO(b"x"))
     with pytest.raises(backup.BackupError, match="niedozwolony wpis"):
         backup.extract_archive(buffer.getvalue(), tmp_path / "out")

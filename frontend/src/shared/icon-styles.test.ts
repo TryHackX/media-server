@@ -26,9 +26,9 @@ test("every style id names a family and a weight", () => {
 });
 
 test("the server accepts exactly the styles the panel offers", () => {
-  const php = readFileSync(new URL("../../../integrations/php/CatalogActions.php", import.meta.url), "utf8");
+  const php = readFileSync(new URL("../../../integrations/php/AppSettings.php", import.meta.url), "utf8");
   const declared = php.match(/ICON_STYLES = \[([^\]]*)\]/);
-  assert.ok(declared, "CatalogActions::ICON_STYLES is missing");
+  assert.ok(declared, "AppSettings::ICON_STYLES is missing");
   const ids = [...declared[1].matchAll(/'([a-z-]+)'/g)].map((match) => match[1]);
   assert.deepEqual([...ids].sort(), [...ICON_STYLE_IDS].sort());
 });

@@ -18,9 +18,8 @@ final class CatalogTransferGateway
     private const SHORT_TTL_SECONDS = 900;
 
     /**
-     * For how long the bridge lets a browser keep the redirect to a preview: the
-     * grant's life less two minutes, so a kept redirect never points at a grant
-     * that has run out (the two clocks may differ, and the picture has to be
+     * For how long the bridge lets a browser keep the redirect to a preview: the grant's life less two minutes, so a
+     * kept redirect never points at a grant that has run out (the two clocks may differ, and the picture has to be
      * fetched after the redirect was).
      */
     public const THUMBNAIL_REDIRECT_SECONDS = TransferToken::MAX_TTL_SECONDS[TransferToken::PURPOSE_THUMB] - 120;
@@ -41,14 +40,12 @@ final class CatalogTransferGateway
     }
 
     /**
-     * A file to play inline or to download — the two things a listener asks for
-     * directly, and all a guest link ever hands out. Previews and compatibility
-     * mode have their own methods below, because each is a different grant: the
-     * transfer service opens a route only for the purpose sealed into the token.
+     * A file to play inline or to download — the two things a listener asks for directly, and all a guest link ever
+     * hands out.
      *
      * @return array{method:string,url:string,token:string,name:string,media_kind:string}
      */
-    public function file(LegacyIdentity $identity, int $mediaItemId, bool $inline, ?string $subject = null): array
+    public function file(Identity $identity, int $mediaItemId, bool $inline, ?string $subject = null): array
     {
         return $this->issue(
             $identity,
@@ -60,14 +57,12 @@ final class CatalogTransferGateway
     }
 
     /**
-     * A preview picture: a frame of a film, the cover art inside a track, or an
-     * image itself (the thumbnail route serves those as they are). The grant
-     * opens nothing else — a preview's address ends up in an `<img>`, and it must
-     * not double as a way to stream the whole file or to start a transcode.
+     * A preview picture: a frame of a film, the cover art inside a track, or an image itself (the thumbnail route serves
+     * those as they are).
      *
      * @return array{method:string,url:string,token:string,name:string,media_kind:string}
      */
-    public function thumbnail(LegacyIdentity $identity, int $mediaItemId): array
+    public function thumbnail(Identity $identity, int $mediaItemId): array
     {
         return $this->issue(
             $identity,
@@ -77,11 +72,9 @@ final class CatalogTransferGateway
         );
     }
 
-    /**
-     * @return array{method:string,url:string,token:string,name:string,media_kind:string}
-     */
+    /** @return array{method:string,url:string,token:string,name:string,media_kind:string} */
     private function issue(
-        LegacyIdentity $identity,
+        Identity $identity,
         int $mediaItemId,
         string $purpose,
         string $route,
@@ -135,20 +128,17 @@ final class CatalogTransferGateway
         return [
             'method' => 'GET',
             'url' => $this->baseUrl() . $route . rawurlencode($token),
-            'token' => $token,
             'name' => $name,
             'media_kind' => $item['media_kind'],
         ];
     }
 
     /**
-     * Compatibility mode: the one grant that opens transcoding, track probing
-     * and subtitles. Issued only to a group with `can_stream_compat`, and it
-     * carries that group's stream cap — which is why no other grant may open it.
+     * Compatibility mode: the one grant that opens transcoding, track probing and subtitles.
      *
      * @return array{method:string,url:string,token:string,name:string,media_kind:string}
      */
-    public function stereo(LegacyIdentity $identity, int $mediaItemId): array
+    public function stereo(Identity $identity, int $mediaItemId): array
     {
         if (!$this->isPrivileged($identity) && ($this->effective($identity)['can_stream_compat'] ?? false) !== true) {
             throw new BridgeAuthorizationException('Tryb zgodny (transkodowanie) jest wyłączony dla Twojej grupy.');
@@ -175,7 +165,7 @@ final class CatalogTransferGateway
      * @return array{method:string,url:string,form:array{token:string},name:string,count:int}
      */
     public function archive(
-        LegacyIdentity $identity,
+        Identity $identity,
         array $mediaItemIds,
         string $downloadName = 'media.zip',
         string $scope = 'selection'
@@ -190,10 +180,8 @@ final class CatalogTransferGateway
         }
         $this->assertDownloadScope($identity, $scope);
 
-        // A whitelist filters the archive rather than refusing it: the listener
-        // gets what they may have, and is told what was left behind. So does a
-        // name no token may carry (a line break in a file name), which used to
-        // take the whole archive down with it.
+        // A whitelist filters the archive rather than refusing it: the listener gets what they may have, and is told
+        // what was left behind.
         $allowed = $this->allowedExtensions($identity);
         $grantItems = [];
         $skipped = 0;
@@ -234,17 +222,12 @@ final class CatalogTransferGateway
     }
 
     /**
-     * The token for an archive: its file list sealed inline while that stays
-     * small, kept in `archive_manifests` and named by the token past that.
-     *
-     * Inline lists are what the transfer service has always read. Past
-     * INLINE_ARCHIVE_BYTES of list the token would outgrow its 64 KiB cap
-     * somewhere around 270 files, so the list is stored for the token's
-     * lifetime and the token carries its key, digest and length instead.
+     * The token for an archive: its file list sealed inline while that stays small, kept in `archive_manifests` and
+     * named by the token past that.
      *
      * @param list<array{root:string,path:string,archive_name:string}> $items
      */
-    private function sealArchive(LegacyIdentity $identity, array $items, string $name, int $maxDownloads): string
+    private function sealArchive(Identity $identity, array $items, string $name, int $maxDownloads): string
     {
         $list = json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         if (strlen($list) <= self::INLINE_ARCHIVE_BYTES) {
@@ -285,19 +268,8 @@ final class CatalogTransferGateway
         );
     }
 
-    /**
-     * Gate one kind of download on the caller's group.
-     *
-     * The four kinds are separate decisions: a single file, a set the listener
-     * ticked, a whole folder (a playlist counts as one), and the library root as
-     * a single archive.
-     *
-     * Public so a caller can ask before doing the work of collecting file
-     * identifiers: "your group may not do this" is a better answer than "that is
-     * too many files", and the root of a large library hits the archive cap long
-     * before it reaches the rights check.
-     */
-    public function assertDownloadScope(LegacyIdentity $identity, string $scope): void
+    /** Gate one kind of download on the caller's group. */
+    public function assertDownloadScope(Identity $identity, string $scope): void
     {
         if ($this->isPrivileged($identity)) {
             return;
@@ -319,7 +291,7 @@ final class CatalogTransferGateway
         }
     }
 
-    private function allowedExtensions(LegacyIdentity $identity): string
+    private function allowedExtensions(Identity $identity): string
     {
         if ($this->isPrivileged($identity)) {
             return '';
@@ -327,19 +299,15 @@ final class CatalogTransferGateway
         return (string) ($this->effective($identity)['download_extensions'] ?? '');
     }
 
-    private function assertExtensionAllowed(LegacyIdentity $identity, ?string $extension): void
+    private function assertExtensionAllowed(Identity $identity, ?string $extension): void
     {
         if (!PermissionGroups::allowsExtension($this->allowedExtensions($identity), $extension)) {
             throw new BridgeAuthorizationException('Twoja grupa nie może pobierać plików tego rodzaju.');
         }
     }
 
-    /**
-     * Refuse access to a library the caller's group does not cover.
-     *
-     * Roots are music, movies or mixed; a mixed root is reachable with either right.
-     */
-    public function assertLibraryAccess(LegacyIdentity $identity, string $rootKind): void
+    /** Refuse access to a library the caller's group does not cover. */
+    public function assertLibraryAccess(Identity $identity, string $rootKind): void
     {
         if ($this->isPrivileged($identity)) {
             return;
@@ -349,21 +317,8 @@ final class CatalogTransferGateway
         }
     }
 
-    /**
-     * Gate a non-inline transfer on the caller's rights and quotas, and record it.
-     *
-     * Rights come from the account's permission group. Two independent quotas
-     * apply: the group's own limit inside its window and the global limit inside
-     * the global window; both must pass, zero means unlimited. A quota counts
-     * **downloads**, not files: one file is one, and so is one archive, whatever
-     * it holds (the archive's own size is capped separately, at 1000 files).
-     * `item_count` records how many files a download carried — for whoever
-     * reads the ledger, not for the limit. Check and insert
-     * happen inside one transaction that locks the caller's user row, so two
-     * concurrent requests (two sessions, download managers) cannot both slip
-     * under the quota.
-     */
-    private function reserveDownload(LegacyIdentity $identity, string $kind, int $itemCount): void
+    /** Gate a non-inline transfer on the caller's rights and quotas, and record it. */
+    private function reserveDownload(Identity $identity, string $kind, int $itemCount): void
     {
         if ($this->isPrivileged($identity)) {
             return;
@@ -417,7 +372,7 @@ final class CatalogTransferGateway
         }
     }
 
-    private function maxConcurrentStreams(LegacyIdentity $identity): int
+    private function maxConcurrentStreams(Identity $identity): int
     {
         if ($this->isPrivileged($identity)) {
             return 0;
@@ -425,7 +380,7 @@ final class CatalogTransferGateway
         return max(0, (int) ($this->effective($identity)['max_concurrent_streams'] ?? 0));
     }
 
-    private function maxConcurrentDownloads(LegacyIdentity $identity): int
+    private function maxConcurrentDownloads(Identity $identity): int
     {
         if ($this->isPrivileged($identity)) {
             return 0;
@@ -457,13 +412,13 @@ final class CatalogTransferGateway
         return [$limit, $window];
     }
 
-    private function isPrivileged(LegacyIdentity $identity): bool
+    private function isPrivileged(Identity $identity): bool
     {
         return $identity->isOperator();
     }
 
     /** @return array<string, bool|int|string> */
-    private function effective(LegacyIdentity $identity): array
+    private function effective(Identity $identity): array
     {
         return $this->effective[$identity->userId] ??= $this->permissionGroups()->effective($identity->userId);
     }

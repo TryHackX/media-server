@@ -9,22 +9,8 @@ use PDO;
 /**
  * One folder or one playlist, handed to somebody who has no account here.
  *
- * The whole design rests on a single decision: a guest link does not create a
- * visitor with rights of their own. It **acts as its author**. Opening a link
- * resolves it to the account that made it, and every listing and every transfer
- * then runs through the ordinary gateway with that identity — same library
- * access, same extension whitelist, same download accounting. A guest can never
- * reach anything its author could not, and there is no second permission system
- * to keep in step with the first.
- *
- * On top of that the link adds its own three limits, which are the only things
- * it knows how to say no about: it names one target, it expires, and it counts
- * downloads against a budget. Playing something inline is not a download and is
- * not counted — a link meant for listening should not run out because somebody
- * listened.
- *
- * The token is generated here, shown once, and stored only as a SHA-256. What is
- * in the database cannot be turned back into a working link.
+ * Only the hash of a token is kept, so whoever reads the database opens nothing with it, and the database's clock decides
+ * when a link is over: PHP's may stand in another time zone.
  */
 final class GuestLinks
 {
@@ -45,14 +31,7 @@ final class GuestLinks
     {
     }
 
-    /**
-     * The whole feature behind one switch, off until an operator says otherwise.
-     *
-     * It is checked on **every** path, not only when a link is made: turning it
-     * off has to stop the links that are already out there, otherwise the switch
-     * is a suggestion. A link the owner regrets is exactly the case this exists
-     * for, and telling them "the new ones will not work" would be no answer.
-     */
+    /** The whole feature behind one switch, off until an operator says otherwise. */
     public function enabled(): bool
     {
         $statement = $this->database->prepare(
@@ -79,7 +58,7 @@ final class GuestLinks
      * @param array<string, mixed> $payload
      * @return array{token:string,url:string,expires_at:string,max_downloads:int,label:string}
      */
-    public function issue(LegacyIdentity $identity, array $payload, string $baseUrl): array
+    public function issue(Identity $identity, array $payload, string $baseUrl): array
     {
         $this->assertEnabled();
         if ($identity->isGuest) {
@@ -101,12 +80,11 @@ final class GuestLinks
         if (!is_int($maxDownloads) || $maxDownloads < 0 || $maxDownloads > 10000) {
             throw new BridgeRequestException('Limit pobrań musi mieścić się w zakresie 0–10000.');
         }
-        // Checked as the author, now, rather than when a guest arrives: a link to
-        // something you cannot reach should fail while you are still looking at
-        // the button, not silently a week later in somebody else's browser.
+        // Checked as the author, now, rather than when a guest arrives: a link to something you cannot reach should
+        // fail while you are still looking at the button, not silently a week later in somebody else's browser.
         $label = $this->assertTarget($identity, $kind, $targetId);
 
-        $token = rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=');
+        $token = Encoding::base64Url(random_bytes(24));
         $statement = $this->database->prepare(
             'INSERT INTO guest_links (token_hash, created_by, target_kind, target_id, label,
                                       max_downloads, expires_at)
@@ -137,12 +115,9 @@ final class GuestLinks
     /**
      * Links this account has handed out, newest first, and how many there are.
      *
-     * The list stops at MINE_LIMIT; `total` is there so the page can say so
-     * instead of showing fifty links as if they were all of them.
-     *
      * @return array{links: array<int, array<string, mixed>>, total: int, limit: int}
      */
-    public function mine(LegacyIdentity $identity): array
+    public function mine(Identity $identity): array
     {
         $count = $this->database->prepare('SELECT COUNT(*) FROM guest_links WHERE created_by = :author');
         $count->execute(['author' => $identity->userId]);
@@ -180,7 +155,7 @@ final class GuestLinks
     }
 
     /** Kept as rows, so that the list still shows what happened. */
-    public function revoke(LegacyIdentity $identity, array $payload): array
+    public function revoke(Identity $identity, array $payload): array
     {
         $all = ($payload['all'] ?? false) === true;
         $id = $payload['link_id'] ?? null;
@@ -221,10 +196,6 @@ final class GuestLinks
     /**
      * A transfer for one item of the link, as the link's author.
      *
-     * The item is checked against the link's own contents first: a token for one
-     * folder must not become a key to the catalogue by way of an identifier
-     * typed into the request.
-     *
      * @return array<string, mixed>
      */
     public function transfer(
@@ -236,22 +207,14 @@ final class GuestLinks
         [$link, $identity] = $this->resolve($token);
         // The rights are the author's; the places among those who listen at once are the guests' own.
         $subject = 'link:' . $link['id'];
-        // Asked of the target itself, through the same rules as the listing,
-        // rather than looked up in the first page of it: a file past the
-        // listing's limit is still part of what was shared.
+        // Asked of the target itself, through the same rules as the listing, rather than looked up in the first page
+        // of it: a file past the listing's limit is still part of what was shared.
         if ($this->listing($link, $identity, 1, $mediaItemId)['items'] === []) {
             throw new CatalogItemNotFoundException('Ten plik nie należy do udostępnienia.');
         }
         if (!$inline) {
-            // `max_downloads` is how many downloads the link allows, and **zero
-            // means none** — a link handed out for listening should not quietly
-            // double as a way to take the files away. "No limit" is expressed as
-            // the largest budget the validator accepts rather than as a magic
-            // zero, so every value in the column reads the same way.
-            //
-            // Claimed in one conditional UPDATE, not read and then incremented:
-            // between the read and the write, twenty parallel requests against a
-            // one-download link all saw "0 used" and all got a token.
+            // `max_downloads` is how many downloads the link allows, and **zero means none** — a link handed out for
+            // listening should not quietly double as a way to take the files away.
             $claim = $this->database->prepare(
                 'UPDATE guest_links
                     SET downloads_used = downloads_used + 1, last_used_at = CURRENT_TIMESTAMP(6)
@@ -281,22 +244,15 @@ final class GuestLinks
     /**
      * Token to link and author, or a refusal that says nothing useful.
      *
-     * Expired, revoked and unknown all answer the same way on purpose: a visitor
-     * fishing for valid tokens learns nothing from the difference.
-     *
-     * @return array{0: array<string, mixed>, 1: LegacyIdentity}
+     * @return array{0: array<string, mixed>, 1: Identity}
      */
     private function resolve(string $token): array
     {
         $this->assertEnabled();
         if (preg_match('/^[A-Za-z0-9_-]{16,64}$/D', $token) !== 1) {
-            throw new CatalogItemNotFoundException('Ten link wygasł albo nie istnieje.');
+            throw new CatalogItemNotFoundException(self::GONE);
         }
-        // Expiry is decided in the database, not in PHP. The timestamp is
-        // written by MySQL's clock and read back as a bare local string; parsing
-        // it here compares it against PHP's clock, and the two run in different
-        // time zones on this machine — a link "expired a minute ago" looked two
-        // hours fresh. One clock, one comparison, no arithmetic.
+        // Expiry is decided in the database, not in PHP.
         $statement = $this->database->prepare(
             'SELECT g.*, u.id AS author_id, u.username, u.role, u.is_guest, u.is_active, u.disabled_at
                FROM guest_links g
@@ -312,20 +268,19 @@ final class GuestLinks
         if (!is_array($row) || (int) $row['is_active'] !== 1 || $row['disabled_at'] !== null) {
             throw new CatalogItemNotFoundException(self::GONE);
         }
-        $identity = new LegacyIdentity(
+        $identity = new Identity(
             (int) $row['author_id'],
             (string) $row['username'],
             (string) $row['role'],
             (int) $row['is_guest'] === 1
         );
-        // What made the link legal when it was issued has to still hold: an
-        // author who may no longer share, or who is now a guest account, has
-        // no links. The target is checked by the listing itself (below).
+        // What made the link legal when it was issued has to still hold: an author who may no longer share, or who is
+        // now a guest account, has no links.
         try {
             if ($identity->isGuest) {
                 throw new BridgeAuthorizationException('Konto gościa nie może udostępniać.');
             }
-            (new CatalogActions($this->database))->assertCanShare($identity);
+            (new Access($this->database))->assertCanShare($identity);
         } catch (BridgeAuthorizationException) {
             throw new CatalogItemNotFoundException(self::GONE);
         }
@@ -333,27 +288,17 @@ final class GuestLinks
     }
 
     /**
-     * The files behind the link as its author may see them now, as titles and
-     * durations and nothing else, plus how many there are in all.
-     *
-     * Rights are read here, on every visit, not only when the link was made.
-     * Checked once, a link outlived every reason it had been allowed: a
-     * playlist its owner had stopped sharing stayed readable to anybody holding
-     * a link to it, and so did a folder of a library the author had lost.
-     * Whatever the reason a check fails for, the visitor hears the same thing
-     * as for an expired link.
-     *
-     * With `$onlyItem` the answer is that one item or nothing — the question a
-     * transfer asks — read through the very same rules.
+     * The files behind the link as its author may see them now, as titles and durations and nothing else, plus how many
+     * there are in all.
      *
      * @param array<string, mixed> $link
      * @return array{items: array<int, array{id:int,title:string,artist:string|null,media_kind:string,duration_ms:int}>, total: int}
      */
-    private function listing(array $link, LegacyIdentity $identity, int $limit, ?int $onlyItem = null): array
+    private function listing(array $link, Identity $identity, int $limit, ?int $onlyItem = null): array
     {
         try {
             if ((string) $link['target_kind'] === 'collection') {
-                $read = (new CatalogActions($this->database))
+                $read = (new Collections($this->database))
                     ->guestCollection($identity, (int) $link['target_id'], $limit, $onlyItem);
                 $rows = $read['items'];
                 $total = $read['total'];
@@ -376,12 +321,12 @@ final class GuestLinks
     }
 
     /**
-     * A shared folder's playable files, after checking the folder is still
-     * there and still in a library its author can reach.
+     * A shared folder's playable files, after checking the folder is still there and still in a library its author can
+     * reach.
      *
      * @return array{0: list<array<string, mixed>>, 1: int}
      */
-    private function folderListing(LegacyIdentity $identity, int $directoryId, int $limit, ?int $onlyItem): array
+    private function folderListing(Identity $identity, int $directoryId, int $limit, ?int $onlyItem): array
     {
         $folder = $this->database->prepare(
             'SELECT md.root_id, md.path_hash, md.relative_path, mr.media_kind
@@ -394,14 +339,9 @@ final class GuestLinks
         if (!is_array($row) || !in_array((string) $row['media_kind'], ['music', 'movies'], true)) {
             throw new CatalogItemNotFoundException(self::GONE);
         }
-        (new CatalogActions($this->database))->assertLibraryAccess($identity, (string) $row['media_kind']);
+        (new Access($this->database))->assertLibraryAccess($identity, (string) $row['media_kind']);
 
-        // One arm, not `directory_hash = ? OR relative_path LIKE ?`: the OR kept
-        // MySQL off both indexes (LibraryBrowser::subtreeSql has the numbers).
-        // A folder is its path prefix, compared byte for byte as well so that a
-        // link to `Cafe` never opens what lies in `Café`; the root is its own
-        // files only — a link to the root folder shares those, as it always
-        // has, not the whole library.
+        // One condition for the folder and everything under it: joined with OR to the folder's own, neither index would be used.
         $isRoot = (string) $row['relative_path'] === '';
         $pattern = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string) $row['relative_path']) . '/%';
         $scope = 'mi.root_id = :root_id AND '
@@ -447,7 +387,7 @@ final class GuestLinks
     }
 
     /** The target must exist and belong to (or be readable by) the author. */
-    private function assertTarget(LegacyIdentity $identity, string $kind, int $targetId): string
+    private function assertTarget(Identity $identity, string $kind, int $targetId): string
     {
         if ($kind === 'collection') {
             $statement = $this->database->prepare(
@@ -459,12 +399,9 @@ final class GuestLinks
             if (!is_array($row)) {
                 throw new CatalogItemNotFoundException('Playlista nie istnieje.');
             }
-            // Read once the way every visit will read it (guestCollection): the
-            // library, and for somebody else's list the right to browse other
-            // people's. Without the second check an account lacking that right
-            // could make a link to a shared list — a link that was dead on its
-            // first visit, and every one after.
-            (new CatalogActions($this->database))->guestCollection($identity, $targetId, 1);
+            // Read once the way every visit will read it (guestCollection): the library, and for somebody else's list
+            // the right to browse other people's.
+            (new Collections($this->database))->guestCollection($identity, $targetId, 1);
             return (string) $row['name'];
         }
         $statement = $this->database->prepare(
@@ -487,7 +424,7 @@ final class GuestLinks
         if (!in_array($rootKind, ['music', 'movies'], true)) {
             throw new BridgeRequestException('Tego katalogu nie można udostępnić linkiem.');
         }
-        (new CatalogActions($this->database))->assertLibraryAccess($identity, $rootKind);
+        (new Access($this->database))->assertLibraryAccess($identity, $rootKind);
         return (string) $row['name'];
     }
 }

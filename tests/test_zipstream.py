@@ -56,10 +56,16 @@ def test_an_archive_with_everything_in_it_has_no_note(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("raw", "name"), [
     ("What If .../01.mp3", "What If/01.mp3"), ("...Baby One More Time/01.mp3", "...Baby One More Time/01.mp3"), ("CON/aux.mp3", "_CON/_aux.mp3"),
-    ("com1", "_com1"), ("Console.mp3", "Console.mp3"), ("Lpt9.tar.gz", "_Lpt9.tar.gz"), (" . /x", "file/x"),
+    ("com1", "_com1"), ("Console.mp3", "Console.mp3"), ("Lpt9.tar.gz", "_Lpt9.tar.gz"), (" . /x", "file/x"), ("AB\\CD/a:b?.txt", "AB/CD/ab.txt"),
 ])
 def test_names_in_an_archive_unpack_on_windows(raw: str, name: str) -> None:
     assert safe_archive_name(raw, {}) == name
+
+
+def test_files_of_one_name_all_stand_in_the_archive() -> None:
+    seen: dict[str, int] = {}
+    names = [safe_archive_name(raw, seen) for raw in ("a (2).txt", "a.txt", "a.txt", "a.txt", "a.txt")]
+    assert names == ["a (2).txt", "a.txt", "a (1).txt", "a (3).txt", "a (4).txt"]
 
 
 def test_single_large_entry_forces_zip64_without_buffering(

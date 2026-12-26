@@ -1,7 +1,8 @@
 # Subtitles
 
-How the server makes subtitles, and what to watch when changing it. The code in `src/media_server/`: `stereo.py` (text),
-`subtitle_pictures.py` (pictures), `subtitle_jobs.py` (the background work). What is ready lies in `runtime/subtitles`.
+How the server makes subtitles, and what to watch when changing it. The code in `src/media_server/`: `media_info.py` (what a film holds),
+`sidecars.py` (files beside it), `webvtt.py` (text), `subtitle_pictures.py` (pictures), `subtitle_jobs.py` (the background work). What is
+ready lies in `runtime/subtitles`.
 
 ## Where they come from
 

@@ -19,6 +19,8 @@ interface PreviewSource {
   /** The item whose own thumbnail this is, when there are no candidates. */
   itemId: number | null;
   kind: MediaItem["media_kind"] | null;
+  /** The mark of a cover of its own (`artwork_revision`). */
+  revision?: string | null;
   /** The glyph shown until (or instead of) a picture. */
   fallback: IconName;
   /** A folder's or a playlist's pictures; each is tried, a missing one hands over to the next. */
@@ -83,13 +85,14 @@ export function createPreviews(): Previews {
     if (usable.length === 0 && source.itemId !== null && supportsThumbnail(source.kind)) {
       usable.push({ id: source.itemId, kind: source.kind as MediaKind });
     }
-    const sources = usable.map((candidate) => previewUrl(candidate.id));
+    const sources = usable.map((candidate) => previewUrl(candidate.id, candidate.id === source.itemId ? source.revision : null));
     if (source.leadUrl) sources.unshift(source.leadUrl);
     const slideshow = source.slideshow === true && sources.length > 1;
     if (slideshow) {
+      // The first is the one the server chose (a poster); the rest come in any order.
       const entropy = crypto.getRandomValues(new Uint32Array(sources.length));
-      for (let index = sources.length - 1; index > 0; index -= 1) {
-        const target = (entropy[index] ?? 0) % (index + 1);
+      for (let index = sources.length - 1; index > 1; index -= 1) {
+        const target = 1 + (entropy[index] ?? 0) % index;
         const current = sources[index]!;
         sources[index] = sources[target]!;
         sources[target] = current;

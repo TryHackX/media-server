@@ -9,18 +9,11 @@ from typing import Any
 
 from .config import AppConfig
 from .database import connect_rows
+from .ffmpeg_process import StereoTranscodeError
+from .media_info import probe_media_info_patiently
 from .paths import PathAccessError, ResolvedItem, resolve_item
 from .security import GrantItem
-from .stereo import (
-    WEBVTT_VERSION,
-    StereoTranscodeError,
-    external_subtitle_path,
-    extract_film_webvtt,
-    extract_subtitle_webvtt,
-    invalidate_subtitle_cache,
-    probe_media_info_patiently,
-    subtitle_cache_file,
-)
+from .sidecars import external_subtitle_path
 from .subtitle_pictures import (
     _PICTURE_RENDER_VERSION,
     _RESTAMPED_RENDER_VERSION,
@@ -28,25 +21,22 @@ from .subtitle_pictures import (
     render_film_pictures,
     sweep_stale_work,
 )
+from .webvtt import (
+    WEBVTT_VERSION,
+    extract_film_webvtt,
+    extract_subtitle_webvtt,
+    invalidate_subtitle_cache,
+    subtitle_cache_file,
+)
 
-# Bumping this discards the record and walks everything again, which is what
-# should happen if what "done" means ever changes. "Done" includes the words and
-# the picture subtitles, so their versions are part of it: a record written before
-# pictures were rendered at all would keep a normal pass away from them for
-# good. Version 3: transport and program streams render under a new key (their
-# cues were early), so a film recorded as done under the old one has to be walked
-# again. Re-walking costs one probe per film; tracks already converted are found
-# in the cache and left alone.
+# Bumping this discards the record and walks everything again, which is what should happen if what "done" means ever
+# changes.
 _STATE_VERSION = f"3/{_PICTURE_RENDER_VERSION}/{_RESTAMPED_RENDER_VERSION}/{WEBVTT_VERSION}"
 
-# How often the record is written out. Often enough that a service restarted
-# mid-run loses seconds of work rather than minutes; rarely enough that the walk
-# is not one file write per film.
+# How often the record is written out.
 _STATE_EVERY = 25
 
-# Films in flight at once: one being read while the one before it is drawn. The
-# disk is held by one of them at a time (the semaphore), so the second is never a
-# second read competing with the first — it is the CPU work of the first.
+# Films in flight at once: one being read while the one before it is drawn.
 _FILMS_IN_FLIGHT = 2
 
 # How many of a run's failures its status keeps: the latest few, enough to see
@@ -66,13 +56,7 @@ def _failed(
     codec: str | None = None,
     exc_info: bool = False,
 ) -> None:
-    """Count one failure, keep it among the latest, and log it: one line per film or track.
-
-    The first full run counted 48 errors and wrote down none of them; finding out
-    what they were took a census of the catalogue. ``film`` is ``root/relative
-    path``; ``track`` and ``codec`` are absent when the film as a whole failed
-    (not on disk, not described, an exception).
-    """
+    """Count one failure, keep it among the latest, and log it: one line per film or track."""
     status["errors"] = int(status.get("errors", 0)) + 1
     root, _, relative_path = film.partition("/")
     entry = {
@@ -121,13 +105,7 @@ def _catalog_videos(config: AppConfig, root_slug: str | None, item_ids: list[int
 
 
 def _resolved(config: AppConfig, root_slug: str, relative_path: str) -> ResolvedItem | None:
-    """A catalogued film on the disk, by the same rules every transfer goes by (paths.resolve_item).
-
-    This used to be a second reading of the path, with a habit of its own: it
-    turned every backslash into a separator on every system, so on Linux — where
-    a backslash is just a character — a film with one in its name was "not on
-    disk" to the subtitle job and played fine everywhere else.
-    """
+    """A catalogued film on the disk, by the same rules every transfer goes by (paths.resolve_item)."""
     try:
         return resolve_item(GrantItem(root=root_slug, path=relative_path), config.roots)
     except PathAccessError:
@@ -139,14 +117,7 @@ def _state_path(config: AppConfig) -> Path:
 
 
 def _load_state(config: AppConfig) -> dict[str, str]:
-    """
-    Which films have already been walked, and what they looked like at the time.
-
-    Without this the job re-probed every film on every run: finding out whether
-    a film's subtitles are cached costs an ffprobe, and paying it 6,617 times to
-    learn that the answer is "yes, all of them" is most of what made a second
-    pass slow. A restart used to start from the beginning for the same reason.
-    """
+    """Which films have already been walked, and what they looked like at the time."""
     try:
         raw = json.loads(_state_path(config).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -188,11 +159,7 @@ async def _warm_text(
     refresh: bool,
     film: str = "",
 ) -> int:
-    """Convert the film's text tracks; how many failed.
-
-    The embedded ones go in one read of the film. Sidecar files are their own
-    small files and are converted one by one, keyed by the sidecar itself.
-    """
+    """Convert the film's text tracks; how many failed."""
     failed = 0
     tracks = [track for track in info.get("subtitle_tracks", []) if track.get("supported") and not track.get("image")]
     embedded = [int(track["index"]) for track in tracks if track.get("source") != "external"]
@@ -241,14 +208,7 @@ async def _warm_pictures(
     refresh: bool,
     film: str = "",
 ) -> int:
-    """Render the film's picture tracks — one read for all of them; how many failed.
-
-    Text tracks and sidecars become WebVTT; picture tracks become the pictures
-    the player lays over the film. Both are warmed here, because this pass is
-    where the seconds are affordable — a film with a PGS track costs about half a
-    minute to render, and a viewer who picks those subtitles afterwards waits for
-    nothing.
-    """
+    """Render the film's picture tracks — one read for all of them; how many failed."""
     pictures = [track for track in info.get("subtitle_tracks", []) if track.get("image")]
     if not pictures:
         return 0
@@ -271,9 +231,7 @@ async def _warm_pictures(
             # can still be recorded as done.
             status["empty_tracks"] = status.get("empty_tracks", 0) + 1
         else:
-            # One track that failed used to end the whole film: every track after
-            # it went unrendered, run after run. It is counted and tried again
-            # next run; the film goes on.
+            # One track that failed used to end the whole film: every track after it went unrendered, run after run.
             _failed(status, film, result.state, result.error, track=index, codec=codecs.get(index))
             failed += 1
     return failed
@@ -289,11 +247,7 @@ async def warm_subtitle_cache(
     refresh: bool,
     renders: asyncio.Semaphore | None = None,
 ) -> None:
-    """Walk the films and fill the subtitle cache, reading each film once.
-
-    ``semaphore`` is this job's own hold on the disk — not the viewers': a run
-    that takes hours must never be the reason somebody's subtitles wait.
-    """
+    """Walk the films and fill the subtitle cache, reading each film once."""
     rows = await asyncio.to_thread(_catalog_videos, config, root_slug, item_ids)
     done = await asyncio.to_thread(_load_state, config)
     if refresh:
@@ -327,16 +281,12 @@ async def warm_subtitle_cache(
                 async with semaphore:
                     info, problem = await probe_media_info_patiently(item, config.stereo)
                 if problem is not None:
-                    # Nothing embedded is known, so nothing embedded is converted
-                    # — which used to pass for a film with nothing in it. Subtitle
-                    # files beside the film are known regardless and still are.
+                    # Nothing embedded is known, so nothing embedded is converted — which used to pass for a film with
+                    # nothing in it.
                     _failed(status, key, "probe_failed", problem)
                 failed = await _warm_text(item, info, config, status, semaphore, refresh, key)
                 failed += await _warm_pictures(item, info, config, status, semaphore, drawing, refresh, key)
-                # Only a film that got all the way through is recorded as done. One
-                # with a failed track is left out so the next run tries it again,
-                # and so is one whose probe failed: it listed no embedded track at
-                # all, and "done" would hide them for good.
+                # Only a film that got all the way through is recorded as done.
                 if failed == 0 and problem is None:
                     done[key] = _fingerprint(item)
                     since_save += 1

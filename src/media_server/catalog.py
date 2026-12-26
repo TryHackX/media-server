@@ -69,15 +69,7 @@ class DiscoveredDirectory:
 
 @dataclass(frozen=True, slots=True)
 class SkippedEntry:
-    """Something the walk stepped over instead of letting it end the scan.
-
-    ``where`` is the path as it can be written (``_shown``): the usual reason to
-    skip is a name that cannot be encoded, and that name would break the very log
-    line meant to report it.
-
-    ``unread`` is the path of a folder or a file that is there and could not be
-    looked at, or of a folder that was away: what the catalogue knows of it stays.
-    """
+    """Something the walk stepped over instead of letting it end the scan."""
 
     where: str
     reason: str
@@ -114,12 +106,9 @@ class ExistingItem:
     id: int
     size_bytes: int | None
     mtime_ns: int | None
-    catalog_status: str
     deleted: bool
     directory_hash: bytes | None = b""
-    """Version of the stored audio tags (metadata_json.audio.schema)."""
     metadata_schema: int = 0
-    """Version of the stored ffprobe result (metadata_json.video.schema)."""
     probe_schema: int = 0
     media_kind: str = ""
     relative_path: str = ""
@@ -137,11 +126,7 @@ def _path_hash(root_slug: str, relative_path: str) -> bytes:
 def _is_reparse_or_symlink(entry: os.DirEntry[str]) -> bool:
     if entry.is_symlink():
         return True
-    try:
-        entry_stat = entry.stat(follow_symlinks=False)
-    except OSError:
-        raise
-    attributes = getattr(entry_stat, "st_file_attributes", 0)
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     return bool(reparse_flag and attributes & reparse_flag)
 
@@ -208,10 +193,7 @@ def discover_catalog(
     identity = _root_identity(canonical_root)
     at_drive = canonical_root.parent == canonical_root
 
-    # Whatever is not seen is marked missing at the end. So a folder that is there
-    # and cannot be read is named (`unread`), and one that went away while the walk
-    # was going on is looked for once more when it is over: a disk that blinked
-    # looks the same as a folder somebody deleted.
+    # Whatever is not seen is marked missing at the end.
     disappeared: list[tuple[Path, str]] = []
     pending = [canonical_root]
     while pending:
@@ -315,10 +297,6 @@ def classify_item(
     )
     if not same_file:
         return "updated"
-    if existing.catalog_status in {"missing", "pending"}:
-        return "updated"
-    if existing.catalog_status == "error" and metadata_enabled:
-        return "updated"
     if metadata_enabled and candidate.media_kind == "audio" and existing.metadata_schema < TAG_SCHEMA:
         return "updated"
     # A file whose bytes did not move still needs re-reading when what we extract
@@ -354,7 +332,6 @@ def _validate_schema(connection: Any, database_name: str) -> None:
             "root_id",
             "path_hash",
             "last_seen_scan_id",
-            "last_error",
             # Migration 049. The column fills itself (its default is "now"); the
             # scan names it only to hand a renamed file its old date back.
             "created_at",
@@ -421,7 +398,7 @@ def _load_existing(connection: Any, root_id: int | None) -> dict[bytes, Existing
     with connection.cursor() as cursor:
         cursor.execute(
             """
-            SELECT id, path_hash, directory_hash, size_bytes, mtime_ns, catalog_status, deleted_at,
+            SELECT id, path_hash, directory_hash, size_bytes, mtime_ns, deleted_at,
                    media_kind, relative_path, content_fingerprint, title,
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.audio.schema')), 0) AS metadata_schema,
                    COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.video.schema')), 0) AS probe_schema
@@ -436,7 +413,6 @@ def _load_existing(connection: Any, root_id: int | None) -> dict[bytes, Existing
             id=int(row["id"]),
             size_bytes=int(row["size_bytes"]) if row["size_bytes"] is not None else None,
             mtime_ns=int(row["mtime_ns"]) if row["mtime_ns"] is not None else None,
-            catalog_status=str(row["catalog_status"]),
             deleted=row["deleted_at"] is not None,
             directory_hash=bytes(row["directory_hash"]) if row["directory_hash"] is not None else None,
             metadata_schema=int(row["metadata_schema"] or 0),
@@ -450,26 +426,14 @@ def _load_existing(connection: Any, root_id: int | None) -> dict[bytes, Existing
     }
 
 
-# Placeholders only in VALUES: that is what lets PyMySQL send a batch as one
-# multi-row INSERT instead of one statement per row. ``indexed_at`` and
-# ``deleted_at`` come from their column defaults (now, NULL) on a new row and are
-# set explicitly on an existing one.
-#
-# ``content_fingerprint`` is assigned first, while ``size_bytes`` and ``mtime_ns``
-# still hold the old values — MySQL and MariaDB run these assignments left to
-# right. A file whose size or time moved is another file, and the fingerprint of
-# the one it replaced must not go on describing it.
+# Placeholders only in VALUES: that is what lets PyMySQL send a batch as one multi-row INSERT. The fingerprint is set first,
+# while the row still holds the old size and time: these assignments run from left to right.
 _UPSERT_SQL = """
     INSERT INTO media_items (
       root_id, relative_path, path_hash, directory_hash, media_kind, mime_type, file_extension,
-      title, artist, album, duration_ms, size_bytes, mtime_ns,
-      metadata_json, catalog_status, last_seen_scan_id, last_error
+      title, size_bytes, mtime_ns, catalog_status, last_seen_scan_id
     )
-    VALUES (
-      %s, %s, %s, %s, %s, %s, %s,
-      %s, %s, %s, %s, %s, %s,
-      %s, %s, %s, %s
-    )
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
       content_fingerprint = IF(
         media_items.size_bytes <=> VALUES(size_bytes) AND media_items.mtime_ns <=> VALUES(mtime_ns),
@@ -481,20 +445,11 @@ _UPSERT_SQL = """
       media_kind = VALUES(media_kind),
       mime_type = VALUES(mime_type),
       file_extension = VALUES(file_extension),
-      title = CASE
-        WHEN VALUES(metadata_json) IS NULL THEN COALESCE(media_items.title, VALUES(title))
-        ELSE COALESCE(VALUES(title), media_items.title)
-      END,
-      artist = COALESCE(VALUES(artist), media_items.artist),
-      album = COALESCE(VALUES(album), media_items.album),
-      duration_ms = COALESCE(VALUES(duration_ms), media_items.duration_ms),
+      title = COALESCE(media_items.title, VALUES(title)),
       size_bytes = VALUES(size_bytes),
       mtime_ns = VALUES(mtime_ns),
-      metadata_json = COALESCE(VALUES(metadata_json), media_items.metadata_json),
       catalog_status = VALUES(catalog_status),
       last_seen_scan_id = VALUES(last_seen_scan_id),
-      last_error = VALUES(last_error),
-      indexed_at = CURRENT_TIMESTAMP(6),
       deleted_at = NULL
 """
 
@@ -554,7 +509,6 @@ def _upsert_directories(
               total_size_bytes = VALUES(total_size_bytes),
               preview_media_item_id = NULL,
               last_seen_scan_id = VALUES(last_seen_scan_id),
-              indexed_at = CURRENT_TIMESTAMP(6),
               deleted_at = NULL
             """,
             rows,
@@ -589,12 +543,7 @@ def _flush(
     upserts: list[tuple[Any, ...]],
     unchanged: list[tuple[int, int]],
 ) -> None:
-    """Write one batch of the scan in one transaction.
-
-    The new and changed rows go as a multi-row INSERT, the unchanged ones as
-    ``UPDATE ... WHERE id IN (...)`` — they all carry the same scan id — so a batch
-    of 500 is a handful of statements rather than 500 of them.
-    """
+    """Write one batch of the scan in one transaction."""
     if not upserts and not unchanged:
         return
 
@@ -608,8 +557,7 @@ def _flush(
             for offset in range(0, len(item_ids), _WRITE_CHUNK):
                 chunk = item_ids[offset : offset + _WRITE_CHUNK]
                 cursor.execute(
-                    "UPDATE media_items SET last_seen_scan_id = %s, indexed_at = CURRENT_TIMESTAMP(6) "
-                    "WHERE id IN (" + ", ".join(["%s"] * len(chunk)) + ")",
+                    "UPDATE media_items SET last_seen_scan_id = %s WHERE id IN (" + ", ".join(["%s"] * len(chunk)) + ")",
                     (scan_id, *chunk),
                 )
 
@@ -619,36 +567,7 @@ def _flush(
 
 
 def _apply_name_derived_fields(connection: Any, root_id: int, root_slug: str) -> int:
-    """
-    Fill in what a video's own path states, and return how many rows moved.
-
-    Two facts come from the path and nowhere else: the release year, and which
-    *work* the file belongs to — one film, or one series that a few hundred
-    episodes share. The second is a hash rather than a name so that the lookup
-    queue can join on it, the same way path_hash lets the scan find a file
-    without comparing strings.
-
-    This is a sweep rather than a column on the upsert because both are
-    functions of relative_path, and an unchanged file never reaches the upsert —
-    so a file catalogued before this existed, or one the parser reads
-    differently after a fix, would otherwise keep an empty column forever.
-    Asking the question again for every row costs one read of a column the scan
-    has just walked anyway, and writes only where the answer changed, so a
-    steady library writes nothing.
-
-    Only videos are asked. A year in a track name is usually the album's and
-    belongs in a tag, and the smart collections this feeds are about films.
-
-    Rows the scan does not own are left alone: once release_year_source names an
-    external lookup or a person, a walk of the file tree must not overrule it.
-
-    The work is asked of the whole library at once, because a bare number is read
-    against its folder (``bare_episode_folders``): ``Krasnale/305 - Astrokrasnal``
-    is an episode of the folder's series. Works a person has already decided are
-    the exception: the rule moves no file into or out of one, so it never turns a
-    decided film back into a question, nor hides a file inside a decision that was
-    applied before the file joined it.
-    """
+    """Fill in what a video's own path states, and return how many rows moved."""
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -685,12 +604,7 @@ def _apply_name_derived_fields(connection: Any, root_id: int, root_slug: str) ->
             if subject_hash != current_hash and decided:
                 own = hashed(search_subject_from_path(path))
                 run = hashed(numbered_run_subject(path))
-                # A numbered file: the folder rule chooses between its own work and
-                # its folder's run. It moves no file out of a work a person decided
-                # as either of the two — also when the run has since shrunk below
-                # the rule — and none into one: a decision is applied once, so a
-                # file joining it later would leave the queue without the genres
-                # the decision gave the others.
+                # A numbered file: the folder rule chooses between its own work and its folder's run.
                 if own != run:
                     if current_hash in decided and current_hash in (own, run):
                         subject_hash = current_hash
@@ -718,18 +632,7 @@ def _apply_name_derived_fields(connection: Any, root_id: int, root_slug: str) ->
 
 
 def _apply_mime_types(connection: Any, root_id: int) -> int:
-    """
-    Bring stored types in line with the table, and say how many rows moved.
-
-    A type is written when a file is first met or changes, and it used to be
-    whatever the machine's own registry called the extension — so a library
-    carries ``audio/x-flac`` beside ``audio/flac`` and a transport stream as
-    ``video/vnd.dlna.mpeg-tts``, depending on where and when each row was made.
-    A sweep, for the reason the year sweep next door is one: an unchanged file
-    never reaches the upsert. It asks once which (extension, type) pairs the
-    source holds and writes only where the answer is wrong, so a library that
-    is already right costs one grouped read.
-    """
+    """Bring stored types in line with the table, and say how many rows moved."""
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT file_extension, mime_type FROM media_items "
@@ -761,26 +664,7 @@ def _apply_mime_types(connection: Any, root_id: int) -> int:
 def _apply_fingerprints(
     connection: Any, root_id: int, root_path: Path, limit: int, scan_id: int | None = None
 ) -> int:
-    """
-    Fingerprint files that have none yet, up to `limit`, and say how many.
-
-    Bounded on purpose. Unlike the year sweep next door this one touches the
-    disk — two reads per file — and a library of twenty thousand would turn one
-    scan into a long one. A cap means every scan does a slice and the column
-    fills in over a few runs, which is the right trade for something no feature
-    is blocked on.
-
-    The newest rows go first: a file this scan has just met is the one whose
-    fingerprint is wanted now (it may be an old acquaintance under a new name,
-    see `_inherit_first_seen`), while a backlog has waited already and still
-    drains at the same rate.
-
-    A file is fingerprinted again when its size or mtime moved, because that is
-    a different file wearing the same name: the upsert clears the old value in
-    the same statement that records the new size and time (it used to keep it, so
-    a replaced file went on claiming the old one's identity), and the file is then
-    simply one without.
-    """
+    """Fingerprint files that have none yet, up to `limit`, and say how many."""
     if limit < 1:
         return 0
     with connection.cursor() as cursor:
@@ -826,23 +710,7 @@ def _apply_fingerprints(
 
 
 def _inherit_first_seen(connection: Any, root_id: int, scan_id: int, fingerprinted: list[tuple[str, int]]) -> int:
-    """
-    Give a moved or renamed file the date the catalogue first met it; say how many.
-
-    The catalogue knows a file by its path, so a rename is a new row beside an
-    old one this scan no longer finds. ``created_at`` (migration 049) is what
-    "recently added" and the weekly digest read: without this, tidying a folder
-    would announce every file in it as new.
-
-    The fingerprint says the two rows are one file. Only a row that is *gone*
-    lends its date — deleted by an earlier scan, or not met by this one — so a
-    second copy of a file that is still where it was stays what it is: new.
-    Asked once per file, when its fingerprint is computed, which is in the scan
-    that first meets it or, past the cap above, in a later one.
-
-    Within one source only: a file carried from one source to another is seen
-    by two scans that know nothing of each other's order.
-    """
+    """Give a moved or renamed file the date the catalogue first met it; say how many."""
     moved = 0
     for offset in range(0, len(fingerprinted), _WRITE_CHUNK):
         group = fingerprinted[offset : offset + _WRITE_CHUNK]
@@ -871,7 +739,7 @@ def _inherit_first_seen(connection: Any, root_id: int, scan_id: int, fingerprint
     return moved
 
 
-def _start_scan(connection: Any, root_id: int, metadata_enabled: bool) -> int:
+def _start_scan(connection: Any, root_id: int) -> int:
     """Called with the lock of the source held, so a scan still said to be running was cut off with its process."""
     with connection.cursor() as cursor:
         cursor.execute(
@@ -882,10 +750,7 @@ def _start_scan(connection: Any, root_id: int, metadata_enabled: bool) -> int:
             """,
             (root_id,),
         )
-        cursor.execute(
-            "INSERT INTO catalog_scans (root_id, metadata_enabled) VALUES (%s, %s)",
-            (root_id, int(metadata_enabled)),
-        )
+        cursor.execute("INSERT INTO catalog_scans (root_id) VALUES (%s)", (root_id,))
         return int(cursor.lastrowid)
 
 
@@ -897,8 +762,7 @@ def _finish_scan(connection: Any, scan_id: int, report: dict[str, Any], root_id:
                 """
                 UPDATE media_items
                 SET catalog_status = 'missing',
-                    deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP(6)),
-                    last_error = NULL
+                    deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP(6))
                 WHERE root_id = %s
                   AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> %s)
                   AND deleted_at IS NULL
@@ -1153,10 +1017,10 @@ def scan_catalog(
                 if apply:
                     if root_id is not None:
                         # Before the folder is looked at: a disk that is away has to be said in the panel too.
-                        scan_id = report["scan_id"] = _start_scan(connection, root_id, metadata_enabled)
+                        scan_id = report["scan_id"] = _start_scan(connection, root_id)
                     root_id = _register_root(connection, root_slug, _canonical_root(root_path), root_kind)
                     if scan_id is None:
-                        scan_id = report["scan_id"] = _start_scan(connection, root_id, metadata_enabled)
+                        scan_id = report["scan_id"] = _start_scan(connection, root_id)
 
                 existing = _load_existing(connection, root_id)
                 sizes = {(item.size_bytes, item.media_kind) for item in existing.values() if item.fingerprint}
@@ -1179,15 +1043,10 @@ def scan_catalog(
                             candidate.mime_type,
                             candidate.file_extension,
                             candidate.fallback_title,
-                            None,
-                            None,
-                            None,
                             candidate.size_bytes,
                             candidate.mtime_ns,
-                            None,
                             "ready",
                             scan_id,
-                            None,
                         )
                     )
 
@@ -1252,8 +1111,7 @@ def scan_catalog(
                 report["unclear_examples"] = [candidate.relative_path for candidate in unclear[:20]]
                 # What is inside has not changed, so the tags are known, unless the title only repeats the old name of the file.
                 known = {candidate.path_hash for item, candidate in moved if classify_item(
-                    replace(item, deleted=False, directory_hash=candidate.directory_hash, mtime_ns=candidate.mtime_ns,
-                            catalog_status="ready" if item.catalog_status == "missing" else item.catalog_status),
+                    replace(item, deleted=False, directory_hash=candidate.directory_hash, mtime_ns=candidate.mtime_ns),
                     candidate, metadata_enabled=metadata_enabled) == "unchanged" and not (item.media_kind == "audio" and _lost(item).is_named_after_its_file)}
                 metadata_hashes = [path_hash for path_hash in metadata_hashes if path_hash not in known]
 
@@ -1326,8 +1184,6 @@ def scan_catalog(
                             cursor.execute("SELECT RELEASE_LOCK(%s)", (lock,))
                     except pymysql.MySQLError:
                         pass
-    except CatalogError:
-        raise
     except pymysql.MySQLError as exc:
         raise CatalogError("Baza odrzuciła zapis skanu", str(exc)) from exc
     except OSError as exc:

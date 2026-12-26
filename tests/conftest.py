@@ -93,7 +93,8 @@ def transfer_key() -> bytes:
 
 @pytest.fixture(scope="session")
 def _bridge_database_session():
-    from bridge_harness import BridgeDatabase, database_config, php_binary
+    from bridge_harness import BridgeDatabase, database_config
+    from php_runner import php_binary
 
     php_binary()
     database = BridgeDatabase(database_config())
@@ -147,7 +148,8 @@ def _bridge_server_session(_bridge_database_session, _bridge_runner_session, tmp
 @pytest.fixture
 def bridge_http(bridge_db, bridge_php, _bridge_server_session):
     """``stage/bridge.php`` over HTTP (PHP's built-in server): ``bridge_http.client()`` is one browser."""
-    return _bridge_server_session
+    with _bridge_server_session.watched():
+        yield _bridge_server_session
 
 
 @pytest.fixture(scope="session")
@@ -164,7 +166,8 @@ def _bridge_proxied_session(_bridge_database_session, _bridge_runner_session, tm
 @pytest.fixture
 def bridge_behind_proxy(bridge_db, bridge_php, _bridge_proxied_session):
     """The same behind a reverse proxy: ``bridge_behind_proxy.client(proto="https", address="203.0.113.1")``."""
-    return _bridge_proxied_session
+    with _bridge_proxied_session.watched():
+        yield _bridge_proxied_session
 
 
 # -- a real browser in front of all of it (tests/test_browser_*.py, see tests/browser_harness.py) --

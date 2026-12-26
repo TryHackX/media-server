@@ -4,24 +4,7 @@ declare(strict_types=1);
 
 namespace TryHackX\Media\Integration;
 
-/**
- * Reading episode order out of file names.
- *
- * Nothing in the catalogue says "this folder is a series" — `ffprobe` does not
- * know and nobody types it in. What a real library does have is a naming habit,
- * and three spellings cover almost everything on disk:
- *
- *   Dr.Wolny.S01E02 1080p.AVC.DTS.Lektor PL.mkv     S01E02, also "[S03E03]", "S1.E2"
- *   Firefly - 1x02 - The Train Job.mkv              1x02
- *   03 - Jurodiwyj.mkv                              a bare number, folder is the season
- *
- * The first two are unambiguous: no film title carries "S01E02" by accident. The
- * bare number is the dangerous one, because a year, a resolution, a bit depth
- * and a bitrate all look exactly like it — so it is read only after those have
- * been struck out, and {@see scheme()} accepts it only when most of the folder
- * agrees on it. A folder that does not convince us is simply not a series, and
- * the caller falls back to "something else from here".
- */
+/** Reading episode order out of file names. */
 final class EpisodeOrder
 {
     /** Explicit marker (S01E02, 1x02): two files are enough to call it a series. */
@@ -35,9 +18,6 @@ final class EpisodeOrder
 
     /**
      * The season and episode a file name claims.
-     *
-     * `src/media_server/naming.py` reads the same names by the same patterns
-     * (tests/test_episode_rules_agree.py): change both together.
      *
      * @return array{season:int,episode:int,scheme:string}|null
      */
@@ -111,8 +91,8 @@ final class EpisodeOrder
     }
 
     /**
-     * Which of these files is watched after one of them: not the same episode
-     * in another version, but the second half of one that is cut in two.
+     * Which of these files is watched after one of them: not the same episode in another version, but the second half of
+     * one that is cut in two.
      *
      * @param list<array<string, mixed>> $ordered rows carrying `relative_path`, in running order
      */
@@ -155,13 +135,7 @@ final class EpisodeOrder
         return (string) preg_replace('/\.[A-Za-z0-9]{1,5}$/D', '', $fileName);
     }
 
-    /**
-     * The last plain number left once everything that only looks like one is gone.
-     *
-     * Bracketed groups hold the technical description in this library
-     * ("[1080p 8 bits] [AVC 10.6 Mbs]"), and the release year sits in parentheses,
-     * so both go first; what survives is the part a person reads.
-     */
+    /** The last plain number left once everything that only looks like one is gone. */
     private static function bareNumber(string $name): ?int
     {
         $patterns = [

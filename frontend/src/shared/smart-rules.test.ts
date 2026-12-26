@@ -39,7 +39,7 @@ test("what is found is counted once somebody stops changing the rules, and not f
   const rules = form(FILMS);
   rules.sync(true);
   const query = (rules.element as unknown as FakeNode).querySelector("input")!;
-  for (const text of ["d", "du", "dune"]) {
+  for (const text of ["d", "do", "dorn"]) {
     query.value = text;
     (rules.element as unknown as FakeNode).dispatchEvent(new Event("input"));
     await clock.step(100);

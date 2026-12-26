@@ -22,16 +22,12 @@ def _dates(bridge_db) -> dict[str, object]:
 def test_a_rescan_leaves_the_date_alone(bridge_db, bridge_library) -> None:
     bridge_library.scan("music", "music", FILES)
     bridge_db.execute(
-        "UPDATE media_items SET created_at = DATE_SUB(created_at, INTERVAL 30 DAY),"
-        " indexed_at = DATE_SUB(indexed_at, INTERVAL 30 DAY)"
+        "UPDATE media_items SET created_at = DATE_SUB(created_at, INTERVAL 30 DAY)"
     )
     before = _dates(bridge_db)
-    indexed = bridge_db.value("SELECT MAX(indexed_at) FROM media_items")
     report = bridge_library.scan("music", "music")
     assert report["unchanged"] == 3 and report["new"] == 0
     assert _dates(bridge_db) == before
-    # `indexed_at` is the other thing: when a scan last saw the file. That one moves every time.
-    assert bridge_db.value("SELECT MIN(indexed_at) FROM media_items") > indexed
 
 
 def test_a_renamed_file_keeps_the_date_it_was_first_catalogued(bridge_db, bridge_library) -> None:

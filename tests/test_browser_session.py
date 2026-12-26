@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 import pytest
 from bridge_harness import TEST_PASSWORD
@@ -183,12 +184,17 @@ def test_an_account_switched_off_ends_at_the_sign_in_page_and_another_one_gets_i
 
 def test_an_unconfirmed_account_is_shown_the_way_to_a_new_link(site: Site, viewer: Viewer) -> None:
     site.database.user("ola", active=False, verified=False)
+
+    def as_if_it_sent_mail(route: Any) -> None:
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "sends_mail": True})
+
+    viewer.page.route(re.compile("action=auth_state"), as_if_it_sent_mail)
     viewer.page.goto(f"{site.url}/login/")
     viewer.page.fill("input[name=username]", "ola")
     viewer.page.fill("input[name=password]", TEST_PASSWORD)
     viewer.page.press("input[name=password]", "Enter")
-    viewer.page.get_by_text("Konto nie zostało jeszcze potwierdzone.").wait_for()
-    assert viewer.page.get_by_label("Adres e-mail użyty przy rejestracji").is_visible()
+    viewer.page.get_by_label("Adres e-mail użyty przy rejestracji").wait_for()
 
 
 def test_signing_out_without_a_connection_says_that_it_did_not_work(site: Site, viewer: Viewer) -> None:

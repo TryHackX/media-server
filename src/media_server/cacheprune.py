@@ -1,32 +1,4 @@
-"""
-Clearing what the caches keep for files that are gone.
-
-Four caches grow with the library: a picture per file (``thumbnails``), the
-picture subtitles of every film that has them (``subtitles/pictures`` — a million
-files, twenty-one gigabytes on the first installation), the text subtitles
-converted to WebVTT and the music converted for browsers. Each entry is named by
-a digest of the file it was made from — its path, its size, its time — so
-replacing, renaming or deleting a film leaves the old entry behind for ever,
-under a name nothing will ask for again.
-
-A digest cannot be turned back into a path, so "is this entry still wanted" is
-answered the other way round: the names every catalogued file *would* have are
-computed — with the very functions the server uses when it serves them — and
-what is on disk under any other name is stale.
-
-Deleting is the dangerous half, so it is hedged four ways:
-
-* **Nothing is deleted unless asked** (``apply``); the default is a report.
-* **Only names this server writes** are ever candidates: a file somebody else
-  put in a cache folder is not ours to judge.
-* **A grace period**: an entry younger than a week is left alone, because the
-  file it belongs to may simply not have been scanned yet.
-* **No source, no pruning**: if a catalogued source is not mounted, or half the
-  catalogue cannot be found on disk, the run stops before it looks at a cache —
-  an unplugged drive looks exactly like a library somebody emptied. And a cache
-  that would lose more than half of its entries is left as it is unless that is
-  confirmed (``allow_mass_delete``).
-"""
+"""Clearing what the caches keep for files that are gone."""
 
 from __future__ import annotations
 
@@ -45,8 +17,8 @@ from .database import connect_rows
 from .paths import PathAccessError, resolve_item
 from .security import GrantItem
 from .stats import directory_size
-from .stereo import MAX_SUBTITLE_TRACKS, embedded_subtitle_cache_names
 from .subtitle_pictures import picture_cache_dir
+from .webvtt import MAX_SUBTITLE_TRACKS, embedded_subtitle_cache_names
 
 __all__ = ["CACHES", "PruneError", "prune_caches"]
 
@@ -69,9 +41,8 @@ _SHARD = re.compile(r"[0-9a-f]{2}")
 _AUDIO = re.compile(r"[0-9a-f]{64}\.m4a")
 _AUDIO_TEMPORARY = re.compile(r"[0-9a-f]{64}\.m4a\.[0-9a-f]{32}\.tmp")
 
-# A conversion of a subtitle file lying beside a film is keyed by that file, which
-# the catalogue does not list — so it cannot be told from a stale entry by name.
-# It costs a second to make again, and is let go once it is this old.
+# A conversion of a subtitle file lying beside a film is keyed by that file, which the catalogue does not list — so it
+# cannot be told from a stale entry by name.
 _SIDECAR_KEEP_DAYS = 30.0
 # Answers from Filmweb are trusted for thirty days (filmweb.py); after that the
 # file is only taking up a name.

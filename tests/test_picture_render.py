@@ -13,8 +13,8 @@ from picture_harness import _cue, _FakeFFmpeg, _media, _pgs, _picture, _png, _sh
 
 from media_server import subtitle_jobs, subtitle_pictures
 from media_server.config import StereoConfig
+from media_server.ffmpeg_process import StereoTranscodeError
 from media_server.paths import ResolvedItem
-from media_server.stereo import StereoTranscodeError
 from media_server.subtitle_pictures import (
     _Frame,
     extract_command,

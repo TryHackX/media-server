@@ -52,17 +52,7 @@ class MediaProbe:
 
 
 def ffprobe_for(ffmpeg_path: str | Path | None) -> Path | None:
-    """
-    Locate ffprobe from whatever the configuration says about ffmpeg.
-
-    A bundled build keeps both binaries side by side, so the sibling is checked
-    first. But `stereo.ffmpeg_path` may also be a bare command name — that is
-    the installer's default and what Debian's system package wants — and a bare
-    name means "look it up on PATH", exactly as the process starts ffmpeg
-    itself. Testing the filesystem for it would resolve `ffprobe` against the
-    current directory, find nothing, and silently disable every video probe on
-    the most common configuration there is.
-    """
+    """Locate ffprobe from whatever the configuration says about ffmpeg."""
     if ffmpeg_path is None:
         return None
     executable = Path(ffmpeg_path)
@@ -118,14 +108,7 @@ def probe_duration_ms(*candidates: Any) -> int | None:
 
 
 def _stream_bitrate(stream: dict[str, Any]) -> int | None:
-    """
-    A stream's own bitrate, wherever the container happens to keep it.
-
-    MP4 answers with ``bit_rate`` on the stream. Matroska almost never does — it
-    writes the figure into a ``BPS`` tag instead, sometimes suffixed with the
-    track language (``BPS-eng``). Without reading both, every MKV in the library
-    reports the whole file's rate and nothing about the picture itself.
-    """
+    """A stream's own bitrate, wherever the container happens to keep it."""
     direct = positive_int(stream.get("bit_rate"))
     if direct is not None:
         return direct
@@ -262,12 +245,7 @@ def read_media_probe(path: Path, ffprobe: Path, *, timeout_seconds: float = 30.0
 
 
 def probe_document(path: Path, ffprobe: Path, *, timeout_seconds: float = 30.0) -> dict[str, Any]:
-    """
-    Ask ffprobe about one file.
-
-    ffprobe is its own process, so a damaged container cannot take the worker
-    down with it; the timeout bounds a file that makes the parser spin.
-    """
+    """Ask ffprobe about one file."""
     command = [
         str(ffprobe),
         "-v",

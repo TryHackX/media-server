@@ -13,31 +13,33 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+import pytest
+
 MUSIC = [
-    "Abba/Arrival/01 - Dancing Queen.mp3",
-    "Abba/Arrival/02 - Money.mp3",
-    "Abba/Arrival/03 - Tiger.mp3",
-    "Abba/Arrival/cover.jpg",
-    "Abba/Gold/01 - Waterloo.mp3",
-    "Abba/Gold/02 - SOS.mp3",
-    "Abba/Gold/03 - Fernando.mp3",
+    "Abel/Arcades/01 - Dancing Quill.mp3",
+    "Abel/Arcades/02 - Money.mp3",
+    "Abel/Arcades/03 - Tiger.mp3",
+    "Abel/Arcades/cover.jpg",
+    "Abel/Glow/01 - Waterhen.mp3",
+    "Abel/Glow/02 - SOS.mp3",
+    "Abel/Glow/03 - Florinda.mp3",
     "Mixes/Long Set.mp3",
-    "Queen/Hits/01 - Bohemian.mp3",
-    "Queen/Hits/02 - Radio.mp3",
-    "Queen/Hits/03 - Champions.mp3",
+    "Quill/Hits/01 - Boatsman.mp3",
+    "Quill/Hits/02 - Radio.mp3",
+    "Quill/Hits/03 - Chimneys.mp3",
     "Singles/Lone.mp3",
     "Loose.mp3",
 ]
 MOVIES = [
-    "Dune (2021)/Dune (2021).mkv",
-    "Dune (2021)/poster.jpg",
-    "Firefly/Firefly - 1x01 - Serenity.mkv",
-    "Firefly/Firefly - 1x02 - The Train Job.mkv",
-    "Firefly/Firefly - 1x03 - Bushwhacked.mkv",
-    "Firefly/Firefly - 1x04 - Shindig.mkv",
-    "Alien/Alien (1979).mkv",
-    "Alien/Aliens (1986).mkv",
-    "Heat (1995)/Heat (1995).mkv",
+    "Dorn (2021)/Dorn (2021).mkv",
+    "Dorn (2021)/poster.jpg",
+    "Fernway/Fernway - 1x01 - Serenade.mkv",
+    "Fernway/Fernway - 1x02 - The Tram Stop.mkv",
+    "Fernway/Fernway - 1x03 - Bushwhistle.mkv",
+    "Fernway/Fernway - 1x04 - Shoebox.mkv",
+    "Alder/Alder (1979).mkv",
+    "Alder/Alders (1986).mkv",
+    "Helm (1995)/Helm (1995).mkv",
     "Loose Film (1999).mkv",
 ]
 FILM = 2 * 60 * 60 * 1000
@@ -53,7 +55,7 @@ def _library(bridge_db, bridge_library) -> None:
     bridge_db.execute("UPDATE media_items SET duration_ms = %s WHERE media_kind = 'audio'", (SONG,))
     bridge_db.execute("UPDATE media_items SET duration_ms = %s WHERE media_kind = 'video'", (FILM,))
     bridge_db.execute(
-        "UPDATE media_items SET duration_ms = %s WHERE media_kind = 'video' AND relative_path LIKE 'Firefly/%%'",
+        "UPDATE media_items SET duration_ms = %s WHERE media_kind = 'video' AND relative_path LIKE 'Fernway/%%'",
         (EPISODE,),
     )
     bridge_db.tag("Mixes/Long Set.mp3", duration_ms=45 * 60 * 1000)
@@ -66,7 +68,7 @@ def _home(bridge_php, user: str = "listener", *, limit: int = 12, shelf: str | N
     return bridge_php.run(
         r"""
         $identity = identity($db, %s);
-        $shelves = new HomeShelves($db, new LibraryBrowser($db), $identity,
+        $shelves = new HomeShelves($db, $identity,
             (new CatalogActions($db))->accessibleLibraries($identity));
         out(attempt(static fn () => $shelves->page(%d, %s, %s)));
         """ % (json.dumps(user), limit, json.dumps(shelf), json.dumps(seed))
@@ -83,7 +85,7 @@ def _dismiss(bridge_php, payload: dict[str, Any], user: str = "listener") -> dic
     return bridge_php.run(
         r"""
         $identity = identity($db, %s);
-        $shelves = new HomeShelves($db, new LibraryBrowser($db), $identity,
+        $shelves = new HomeDismissals($db, $identity,
             (new CatalogActions($db))->accessibleLibraries($identity));
         out(attempt(static fn () => $shelves->dismiss(json_decode(%s, true))));
         """ % (json.dumps(user), json.dumps(json.dumps(payload)))
@@ -176,56 +178,56 @@ def test_a_new_account_gets_every_shelf_and_only_the_news_is_filled(bridge_db, b
     ]
 
     music = {card["key"]: card for card in home["shelves"]["recent_music"]["cards"]}
-    arrival = bridge_db.directory_id("Abba/Arrival", "music")
+    arcades = bridge_db.directory_id("Abel/Arcades", "music")
     lone = bridge_db.item_id("Singles/Lone.mp3")
     loose = bridge_db.item_id("Loose.mp3")
     # An album is one card; a file alone in its folder, or loose at the top, is offered as itself.
     assert set(music) == {
-        f"folder:{arrival}", f"folder:{bridge_db.directory_id('Abba/Gold', 'music')}",
-        f"folder:{bridge_db.directory_id('Queen/Hits', 'music')}", f"item:{lone}", f"item:{loose}",
+        f"folder:{arcades}", f"folder:{bridge_db.directory_id('Abel/Glow', 'music')}",
+        f"folder:{bridge_db.directory_id('Quill/Hits', 'music')}", f"item:{lone}", f"item:{loose}",
         f"item:{bridge_db.item_id('Mixes/Long Set.mp3')}",
     }
-    album = music[f"folder:{arrival}"]
+    album = music[f"folder:{arcades}"]
     assert album["type"] == "folder" and album["library"] == "music" and album["work"] is None
-    assert album["item"]["relative_path"] == "Abba/Arrival/01 - Dancing Queen.mp3"
-    assert album["directory_id"] == arrival and album["added_count"] == 3 and ISO.fullmatch(album["added_at"])
-    assert album["folder"] == {"id": arrival, "name": "Arrival", "relative_path": "Abba/Arrival", "item_count": 3,
+    assert album["item"]["relative_path"] == "Abel/Arcades/01 - Dancing Quill.mp3"
+    assert album["directory_id"] == arcades and album["added_count"] == 3 and ISO.fullmatch(album["added_at"])
+    assert album["folder"] == {"id": arcades, "name": "Arcades", "relative_path": "Abel/Arcades", "item_count": 3,
                                "duration_ms": 3 * SONG, "artist": None, "year": None}
     # The folder's own picture first, then the track: a card always has a second cover to try.
     assert album["preview_candidates"] == [
-        {"id": bridge_db.item_id("Abba/Arrival/cover.jpg"), "kind": "image"},
-        {"id": bridge_db.item_id("Abba/Arrival/01 - Dancing Queen.mp3"), "kind": "audio"},
+        {"id": bridge_db.item_id("Abel/Arcades/cover.jpg"), "kind": "image"},
+        {"id": bridge_db.item_id("Abel/Arcades/01 - Dancing Quill.mp3"), "kind": "audio"},
     ]
     assert music[f"item:{lone}"]["type"] == "item" and music[f"item:{lone}"]["folder"] is None
     assert music[f"item:{loose}"]["added_count"] == 1
 
     movies = {card["key"]: card for card in home["shelves"]["recent_movies"]["cards"]}
-    firefly = bridge_db.directory_id("Firefly", "movies")
-    dune = bridge_db.item_id("Dune (2021)/Dune (2021).mkv")
+    fernway = bridge_db.directory_id("Fernway", "movies")
+    dorn = bridge_db.item_id("Dorn (2021)/Dorn (2021).mkv")
     # A season that arrived together is one card, starting at its first episode; films stand alone,
     # two films that merely share a folder included.
     assert set(movies) == {
-        f"folder:{firefly}", f"item:{dune}", f"item:{bridge_db.item_id('Alien/Alien (1979).mkv')}",
-        f"item:{bridge_db.item_id('Alien/Aliens (1986).mkv')}",
-        f"item:{bridge_db.item_id('Heat (1995)/Heat (1995).mkv')}", f"item:{bridge_db.item_id('Loose Film (1999).mkv')}",
+        f"folder:{fernway}", f"item:{dorn}", f"item:{bridge_db.item_id('Alder/Alder (1979).mkv')}",
+        f"item:{bridge_db.item_id('Alder/Alders (1986).mkv')}",
+        f"item:{bridge_db.item_id('Helm (1995)/Helm (1995).mkv')}", f"item:{bridge_db.item_id('Loose Film (1999).mkv')}",
     }
-    season = movies[f"folder:{firefly}"]
-    assert season["item"]["relative_path"] == "Firefly/Firefly - 1x01 - Serenity.mkv"
+    season = movies[f"folder:{fernway}"]
+    assert season["item"]["relative_path"] == "Fernway/Fernway - 1x01 - Serenade.mkv"
     assert season["added_count"] == 4 and season["folder"]["item_count"] == 4
     assert season["folder"]["duration_ms"] == 4 * EPISODE and season["folder"]["artist"] is None
     # No catalogued title yet, but "1x01" in a file name is a season and an episode all the same.
     assert season["work"] == {"title": None, "year": None, "is_series": True, "season": 1, "episode": 1, "genres": []}
-    film = movies[f"item:{dune}"]
+    film = movies[f"item:{dorn}"]
     assert film["work"]["is_series"] is False and film["work"]["year"] == 2021
     assert film["preview_candidates"] == [
-        {"id": dune, "kind": "video"}, {"id": bridge_db.item_id("Dune (2021)/poster.jpg"), "kind": "image"},
+        {"id": dorn, "kind": "video"}, {"id": bridge_db.item_id("Dorn (2021)/poster.jpg"), "kind": "image"},
     ]
 
     # "Surprise me": an album is a folder of three tracks or more, a film is feature length and no episode.
     surprise = home["surprise"]
     assert re.fullmatch(r"day-[0-9a-f]{8}", surprise["seed"])
     assert surprise["album"]["type"] == "folder" and surprise["album"]["folder"]["item_count"] == 3
-    assert surprise["film"]["type"] == "item" and not surprise["film"]["item"]["relative_path"].startswith("Firefly/")
+    assert surprise["film"]["type"] == "item" and not surprise["film"]["item"]["relative_path"].startswith("Fernway/")
 
 
 def test_one_shelf_or_the_surprise_alone_can_be_asked_for(bridge_db, bridge_library, bridge_php) -> None:
@@ -251,22 +253,22 @@ def test_one_shelf_or_the_surprise_alone_can_be_asked_for(bridge_db, bridge_libr
 
 def test_continue_carries_progress_and_the_hero_is_the_latest_long_one(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    dune = _play(bridge_db, "listener", "Dune (2021)/Dune (2021).mkv", position=FILM * 3 // 10, ago=86400)
+    dorn = _play(bridge_db, "listener", "Dorn (2021)/Dorn (2021).mkv", position=FILM * 3 // 10, ago=86400)
     long_set = _play(bridge_db, "listener", "Mixes/Long Set.mp3", position=15 * 60 * 1000, ago=3600)
-    song = _play(bridge_db, "listener", "Queen/Hits/01 - Bohemian.mp3", position=SONG // 2, ago=10)
-    _play(bridge_db, "listener", "Alien/Alien (1979).mkv", position=0, ago=20)                   # seen to the end
-    _play(bridge_db, "listener", "Heat (1995)/Heat (1995).mkv", position=FILM * 99 // 100, ago=30)  # the credits
+    song = _play(bridge_db, "listener", "Quill/Hits/01 - Boatsman.mp3", position=SONG // 2, ago=10)
+    _play(bridge_db, "listener", "Alder/Alder (1979).mkv", position=0, ago=20)                   # seen to the end
+    _play(bridge_db, "listener", "Helm (1995)/Helm (1995).mkv", position=FILM * 99 // 100, ago=30)  # the credits
     _play(bridge_db, "listener", "Loose Film (1999).mkv", position=FILM // 100, ago=40)           # a glance
-    _play(bridge_db, "listener", "Alien/Aliens (1986).mkv", position=FILM // 2, ago=50, hidden=True)  # "I am done"
+    _play(bridge_db, "listener", "Alder/Alders (1986).mkv", position=FILM // 2, ago=50, hidden=True)  # "I am done"
     bridge_db.user("somebody")
-    _play(bridge_db, "somebody", "Abba/Gold/01 - Waterloo.mp3", position=SONG // 2, ago=5)
+    _play(bridge_db, "somebody", "Abel/Glow/01 - Waterhen.mp3", position=SONG // 2, ago=5)
 
     home = _page(bridge_php)
     films = home["shelves"]["continue_movies"]["cards"]
-    assert [card["key"] for card in films] == [f"item:{dune}"]
+    assert [card["key"] for card in films] == [f"item:{dorn}"]
     assert films[0]["position_ms"] == FILM * 3 // 10 and films[0]["progress"] == 0.3
     assert films[0]["remaining_ms"] == FILM - FILM * 3 // 10 and "long_form" not in films[0]
-    played = _instant(bridge_db, "SELECT last_played_at FROM playback_stats WHERE media_item_id = %s", (dune,))
+    played = _instant(bridge_db, "SELECT last_played_at FROM playback_stats WHERE media_item_id = %s", (dorn,))
     assert datetime.fromisoformat(films[0]["last_played_at"]) == played
 
     # The long recording comes before the song although the song was played later.
@@ -286,14 +288,14 @@ def _event(bridge_php, item: int, event: str, position: int = 0, user: str = "li
 
 
 def test_counting_a_play_does_not_lose_the_place(bridge_db, bridge_library, bridge_php) -> None:
-    """A film closed right after it counted as played was taken for one watched to the end."""
+    """A film closed right after it counted as played has not been watched to the end."""
     _library(bridge_db, bridge_library)
-    film = bridge_db.item_id("Dune (2021)/Dune (2021).mkv")
+    film = bridge_db.item_id("Dorn (2021)/Dorn (2021).mkv")
     _event(bridge_php, film, "progress", FILM // 4)
     _event(bridge_php, film, "start")
     row = bridge_db.row("SELECT play_count, last_position_ms FROM playback_stats WHERE media_item_id = %s", (film,))
     assert row == {"play_count": 1, "last_position_ms": FILM // 4}
-    assert _titles(_page(bridge_php)["shelves"]["continue_movies"]) == ["Dune (2021)/Dune (2021).mkv"]
+    assert _titles(_page(bridge_php)["shelves"]["continue_movies"]) == ["Dorn (2021)/Dorn (2021).mkv"]
 
     _event(bridge_php, film, "progress", FILM // 10)
     assert bridge_db.value("SELECT last_position_ms FROM playback_stats WHERE media_item_id = %s", (film,)) == FILM // 10
@@ -302,9 +304,9 @@ def test_counting_a_play_does_not_lose_the_place(bridge_db, bridge_library, brid
     assert _page(bridge_php)["shelves"]["continue_movies"]["cards"] == []
 
     # The first thing ever heard about a film may be that it counted: the place comes with it.
-    other = bridge_db.item_id("Heat (1995)/Heat (1995).mkv")
+    other = bridge_db.item_id("Helm (1995)/Helm (1995).mkv")
     _event(bridge_php, other, "start", FILM // 5)
-    assert _titles(_page(bridge_php)["shelves"]["continue_movies"]) == ["Heat (1995)/Heat (1995).mkv"]
+    assert _titles(_page(bridge_php)["shelves"]["continue_movies"]) == ["Helm (1995)/Helm (1995).mkv"]
 
 
 def test_what_follows_a_film_opens_where_it_was_left(bridge_db, bridge_library, bridge_php) -> None:
@@ -312,14 +314,14 @@ def test_what_follows_a_film_opens_where_it_was_left(bridge_db, bridge_library, 
     first, second, third = (bridge_db.item_id(path) for path in MOVIES[2:5])
     _event(bridge_php, second, "progress", EPISODE // 2)
     _event(bridge_php, third, "progress", EPISODE * 99 // 100)
-    answer = bridge_php.run("out((new LibraryBrowser($db))->upNext(identity($db, 'listener'), %d));" % first)
+    answer = bridge_php.run("out((new NextUp($db))->upNext(identity($db, 'listener'), %d));" % first)
     assert answer["next"]["item"]["id"] == second
     assert answer["next"]["item"]["position_ms"] == EPISODE // 2 and answer["next"]["item"]["progress"] == 0.5
     assert answer["suggestions"][0]["item"]["id"] == third and "position_ms" not in answer["suggestions"][0]["item"]
 
 
 def _next(bridge_php, item: int) -> tuple[str | None, list[str]]:
-    answer = bridge_php.run("out((new LibraryBrowser($db))->upNext(identity($db, 'listener'), %d, 24));" % item)
+    answer = bridge_php.run("out((new NextUp($db))->upNext(identity($db, 'listener'), %d, 24));" % item)
     return answer["next"] and answer["next"]["item"]["relative_path"], [card["item"]["relative_path"] for card in answer["suggestions"]]
 
 
@@ -353,8 +355,8 @@ def test_after_an_episode_comes_another_one_and_not_the_same_again(bridge_db, br
 
 def test_a_film_taken_up_again_comes_first_at_once(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    older = _play(bridge_db, "listener", "Dune (2021)/Dune (2021).mkv", position=FILM // 4, ago=5 * 86400)
-    newer = _play(bridge_db, "listener", "Heat (1995)/Heat (1995).mkv", position=FILM // 4, ago=3 * 86400)
+    older = _play(bridge_db, "listener", "Dorn (2021)/Dorn (2021).mkv", position=FILM // 4, ago=5 * 86400)
+    newer = _play(bridge_db, "listener", "Helm (1995)/Helm (1995).mkv", position=FILM // 4, ago=3 * 86400)
     assert _page(bridge_php)["hero"]["key"] == f"item:{newer}"
     _event(bridge_php, older, "progress", FILM // 4 + 20_000)
     home = _page(bridge_php)
@@ -368,8 +370,8 @@ def test_a_guest_account_gets_the_news_and_nothing_personal(bridge_db, bridge_li
     _library(bridge_db, bridge_library)
     bridge_db.user("visitor", guest=True)
     bridge_db.user("somebody")
-    _play(bridge_db, "visitor", "Dune (2021)/Dune (2021).mkv", position=FILM // 2)
-    _play(bridge_db, "somebody", "Abba/Gold/01 - Waterloo.mp3")
+    _play(bridge_db, "visitor", "Dorn (2021)/Dorn (2021).mkv", position=FILM // 2)
+    _play(bridge_db, "somebody", "Abel/Glow/01 - Waterhen.mp3")
     home = _page(bridge_php, "visitor")
     assert home["can_dismiss"] is False and home["hero"] is None
     for name in ("continue_movies", "continue_music", "next_episodes", "recommended_movies", "recommended_music",
@@ -386,20 +388,20 @@ def test_a_library_the_group_does_not_open_contributes_nothing(bridge_db, bridge
     _library(bridge_db, bridge_library)
     bridge_db.user("musician", group=bridge_db.group("music-only", can_access_music=1))
     bridge_db.user("somebody")
-    _play(bridge_db, "somebody", "Dune (2021)/Dune (2021).mkv")
-    _play(bridge_db, "somebody", "Abba/Gold/01 - Waterloo.mp3")
-    _play(bridge_db, "musician", "Heat (1995)/Heat (1995).mkv", position=FILM // 2)   # from before the group changed
+    _play(bridge_db, "somebody", "Dorn (2021)/Dorn (2021).mkv")
+    _play(bridge_db, "somebody", "Abel/Glow/01 - Waterhen.mp3")
+    _play(bridge_db, "musician", "Helm (1995)/Helm (1995).mkv", position=FILM // 2)   # from before the group changed
 
     home = _page(bridge_php, "musician")
     assert [entry["kind"] for entry in home["libraries"]] == ["music"]
     for name in ("continue_movies", "next_episodes", "recent_movies", "recommended_movies"):
         assert home["shelves"][name]["cards"] == [], name
     assert home["hero"] is None and home["surprise"]["film"] is None and home["surprise"]["album"] is not None
-    assert _titles(home["shelves"]["popular"]) == ["Abba/Gold/01 - Waterloo.mp3"]
+    assert _titles(home["shelves"]["popular"]) == ["Abel/Glow/01 - Waterhen.mp3"]
 
     # Nor can it be used to ask whether a film exists.
-    film = _dismiss(bridge_php, {"key": f"item:{bridge_db.item_id('Dune (2021)/Dune (2021).mkv')}"}, "musician")
-    folder = _dismiss(bridge_php, {"key": f"folder:{bridge_db.directory_id('Firefly', 'movies')}"}, "musician")
+    film = _dismiss(bridge_php, {"key": f"item:{bridge_db.item_id('Dorn (2021)/Dorn (2021).mkv')}"}, "musician")
+    folder = _dismiss(bridge_php, {"key": f"folder:{bridge_db.directory_id('Fernway', 'movies')}"}, "musician")
     assert film["ok"] is False and folder["ok"] is False
     assert film["error"] == folder["error"] == "BridgeRequestException"
 
@@ -408,17 +410,17 @@ def test_a_library_the_group_does_not_open_contributes_nothing(bridge_db, bridge
 
 def test_next_episodes_follow_what_was_finished(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    first = _play(bridge_db, "listener", "Firefly/Firefly - 1x01 - Serenity.mkv", ago=120)
-    alien = _play(bridge_db, "listener", "Alien/Alien (1979).mkv", ago=60)
-    bridge_db.tag("Firefly/Firefly - 1x01 - Serenity.mkv", title="Serenity")
+    first = _play(bridge_db, "listener", "Fernway/Fernway - 1x01 - Serenade.mkv", ago=120)
+    alder = _play(bridge_db, "listener", "Alder/Alder (1979).mkv", ago=60)
+    bridge_db.tag("Fernway/Fernway - 1x01 - Serenade.mkv", title="Serenade")
 
     shelf = _page(bridge_php)["shelves"]["next_episodes"]
     assert shelf["has_more"] is False
     # Newest finished first: the other film of the folder, then the episode after the one seen.
-    assert _titles(shelf) == ["Alien/Aliens (1986).mkv", "Firefly/Firefly - 1x02 - The Train Job.mkv"]
+    assert _titles(shelf) == ["Alder/Alders (1986).mkv", "Fernway/Fernway - 1x02 - The Tram Stop.mkv"]
     other, episode = shelf["cards"]
-    assert other["reason"] == "folder" and other["after"]["id"] == alien
-    assert episode["reason"] == "episode" and episode["after"] == {"id": first, "title": "Serenity"}
+    assert other["reason"] == "folder" and other["after"]["id"] == alder
+    assert episode["reason"] == "episode" and episode["after"] == {"id": first, "title": "Serenade"}
     assert episode["type"] == "item" and episode["work"]["episode"] == 2
     finished = _instant(bridge_db, "SELECT last_played_at FROM playback_stats WHERE media_item_id = %s", (first,))
     assert datetime.fromisoformat(episode["last_played_at"]) == finished
@@ -429,11 +431,24 @@ def test_next_episodes_follow_what_was_finished(bridge_db, bridge_library, bridg
     assert _dismiss(bridge_php, {"key": episode["key"], "hidden": True})["value"] == {
         "success": True, "hidden": True, "dismissed_count": 1,
     }
-    assert _titles(_page(bridge_php)["shelves"]["next_episodes"]) == ["Alien/Aliens (1986).mkv"]
+    assert _titles(_page(bridge_php)["shelves"]["next_episodes"]) == ["Alder/Alders (1986).mkv"]
+
+
+@pytest.mark.parametrize(("second", "offered"), [
+    ({"position": EPISODE // 2}, []),
+    ({"position": EPISODE // 100}, ["1x02 - The Tram Stop"]),
+    ({"position": EPISODE // 2, "hidden": True}, ["1x03 - Bushwhistle"]),
+    ({"position": 0}, ["1x03 - Bushwhistle"]),
+], ids=["waits to be carried on with", "barely opened", "taken off that shelf", "seen before the first"])
+def test_the_episode_after_the_one_seen_is_never_passed_over(bridge_db, bridge_library, bridge_php, second: dict[str, Any], offered: list[str]) -> None:
+    _library(bridge_db, bridge_library)
+    _play(bridge_db, "listener", "Fernway/Fernway - 1x02 - The Tram Stop.mkv", ago=120, **second)
+    _play(bridge_db, "listener", "Fernway/Fernway - 1x01 - Serenade.mkv", ago=60)
+    assert _titles(_page(bridge_php)["shelves"]["next_episodes"]) == [f"Fernway/Fernway - {name}.mkv" for name in offered]
 
 
 def test_a_cartoon_seen_forty_times_leaves_the_other_series_their_place(bridge_db, bridge_library, bridge_php) -> None:
-    """The last forty finished films were one cartoon, and every other series was gone from the page."""
+    """Forty finished episodes of one cartoon do not push every other series off the page."""
     cartoon = [f"Bajka/Bajka odc{number:02}.mkv" for number in range(1, 62)]
     others = [f"{show}/{show} S01E0{number}.mkv" for show in ("Drugi", "Pierwszy", "Trzeci") for number in (1, 2)]
     ended = [f"Koniec {number}/Koniec S01E01.mkv" for number in range(9)]
@@ -453,40 +468,40 @@ def test_a_cartoon_seen_forty_times_leaves_the_other_series_their_place(bridge_d
 def test_recently_added_is_newest_first_inside_ninety_days(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
     _added(bridge_db, "%", 200)                       # an old library…
-    _added(bridge_db, "Queen/Hits/%", 3)              # …an album three days ago…
-    _added(bridge_db, "Abba/Gold/02 - SOS.mp3", 1)    # …one more track for an album already there…
+    _added(bridge_db, "Quill/Hits/%", 3)              # …an album three days ago…
+    _added(bridge_db, "Abel/Glow/02 - SOS.mp3", 1)    # …one more track for an album already there…
     _added(bridge_db, "Loose.mp3", 2)
-    _added(bridge_db, "Firefly/Firefly - 1x03%", 5)   # …two episodes of a season…
-    _added(bridge_db, "Firefly/Firefly - 1x04%", 4)
-    _added(bridge_db, "Heat (1995)/%", 1)             # …and a film.
+    _added(bridge_db, "Fernway/Fernway - 1x03%", 5)   # …two episodes of a season…
+    _added(bridge_db, "Fernway/Fernway - 1x04%", 4)
+    _added(bridge_db, "Helm (1995)/%", 1)             # …and a film.
     bridge_db.execute("DELETE FROM bridge_cache")
 
     home = _page(bridge_php)
     music = home["shelves"]["recent_music"]["cards"]
-    gold = bridge_db.directory_id("Abba/Gold", "music")
+    glow = bridge_db.directory_id("Abel/Glow", "music")
     assert [card["key"] for card in music] == [
-        f"folder:{gold}", f"item:{bridge_db.item_id('Loose.mp3')}", f"folder:{bridge_db.directory_id('Queen/Hits', 'music')}",
+        f"folder:{glow}", f"item:{bridge_db.item_id('Loose.mp3')}", f"folder:{bridge_db.directory_id('Quill/Hits', 'music')}",
     ]
     # One new track of three: the card is the album, and says how much of it is new.
     assert music[0]["added_count"] == 1 and music[0]["folder"]["item_count"] == 3
-    assert music[0]["item"]["relative_path"] == "Abba/Gold/02 - SOS.mp3"
+    assert music[0]["item"]["relative_path"] == "Abel/Glow/02 - SOS.mp3"
     assert music[2]["added_count"] == 3
-    added = _instant(bridge_db, "SELECT MAX(created_at) FROM media_items WHERE relative_path LIKE 'Queen/Hits/%%'")
+    added = _instant(bridge_db, "SELECT MAX(created_at) FROM media_items WHERE relative_path LIKE 'Quill/Hits/%%'")
     assert datetime.fromisoformat(music[2]["added_at"]) == added
 
     movies = home["shelves"]["recent_movies"]["cards"]
     assert [card["key"] for card in movies] == [
-        f"item:{bridge_db.item_id('Heat (1995)/Heat (1995).mkv')}", f"folder:{bridge_db.directory_id('Firefly', 'movies')}",
+        f"item:{bridge_db.item_id('Helm (1995)/Helm (1995).mkv')}", f"folder:{bridge_db.directory_id('Fernway', 'movies')}",
     ]
     # The season's card starts at the earliest of the *new* episodes and dates from the newest.
-    assert movies[1]["item"]["relative_path"] == "Firefly/Firefly - 1x03 - Bushwhacked.mkv"
+    assert movies[1]["item"]["relative_path"] == "Fernway/Fernway - 1x03 - Bushwhistle.mkv"
     assert movies[1]["added_count"] == 2 and movies[1]["folder"]["item_count"] == 4
-    newest = _instant(bridge_db, "SELECT created_at FROM media_items WHERE relative_path LIKE 'Firefly/Firefly - 1x04%%'")
+    newest = _instant(bridge_db, "SELECT created_at FROM media_items WHERE relative_path LIKE 'Fernway/Fernway - 1x04%%'")
     assert datetime.fromisoformat(movies[1]["added_at"]) == newest
     assert [entry["recent_count"] for entry in home["libraries"]] == [5, 3]
 
     # Declined: the album as an album, the film as a film — the track and the season stay.
-    for key in (f"folder:{gold}", movies[0]["key"]):
+    for key in (f"folder:{glow}", movies[0]["key"]):
         assert _dismiss(bridge_php, {"key": key})["ok"] is True
     home = _page(bridge_php)
     assert home["dismissed_count"] == 2
@@ -499,18 +514,18 @@ def test_recently_added_is_newest_first_inside_ninety_days(bridge_db, bridge_lib
 def test_music_is_recommended_by_artist_then_by_genre(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
     # One artist under two spellings, as tags come: the database calls them the same.
-    bridge_db.execute("UPDATE media_items SET artist = 'ABBA' WHERE relative_path LIKE 'Abba/Arrival/%%'")
-    bridge_db.execute("UPDATE media_items SET artist = 'Abba' WHERE relative_path LIKE 'Abba/Gold/%%'")
-    bridge_db.execute("UPDATE media_items SET artist = 'Queen' WHERE relative_path LIKE 'Queen/%%'")
+    bridge_db.execute("UPDATE media_items SET artist = 'ABEL' WHERE relative_path LIKE 'Abel/Arcades/%%'")
+    bridge_db.execute("UPDATE media_items SET artist = 'Abel' WHERE relative_path LIKE 'Abel/Glow/%%'")
+    bridge_db.execute("UPDATE media_items SET artist = 'Quill' WHERE relative_path LIKE 'Quill/%%'")
     rock = json.dumps({"audio": {"genre": "Rock"}})
     bridge_db.execute(
-        "UPDATE media_items SET metadata_json = %s WHERE relative_path LIKE 'Queen/%%'"
-        " OR relative_path IN ('Abba/Arrival/01 - Dancing Queen.mp3', 'Loose.mp3')",
+        "UPDATE media_items SET metadata_json = %s WHERE relative_path LIKE 'Quill/%%'"
+        " OR relative_path IN ('Abel/Arcades/01 - Dancing Quill.mp3', 'Loose.mp3')",
         (rock,),
     )
-    liked = _like(bridge_db, "listener", "Abba/Arrival/01 - Dancing Queen.mp3")
-    _play(bridge_db, "listener", "Abba/Arrival/02 - Money.mp3")                  # heard already
-    _like(bridge_db, "listener", "Abba/Gold/03 - Fernando.mp3", favorite=False, rating=2.0)  # heard, and not liked
+    liked = _like(bridge_db, "listener", "Abel/Arcades/01 - Dancing Quill.mp3")
+    _play(bridge_db, "listener", "Abel/Arcades/02 - Money.mp3")                  # heard already
+    _like(bridge_db, "listener", "Abel/Glow/03 - Florinda.mp3", favorite=False, rating=2.0)  # heard, and not liked
 
     shelf = _page(bridge_php)["shelves"]["recommended_music"]
     cards = shelf["cards"]
@@ -518,15 +533,15 @@ def test_music_is_recommended_by_artist_then_by_genre(bridge_db, bridge_library,
     by_genre = [card for card in cards if card["because"]["type"] == "genre"]
     # At most two for one artist, never the liked track itself, nothing already played or rated.
     assert len(by_artist) == 2 and cards[:2] == by_artist
-    assert {card["because"]["label"].lower() for card in by_artist} == {"abba"}
+    assert {card["because"]["label"].lower() for card in by_artist} == {"abel"}
     assert {card["item"]["relative_path"] for card in by_artist} <= {
-        "Abba/Arrival/03 - Tiger.mp3", "Abba/Gold/01 - Waterloo.mp3", "Abba/Gold/02 - SOS.mp3",
+        "Abel/Arcades/03 - Tiger.mp3", "Abel/Glow/01 - Waterhen.mp3", "Abel/Glow/02 - SOS.mp3",
     }
     # Then what carries the liked track's genre tag.
     assert {card["because"]["label"] for card in by_genre} == {"Rock"}
     assert len(by_genre) == 3 and all(card["because"]["label_en"] is None for card in cards)
     assert {card["item"]["relative_path"] for card in by_genre} <= {
-        "Queen/Hits/01 - Bohemian.mp3", "Queen/Hits/02 - Radio.mp3", "Queen/Hits/03 - Champions.mp3", "Loose.mp3",
+        "Quill/Hits/01 - Boatsman.mp3", "Quill/Hits/02 - Radio.mp3", "Quill/Hits/03 - Chimneys.mp3", "Loose.mp3",
     }
     assert liked not in {card["item"]["id"] for card in cards}
     # Still for the day: the same cards in the same order on the next visit.
@@ -541,35 +556,35 @@ def test_music_is_recommended_by_artist_then_by_genre(bridge_db, bridge_library,
 
 def test_films_are_recommended_by_series_then_by_genre(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    _work(bridge_db, "Firefly/%", "Firefly", episode=True, genres=("sci-fi",))
-    _work(bridge_db, "Dune (2021)/%", "Diuna", genres=("sci-fi", "adventure"))
-    _work(bridge_db, "Alien/Alien (1979)%", "Obcy", genres=("sci-fi", "horror"))
-    _work(bridge_db, "Alien/Aliens (1986)%", "Obcy 2", genres=("horror",))
-    _work(bridge_db, "Heat (1995)/%", "Gorączka", genres=("drama",))
-    _like(bridge_db, "listener", "Firefly/Firefly - 1x03 - Bushwhacked.mkv")
-    _play(bridge_db, "listener", "Firefly/Firefly - 1x03 - Bushwhacked.mkv", ago=999999)
-    _play(bridge_db, "listener", "Firefly/Firefly - 1x01 - Serenity.mkv", position=EPISODE // 2, ago=10)
-    _like(bridge_db, "listener", "Dune (2021)/Dune (2021).mkv", favorite=False, rating=4.5)
+    _work(bridge_db, "Fernway/%", "Fernway", episode=True, genres=("sci-fi",))
+    _work(bridge_db, "Dorn (2021)/%", "Dorna", genres=("sci-fi", "adventure"))
+    _work(bridge_db, "Alder/Alder (1979)%", "Olcha", genres=("sci-fi", "horror"))
+    _work(bridge_db, "Alder/Alders (1986)%", "Olcha 2", genres=("horror",))
+    _work(bridge_db, "Helm (1995)/%", "Przyłbica", genres=("drama",))
+    _like(bridge_db, "listener", "Fernway/Fernway - 1x03 - Bushwhistle.mkv")
+    _play(bridge_db, "listener", "Fernway/Fernway - 1x03 - Bushwhistle.mkv", ago=999999)
+    _play(bridge_db, "listener", "Fernway/Fernway - 1x01 - Serenade.mkv", position=EPISODE // 2, ago=10)
+    _like(bridge_db, "listener", "Dorn (2021)/Dorn (2021).mkv", favorite=False, rating=4.5)
     bridge_db.execute("DELETE FROM bridge_cache")
 
     home = _page(bridge_php)
     cards = home["shelves"]["recommended_movies"]["cards"]
     # A liked series first: its earliest episode never opened (1x01 is waiting under "continue").
-    assert cards[0]["item"]["relative_path"] == "Firefly/Firefly - 1x02 - The Train Job.mkv"
-    assert cards[0]["because"] == {"type": "series", "label": "Firefly", "label_en": None}
-    assert cards[0]["work"]["title"] == "Firefly" and cards[0]["work"]["season"] == 1
+    assert cards[0]["item"]["relative_path"] == "Fernway/Fernway - 1x02 - The Tram Stop.mkv"
+    assert cards[0]["because"] == {"type": "series", "label": "Fernway", "label_en": None}
+    assert cards[0]["work"]["title"] == "Fernway" and cards[0]["work"]["season"] == 1
     assert [genre["slug"] for genre in cards[0]["work"]["genres"]] == ["sci-fi"]
     # Then films sharing a genre with a liked film: by the genre's Polish name, with the English beside it.
-    assert [card["item"]["relative_path"] for card in cards[1:]] == ["Alien/Alien (1979).mkv"]
+    assert [card["item"]["relative_path"] for card in cards[1:]] == ["Alder/Alder (1979).mkv"]
     assert cards[1]["because"] == {"type": "genre", "label": "Sci-Fi", "label_en": "Sci-Fi"}
-    assert cards[1]["work"]["title"] == "Obcy" and cards[1]["work"]["is_series"] is False
+    assert cards[1]["work"]["title"] == "Olcha" and cards[1]["work"]["is_series"] is False
     assert home["libraries"][1]["series_count"] == 1 and home["libraries"][1]["episode_count"] == 4
     assert home["libraries"][1]["film_count"] == 5
 
     # Declining the suggested episode declines the series; the film stays.
     assert _dismiss(bridge_php, {"key": cards[0]["key"]})["ok"] is True
     after = _page(bridge_php)["shelves"]["recommended_movies"]["cards"]
-    assert [card["item"]["relative_path"] for card in after] == ["Alien/Alien (1979).mkv"]
+    assert [card["item"]["relative_path"] for card in after] == ["Alder/Alder (1979).mkv"]
 
 
 # -- popular -------------------------------------------------------------------------------------
@@ -579,19 +594,19 @@ def test_popular_is_what_others_play_and_this_account_has_not_opened(bridge_db, 
     bridge_db.user("anna")
     bridge_db.user("bartek")
     for name in ("anna", "bartek"):
-        _play(bridge_db, name, "Queen/Hits/02 - Radio.mp3")
-    _play(bridge_db, "anna", "Dune (2021)/Dune (2021).mkv")
-    _play(bridge_db, "anna", "Abba/Gold/01 - Waterloo.mp3")
+        _play(bridge_db, name, "Quill/Hits/02 - Radio.mp3")
+    _play(bridge_db, "anna", "Dorn (2021)/Dorn (2021).mkv")
+    _play(bridge_db, "anna", "Abel/Glow/01 - Waterhen.mp3")
     _play(bridge_db, "bartek", "Loose.mp3", ago=40 * 86400)           # longer ago than "lately"
-    _play(bridge_db, "listener", "Abba/Gold/01 - Waterloo.mp3")       # already opened here
+    _play(bridge_db, "listener", "Abel/Glow/01 - Waterhen.mp3")       # already opened here
     _play(bridge_db, "listener", "Singles/Lone.mp3")                  # one's own plays do not make it popular
 
     shelf = _page(bridge_php)["shelves"]["popular"]
     assert [(card["item"]["relative_path"], card["listeners"], card["library"]) for card in shelf["cards"]] == [
-        ("Queen/Hits/02 - Radio.mp3", 2, "music"), ("Dune (2021)/Dune (2021).mkv", 1, "movies"),
+        ("Quill/Hits/02 - Radio.mp3", 2, "music"), ("Dorn (2021)/Dorn (2021).mkv", 1, "movies"),
     ]
     assert _dismiss(bridge_php, {"key": shelf["cards"][0]["key"]})["ok"] is True
-    assert _titles(_page(bridge_php)["shelves"]["popular"]) == ["Dune (2021)/Dune (2021).mkv"]
+    assert _titles(_page(bridge_php)["shelves"]["popular"]) == ["Dorn (2021)/Dorn (2021).mkv"]
 
     # Anna minds: what only she played is nobody's business.
     bridge_db.execute("UPDATE users SET preferences_json = '{\"uncounted\": true}' WHERE username = 'anna'")
@@ -602,7 +617,7 @@ def test_popular_is_what_others_play_and_this_account_has_not_opened(bridge_db, 
 
 def test_surprise_is_decided_by_the_seed(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    albums = {bridge_db.directory_id(path, "music") for path in ("Abba/Arrival", "Abba/Gold", "Queen/Hits")}
+    albums = {bridge_db.directory_id(path, "music") for path in ("Abel/Arcades", "Abel/Glow", "Quill/Hits")}
     seeds = [f"seed-{number:04d}" for number in range(12)]
     drawn = {seed: _page(bridge_php, shelf="surprise", seed=seed)["surprise"] for seed in seeds}
     for seed, surprise in drawn.items():
@@ -617,20 +632,20 @@ def test_surprise_is_decided_by_the_seed(bridge_db, bridge_library, bridge_php) 
     assert _page(bridge_php, shelf="surprise", seed=seeds[0])["surprise"] == drawn[seeds[0]]
 
     # A film seen to the end is no surprise, and neither is anything declined.
-    for path in ("Dune (2021)/Dune (2021).mkv", "Alien/Alien (1979).mkv", "Alien/Aliens (1986).mkv",
+    for path in ("Dorn (2021)/Dorn (2021).mkv", "Alder/Alder (1979).mkv", "Alder/Alders (1986).mkv",
                  "Loose Film (1999).mkv"):
         _play(bridge_db, "listener", path, position=0)
-    arrival = bridge_db.directory_id("Abba/Arrival", "music")
-    gold = bridge_db.directory_id("Abba/Gold", "music")
-    for folder in (arrival, gold):
+    arcades = bridge_db.directory_id("Abel/Arcades", "music")
+    glow = bridge_db.directory_id("Abel/Glow", "music")
+    for folder in (arcades, glow):
         assert _dismiss(bridge_php, {"key": f"folder:{folder}"})["ok"] is True
     for seed in seeds:
         surprise = _page(bridge_php, shelf="surprise", seed=seed)["surprise"]
-        assert surprise["film"]["item"]["relative_path"] == "Heat (1995)/Heat (1995).mkv"
-        assert surprise["album"]["folder"]["relative_path"] == "Queen/Hits"
+        assert surprise["film"]["item"]["relative_path"] == "Helm (1995)/Helm (1995).mkv"
+        assert surprise["album"]["folder"]["relative_path"] == "Quill/Hits"
 
-    assert _dismiss(bridge_php, {"key": f"item:{bridge_db.item_id('Heat (1995)/Heat (1995).mkv')}"})["ok"] is True
-    assert _dismiss(bridge_php, {"key": f"folder:{bridge_db.directory_id('Queen/Hits', 'music')}"})["ok"] is True
+    assert _dismiss(bridge_php, {"key": f"item:{bridge_db.item_id('Helm (1995)/Helm (1995).mkv')}"})["ok"] is True
+    assert _dismiss(bridge_php, {"key": f"folder:{bridge_db.directory_id('Quill/Hits', 'music')}"})["ok"] is True
     assert _page(bridge_php, shelf="surprise", seed=seeds[0])["surprise"] == {
         "seed": seeds[0], "album": None, "film": None,
     }
@@ -641,7 +656,7 @@ def test_surprise_is_decided_by_the_seed(bridge_db, bridge_library, bridge_php) 
 def test_a_dismissal_can_be_taken_back_and_all_of_them_forgotten(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
     loose = bridge_db.item_id("Loose.mp3")
-    hits = bridge_db.directory_id("Queen/Hits", "music")
+    hits = bridge_db.directory_id("Quill/Hits", "music")
     assert _dismiss(bridge_php, {"key": f"item:{loose}"})["value"]["dismissed_count"] == 1
     assert _dismiss(bridge_php, {"key": f"item:{loose}"})["value"]["dismissed_count"] == 1     # twice is once
     assert _dismiss(bridge_php, {"key": f"folder:{hits}", "hidden": True})["value"]["dismissed_count"] == 2
@@ -660,7 +675,7 @@ def test_a_dismissal_can_be_taken_back_and_all_of_them_forgotten(bridge_db, brid
     assert _dismiss(bridge_php, {"key": f"item:{loose}"}, "somebody")["ok"] is True
     assert f"item:{loose}" in {card["key"] for card in _page(bridge_php)["shelves"]["recent_music"]["cards"]}
 
-    cover = bridge_db.item_id("Abba/Arrival/cover.jpg")
+    cover = bridge_db.item_id("Abel/Arcades/cover.jpg")
     for payload in ({}, {"key": "item:0"}, {"key": "item:abc"}, {"key": "album:1"}, {"key": f"item:{loose}", "hidden": "yes"},
                     {"key": "item:999999999"}, {"key": "folder:999999999"}, {"key": 5}, {"reset": "yes"},
                     {"key": f"item:{cover}"}):
@@ -706,10 +721,6 @@ def test_the_start_page_over_http(bridge_http, bridge_db, bridge_library) -> Non
     assert client.post("home_dismiss", {"key": "nonsense"}).status == 422
     assert client.post("home_dismiss", {"reset": True}).json == {"success": True, "dismissed_count": 0}
 
-    # The old shelf is still answered, in its old shape, for the page that has not moved yet.
-    old = client.get("continue")
-    assert old.status == 200 and set(old.json["continue"]) == {"movies", "music", "tracks", "next", "popular"}
-
     guest = bridge_http.client()
     assert guest.sign_in("visitor").status == 200
     assert guest.get("home").json["home"]["can_dismiss"] is False
@@ -719,8 +730,8 @@ def test_the_start_page_over_http(bridge_http, bridge_db, bridge_library) -> Non
 # -- chance --------------------------------------------------------------------------------------
 
 RANDOM = ("random_films", "random_series", "random_tracks")
-FILMS = {"Dune (2021)/Dune (2021).mkv", "Alien/Alien (1979).mkv", "Alien/Aliens (1986).mkv",
-         "Heat (1995)/Heat (1995).mkv", "Loose Film (1999).mkv"}
+FILMS = {"Dorn (2021)/Dorn (2021).mkv", "Alder/Alder (1979).mkv", "Alder/Alders (1986).mkv",
+         "Helm (1995)/Helm (1995).mkv", "Loose Film (1999).mkv"}
 TRACKS = {path for path in MUSIC if path.endswith(".mp3") and path != "Mixes/Long Set.mp3"}
 
 
@@ -731,7 +742,7 @@ def _shelf(bridge_php, name: str, user: str = "listener", **options: Any) -> dic
 def test_random_shelves_hold_films_series_and_tracks_and_nothing_else(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
     bridge_db.tag("Singles/Lone.mp3", duration_ms=20 * 1000)       # a skit, not a track
-    _work(bridge_db, "Firefly/%", "Firefly", episode=True)
+    _work(bridge_db, "Fernway/%", "Fernway", episode=True)
     home = _page(bridge_php)
     shelves = home["shelves"]
     day = home["surprise"]["seed"]
@@ -753,23 +764,23 @@ def test_random_shelves_hold_films_series_and_tracks_and_nothing_else(bridge_db,
 
     # A series is one card: the episode to start from, and what the whole is.
     (card,) = shelves["random_series"]["cards"]
-    first = bridge_db.item_id("Firefly/Firefly - 1x01 - Serenity.mkv")
+    first = bridge_db.item_id("Fernway/Fernway - 1x01 - Serenade.mkv")
     assert card["key"] == f"item:{first}" and card["type"] == "item" and card["library"] == "movies"
     assert card["series"] == {
-        "id": bridge_db.value("SELECT id FROM media_title_lookups WHERE query_title = 'Firefly'"),
-        "title": "Firefly", "year": None, "episode_count": 4, "season_count": 1, "start": "first", "resume_ms": None,
+        "id": bridge_db.value("SELECT id FROM media_title_lookups WHERE query_title = 'Fernway'"),
+        "title": "Fernway", "year": None, "episode_count": 4, "season_count": 1, "start": "first", "resume_ms": None,
     }
-    assert (card["work"]["title"], card["work"]["season"], card["work"]["episode"]) == ("Firefly", 1, 1)
+    assert (card["work"]["title"], card["work"]["season"], card["work"]["episode"]) == ("Fernway", 1, 1)
     # Not a "continue" card, even when it resumes: the page tells them apart by this field.
     assert "position_ms" not in card and shelves["random_series"]["has_more"] is False
 
 
 def test_a_series_starts_where_this_account_would(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    _work(bridge_db, "Firefly/%", "Firefly", episode=True)
+    _work(bridge_db, "Fernway/%", "Fernway", episode=True)
     bridge_db.user("visitor", guest=True)
-    episode = {number: f"Firefly/Firefly - 1x0{number} - {name}.mkv"
-               for number, name in ((1, "Serenity"), (2, "The Train Job"), (3, "Bushwhacked"), (4, "Shindig"))}
+    episode = {number: f"Fernway/Fernway - 1x0{number} - {name}.mkv"
+               for number, name in ((1, "Serenade"), (2, "The Tram Stop"), (3, "Bushwhistle"), (4, "Shoebox"))}
 
     def start(user: str = "listener") -> tuple[str, str, int | None]:
         (card,) = _shelf(bridge_php, "random_series", user)["cards"]
@@ -796,9 +807,9 @@ def test_a_series_starts_where_this_account_would(bridge_db, bridge_library, bri
 
     # A series the catalogue has only guessed at goes by the title read from its files.
     bridge_db.execute("UPDATE media_title_lookups SET status = 'review', matched_title = 'A Wrong Guess', matched_year = 1999,"
-                      " query_year = 2002 WHERE query_title = 'Firefly'")
+                      " query_year = 2002 WHERE query_title = 'Fernway'")
     (card,) = _shelf(bridge_php, "random_series")["cards"]
-    assert (card["series"]["title"], card["series"]["year"], card["work"]["title"]) == ("Firefly", 2002, None)
+    assert (card["series"]["title"], card["series"]["year"], card["work"]["title"]) == ("Fernway", 2002, None)
 
     # Declining the card declines the series — for this account only.
     bridge_db.user("somebody")
@@ -809,7 +820,7 @@ def test_a_series_starts_where_this_account_would(bridge_db, bridge_library, bri
 
 def test_a_new_seed_is_a_new_draw_and_the_same_seed_the_same(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    _work(bridge_db, "Firefly/%", "Firefly", episode=True)
+    _work(bridge_db, "Fernway/%", "Fernway", episode=True)
 
     first = _shelf(bridge_php, "random_films", seed="seed-one-1", limit=2)
     assert first == _shelf(bridge_php, "random_films", seed="seed-one-1", limit=2)
@@ -831,7 +842,7 @@ def test_a_new_seed_is_a_new_draw_and_the_same_seed_the_same(bridge_db, bridge_l
 
 def test_random_shelves_respect_the_library_and_what_was_declined(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
-    _work(bridge_db, "Firefly/%", "Firefly", episode=True)
+    _work(bridge_db, "Fernway/%", "Fernway", episode=True)
     bridge_db.user("musician", group=bridge_db.group("music-only", can_access_music=1))
     bridge_db.user("visitor", guest=True)
     bridge_db.user("somebody")
@@ -845,13 +856,13 @@ def test_random_shelves_respect_the_library_and_what_was_declined(bridge_db, bri
     guest = _page(bridge_php, "visitor")
     assert [len(guest["shelves"][name]["cards"]) for name in RANDOM] == [5, 1, 11] and guest["can_dismiss"] is False
 
-    heat = bridge_db.item_id("Heat (1995)/Heat (1995).mkv")
+    helm = bridge_db.item_id("Helm (1995)/Helm (1995).mkv")
     loose = bridge_db.item_id("Loose.mp3")
-    for key in (f"item:{heat}", f"item:{loose}"):
+    for key in (f"item:{helm}", f"item:{loose}"):
         assert _dismiss(bridge_php, {"key": key})["ok"] is True
     for number in range(6):
         seed = f"declined-{number}"
-        assert "Heat (1995)/Heat (1995).mkv" not in _titles(_shelf(bridge_php, "random_films", seed=seed))
+        assert "Helm (1995)/Helm (1995).mkv" not in _titles(_shelf(bridge_php, "random_films", seed=seed))
         assert "Loose.mp3" not in _titles(_shelf(bridge_php, "random_tracks", seed=seed))
     assert len(_shelf(bridge_php, "random_films")["cards"]) == 4 and len(_shelf(bridge_php, "random_tracks")["cards"]) == 10
     assert len(_shelf(bridge_php, "random_films", "somebody")["cards"]) == 5
@@ -889,7 +900,7 @@ def test_a_large_music_library_is_probed_not_listed(bridge_db, bridge_library, b
     assert len(orders) == 8
     # Both sources are drawn from, and over a few seeds most of the library has had its turn.
     assert any(title.startswith("Second/") for title in seen) and any(not title.startswith("Second/") for title in seen)
-    assert len(seen) >= 12
+    assert len(seen) > len(eligible) / 2
 
     declined = sorted(seen)[0]
     assert _dismiss(bridge_php, {"key": f"item:{bridge_db.item_id(declined)}"})["ok"] is True

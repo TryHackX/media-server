@@ -13,12 +13,11 @@ test("every event the server writes down has a name", () => {
       for (const [, event] of readFileSync(new URL(folder + file, root), "utf8").matchAll(pattern)) written.add(event!);
     }
   };
-  const called = /(?:audit|auditEvent|logOwnStep)\([^;]*?'([a-z_]+\.[a-z_]+)'/g;
+  const called = /(?:audit|logOwnStep)\([^;]*?'([a-z_]+\.[a-z_]+)'/g;
   collect("integrations/php/", ".php", called);
-  collect("integrations/php/stage/", ".php", called);
   collect("src/media_server/", ".py", /VALUES \(NULL, '([a-z_]+\.[a-z_]+)'/g);
   // The two names of one call: "was there before?" decides between them.
-  for (const [, event] of readFileSync(new URL("integrations/php/CatalogActions.php", root), "utf8").matchAll(/'(group\.[a-z]+)'/g)) written.add(event!);
+  for (const [, event] of readFileSync(new URL("integrations/php/UserAdmin.php", root), "utf8").matchAll(/'(group\.[a-z]+)'/g)) written.add(event!);
   assert.ok(written.size > 35, `only ${written.size} events were found`);
   const names = eventNames();
   assert.deepEqual([...written].filter((event) => !names[event]).sort(), []);

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   SHELVES, cardLook, cardTitle, daysSince, dismissKind, episodeCode, expectedShelves, fileTitle, homeSignature, hoursAndMinutes,
-  progressPercent, rowCapacity, shelfDefinition, visibleShelves, withShelf, withoutCard
+  progressPercent, rowCapacity, shelfDefinition, visibleShelves, withEdited, withShelf, withoutCard
 } from "./home-model.ts";
 import type { HomeCard, HomeData, MediaItem } from "./types.ts";
 
@@ -98,21 +98,21 @@ test("an older bridge without the random shelves draws the page without them", (
 });
 
 test("a card is called by what the catalogue knows, not by its file name", () => {
-  const work = { title: "Matrix Reaktywacja", year: 2003, is_series: false, season: null, episode: null, genres: [] };
-  assert.equal(cardTitle(card(1, "The Matrix Reloaded (2003) [1080p] [HEVC]", { work })), "Matrix Reaktywacja");
+  const work = { title: "Meteor Renowacja", year: 2003, is_series: false, season: null, episode: null, genres: [] };
+  assert.equal(cardTitle(card(1, "The Meteor Repainted (2003) [1080p] [HEVC]", { work })), "Meteor Renowacja");
   // No matched title: the file's own, with the underscores of a release name read as spaces.
-  assert.equal(cardTitle(card(2, "Outer Banks_S01E01_Pilot", { work: { ...work, title: null, is_series: true, season: 1, episode: 1 } })), "Outer Banks S01E01 Pilot");
+  assert.equal(cardTitle(card(2, "Paper Banks_S01E01_Pilot", { work: { ...work, title: null, is_series: true, season: 1, episode: 1 } })), "Paper Banks S01E01 Pilot");
   assert.equal(fileTitle("Gumisie_S03E02_Na twoim miejscu__Nie wszystko złoto"), "Gumisie S03E02 Na twoim miejscu Nie wszystko złoto");
-  assert.equal(fileTitle("Zielona mila (1999)"), "Zielona mila (1999)");
+  assert.equal(fileTitle("Zielona miska (1999)"), "Zielona miska (1999)");
   assert.equal(fileTitle("___"), "___");
   // A track keeps its title as tagged, underscores and all.
   assert.equal(cardTitle(card(20, "snake_case_song", { library: "music" })), "snake_case_song");
   // A season offered whole is called after its series; a folder named "S01" says nothing.
-  const season = card(3, "Outer Banks_S01E01_Pilot", {
-    key: "folder:9", type: "folder", work: { ...work, title: "Outer Banks", is_series: true, season: 1, episode: 1 },
-    folder: { id: 9, name: "S01", relative_path: "Outer Banks/S01", item_count: 10, duration_ms: null, artist: null, year: null }
+  const season = card(3, "Paper Banks_S01E01_Pilot", {
+    key: "folder:9", type: "folder", work: { ...work, title: "Paper Banks", is_series: true, season: 1, episode: 1 },
+    folder: { id: 9, name: "S01", relative_path: "Paper Banks/S01", item_count: 10, duration_ms: null, artist: null, year: null }
   });
-  assert.equal(cardTitle(season), "Outer Banks");
+  assert.equal(cardTitle(season), "Paper Banks");
   // An album is called what its folder is called.
   const album = card(4, "Battlefield 3 Main Theme", {
     key: "folder:5", type: "folder", library: "music",
@@ -121,9 +121,9 @@ test("a card is called by what the catalogue knows, not by its file name", () =>
   assert.equal(cardTitle(album), "2010 - 2013");
   assert.equal(cardTitle(card(5, "Czarna Perła", { library: "music" })), "Czarna Perła");
   // A series card says the series, whatever episode it starts from.
-  assert.equal(cardTitle(card(6, "Peaky Blinders_S06E02_Czarna koszula", {
-    series: { id: 1, title: "Peaky Blinders", year: 2013, episode_count: 36, season_count: 6, start: "next", resume_ms: null }
-  })), "Peaky Blinders");
+  assert.equal(cardTitle(card(6, "Sneaky Binders_S06E02_Czarna koszula", {
+    series: { id: 1, title: "Sneaky Binders", year: 2013, episode_count: 36, season_count: 6, start: "next", resume_ms: null }
+  })), "Sneaky Binders");
 });
 
 test("an episode has a code only when the file names an episode", () => {
@@ -199,16 +199,28 @@ test("forgetting a position takes the card off the continue shelves and the hero
 });
 
 test("declining a suggestion takes it off every suggestion shelf and the surprise, never off continue", () => {
-  const data = home({ surprise: { seed: "s", album: null, film: card(9, "Zielona mila") } });
-  data.shelves!.continue_movies = { cards: [card(9, "Zielona mila", { position_ms: 5 })], has_more: false };
-  data.shelves!.popular = { cards: [card(9, "Zielona mila"), card(10, "Inny")], has_more: false };
-  data.shelves!.random_films = { cards: [card(9, "Zielona mila")], has_more: true, seed: "x" };
+  const data = home({ surprise: { seed: "s", album: null, film: card(9, "Zielona miska") } });
+  data.shelves!.continue_movies = { cards: [card(9, "Zielona miska", { position_ms: 5 })], has_more: false };
+  data.shelves!.popular = { cards: [card(9, "Zielona miska"), card(10, "Inny")], has_more: false };
+  data.shelves!.random_films = { cards: [card(9, "Zielona miska")], has_more: true, seed: "x" };
   const after = withoutCard(data, "item:9", "home");
   assert.deepEqual(after.shelves!.popular!.cards.map((entry) => entry.key), ["item:10"]);
   assert.deepEqual(after.shelves!.random_films!.cards, []);
   assert.equal(after.shelves!.random_films!.seed, "x");
   assert.equal(after.surprise!.film, null);
   assert.equal(after.shelves!.continue_movies!.cards.length, 1);
+});
+
+test("a corrected title is corrected wherever on the page it stands, and a folder with its number is not", () => {
+  const data = home({ hero: card(7, "Zły tytuł", { position_ms: 100 }) });
+  const folder = { ...card(7, "Zły tytuł"), folder: { id: 7, name: "Zły tytuł" } } as unknown as HomeCard;
+  data.shelves!.popular = { cards: [card(8, "Inny"), folder], has_more: false };
+  const words = { id: 7, title: "Dobry", artist: null, album: null, year: "1999", genre: null, artwork_revision: "AB12" };
+  const after = withEdited(data, words);
+  for (const at of [after.hero!, after.shelves!.popular!.cards[1]!]) assert.deepEqual({ ...at.item, ...words }, at.item);
+  assert.equal(after.hero!.position_ms, 100);
+  assert.deepEqual(after.shelves!.popular!.cards[0], data.shelves!.popular!.cards[0]);
+  assert.deepEqual(after.shelves!.popular!.cards[1]!.folder, folder.folder);
 });
 
 test("one shelf can be replaced without touching the others", () => {

@@ -10,18 +10,18 @@ import hashlib
 import re
 from datetime import datetime
 
-from bridge_harness import MIGRATIONS, TEST_PASSWORD
+from bridge_harness import MIGRATIONS, TEST_PASSWORD, BridgeServer
 
-MUSIC = ["Abba/Arrival/01 - Dancing Queen.mp3", "Abba/Arrival/02 - Money.mp3", "Loose.mp3"]
+MUSIC = ["Abel/Arcades/01 - Dancing Quill.mp3", "Abel/Arcades/02 - Money.mp3", "Loose.mp3"]
 
 
 def test_a_request_without_a_session_is_401_and_sets_no_cookie(bridge_http) -> None:
     client = bridge_http.client()
-    for action in ("session", "browse", "home", "admin", "continue"):
+    for action in ("session", "browse", "home", "admin"):
         response = client.get(action)
         assert response.status == 401, action
         assert response.json == {"error": "authentication_required"}
-    # No session was started for somebody who brought none (S-09).
+    # No session is started for somebody who brought none.
     assert client.cookie("TRYHACKXTESTSESSID") is None
 
 
@@ -48,7 +48,7 @@ def test_sign_in_browse_and_sign_out(bridge_http, bridge_db, bridge_library) -> 
     listing = client.get("browse", kind="music")
     assert listing.status == 200
     library = listing.json["library"]
-    assert [folder["name"] for folder in library["directories"]] == ["Abba"]
+    assert [folder["name"] for folder in library["directories"]] == ["Abel"]
     assert [item["title"] for item in library["items"]] == ["Loose"]
 
     assert client.post("logout").status == 200
@@ -115,6 +115,7 @@ def test_a_database_behind_the_program_is_named_and_not_an_internal_error(bridge
     bridge_db.user("operator", role="admin")
     client = bridge_http.client()
     assert client.sign_in("operator").status == 200
+    bridge_http.expected += ["bridge_cache", "play_count"]
     changes = [
         ("RENAME TABLE bridge_cache TO bridge_cache_away", "RENAME TABLE bridge_cache_away TO bridge_cache"),
         ("ALTER TABLE playback_stats RENAME COLUMN play_count TO plays",
@@ -148,6 +149,25 @@ def test_the_panel_is_told_which_schema_the_database_and_the_program_have(bridge
     assert behind["database"] < behind["program"] == newest
 
 
+def test_a_watcher_from_outside_hears_that_the_service_is_down_and_nothing_else(bridge_http) -> None:
+    watcher = bridge_http.client()
+    answer = watcher.get("health")
+    assert (answer.status, answer.json) == (503, {"status": "down"})
+    assert watcher.request("HEAD", "health").status == 503
+    assert watcher.cookie("TRYHACKXTESTSESSID") is None
+
+
+def test_a_database_that_does_not_answer_is_said_so(bridge_db, bridge_php, tmp_path) -> None:
+    away = BridgeServer(bridge_php, bridge_db, tmp_path / "away", settings={"database": {"dsn": "mysql:host=127.0.0.1;port=9;dbname=x"}})
+    try:
+        for action in ("health", "session"):
+            answer = away.client().get(action)
+            assert (answer.status, answer.json["message"]) == (503, "Baza danych nie odpowiada. Spróbuj za chwilę."), action
+            assert answer.header_values("Retry-After") == ["30"]
+    finally:
+        away.stop()
+
+
 def test_an_unknown_action_is_404_and_a_malformed_body_422(bridge_http, bridge_db) -> None:
     bridge_db.user("listener")
     client = bridge_http.client()
@@ -158,11 +178,11 @@ def test_an_unknown_action_is_404_and_a_malformed_body_422(bridge_http, bridge_d
 
 
 def test_only_pictures_may_be_kept_by_the_browser(bridge_http, bridge_db, bridge_library) -> None:
-    """JSON is never stored; a cover is kept for an hour, the redirect to a thumbnail while its grant lasts."""
+    """JSON is never stored; a cover is kept under the address with its mark, the redirect to a thumbnail while its grant lasts."""
     bridge_library.scan("music", "music", MUSIC)
     user = bridge_db.user("listener")
     item = bridge_db.item_id("Loose.mp3")
-    covered = bridge_db.item_id("Abba/Arrival/02 - Money.mp3")
+    covered = bridge_db.item_id("Abel/Arcades/02 - Money.mp3")
     picture = b"\x89PNG\r\n\x1a\n-not-a-real-picture"
     bridge_db.insert("media_artwork_overrides", media_item_id=covered, mime_type="image/png",
                      image_data=picture, content_hash=hashlib.sha256(picture).digest(), updated_by=user)
@@ -177,7 +197,11 @@ def test_only_pictures_may_be_kept_by_the_browser(bridge_http, bridge_db, bridge
     cover = client.get("preview", media_item_id=covered)
     assert cover.status == 200 and cover.body.startswith(b"\x89PNG")
     assert cover.header_values("Content-Type") == ["image/png"]
-    assert cover.header_values("Cache-Control") == ["private, max-age=3600, must-revalidate"]
+    assert cover.header_values("Cache-Control") == ["private, no-cache"]
+    assert client.request("GET", "preview", None, {"If-None-Match": cover.header_values("ETag")[0]}, media_item_id=covered).status == 304
+    mark = hashlib.sha256(picture).hexdigest()[:16].upper()
+    for revision, kept in ((mark, "private, max-age=31536000, immutable"), ("0" * 16, "private, no-cache")):
+        assert client.get("preview", media_item_id=covered, revision=revision).header_values("Cache-Control") == [kept]
     assert cover.header_values("Pragma") == [] and cover.header_values("Expires") == []
 
     redirect = client.get("preview", media_item_id=item)
@@ -188,7 +212,7 @@ def test_only_pictures_may_be_kept_by_the_browser(bridge_http, bridge_db, bridge
 
 
 def test_the_indexing_tab_has_a_small_answer_of_its_own(bridge_http, bridge_db, bridge_library) -> None:
-    """The tab asked for every account and every setting every four seconds to redraw four counters (ADM-06)."""
+    """It redraws four counters every four seconds, so it does not ask for every account and every setting."""
     bridge_library.scan("music", "music", MUSIC)
     bridge_db.user("listener")
     bridge_db.user("operator", role="admin")
@@ -217,7 +241,7 @@ def test_the_indexing_tab_has_a_small_answer_of_its_own(bridge_http, bridge_db, 
 
 
 def test_every_timestamp_is_also_said_with_its_offset(bridge_http, bridge_db, bridge_library) -> None:
-    """`2026-11-11 19:59:38` is local time — the server's — and a browser took it for its own (ACC-09)."""
+    """`2026-11-11 19:59:38` is the server's local time, and a browser would take it for its own."""
     bridge_library.scan("music", "music", MUSIC)
     bridge_db.user("listener")
     bridge_db.user("operator", role="admin")
@@ -228,7 +252,7 @@ def test_every_timestamp_is_also_said_with_its_offset(bridge_http, bridge_db, br
     assert len(sessions) == 1
     for field in ("created_at", "last_seen_at"):
         stored, said = sessions[0][field], sessions[0][field + "_iso"]
-        # The old field is what it was; the new one is the same instant, in UTC, with the offset written.
+        # The old field stays as it is; the new one is the same instant, in UTC, with the offset written.
         assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?", stored)
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", said)
         instant = int(bridge_db.value("SELECT FLOOR(UNIX_TIMESTAMP(%s))", (stored,)))

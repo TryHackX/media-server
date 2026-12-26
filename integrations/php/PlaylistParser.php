@@ -4,18 +4,7 @@ declare(strict_types=1);
 
 namespace TryHackX\Media\Integration;
 
-/**
- * Reading an uploaded playlist or ratings file into plain entries.
- *
- * Nothing here touches the database or decides what an entry means — it only
- * turns bytes into a list of "this is what the file said", so that the matching
- * that follows has one shape to work with whether the upload was an M3U, an
- * XSPF or a spreadsheet.
- *
- * Every format is bounded twice, by bytes and by entries. A playlist is a file
- * somebody hands the server, and both a hundred-megabyte upload and a
- * million-line one are ways to make it hurt.
- */
+/** Reading an uploaded playlist or ratings file into plain entries. An XML file that declares anything (DOCTYPE) is refused: entities open files. */
 final class PlaylistParser
 {
     /** Largest upload accepted, before any of it is parsed. */
@@ -29,9 +18,6 @@ final class PlaylistParser
 
     /**
      * Entries from whatever this file turns out to be.
-     *
-     * The format is decided by looking at the content rather than at the file
-     * name, because a name is whatever the person renamed it to.
      *
      * @return array{kind:string,entries:list<array<string,mixed>>,truncated:bool}
      */
@@ -62,16 +48,7 @@ final class PlaylistParser
         return $separator === null ? self::parseM3u($body) : self::parseCsvRatings($body, $separator);
     }
 
-    /**
-     * CP-1250 to UTF-8, without mbstring.
-     *
-     * mbstring does not know this code page at all: asking it threw a ValueError,
-     * which `@` does not silence, so exactly the playlist this branch was written
-     * for — saved by Windows, with a Polish name in it — answered 500. iconv and
-     * intl both know it; ISO-8859-2, which mbstring does know, is the last resort:
-     * right for every Polish letter except ą, ś and ź, and still better than
-     * refusing the file.
-     */
+    /** CP-1250 to UTF-8, without mbstring. */
     private static function fromWindows1250(string $bytes): string
     {
         if (function_exists('iconv')) {
@@ -117,10 +94,6 @@ final class PlaylistParser
     /**
      * M3U, ours or anybody else's.
      *
-     * Ours writes `tryhackx:item:9` with a `#TRYHACKX-FINGERPRINT:` comment above
-     * it; theirs writes a path. Both are read the same way — a comment carries
-     * context for the line that follows, and a non-comment line is an entry.
-     *
      * @return array{kind:string,entries:list<array<string,mixed>>,truncated:bool}
      */
     private static function parseM3u(string $body): array
@@ -161,20 +134,13 @@ final class PlaylistParser
     /**
      * XSPF, parsed as XML.
      *
-     * With entity loading off, and not with a regex. An uploaded XML file that
-     * the server parses is the textbook place for an external entity to read
-     * something off disk, and "it is only a playlist" is exactly what that
-     * attack counts on.
-     *
      * @return array{kind:string,entries:list<array<string,mixed>>,truncated:bool}
      */
     private static function parseXspf(string $body): array
     {
         $previous = libxml_use_internal_errors(true);
         try {
-            // LIBXML_NONET refuses every network fetch. Note what is *not* here:
-            // LIBXML_NOENT (which would substitute entities, the actual XXE foot-gun)
-            // and LIBXML_DTDLOAD. Both are off by default and must stay off.
+            // LIBXML_NONET refuses every network fetch.
             $reader = \XMLReader::XML($body, null, LIBXML_NONET);
             $entries = [];
             $truncated = false;
@@ -235,10 +201,6 @@ final class PlaylistParser
     /**
      * The ratings CSV, read by header name rather than by column position.
      *
-     * Somebody else's export will not put the columns in our order, and reading
-     * the fourth field because ours happens to be the artist there is how an
-     * import writes a rating of "Depeche Mode".
-     *
      * @return array{kind:string,entries:list<array<string,mixed>>,truncated:bool}
      */
     private static function parseCsvRatings(string $body, string $separator): array
@@ -250,17 +212,15 @@ final class PlaylistParser
         fwrite($handle, $body);
         rewind($handle);
 
-        // Every argument spelled out, including $escape: PHP 8.4 deprecates
-        // relying on the default because it is about to change, and the empty
-        // string is the standards-correct value — real CSV has no escape
-        // character, so a backslash in a title is a backslash.
+        // Every argument spelled out, including $escape: PHP 8.4 deprecates relying on the default because it is
+        // about to change, and the empty string is the standards-correct value — real CSV has no escape character, so
+        // a backslash in a title is a backslash.
         $column = self::csvColumns(fgetcsv($handle, 0, $separator, '"', '') ?: []);
         $field = static function (array $row, string $name) use ($column): string {
             $index = $column[$name] ?? null;
             $value = $index === null ? '' : trim((string) ($row[$index] ?? ''));
-            // Our own export puts an apostrophe in front of a cell a spreadsheet
-            // would run as a formula (CatalogActions::csvField); it is not part
-            // of the title.
+            // Our own export puts an apostrophe in front of a cell a spreadsheet would run as a formula
+            // (CollectionExport::csvField); it is not part of the title.
             return preg_match("/^'[=+@-]/", $value) === 1 ? substr($value, 1) : $value;
         };
 
@@ -337,10 +297,6 @@ final class PlaylistParser
     /**
      * One entry, reduced to what matching can use.
      *
-     * An item's number says something only together with the `source` it was
-     * written in, and of a foreign playlist's path only the name travels: the
-     * library it points into is somebody else's.
-     *
      * @return array<string, mixed>
      */
     private static function entry(string $reference, string $label, ?string $fingerprint, ?string $source): array
@@ -366,8 +322,7 @@ final class PlaylistParser
     }
 
     /**
-     * What the file may be called, likeliest first. An address is encoded and may carry a query; in a path a "?" and
-     * a "%" are letters like any other, though some programs encode those too.
+     * What the file may be called, likeliest first.
      *
      * @return list<string>
      */
@@ -376,9 +331,8 @@ final class PlaylistParser
         $address = preg_match('#^[a-z][a-z0-9+.-]+://#i', $reference) === 1;
         $path = str_replace('\\', '/', $address ? substr($reference, 0, strcspn($reference, '?#')) : $reference);
         $name = substr((string) strrchr('/' . $path, '/'), 1);
-        // A percent-encoded Latin-1 name (`Caf%E9.mp3`) decodes to bytes that are
-        // not UTF-8, and the database refuses them on insert; scrubbing keeps
-        // the rest of the name instead of failing the whole import.
+        // A percent-encoded Latin-1 name (`Caf%E9.mp3`) decodes to bytes that are not UTF-8, and the database refuses
+        // them on insert; scrubbing keeps the rest of the name instead of failing the whole import.
         $decoded = mb_scrub(rawurldecode($name), 'UTF-8');
         return array_values(array_unique(array_filter($address ? [$decoded] : [$name, $decoded], static fn (string $name): bool => $name !== '')));
     }

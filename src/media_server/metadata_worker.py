@@ -31,21 +31,14 @@ class MetadataWorkerError(ToldError):
     pass
 
 
-# Files one parser process reads before a fresh one takes over. A process per file
-# cost a Python start and ~0.3 s of imports for every track — over an hour for
-# ten thousand tracks on Windows, where a child is started, not forked —
-# while reading the tags themselves takes milliseconds. A fresh process now and
-# then keeps anything a parser leaks from piling up.
+# Files one parser process reads before a fresh one takes over.
 _FILES_PER_PARSER = 2000
-# How long a fresh parser may take to say it is ready. Not charged to any file: on a
-# busy machine a Python start alone can take seconds, and the file waiting for it
-# has done nothing wrong.
+# How long a fresh parser may take to say it is ready.
 _PARSER_START_SECONDS = 60.0
 # How often a wait for an answer also checks that the parser is still alive.
 _PARSER_POLL_SECONDS = 0.25
-# When a file that could not be read is tried again, counted from each failure;
-# after the last of them only the panel asks again. It takes a file that somebody
-# held, or a disk that slept, out of the list by itself.
+# When a file that could not be read is tried again, counted from each failure; after the last of them only the panel
+# asks again.
 RETRY_AFTER_SECONDS: tuple[int, ...] = (3600, 6 * 3600, 24 * 3600, 3 * 24 * 3600)
 # A run that ended in the middle of the same file this many times is ended by that file.
 _INTERRUPTED_LIMIT = 3
@@ -110,13 +103,7 @@ def _metadata_child(connection: Any) -> None:
 
 
 class _MetadataReader:
-    """Audio tags read in a child process that serves a whole batch, not one file.
-
-    The child is there for isolation: a damaged file that sends the parser into a
-    loop, or takes the interpreter down with it, takes only that child. The file
-    is reported — a timeout, or an error with the exit code — and the next file
-    goes to a fresh child, so the rest of the batch goes on as before.
-    """
+    """Audio tags read in a child process that serves a whole batch, not one file."""
 
     def __init__(
         self,
@@ -250,9 +237,7 @@ def _validate_schema(connection: Any, database_name: str) -> None:
         raise MetadataWorkerError(SCHEMA_BEHIND, "background_jobs")
 
 
-# How long a finished reading is kept. The row has no reader once the file's
-# tags are in the catalogue; it only stops the same reading being queued twice,
-# and a file that old is not queued again unless it changes — under a new key.
+# How long a finished reading is kept.
 _DONE_KEEP_DAYS = 30
 _PRUNE_BATCH = 5000
 _PRUNE_BATCHES = 20
@@ -311,11 +296,7 @@ def _drop_settled_failures(cursor: Any) -> int:
 
 
 def _prune_finished_jobs(connection: Any) -> int:
-    """Remove readings finished long ago; say how many rows went. Failures go first, while a "done" row still shows what was made good.
-
-    Bounded, like everything a scheduled run does: a first run on an old queue
-    takes a few batches and leaves the rest to the next.
-    """
+    """Remove readings finished long ago; say how many rows went."""
     with connection.cursor() as cursor:
         removed = _drop_settled_failures(cursor)
         for _ in range(_PRUNE_BATCHES):
@@ -507,10 +488,8 @@ def _complete_job(connection: Any, job_id: int, item: dict[str, Any], metadata: 
     # A probe fills the queryable columns as well; audio tags leave them alone,
     # so COALESCE keeps whatever a previous probe of the same file established.
     columns = metadata.get("columns") or {}
-    # A track's year comes from its tag, a film's from its name or a lookup, and
-    # both land in the same column so that one rule in a smart collection covers
-    # both libraries. 'tag' marks the ones a re-read may overwrite; a year a
-    # person set says 'manual' and is left alone.
+    # A track's year comes from its tag, a film's from its name or a lookup, and both land in the same column so that
+    # one rule in a smart collection covers both libraries.
     is_audio = metadata.get("section", "audio") == "audio"
     tag_year = _tag_year(metadata.get("technical") or {}) if is_audio else None
     # A tag taken out of the file goes from the catalogue too, and the title falls back to the name of the file.
@@ -542,8 +521,7 @@ def _complete_job(connection: Any, job_id: int, item: dict[str, Any], metadata: 
                       ELSE release_year_source
                     END,
                     metadata_json = %s,
-                    last_error = NULL,
-                    indexed_at = CURRENT_TIMESTAMP(6)
+                    last_error = NULL
                 WHERE id = %s
                 """,
                 (
@@ -595,16 +573,10 @@ def _told(problem: Exception) -> str:
     return f"{_REFUSED}\t{problem}" if isinstance(problem, pymysql.MySQLError) else str(problem)
 
 
-def _fail_job(connection: Any, job: dict[str, Any], item_id: int | None, error: str) -> None:
-    message = error[:4000]
+def _fail_job(connection: Any, job: dict[str, Any], error: str) -> None:
     wait = RETRY_AFTER_SECONDS[min(int(job["attempts"]), len(RETRY_AFTER_SECONDS) - 1)]
 
     def write(cursor: Any) -> None:
-        if item_id is not None:
-            cursor.execute(
-                "UPDATE media_items SET last_error = %s WHERE id = %s",
-                (f"metadata: {message}", item_id),
-            )
         cursor.execute(
             """
             UPDATE background_jobs
@@ -612,7 +584,7 @@ def _fail_job(connection: Any, job: dict[str, Any], item_id: int | None, error: 
                 available_at = DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL %s SECOND)
             WHERE id = %s AND status = 'running'
             """,
-            (message, wait, int(job["id"])),
+            (error[:4000], wait, int(job["id"])),
         )
 
     in_transaction(connection, write)
@@ -627,19 +599,7 @@ def run_metadata_worker(
     ffprobe_path: Path | None = None,
     minutes: float | None = None,
 ) -> dict[str, int | float | str]:
-    """
-    Drain the metadata queue.
-
-    Audio and video need different readers — tags come from Mutagen, technical
-    facts about a film come from ffprobe — but they share one queue, one lease
-    and one lock, so a scan can enqueue both and a single scheduled run handles
-    whatever is waiting. Tags are read in one child process for the whole run
-    (``_MetadataReader``), replaced only when a file hangs it or brings it down.
-
-    A run ends with the queue, after ``limit`` files or after ``minutes``. What is
-    wrong with one file is that file's failure, tried again later and later still;
-    only a database that does not answer ends the run. Films wait for an ffprobe.
-    """
+    """Drain the metadata queue."""
     if not 1 <= limit <= 100000:
         raise MetadataWorkerError("Liczba plików musi mieścić się w zakresie 1..100000")
     if not TIMEOUT_RANGE[0] <= timeout_seconds <= TIMEOUT_RANGE[1]:
@@ -714,13 +674,13 @@ def run_metadata_worker(
                         else:
                             if outcome == "timeout":
                                 report["timed_out"] = int(report["timed_out"]) + 1
-                            _fail_job(connection, job, item_id, str(value))
+                            _fail_job(connection, job, str(value))
                             report["failed"] = int(report["failed"]) + 1
                     except (MetadataWorkerError, PathAccessError, ProbeError, OSError, ValueError, ArithmeticError,
                             pymysql.err.DataError, pymysql.err.IntegrityError) as exc:
                         if isinstance(exc, ProbeTimeout):
                             report["timed_out"] = int(report["timed_out"]) + 1
-                        _fail_job(connection, job, item_id, _told(exc))
+                        _fail_job(connection, job, _told(exc))
                         report["failed"] = int(report["failed"]) + 1
                 report["status"] = "completed"
             finally:

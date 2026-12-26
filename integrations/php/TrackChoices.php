@@ -22,7 +22,7 @@ final class TrackChoices
     }
 
     /** @return array{audio:array<string, mixed>|null,subtitles:array<string, mixed>|null} */
-    public function forItem(LegacyIdentity $identity, int $mediaItemId): array
+    public function forItem(Identity $identity, int $mediaItemId): array
     {
         $chosen = ['audio' => null, 'subtitles' => null];
         if ($identity->isGuest) {
@@ -51,7 +51,7 @@ final class TrackChoices
     }
 
     /** @param array<string, mixed> $payload `audio` or `subtitles` (or both): the track chosen, or `{"off": true}` */
-    public function save(LegacyIdentity $identity, int $mediaItemId, array $payload): void
+    public function save(Identity $identity, int $mediaItemId, array $payload): void
     {
         $audio = self::words($payload['audio'] ?? null);
         $subtitles = self::words($payload['subtitles'] ?? null);

@@ -4,8 +4,6 @@ from __future__ import annotations
 import base64
 import json
 import secrets
-import shutil
-import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -14,8 +12,9 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi.testclient import TestClient
 from media_tools import opened, ticket
+from php_runner import php
 
-import media_server.app as app_module
+import media_server.routes_compat as routes_compat
 from media_server.app import create_app
 from media_server.config import AppConfig, StereoConfig
 from media_server.security import MAX_TTL_SECONDS, GrantItem, TokenError, seal_grant
@@ -118,16 +117,28 @@ def test_a_token_that_names_no_purpose_is_refused(transfer_key: bytes, kind: str
     assert opened(_seal_raw(transfer_key, payload), transfer_key).uses == {payload["purpose"]}
 
 
+@pytest.mark.parametrize("change", [
+    {"iat": 200, "exp": 500}, {"aud": "somebody-else"}, {"items": [{"root": "music", "path": "a.flac"}, {"root": "music", "path": "b.flac"}]},
+    *({"max_streams": wrong, "purpose": "compat"} for wrong in (True, -1, "3", 10001)),
+], ids=str)
+def test_a_sealed_grant_that_makes_no_sense_opens_nothing(transfer_key: bytes, change: dict) -> None:
+    payload = _legacy_payload() | {"purpose": "play"}
+    assert opened(_seal_raw(transfer_key, payload), transfer_key).uses == {"play"}
+    with pytest.raises(TokenError):
+        opened(_seal_raw(transfer_key, payload | change), transfer_key)
+
+
+def test_a_token_longer_than_any_the_bridge_makes_is_not_even_opened(transfer_key: bytes) -> None:
+    with pytest.raises(TokenError):
+        opened(_seal_raw(transfer_key, _legacy_payload() | {"purpose": "play", "padding": "x" * 70_000}), transfer_key)
+
+
 def test_php_and_the_service_let_a_grant_live_equally_long(transfer_key: bytes) -> None:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
-    bridge = Path(__file__).resolve().parents[1] / "integrations" / "php" / "TransferToken.php"
-    told = subprocess.run(
-        [php, "-r", "require $argv[1]; echo json_encode(TryHackX\\Media\\Integration\\TransferToken::MAX_TTL_SECONDS);", str(bridge)],
-        capture_output=True, text=True, check=True,
-    )
-    assert json.loads(told.stdout) == MAX_TTL_SECONDS
+    assert php("out(TransferToken::MAX_TTL_SECONDS);") == MAX_TTL_SECONDS
+    key = base64.urlsafe_b64encode(transfer_key).rstrip(b"=").decode("ascii")
+    longest = "TransferToken::file($data['key'], 'music', 'a.flac', 'a.flac', false, {})"
+    assert php(f"out({longest.format(MAX_TTL_SECONDS['download'])});", key=key).startswith("v1.")
+    assert "InvalidArgumentException" in php(f"out({longest.format(MAX_TTL_SECONDS['download'] + 1)});", key=key, fails=True)
 
 
 # --- every route against every purpose -------------------------------------------------
@@ -171,9 +182,9 @@ def compat_config(app_config: AppConfig, media_root: Path, monkeypatch) -> AppCo
     async def fake_subtitles(*_args, **_kwargs) -> bytes:
         return b"WEBVTT\n"
 
-    monkeypatch.setattr(app_module, "probe_media_info", fake_info)
-    monkeypatch.setattr(app_module, "compatible_media_chunks", fake_chunks)
-    monkeypatch.setattr(app_module, "extract_subtitle_webvtt", fake_subtitles)
+    monkeypatch.setattr(routes_compat, "probe_media_info", fake_info)
+    monkeypatch.setattr(routes_compat, "compatible_media_chunks", fake_chunks)
+    monkeypatch.setattr(routes_compat, "extract_subtitle_webvtt", fake_subtitles)
     return replace(app_config, stereo=StereoConfig(ffmpeg_path="ffmpeg"))
 
 

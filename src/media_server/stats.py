@@ -1,33 +1,4 @@
-"""A record of what the server actually did, minute by minute.
-
-``/health/status`` has always answered "right now": how many transfers are open,
-how many bytes have gone out since the process started. That is the wrong tense
-for most questions an operator has. "Was anything streaming at three in the
-morning", "did the cache stop growing", "is today busier than last Tuesday" all
-need yesterday's numbers, and yesterday's numbers were gone the moment the
-service restarted.
-
-So one line a minute goes to ``runtime/stats/history.jsonl``. It is deliberately
-a file rather than a table: this is the service's own diary, it is written even
-when the database is unreachable, and a week of it is about a megabyte.
-
-Two details are worth stating outright.
-
-**Samples carry deltas, not the running totals.** The counters in
-:class:`RuntimeMetrics` reset when the process does, so a chart drawn from them
-would show a cliff at every restart. The sampler subtracts the previous reading
-and, when it sees the counters go *backwards*, treats that as a restart and
-starts again from zero rather than emitting a negative minute.
-
-**The cache is measured rarely.** Walking ~18 000 thumbnails takes seconds, and
-doing it every minute would make the diary the most expensive thing the server
-does. It is measured every ``CACHE_EVERY`` samples and carried forward in
-between, which is honest at the resolution anybody reads it: a cache that grows
-by megabytes an hour does not need a per-minute figure. A cache of more than
-``BIG_CACHE_FILES`` files is measured once a day instead: the subtitle pictures
-are a million files, and asking each of them its size every half hour was the
-most disk work the server did while nobody was watching anything.
-"""
+"""A record of what the server actually did, minute by minute."""
 
 from __future__ import annotations
 
@@ -53,15 +24,7 @@ BIG_CACHE_EVERY = 24 * 60
 
 
 def directory_size(path: Path | None) -> tuple[int, int]:
-    """Bytes and file count under ``path``; zeros for anything unreadable.
-
-    A cache directory is a cache: files disappear underneath the walk, and that
-    is not an error worth failing a measurement over.
-
-    Read with ``scandir``, whose entries already carry the size on Windows and
-    cost one ``stat`` elsewhere — where ``os.walk`` followed by a ``stat`` per
-    name asked the disk about every file twice.
-    """
+    """Bytes and file count under ``path``; zeros for anything unreadable."""
     if path is None:
         return (0, 0)
     total = 0
@@ -108,15 +71,7 @@ class StatsSampler:
             "bytes": int(snapshot.get("bytes_streamed", 0) or 0),
             "errors": int(snapshot.get("responses_5xx", 0) or 0),
         }
-        # A counter that went backwards means the process restarted between two
-        # samples. The minute in between is unknowable, so it is reported as
-        # nothing happening rather than as a spike or a negative.
-        #
-        # That alone never fired: the sampler lives and dies with the process
-        # whose counters it reads, so it never sees them go backwards. What it
-        # does see is its own first reading — and a diary that already has lines
-        # in it then means the service was down in between. That row carries the
-        # restart; a diary started from nothing (a fresh install) does not.
+        # A counter that went backwards means the process restarted between two samples.
         if self._samples_taken == 0:
             restarted = self._diary_has_lines()
         else:
@@ -160,9 +115,7 @@ class StatsSampler:
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
         self._lines += 1
-        # The count is kept in memory. Reading four megabytes of diary every
-        # minute, to learn that it is not yet time to trim it, was all the
-        # trimming cost.
+        # The count is kept in memory.
         if self._lines > TRIM_AT:
             self._trim()
 
@@ -234,11 +187,7 @@ def _timestamp(value: object) -> float | None:
 
 
 def thinned(rows: list[dict[str, object]], most: int = 720) -> list[dict[str, object]]:
-    """The series for a chart: neighbouring minutes joined until there are no more points than pixels.
-
-    What is counted adds up, what is measured keeps its peak, and ``minutes``
-    says how many went into a point. The cache sizes are not repeated in each.
-    """
+    """The series for a chart: neighbouring minutes joined until there are no more points than pixels."""
     size = -(-len(rows) // most) or 1
     return [
         {

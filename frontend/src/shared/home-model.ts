@@ -1,4 +1,4 @@
-import type { HomeCard, HomeData, HomeShelf, HomeWork, LibraryKind } from "./types";
+import type { HomeCard, HomeData, HomeShelf, HomeWork, ItemEdited, LibraryKind } from "./types";
 
 /** The start page's shelves as data: which there are, in what order, and what the answer of `home` turns into before anything is drawn. */
 
@@ -110,7 +110,7 @@ export function cardTitle(card: HomeCard): string {
 
 /**
  * A film's title as read from its file name, made readable: release names join their words with underscores
- * ("Gumisie_S03E02_Na twoim miejscu"), which a heading can neither wrap at nor read aloud.
+ * ("Domek_S03E02_Na twoim miejscu"), which a heading can neither wrap at nor read aloud.
  */
 export function fileTitle(title: string): string {
   return title.includes("_") ? title.replace(/_+/g, " ").replace(/\s{2,}/g, " ").trim() || title : title;
@@ -173,6 +173,12 @@ export function withoutCard(home: HomeData, key: string, kind: "continue" | "hom
 /** The answer with one shelf replaced (a re-roll, "Zobacz wszystkie"). */
 export function withShelf(home: HomeData, id: string, shelf: HomeShelf): HomeData {
   return { ...home, shelves: { ...(home.shelves ?? {}), [id]: shelf } };
+}
+
+/** The same page with the corrected words and cover of one title, wherever on it that title stands. */
+export function withEdited(data: HomeData, words: ItemEdited): HomeData {
+  return JSON.parse(JSON.stringify(data), (_name, value) =>
+    value?.id === words.id && value.file_extension !== undefined ? { ...value, ...words } : value) as HomeData;
 }
 
 /** The answer as one string, but for the moment it was made: two answers with the same signature draw the same page. */

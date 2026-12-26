@@ -98,15 +98,7 @@ def _gain(tags: Any) -> float | None:
 
 
 def release_year(raw: str | None) -> int | None:
-    """
-    The release year a tag states, as a number.
-
-    Taggers write the date every way there is — "1959", "1940-03-25", "1957-03",
-    "1904-01-01 00:00:00" — and Vorbis comments in particular carry the full one
-    under `date`. Only the leading year is wanted: the field is called `year`,
-    it is shown as a year, and a year is what every query against it means.
-    Anything outside living memory of recorded music is a broken tag, not a date.
-    """
+    """The release year a tag states, as a number."""
     head = (raw or "").strip()[:4]
     if not head.isdigit():
         return None
@@ -116,9 +108,8 @@ def release_year(raw: str | None) -> int | None:
 
 def _described(words: dict[str, str | None], duration_ms: int | None, technical: dict[str, Any]) -> AudioMetadata:
     if (date := words["date"]) is not None:
-        # A tag that does not start with a plausible year is kept verbatim: we
-        # cannot tell what it means, and guessing would destroy the only record
-        # of what the tagger actually wrote.
+        # A tag that does not start with a plausible year is kept verbatim: we cannot tell what it means, and guessing
+        # would destroy the only record of what the tagger actually wrote.
         year = release_year(date)
         technical["year"] = str(year) if year is not None else date
     if words["genre"] is not None:

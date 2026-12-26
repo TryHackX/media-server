@@ -6,26 +6,7 @@ namespace TryHackX\Media\Integration;
 
 use RuntimeException;
 
-/**
- * Verifies a challenge token, whichever provider the operator picked.
- *
- * reCAPTCHA (v2 and v3), hCaptcha and Turnstile all take the same request —
- * secret, response and optionally the client address — and answer with a JSON
- * object carrying a "success" flag, so one client serves all of them; v3 adds a
- * score and the action name the page executed, and both are checked. `pow` is
- * our own proof of work (ProofOfWork), verified here without any network.
- *
- * Each provider keeps its own site key and secret (`captcha_site_key_<p>`,
- * `captcha_secret_key_<p>`), so switching the provider back and forth does not
- * lose the keys of the others. Secrets never leave the server.
- *
- * Where a challenge is shown: the forms of the sign-in page use the chosen
- * provider ("always" on sign-in, protected registration). The step-up ladder
- * (StepUpGuard) needs a challenge it can always ask for: on the sign-in page
- * that is the chosen provider when it is fully configured, proof of work
- * otherwise; inside the application it is always proof of work, because the
- * application pages' CSP admits no third-party script.
- */
+/** Verifies a challenge token, whichever provider the operator picked. */
 final class CaptchaGuard
 {
     public const PROVIDERS = ['none', 'recaptcha', 'recaptcha_v3', 'hcaptcha', 'turnstile', 'pow'];
@@ -58,11 +39,6 @@ final class CaptchaGuard
         ?\Closure $transport = null
     ) {
         $this->transport = $transport ?? self::curlTransport(...);
-    }
-
-    public static function providers(): array
-    {
-        return self::PROVIDERS;
     }
 
     public static function siteKeySetting(string $provider): string
@@ -106,14 +82,7 @@ final class CaptchaGuard
         return (string) ($this->settings[self::secretSetting($provider)] ?? '');
     }
 
-    /**
-     * Whether the chosen provider can actually be used.
-     *
-     * A provider with a missing key behaves as if it were off. Half-configured
-     * protection that rejects everybody would lock the operator out of their
-     * own sign-in form, so an incomplete setup fails open here and is surfaced
-     * in the panel instead.
-     */
+    /** Whether the chosen provider can actually be used. */
     public function isConfigured(?string $provider = null): bool
     {
         $provider ??= $this->provider();
@@ -156,13 +125,7 @@ final class CaptchaGuard
         return is_numeric($value) ? max(0.0, min(1.0, (float) $value)) : self::DEFAULT_MIN_SCORE;
     }
 
-    /**
-     * Whether a form of the sign-in page asks for the chosen provider every time.
-     *
-     * Only with a configured provider: "none" (or a half-configured one) means
-     * the forms carry no widget, and only the step-up ladder may still ask —
-     * with proof of work.
-     */
+    /** Whether a form of the sign-in page asks for the chosen provider every time. */
     public function protects(string $flow): bool
     {
         if (!$this->isConfigured()) {
@@ -217,9 +180,7 @@ final class CaptchaGuard
         if ($provider !== 'recaptcha_v3') {
             return true;
         }
-        // A v3 answer always carries a score; none means a v2 key was pasted
-        // under v3. The action must be the one this request expected, so a
-        // token minted for one form cannot be spent on another.
+        // A v3 answer always carries a score; none means a v2 key was pasted under v3.
         $score = $answer['score'] ?? null;
         if (!is_int($score) && !is_float($score)) {
             return false;

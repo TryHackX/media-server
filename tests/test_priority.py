@@ -31,8 +31,7 @@ def test_a_process_started_at_low_io_priority_is_lifted_to_normal() -> None:
 def test_a_process_that_is_gone_is_not_an_error() -> None:
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
-    # The pid may be reused, but a finished process cannot be lifted, and nothing raises.
-    assert priority.read_at_normal_priority(child.pid) in {True, False}
+    assert priority.read_at_normal_priority(child.pid) in (True, False)
 
 
 def test_elsewhere_nothing_is_known_or_changed(monkeypatch) -> None:

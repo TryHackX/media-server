@@ -15,7 +15,7 @@ const KEPT_FOR_MS = 30 * 86_400_000;
 
 /**
  * What could not be told to the server waits in this browser, also through a reload, and is told with its age, so
- * that nothing newer is undone (CatalogActions::happened). `tell` answers whether it is settled: taken, or refused
+ * that nothing newer is undone (PlaybackActions::happened). `tell` answers whether it is settled: taken, or refused
  * for good; the first that is not leaves the rest for another time.
  */
 export class Outbox {

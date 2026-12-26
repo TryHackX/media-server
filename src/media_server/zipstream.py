@@ -77,11 +77,7 @@ _MISSING_NOTE_NAMES = 500
 
 
 def missing_note(names: list[str]) -> str:
-    """What the small text file inside the archive says: the files it should have held and does not.
-
-    A header says so too (``X-Archive-Missing``), but a header is read by
-    programs, and knows only of what was missing before the archive was begun.
-    """
+    """What the small text file inside the archive says: the files it should have held and does not."""
     listed = [f"- {name}" for name in names[:_MISSING_NOTE_NAMES]]
     if len(names) > _MISSING_NOTE_NAMES:
         listed.append(f"… (+{len(names) - _MISSING_NOTE_NAMES})")
@@ -101,12 +97,7 @@ def zip_chunks(
     chunk_size: int = 1024 * 1024,
     missing: tuple[str, ...] = (),
 ):
-    """Tworzy ZIP64 metodą STORE, bez pliku tymczasowego i bez buforowania archiwum.
-
-    ``missing`` to nazwy plików, których nie było już na początku. Dopisywane są
-    do nich te, które zniknęły, zanim przyszła ich kolej: archiwum idzie dalej
-    bez nich i na końcu mówi, czego w nim brakuje (``missing_note``).
-    """
+    """Tworzy ZIP64 metodą STORE, bez pliku tymczasowego i bez buforowania archiwum."""
 
     lost = list(missing)
     sink = _ZipSink()
@@ -119,9 +110,8 @@ def zip_chunks(
                 lost.append(entry.archive_name)
                 continue
             archive_name = safe_archive_name(entry.archive_name, seen)
-            # Clamped before converting, not after: Windows cannot turn a time
-            # before 1970 into a date at all, so one such file used to abort the
-            # archive half-way through the download. ZIP itself starts in 1980.
+            # Clamped before converting, not after: Windows cannot turn a time before 1970 into a date at all, so one
+            # such file used to abort the archive half-way through the download.
             seconds = min(max(entry.mtime_ns / 1_000_000_000, _ZIP_EPOCH_SECONDS), LATEST_SECOND)
             timestamp = time.localtime(seconds)[:6]
             if timestamp[0] < 1980:

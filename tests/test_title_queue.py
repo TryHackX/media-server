@@ -62,9 +62,9 @@ def _genre(bridge_db, path: str, slug: str, source: str = "manual") -> None:
 
 def test_an_episode_takes_the_genres_of_its_series_and_not_its_year(films, bridge_db, monkeypatch, tmp_path: Path) -> None:
     """Every episode of a series of nine seasons was from the year of the first one."""
-    first, last, film = "Z Archiwum (1993 - 2018)/S01/Z Archiwum S01E01.mkv", "Z Archiwum (1993 - 2018)/S11/Z Archiwum S11E02 (2018).mkv", "Obcy.mkv"
+    first, last, film = "Z Albumu (1993 - 2018)/S01/Z Albumu S01E01.mkv", "Z Albumu (1993 - 2018)/S11/Z Albumu S11E02 (2018).mkv", "Olcha.mkv"
     films(first, last, film)
-    _night(bridge_db, monkeypatch, tmp_path, {"Z Archiwum": _candidate("Z Archiwum X", 1993, "sci-fi"), "Obcy": _candidate("Obcy", 1979, "horror")})
+    _night(bridge_db, monkeypatch, tmp_path, {"Z Albumu": _candidate("Z Albumu X", 1993, "sci-fi"), "Olcha": _candidate("Olcha", 1979, "horror")})
     assert [_facts(bridge_db, path) for path in (first, last, film)] == [(None, None, {"sci-fi"}), (2018, "filename", {"sci-fi"}), (1979, "filmweb", {"horror"})]
 
 

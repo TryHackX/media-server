@@ -71,11 +71,7 @@ def lock_name(config: DatabaseConfig, purpose: str) -> str:
 
 
 def load_archive_manifest(config: DatabaseConfig, manifest_id: str) -> bytes | None:
-    """The stored file list of a large archive (migration 042), while it is valid.
-
-    Expiry is asked of the database, whose clock the bridge dated the row with.
-    The bytes come back exactly as stored: the token's digest covers them.
-    """
+    """The stored file list of a large archive (migration 042), while it is valid."""
     with _connect(config, timeout=_ANSWER_SECONDS) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -214,11 +210,7 @@ def _change_rows(connection, version: int, step: int, statement: str) -> None:
 
 
 def _change_schema(connection, version: int, step: int, statement: str, *, resumed: bool) -> None:
-    """A change of structure cannot be rolled back, so its record is written before it and closed after it.
-
-    A record left open means nobody knows whether the server finished: only then may
-    "already there" be taken for an answer.
-    """
+    """A change of structure cannot be rolled back, so its record is written before it and closed after it."""
     with connection.cursor() as cursor:
         if not resumed:
             cursor.execute(

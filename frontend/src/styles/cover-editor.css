@@ -125,6 +125,10 @@
     flex: 0 0 auto;
   }
 
+  .cover-editor__current--wide .cover-editor__preview {
+    aspect-ratio: 16 / 9;
+  }
+
   .cover-editor__preview > .icon {
     width: 2.5rem;
     height: 2.5rem;

@@ -207,13 +207,13 @@ def test_a_tag_taken_out_of_a_file_goes_from_the_catalogue(bridge_db, bridge_lib
 
 
 def test_a_film_keeps_its_title_when_it_is_read_again(bridge_db, bridge_library, monkeypatch: pytest.MonkeyPatch) -> None:
-    bridge_library.scan("movies", "movies", ["Alien (1979).mkv"], metadata_enabled=True)
-    bridge_db.execute("UPDATE media_items SET title = 'Obcy', artist = 'Ridley Scott'")
+    bridge_library.scan("movies", "movies", ["Alder (1979).mkv"], metadata_enabled=True)
+    bridge_db.execute("UPDATE media_items SET title = 'Olcha', artist = 'Robin Okrasa'")
     facts = {"section": "video", "title": None, "artist": None, "album": None, "duration_ms": 1000, "technical": {"schema": 3}, "columns": {}}
     monkeypatch.setattr(metadata_worker, "_probe_video", lambda *_: facts)
     assert _run(bridge_db, bridge_library, ffprobe_path=Path("ffprobe"))["completed"] == 1
-    item = _items(bridge_db)["Alien (1979).mkv"]
-    assert (item["title"], item["artist"], item["duration_ms"]) == ("Obcy", "Ridley Scott", 1000)
+    item = _items(bridge_db)["Alder (1979).mkv"]
+    assert (item["title"], item["artist"], item["duration_ms"]) == ("Olcha", "Robin Okrasa", 1000)
 
 
 def test_failures_of_files_that_are_gone_leave_the_list(bridge_db, bridge_library) -> None:

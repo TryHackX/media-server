@@ -6,29 +6,7 @@ namespace TryHackX\Media\Integration;
 
 use PDO;
 
-/**
- * Database timestamps, said so that a browser cannot misread them.
- *
- * The bridge has always handed out timestamps the way MySQL prints them:
- * `2026-11-11 19:59:38.139391`, in the database session's own time zone, with
- * no word about which zone that is. A page that parses such a string takes it
- * for the *viewer's* local time — right only while the viewer sits in the
- * server's zone, and wrong by the difference everywhere else ("expires in two
- * hours" for a link that has just expired).
- *
- * Every such field keeps its old value, and gains a sibling: `<name>_iso`, the
- * same instant as ISO 8601 with an offset (`2026-11-11T18:59:38+00:00`, always
- * UTC), or null where the field is null. New answers (the start page) carry
- * ISO 8601 only.
- *
- * The conversion is asked of the database, whose zone the string is in — PHP's
- * clock runs in a different one on the first installation. A string is turned
- * back into an instant with `UNIX_TIMESTAMP()`, which is exact except for
- * timestamps written during the one hour a year that the clocks go back and a
- * local time occurs twice: those may come out an hour early. Queries that want
- * that hour right select `UNIX_TIMESTAMP(column)` themselves and use
- * {@see iso()}.
- */
+/** Database timestamps, said so that a browser cannot misread them. */
 final class BridgeTime
 {
     /** `YYYY-MM-DD HH:MM:SS`, with or without microseconds: how MySQL prints a TIMESTAMP. */
@@ -54,10 +32,6 @@ final class BridgeTime
 
     /**
      * Add `<name>_iso` beside every timestamp field of an answer.
-     *
-     * One pass to collect the distinct values, one statement to convert them,
-     * one pass to write them in. An answer without timestamps costs the walk
-     * and no query.
      *
      * @param array<mixed> $payload
      * @return array<mixed>

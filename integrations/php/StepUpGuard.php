@@ -6,42 +6,10 @@ namespace TryHackX\Media\Integration;
 
 use PDO;
 
-/**
- * The step-up ladder: how much one subject may do before it has to prove it is
- * a person, and before it has to stop.
- *
- * A subject is an account (`u:<id>`), a client (`c:<sha256 of the address>`,
- * the digest auth_attempts uses) or a device cookie (`d:<sha256>`); a request is
- * counted under every subject it carries, and the busiest one decides. Per
- * context (downloads, compatibility streams, guest links, sign-in codes,
- * sign-ups, activation resends, and every request to the bridge) there are
- * three numbers:
- *
- *   - below `soft` inside the window nothing happens;
- *   - from `soft` on, a request without a valid human pass is answered with
- *     "captcha_required" and is not counted — the page solves a challenge,
- *     receives a short-lived pass and repeats the request (one place for that:
- *     the request layer of frontend/src/shared/api.ts);
- *   - from `hard` on, with or without a pass, the request is refused with a
- *     pause (429 and Retry-After: until the window has slid below `hard`), and
- *     every such refusal is a strike. `block_after` strikes within fifteen
- *     minutes turn the pause into a block of `block_minutes` for that subject,
- *     everywhere in the bridge, until it runs out or an operator lifts it.
- *
- * Counting is bucketed (ten seconds per row and subject), so a busy subject
- * costs one upsert per request rather than one row. It is not transactional:
- * two simultaneous requests may both see the count just below a threshold —
- * the thresholds are a pace, not a ledger, and the download quota that is a
- * ledger (CatalogTransferGateway::reserveDownload) stays where it was.
- *
- * Times are unix seconds from PHP's clock, which no time zone reinterprets
- * (the PHP and MySQL clocks of this installation run in different zones).
- * Pauses, blocks and their release are written to audit_log; a pause at most
- * once an hour per subject, so a script hammering the bridge cannot flood it.
- */
+/** The step-up ladder: how much one subject may do before it has to prove it is a person, and before it has to stop. */
 final class StepUpGuard
 {
-    /** [soft, hard, window seconds] per context; the operator may change each one. */
+    /** Per context, from which count a person has to prove to be one, from which nothing goes on, and in how many seconds; the operator may change each. */
     public const DEFAULTS = [
         'request' => [240, 600, 60],
         'download' => [30, 100, 3600],
@@ -89,14 +57,7 @@ final class StepUpGuard
         return $keys;
     }
 
-    /**
-     * The account, client and device subjects of one request.
-     *
-     * The device is the digest of a device cookie the caller has **verified**
-     * (AccountGateway::deviceDigest), never the cookie as it arrived: that is
-     * a value the visitor chooses, so hashing it made every request with a new
-     * value a new subject — a counter row each, kept for days, counting nobody.
-     */
+    /** The account, client and device subjects of one request. */
     public static function subjects(?int $userId, string $clientHash, ?string $deviceDigest = null): array
     {
         $subjects = [];
@@ -182,8 +143,8 @@ final class StepUpGuard
     }
 
     /**
-     * A refusal decided elsewhere (the sign-in limits of AccountGateway) counts
-     * as a strike too, so whoever keeps hammering a closed door is blocked.
+     * A refusal decided elsewhere (the sign-in limits of AccountGateway) counts as a strike too, so whoever keeps
+     * hammering a closed door is blocked.
      *
      * @param list<string> $subjects
      */
@@ -267,17 +228,7 @@ final class StepUpGuard
         return $rows;
     }
 
-    /**
-     * Lift whatever stands against a subject and forget its counts.
-     *
-     * An account takes along the clients and devices last seen with it: "let
-     * this person work again" is what the operator means, and the client digest
-     * counted beside the account would otherwise stay paused or blocked.
-     *
-     * The wrong guesses go too (AccountGateway counts them under the same digests).
-     * Without that the right password was still refused, every refusal was another
-     * strike, and after five of them the address was blocked again.
-     */
+    /** Lift whatever stands against a subject and forget its counts. */
     public function release(string $subject, ?int $actorUserId): bool
     {
         if (preg_match('/\A(?:u:([1-9][0-9]{0,19})|[cd]:[0-9a-f]{64})\z/D', $subject, $parts) !== 1) {
@@ -309,10 +260,7 @@ final class StepUpGuard
     }
 
     /**
-     * Every subject at or over the hard threshold is paused and takes a strike;
-     * one with enough strikes is blocked. All of them, not only the busiest: an
-     * account and its client are usually counted alike, and releasing one while
-     * the other stays over the line would only move the block along.
+     * Every subject at or over the hard threshold is paused and takes a strike; one with enough strikes is blocked.
      *
      * @param array<string, int> $counts hits per subject inside the window
      * @param array{soft:int,hard:int,window:int} $limits
@@ -419,16 +367,7 @@ final class StepUpGuard
         }
     }
 
-    /**
-     * Forget counts nothing reads any more.
-     *
-     * A bucket matters for as long as its context's window: a minute for
-     * requests, an hour for downloads, a quarter of an hour for strikes.
-     * Everything used to be kept eight days — the longest window an operator
-     * may set — whatever it counted. Each context goes at its own window plus
-     * a margin; a context nobody knows (a row from an older version) at the
-     * old limit.
-     */
+    /** Forget counts nothing reads any more. */
     public function prune(?int $now = null): void
     {
         $now ??= ($this->clock)();

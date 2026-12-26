@@ -9,7 +9,7 @@ from media_server.config import AppConfig
 from media_server.housekeeping import forget_old_traces
 from media_server.title_worker import lookups_stopped
 
-SONGS = ["Abba/01 - Money.mp3", "Abba/02 - Waterloo.mp3"]
+SONGS = ["Abel/01 - Money.mp3", "Abel/02 - Waterhen.mp3"]
 
 
 def test_who_opted_out_is_missing_from_lists_by_other_peoples_plays(bridge_http, bridge_db, bridge_library) -> None:
@@ -64,7 +64,7 @@ def test_what_signing_in_and_mail_leave_behind_goes_after_a_month(bridge_db) -> 
     for number, (expires, revoked) in enumerate(((-91, None), (30, -91), (-89, None), (30, -5), (30, None))):
         bridge_db.insert("guest_links", token_hash=f"{number}" * 32, target_kind="directory", target_id=1, label=f"{number}", created_by=user,
                          expires_at=datetime.now() + timedelta(days=expires), revoked_at=revoked and datetime.now() + timedelta(days=revoked))
-    assert forget_old_traces(bridge_db.config) == {"auth_attempts": 2, "user_activation_tokens": 2, "device_logins": 0, "guest_links": 2}
+    assert forget_old_traces(bridge_db.config) == {"auth_attempts": 2, "user_activation_tokens": 2, "device_logins": 0, "guest_links": 2, "unconfirmed_accounts": 0}
     assert [row["label"] for row in bridge_db.rows("SELECT label FROM guest_links ORDER BY label")] == ["2", "3", "4"]
     assert bridge_db.value("SELECT COUNT(*) FROM auth_attempts") == bridge_db.value("SELECT COUNT(*) FROM user_activation_tokens") == 2
 

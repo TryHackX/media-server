@@ -238,6 +238,7 @@ def test_a_dead_encoder_is_not_the_end_of_the_film(household: Viewer) -> None:
     household.hurry()
     household.wait(lambda: household.clock() > start + 120, "film nie wrócił po awarii kodera", 80)
     assert household.page.locator(".viewer__up-next").count() == 0
+    household.hurry(1)
     household.assert_in_step()
 
 

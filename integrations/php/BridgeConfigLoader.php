@@ -6,11 +6,8 @@ namespace TryHackX\Media\Integration;
 
 use RuntimeException;
 
-// Ładowane tutaj, a nie w punktach wejścia: konfigurację czyta też digest.php
-// i testy, a klasa, której loader używa, nie może zależeć od tego, czy ktoś
-// pamiętał ją dołączyć.
-require_once __DIR__ . '/TrustedProxy.php';
-
+// Ładowane tutaj, a nie w punktach wejścia: konfigurację czyta też digest.php i testy, a klasa, której loader używa,
+// nie może zależeć od tego, czy ktoś pamiętał ją dołączyć.
 final class BridgeConfigLoader
 {
     /** @return array<string, array<string, mixed>> */
@@ -95,9 +92,8 @@ final class BridgeConfigLoader
     }
 
     /**
-     * Fill in the optional sections identically for the TOML and the PHP-array
-     * configuration, so activation mail spools to disk (and links point at the
-     * right base URL) regardless of which file format the operator chose.
+     * Fill in the optional sections identically for the TOML and the PHP-array configuration, so activation mail spools
+     * to disk (and links point at the right base URL) regardless of which file format the operator chose.
      *
      * @param array<string, mixed> $config
      * @return array<string, array<string, mixed>>
@@ -133,16 +129,13 @@ final class BridgeConfigLoader
             'from_address' => self::nonEmptyString($mail['from_address'] ?? null) ?? 'no-reply@localhost',
             'from_name' => self::nonEmptyString($mail['from_name'] ?? null) ?? 'TryHackX Media',
             'helo_name' => self::heloName($mail['helo_name'] ?? null, $app['base_url'] ?? null),
-            // Without a host the mailer writes messages to disk instead of sending
-            // them, so account activation still works end to end before a mail
-            // server is available.
+            // Without a host the mailer writes messages to disk instead of sending them, so account activation still
+            // works end to end before a mail server is available.
             'spool_path' => self::anchored($mail['spool_path'] ?? null, $projectRoot) ?? $projectRoot . '/logs/mail',
             'spool_days' => filter_var($mail['spool_days'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) ?: 14,
         ];
-        // The root, because that is where the frontend is built to stand unless
-        // somebody asks for a subdirectory (`MEDIA_APP_BASE=/media-next/`). The
-        // default used to be that subdirectory, and an installation that never
-        // set `[app] base_url` sent activation links to a path it does not serve.
+        // The root, because that is where the frontend is built to stand unless somebody asks for a subdirectory
+        // (`MEDIA_APP_BASE=/media-next/`).
         $config['app'] = [
             'base_url' => self::nonEmptyString($app['base_url'] ?? null) ?? '/',
         ];
@@ -150,20 +143,7 @@ final class BridgeConfigLoader
         return $config;
     }
 
-    /**
-     * The name of our own session cookie.
-     *
-     * It used to be `PHPSESSID`, shared with the portal that lived in the same
-     * DocumentRoot: one cookie, two applications, and whichever started the
-     * session first decided what the other saw. That portal is gone, so the
-     * sharing has nothing left to justify it — and a cookie of our own means a
-     * session here can never be handed to, or taken over by, anything else that
-     * happens to run on this host.
-     *
-     * Only letters and digits: PHP puts this straight into a Set-Cookie header,
-     * and a name it cannot use turns into a warning at session_name() rather
-     * than an error anybody would notice.
-     */
+    /** The name of our own session cookie. */
     private static function sessionName(mixed $configured): string
     {
         $name = self::nonEmptyString(is_string($configured) ? $configured : null) ?? 'TRYHACKXSESSID';
@@ -176,16 +156,7 @@ final class BridgeConfigLoader
         return $name;
     }
 
-    /**
-     * The name the mailer gives the SMTP server in EHLO.
-     *
-     * It used to be guessed from the request (`SERVER_NAME`): whatever host the
-     * visitor happened to use, and nothing at all for the weekly digest, which
-     * runs from the command line and so introduced itself as `localhost`.
-     * An explicit `[mail] helo_name` wins; otherwise the host of an absolute
-     * `[app] base_url`, the public name the operator already chose. Null leaves
-     * the old guess in the mailer as the last resort.
-     */
+    /** The name the mailer gives the SMTP server in EHLO. */
     private static function heloName(mixed $configured, mixed $baseUrl): ?string
     {
         $name = self::nonEmptyString($configured);
@@ -280,12 +251,8 @@ final class BridgeConfigLoader
     }
 
     /**
-     * Parse the subset of TOML the shared configuration uses: comments, `[table]` and
-     * `[dotted.table]` headers, bare or quoted keys, basic and literal strings,
-     * integers, floats and booleans. Anything else (arrays, inline tables, multi-line
-     * strings, dates) is rejected explicitly, so a file the Python `tomllib` side
-     * accepts is never silently misread here — unlike `parse_ini_file`, which treated
-     * `#` comments and quotes as data.
+     * Parse the subset of TOML the shared configuration uses: comments, `[table]` and `[dotted.table]` headers, bare or
+     * quoted keys, basic and literal strings, integers, floats and booleans.
      *
      * @return array<string, mixed>
      */

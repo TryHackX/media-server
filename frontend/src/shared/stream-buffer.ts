@@ -2,7 +2,7 @@ import { initSegmentEnd, mp4MimeType } from "./mp4-codecs";
 
 /**
  * A film in compatibility mode, loaded ahead through Media Source. The server sends the film as fragmented MP4 on
- * one long response (stereo.py: FFmpeg, an empty moov, then a fragment every 2 s). Given to <video> as its src,
+ * one long response (compatible_stream.py: FFmpeg, an empty moov, then a fragment every 2 s). Given to <video> as its src,
  * Chrome keeps only some 2–3 seconds of such a stream ahead — it cannot tell the bitrate of a response without a
  * length. Here the page reads the response itself and hands it to a SourceBuffer until `ahead` seconds lie loaded
  * in front of the playhead, then stops reading — FFmpeg on the server waits behind its own read-ahead — and reads

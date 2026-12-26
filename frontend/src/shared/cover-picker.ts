@@ -22,6 +22,15 @@ async function supportedImage(file: File): Promise<boolean> {
   return jpeg || png || webp;
 }
 
+/** A canvas as a file the server takes. Safari cannot write WebP, and the PNG it gives instead is too large. */
+async function encoded(canvas: HTMLCanvasElement): Promise<Blob> {
+  const as = (type: string, quality: number): Promise<Blob> => new Promise((resolve, reject) => {
+    canvas.toBlob((result) => result ? resolve(result) : reject(new Error(t("Nie można utworzyć okładki."))), type, quality);
+  });
+  const webp = await as("image/webp", 0.88);
+  return webp.type === "image/webp" ? webp : as("image/jpeg", 0.9);
+}
+
 async function blobDataUrl(blob: Blob): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -38,11 +47,13 @@ interface CoverPickerOptions {
   hint: string;
   /** Drawn behind an empty preview. */
   placeholder: IconName;
+  /** A film's cover is as wide as its card; everything else has a square one. */
+  wide?: boolean;
   /** Where progress and validation messages go; a local line by default. */
   onMessage?: (text: string, error: boolean) => void;
 }
 
-/** Choose, crop and clear a square cover image. The picker never saves anything itself — the owner reads `change()` when its form is submitted. */
+/** Choose, crop and clear a cover image. The picker never saves anything itself — the owner reads `change()` when its form is submitted. */
 export class CoverPicker {
   public readonly element: HTMLElement;
   private readonly cover: HTMLImageElement;
@@ -54,10 +65,17 @@ export class CoverPicker {
   private objectUrl: string | null = null;
   /** The image being read into the crop stage; aborted when another file (or none) takes its place. */
   private loadingImage: AbortController | null = null;
+  /** Settled when the chosen picture can be framed, or will not be; `framed` settles it. */
+  private framing: Promise<void> = Promise.resolve();
+  private framed: (() => void) | null = null;
   /** undefined: untouched, null: remove on save, string: new cover on save. */
   private pending: string | null | undefined;
+  /** The picture last cropped, whole: cropped again it starts from that, and not from what was cut out of it. */
+  private chosen: File | null = null;
+  private readonly size: { width: number; height: number };
 
   public constructor(private readonly options: CoverPickerOptions) {
+    this.size = options.wide ? { width: 960, height: 540 } : { width: 500, height: 500 };
     this.status = el("div", { className: "hidden", attrs: { role: "status", "aria-live": "polite" } });
     this.cover = el("img", { className: "cover-editor__image", attrs: { alt: t("Aktualna okładka") } });
     this.cover.addEventListener("load", () => this.cover.classList.remove("is-missing"));
@@ -107,15 +125,20 @@ export class CoverPicker {
       icon("check"),
       t("Zastosuj kadr")
     );
-    confirmCrop.addEventListener("click", () => void this.confirmCrop());
+    confirmCrop.addEventListener("click", () => {
+      this.finishCrop().catch((error: unknown) => this.message(error instanceof Error ? error.message : t("Nie można utworzyć okładki."), true));
+    });
     const cancelCrop = el("button", { className: "button button--secondary", attrs: { type: "button" } }, t("Anuluj"));
-    cancelCrop.addEventListener("click", () => this.cancelCrop());
+    cancelCrop.addEventListener("click", () => {
+      this.cancelCrop();
+      this.message("", false);
+    });
     this.cropStage = el(
       "div",
       { className: "cover-editor__crop-stage hidden" },
       el("div", { className: "cover-editor__crop-canvas" }, this.cropImage),
       el("div", { className: "cover-editor__crop-actions" },
-        el("span", { text: t("Przesuwaj obraz i zmieniaj rozmiar kwadratowego kadru.") }),
+        el("span", { text: t("Przesuwaj obraz i zmieniaj rozmiar kadru.") }),
         el("div", {}, cancelCrop, confirmCrop)
       )
     );
@@ -129,6 +152,7 @@ export class CoverPicker {
     removeCover.addEventListener("click", () => {
       this.cancelCrop();
       this.pending = null;
+      this.chosen = null;
       this.cover.removeAttribute("src");
       this.cover.classList.add("is-missing");
       this.message(t("Własna okładka zostanie usunięta po zapisaniu zmian."), false);
@@ -143,6 +167,10 @@ export class CoverPicker {
     editCover.addEventListener("click", () => {
       if (!this.cover.src || this.cover.classList.contains("is-missing")) {
         this.message(t("Nie ma okładki, którą można edytować."), true);
+        return;
+      }
+      if (this.chosen) {
+        void this.chooseFile(this.chosen);
         return;
       }
       editCover.disabled = true;
@@ -163,13 +191,13 @@ export class CoverPicker {
       { className: "cover-editor" },
       el("div", { className: "cover-editor__heading" },
         el("div", {}, el("h3", { text: t("Okładka") }), el("p", { text: options.hint })),
-        el("span", { className: "status-pill", text: "500 × 500 WebP" })
+        el("span", { className: "status-pill", text: `${this.size.width} × ${this.size.height}` })
       ),
       dropZone,
       el("div", { className: "cover-editor__workspace" },
         el(
           "div",
-          { className: "cover-editor__current" },
+          { className: `cover-editor__current${options.wide ? " cover-editor__current--wide" : ""}` },
           el("div", { className: "cover-editor__preview" }, icon(options.placeholder), this.cover),
           el("div", { className: "cover-editor__current-actions" }, editCover, removeCover)
         ),
@@ -183,7 +211,7 @@ export class CoverPicker {
   public reset(currentUrl: string | null): void {
     this.cancelCrop();
     this.pending = undefined;
-    this.coverInput.value = "";
+    this.chosen = null;
     this.cover.classList.remove("is-missing");
     if (currentUrl) this.cover.src = currentUrl;
     else {
@@ -214,18 +242,23 @@ export class CoverPicker {
       this.options.onMessage(text, error);
       return;
     }
-    this.status.className = error ? "notice notice--error" : "notice";
+    this.status.className = !text ? "hidden" : error ? "notice notice--error" : "notice";
     this.status.textContent = text;
   }
 
-  private async chooseFile(file?: File): Promise<void> {
-    if (!file) return;
+  private chooseFile(file?: File): Promise<void> {
+    if (file) this.framing = this.frame(file);
+    return this.framing;
+  }
+
+  private async frame(file: File): Promise<void> {
     if (!(await supportedImage(file))) {
       this.coverInput.value = "";
       this.message(t("Wybierz prawidłowy JPG, PNG lub WebP do 8 MB."), true);
       return;
     }
     this.cancelCrop();
+    this.chosen = file;
     this.objectUrl = URL.createObjectURL(file);
     this.cropStage.classList.remove("hidden");
     this.message(t("Ustaw kadr i kliknij „Zastosuj kadr”."), false);
@@ -234,13 +267,13 @@ export class CoverPicker {
     this.loadingImage = loading;
     this.cropImage.addEventListener("error", () => {
       this.cancelCrop();
-      this.coverInput.value = "";
+      this.chosen = null;
       this.message(t("Tego obrazu nie udało się otworzyć. Wybierz inny plik JPG, PNG lub WebP."), true);
     }, { once: true, signal: loading.signal });
     this.cropImage.addEventListener("load", () => {
       loading.abort();
       this.cropper = new Cropper(this.cropImage, {
-        aspectRatio: 1,
+        aspectRatio: this.size.width / this.size.height,
         viewMode: 2,
         autoCropArea: 0.82,
         responsive: true,
@@ -255,28 +288,29 @@ export class CoverPicker {
         cropBoxResizable: true,
         dragMode: "move",
         minCropBoxWidth: 160,
-        minCropBoxHeight: 160
+        minCropBoxHeight: this.options.wide ? 90 : 160,
+        ready: () => this.framed?.()
       });
       this.cropStage.scrollIntoView({ block: "nearest" });
     }, { once: true, signal: loading.signal });
+    const framed = new Promise<void>((resolve) => { this.framed = resolve; });
     this.cropImage.src = this.objectUrl;
+    await framed;
   }
 
-  private async confirmCrop(): Promise<void> {
+  /** Takes the part of the picture that is framed, when one is being framed: saving means what is on the screen. */
+  public async finishCrop(): Promise<void> {
+    await this.framing;
     if (!this.cropper) return;
     const canvas = this.cropper.getCroppedCanvas({
-      width: 500,
-      height: 500,
+      ...this.size,
       imageSmoothingEnabled: true,
       imageSmoothingQuality: "high",
-      // Behind a picture that does not fill the square: the page's own colour,
+      // Behind a picture that does not fill the frame: the page's own colour,
       // read from the theme rather than written here a second time.
       fillColor: getComputedStyle(document.documentElement).getPropertyValue("--color-canvas").trim() || "#0b0f14"
     });
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((result) => result ? resolve(result) : reject(new Error(t("Nie można utworzyć okładki."))), "image/webp", 0.88);
-    });
-    this.pending = await blobDataUrl(blob);
+    this.pending = await blobDataUrl(await encoded(canvas));
     this.cover.src = this.pending;
     this.cover.classList.remove("is-missing");
     this.cancelCrop();
@@ -286,6 +320,7 @@ export class CoverPicker {
   /** False when no picture was being cropped. */
   public cancelCrop(): boolean {
     const cropping = this.objectUrl !== null;
+    this.framed?.();
     this.loadingImage?.abort();
     this.loadingImage = null;
     this.cropper?.destroy();
@@ -294,6 +329,8 @@ export class CoverPicker {
     if (this.objectUrl) URL.revokeObjectURL(this.objectUrl);
     this.objectUrl = null;
     this.cropImage.removeAttribute("src");
+    // Emptied, so that the same file can be chosen once more: a browser says nothing of a choice that changes nothing.
+    this.coverInput.value = "";
     return cropping;
   }
 }

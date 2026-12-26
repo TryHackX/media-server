@@ -24,7 +24,7 @@ import { pulse } from "../../shared/motion";
 import { ratingPicker, starVisual } from "../../shared/rating";
 import type { SavedPlace } from "../../shared/saved-place";
 import { showToast } from "../../shared/toast";
-import type { ArchiveTransfer, LibraryDirectory, LibraryKind, MediaItem, UserCollection } from "../../shared/types";
+import type { ArchiveTransfer, ItemEdited, LibraryDirectory, LibraryKind, MediaItem, UserCollection } from "../../shared/types";
 import type { Previews } from "./previews";
 
 /** What the account's group may do, as far as a card is concerned. */
@@ -506,6 +506,15 @@ interface ItemCardOptions {
   removable?: boolean;
 }
 
+const redrawn = new WeakMap<HTMLElement, (words: ItemEdited) => HTMLElement>();
+
+/** The card of a file whose words or cover were edited, drawn anew; the same card when it is of something else. */
+export function editedCard(card: HTMLElement, words: ItemEdited): HTMLElement {
+  const fresh = card.dataset.mediaId === String(words.id) ? redrawn.get(card)?.(words) : undefined;
+  fresh?.classList.toggle("is-playing", card.classList.contains("is-playing"));
+  return fresh ?? card;
+}
+
 /** A track, a film, or any other file. */
 export function itemCard(context: CardContext, item: MediaItem, options: ItemCardOptions): HTMLElement {
   const { rights } = context;
@@ -528,6 +537,7 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
     },
     context.previews.create({
       itemId: ownPreview ? item.id : reusableFolderPreview ? options.folderPreview : null,
+      revision: ownPreview ? item.artwork_revision : null,
       kind: ownPreview ? item.media_kind : reusableFolderPreview ? options.folderPreviewKind : null,
       fallback: itemIconName(item)
     }),
@@ -634,7 +644,7 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
   const names = [item.artist, item.album].filter((value): value is string => Boolean(value)).join(" · ");
   const fileName = item.relative_path.split("/").pop() ?? item.relative_path;
   const kindClass = audio ? " media-card--track" : video ? " media-card--film" : " media-card--file";
-  return el(
+  const card = el(
     "article",
     {
       className: "media-card" + kindClass + (options.reorder ? " is-reorderable" : "") + (context.player.currentItem()?.id === item.id ? " is-playing" : ""),
@@ -655,4 +665,9 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
     ),
     footer.childElementCount > 0 ? footer : null
   );
+  redrawn.set(card, (words) => {
+    Object.assign(item, words);
+    return itemCard(context, item, options);
+  });
+  return card;
 }

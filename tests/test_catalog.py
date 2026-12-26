@@ -146,14 +146,11 @@ def test_discovery_never_follows_windows_junction(tmp_path: Path) -> None:
     ("existing", "metadata_enabled", "expected"),
     [
         (None, False, "new"),
-        (ExistingItem(1, 10, 20, "ready", False), False, "unchanged"),
-        (ExistingItem(1, 11, 20, "ready", False), False, "updated"),
-        (ExistingItem(1, 10, 20, "missing", True), False, "updated"),
-        (ExistingItem(1, 10, 20, "pending", False), False, "updated"),
-        (ExistingItem(1, 10, 20, "error", False), False, "unchanged"),
-        (ExistingItem(1, 10, 20, "error", False), True, "updated"),
-        (ExistingItem(1, 10, 20, "ready", False, metadata_schema=0), True, "updated"),
-        (ExistingItem(1, 10, 20, "ready", False, metadata_schema=TAG_SCHEMA), True, "unchanged"),
+        (ExistingItem(1, 10, 20, False), False, "unchanged"),
+        (ExistingItem(1, 11, 20, False), False, "updated"),
+        (ExistingItem(1, 10, 20, True), False, "updated"),
+        (ExistingItem(1, 10, 20, False, metadata_schema=0), True, "updated"),
+        (ExistingItem(1, 10, 20, False, metadata_schema=TAG_SCHEMA), True, "unchanged"),
     ],
 )
 def test_classification(
@@ -173,13 +170,13 @@ def test_untouched_film_is_reprobed_only_until_it_matches_the_current_schema(
     expected: str,
 ) -> None:
     """Size and mtime say the file is the same; the schema says what we know about it is not."""
-    existing = ExistingItem(1, 10, 20, "ready", False, probe_schema=probe_schema)
+    existing = ExistingItem(1, 10, 20, False, probe_schema=probe_schema)
 
     assert classify_item(existing, _film(), metadata_enabled=True) == expected
 
 
 def test_film_is_left_alone_when_the_scan_does_not_ask_for_metadata() -> None:
-    existing = ExistingItem(1, 10, 20, "ready", False, probe_schema=0)
+    existing = ExistingItem(1, 10, 20, False, probe_schema=0)
 
     assert classify_item(existing, _film(), metadata_enabled=False) == "unchanged"
 
@@ -209,11 +206,11 @@ def test_bins_thumbnails_and_system_folders_are_not_part_of_a_library(tmp_path: 
 
 
 def test_a_library_is_walked_in_the_order_of_names(tmp_path: Path) -> None:
-    for path in ("Album/CD2/01.mp3", "Album/CD1/02.mp3", "Album/CD1/01.mp3", "Album/00.mp3", "Abba/01.mp3"):
+    for path in ("Album/CD2/01.mp3", "Album/CD1/02.mp3", "Album/CD1/01.mp3", "Album/00.mp3", "Abel/01.mp3"):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(b"x")
     assert [item.relative_path for item in discover_media("music", tmp_path, "music")] == [
-        "Abba/01.mp3", "Album/00.mp3", "Album/CD1/01.mp3", "Album/CD1/02.mp3", "Album/CD2/01.mp3"
+        "Abel/01.mp3", "Album/00.mp3", "Album/CD1/01.mp3", "Album/CD1/02.mp3", "Album/CD2/01.mp3"
     ]
 
 
@@ -325,11 +322,11 @@ def test_a_folder_that_was_away_for_a_moment_is_not_a_deleted_one(tmp_path: Path
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows takes a backslash for a folder")
 def test_a_backslash_in_a_name_is_part_of_the_name(tmp_path: Path) -> None:
-    (tmp_path / "AC\\DC" / "Live").mkdir(parents=True)
-    (tmp_path / "AC\\DC" / "Live" / "song.mp3").write_bytes(b"x")
+    (tmp_path / "AB\\CD" / "Live").mkdir(parents=True)
+    (tmp_path / "AB\\CD" / "Live" / "song.mp3").write_bytes(b"x")
     folders = {entry.relative_path: entry for entry in discover_catalog("music", tmp_path, "music") if isinstance(entry, DiscoveredDirectory)}
-    assert folders["AC\\DC/Live"].parent_path_hash == folders["AC\\DC"].path_hash
-    assert folders["AC\\DC"].parent_path_hash == folders[""].path_hash and folders["AC\\DC"].depth == 1
+    assert folders["AB\\CD/Live"].parent_path_hash == folders["AB\\CD"].path_hash
+    assert folders["AB\\CD"].parent_path_hash == folders[""].path_hash and folders["AB\\CD"].depth == 1
 
 
 class _RecordingCursor:

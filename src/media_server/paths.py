@@ -14,12 +14,7 @@ class PathAccessError(ValueError):
 
 
 class PathMissingError(PathAccessError):
-    """The grant names a file that is not there: deleted, renamed, or on a disk that is not mounted.
-
-    Told apart from every other refusal because an archive can go on without
-    such a file (``resolve_available``). It cannot go on past a path that tries
-    to leave its root, and that stays a plain ``PathAccessError``.
-    """
+    """The grant names a file that is not there: deleted, renamed, or on a disk that is not mounted."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,9 +27,7 @@ class ResolvedItem:
     disk: Executor | None = field(default=None, compare=False, repr=False)
 
 
-# Windows rules on Windows only. On Linux a backslash and a colon are ordinary
-# characters in a file name, and `Mission: Impossible (1996)/…` was catalogued,
-# listed and shown — then answered every play, download and thumbnail with 404.
+# Windows rules on Windows only.
 _WINDOWS = os.name == "nt"
 
 
@@ -81,15 +74,7 @@ def resolve_grant(grant: TransferGrant, roots: Mapping[str, Path]) -> tuple[Reso
 def resolve_available(
     grant: TransferGrant, roots: Mapping[str, Path]
 ) -> tuple[tuple[ResolvedItem, ...], tuple[str, ...]]:
-    """An archive's files that are on the disk, and the names of those that are not.
-
-    The catalogue lags the disk: between two scans a file can be deleted or
-    renamed, and one such file among three hundred used to turn the whole
-    download into a 404 — 87 catalogued files were in that state on the day this
-    was written. A file that is gone is left out and named; anything else wrong
-    with a path (an unknown source, a path leaving its root) still refuses the
-    whole grant.
-    """
+    """An archive's files that are on the disk, and the names of those that are not."""
     found: list[ResolvedItem] = []
     missing: list[str] = []
     for item in grant.items:

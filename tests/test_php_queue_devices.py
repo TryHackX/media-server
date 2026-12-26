@@ -1,44 +1,14 @@
-"""Which devices the queue panel offers (CatalogActions::visibleQueueDevices).
+"""Which devices the queue panel offers (PlaybackQueues::visibleQueueDevices).
 
-The list under "Na innych urządzeniach" used to show every queue a browser had
-saved in the last 30 days, so a phone signed out yesterday was still offered
-for "Przejmij" while "Aktywne sesje" listed only this computer. Rows now carry
-the session that saved them, and the rule here decides what the panel shows.
+Rows carry the session that saved them, so a phone that signed out is not offered for "Przejmij".
 """
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
-from pathlib import Path
-
-import pytest
-
-PHP_INTEGRATION = Path(__file__).resolve().parents[1] / "integrations" / "php"
+from php_runner import php
 
 
 def _visible(rows: list[dict], device_id: str = "this-device") -> list[dict]:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
-    requires = "".join(
-        f"require_once {json.dumps(str(PHP_INTEGRATION / name))};"
-        for name in (
-            "BridgeException.php",
-            "LegacyIdentity.php",
-            "Mailer.php",
-            "PermissionGroups.php",
-            "AccountGateway.php",
-            "CatalogActions.php",
-        )
-    )
-    body = (
-        "use TryHackX\\Media\\Integration\\CatalogActions as C;"
-        f"$rows = json_decode({json.dumps(json.dumps(rows))}, true);"
-        f"echo json_encode(C::visibleQueueDevices($rows, {json.dumps(device_id)}));"
-    )
-    result = subprocess.run([php, "-r", requires + body], capture_output=True, text=True, check=True)
-    return json.loads(result.stdout)
+    return php("out(PlaybackQueues::visibleQueueDevices($data['rows'], $data['device']));", rows=rows, device=device_id)
 
 
 def _row(device: str, label: str, state: str, recent: int = 1) -> dict:

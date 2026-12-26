@@ -1,23 +1,4 @@
-"""Media roots without a scan: saying what a folder holds, once, and nothing else.
-
-A root's kind (music, movies, mixed) used to be written by its first scan and by
-nothing else, so the only way to tell the catalogue "this folder is films" was to
-catalogue it — minutes for a small library, hours for a large one on a slow disk.
-That is fine in a shell and wrong in an installer: a wizard cannot sit on its last
-page until fifty thousand files have been read.
-
-``sync_roots`` writes the same ``media_roots`` row the scanner would, and stops.
-From then on the scheduled maintenance run knows the kind (it skips a root whose
-kind nobody recorded, see ``maintenance.py``) and does the cataloguing in the
-background, in bounded batches, exactly as it does every night afterwards.
-
-The other half is a folder taken *out* of the configuration. Its files stay in
-the catalogue — nothing here deletes — but they can no longer be played, because
-the transfer service only serves configured roots. The bridge already hides every
-item whose root is not enabled, so such a root is switched off rather than left
-as a library full of entries that fail on click. Putting the folder back under
-the same identifier switches it on again, with everything it had.
-"""
+"""Media roots without a scan: saying what a folder holds, once, and nothing else."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -63,11 +44,7 @@ def sync_roots(
     *,
     disable_unconfigured: bool = False,
 ) -> dict[str, Any]:
-    """Record the kind of the named roots and, when asked, switch off the ones no longer configured.
-
-    Everything is checked before the first write, so a typo in the third root
-    does not leave the first two registered and the caller guessing which.
-    """
+    """Record the kind of the named roots and, when asked, switch off the ones no longer configured."""
     unknown = sorted(set(kinds) - set(config.roots))
     if unknown:
         raise CatalogError("Źródła nie ma w konfiguracji: " + ", ".join(unknown))

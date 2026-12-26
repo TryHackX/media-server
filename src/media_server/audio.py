@@ -1,20 +1,10 @@
-"""Music a browser does not know, turned once into what every browser plays, and kept.
-
-WMA, AIFF, WavPack, APE, Musepack and ALAC are in the library like any other
-track and play in few browsers or in none. The page asks for such a track here,
-and downloads still give the file as it is.
-
-A track is encoded whole before a byte of it is sent: only a finished file has a
-length and can be jumped about in, and the second time it starts at once. Those
-listened to longest ago make room for new ones.
-"""
+"""Music a browser does not know, turned once into what every browser plays, and kept."""
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import logging
 import os
-import subprocess
 import time
 import uuid
 from contextlib import suppress
@@ -24,8 +14,8 @@ import pymysql
 
 from .config import AppConfig, DatabaseConfig
 from .database import connect_rows
+from .ffmpeg_process import ffmpeg_reason, run_ffmpeg
 from .paths import ResolvedItem
-from .stereo import _communicate_bounded, ffmpeg_reason
 
 LOGGER = logging.getLogger("media_server.audio")
 
@@ -99,18 +89,11 @@ def _make_room(folder: Path, room: int, newest: str) -> None:
 
 
 async def _encode(ffmpeg: str, source: Path, target: Path) -> None:
-    process = await asyncio.create_subprocess_exec(
-        *_command(ffmpeg, source, target),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
     try:
-        _, said = await _communicate_bounded(process, _TIMEOUT_SECONDS)
+        returncode, _, said = await run_ffmpeg(_command(ffmpeg, source, target), _TIMEOUT_SECONDS)
     except TimeoutError as exc:
         raise AudioError("the encoding took too long") from exc
-    if process.returncode != 0:
+    if returncode != 0:
         raise AudioError(ffmpeg_reason(said, source))
 
 

@@ -8,15 +8,13 @@ import base64
 import hashlib
 import io
 import json
-import os
-import shutil
-import subprocess
 import time
 import zipfile
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from php_runner import php
 
 from media_server.app import create_app
 from media_server.config import AppConfig
@@ -29,7 +27,6 @@ from media_server.security import (
     seal_grant,
 )
 
-PHP_INTEGRATION = Path(__file__).resolve().parents[1] / "integrations" / "php"
 MANIFEST_ID = "ab" * 32
 
 
@@ -72,7 +69,6 @@ def test_stored_list_is_served_through_get_and_post(app_config: AppConfig, media
             client.get(f"/v1/archives/{token}"),
         ):
             assert response.status_code == 200
-            assert response.headers["x-archive-entries"] == "2"
             with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
                 assert archive.read("music/one.txt") == b"one"
                 assert archive.read("music/two.txt") == b"two"
@@ -153,36 +149,30 @@ def test_a_token_cannot_carry_both_a_list_and_items(transfer_key: bytes) -> None
         )
 
 
-def _php(code: str, key: bytes) -> str:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
-    environment = os.environ.copy()
-    environment["MEDIA_BRIDGE"] = str(PHP_INTEGRATION / "TransferToken.php")
-    environment["MEDIA_KEY"] = base64.urlsafe_b64encode(key).rstrip(b"=").decode("ascii")
-    return subprocess.run(
-        [php, "-r", "require getenv('MEDIA_BRIDGE');" + code],
-        capture_output=True, text=True, env=environment, check=True, encoding="utf-8",
-    ).stdout
+def _key(transfer_key: bytes) -> str:
+    return base64.urlsafe_b64encode(transfer_key).rstrip(b"=").decode("ascii")
 
 
 def test_php_seals_a_manifest_python_opens_and_verifies(transfer_key: bytes) -> None:
-    # A thousand entries with long Polish paths: about 330 KiB, which no 64 KiB token could carry.
-    output = _php(
-        "use TryHackX\\Media\\Integration\\TransferToken as T;"
-        "$items=[];for($i=0;$i<1000;$i++){$p='Zespół ' . $i . '/Płyta pełna dźwięków (' . $i . ')/'"
-        ". str_pad((string)$i, 3, '0', STR_PAD_LEFT) . ' - utwór o bardzo długiej nazwie żeby lista była duża.flac';"
-        "$items[]=['root'=>'music','path'=>$p,'archive_name'=>'music/' . $p];}"
-        "$list=json_encode($items, JSON_THROW_ON_ERROR|JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE);"
-        "$id=str_repeat('ab',32);"
-        "echo T::archiveManifest(getenv('MEDIA_KEY'),$id,hash('sha256',$list),count($items),'duze.zip',300,'7',2),"
-        " PHP_EOL, base64_encode($list), PHP_EOL;"
-        # The inline token refuses the same list, which is the failure this replaces.
-        "try { T::archive(getenv('MEDIA_KEY'),$items,'duze.zip'); echo 'inline-fits'; }"
-        " catch (InvalidArgumentException) { echo 'inline-too-large'; }",
-        transfer_key,
-    )
-    token, encoded, inline = output.split()
+    # A thousand entries with long Polish paths: about 330 KiB of list, which no
+    # 64 KiB token could carry. The bridge hashes exactly what it stores.
+    token, encoded, inline = php("""
+    $items = [];
+    for ($i = 0; $i < 1000; $i++) {
+        $path = "Zespół {$i}/Płyta pełna dźwięków ({$i})/" . str_pad((string) $i, 3, '0', STR_PAD_LEFT) . ' - utwór o bardzo długiej nazwie żeby lista była duża.flac';
+        $items[] = ['root' => 'music', 'path' => $path, 'archive_name' => "music/{$path}"];
+    }
+    $list = json_encode($items, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $token = TransferToken::archiveManifest($data['key'], str_repeat('ab', 32), hash('sha256', $list), count($items), 'duze.zip', 300, '7', 2);
+    // The inline token refuses the same list, which is the failure this replaces.
+    try {
+        TransferToken::archive($data['key'], $items, 'duze.zip');
+        $inline = 'inline-fits';
+    } catch (InvalidArgumentException) {
+        $inline = 'inline-too-large';
+    }
+    out([$token, base64_encode($list), $inline]);
+    """, key=_key(transfer_key))
     stored = base64.b64decode(encoded)
     assert len(stored) > 65536
     assert inline == "inline-too-large"
@@ -203,13 +193,16 @@ def test_php_seals_a_manifest_python_opens_and_verifies(transfer_key: bytes) -> 
 
 
 def test_php_refuses_a_malformed_manifest_reference(transfer_key: bytes) -> None:
-    output = _php(
-        "use TryHackX\\Media\\Integration\\TransferToken as T;"
-        "foreach ([['xyz',str_repeat('a',64),1],[str_repeat('a',64),str_repeat('a',64),0]] as [$i,$h,$c]) {"
-        " try { T::archiveManifest(getenv('MEDIA_KEY'),$i,$h,$c); echo 'issued', PHP_EOL; }"
-        " catch (InvalidArgumentException) { echo 'refused', PHP_EOL; } }"
-        "echo T::sealableItem(['root'=>'music','path'=>\"a\\nb.flac\"]) ? 'sealable' : 'unsealable', PHP_EOL;"
-        "echo T::sealableItem(['root'=>'music','path'=>'a.flac','archive_name'=>'music/a.flac']) ? 'sealable' : 'unsealable';",
-        transfer_key,
-    )
-    assert output.split() == ["refused", "refused", "unsealable", "sealable"]
+    assert php("""
+    $refused = [];
+    foreach ([['xyz', str_repeat('a', 64), 1], [str_repeat('a', 64), str_repeat('a', 64), 0]] as [$id, $hash, $count]) {
+        try {
+            TransferToken::archiveManifest($data['key'], $id, $hash, $count);
+            $refused[] = false;
+        } catch (InvalidArgumentException) {
+            $refused[] = true;
+        }
+    }
+    out([$refused, TransferToken::sealableItem(['root' => 'music', 'path' => "a\nb.flac"]),
+         TransferToken::sealableItem(['root' => 'music', 'path' => 'a.flac', 'archive_name' => 'music/a.flac'])]);
+    """, key=_key(transfer_key)) == [[True, True], False, True]

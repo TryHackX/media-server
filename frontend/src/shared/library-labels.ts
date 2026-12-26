@@ -18,7 +18,7 @@ export function decadeLabel(decade: number | string): string {
 /**
  * How a film's picture is worth naming on a card: a 2,35:1 film is 1920×800 rather than 1920×1080, and one held
  * upright 1080×1920, so the longer side or the shorter one decides. The filter counts films by the same numbers
- * (LibraryBrowser::PICTURE_CLASSES).
+ * (LibraryFilters::PICTURE_CLASSES).
  */
 export function resolutionLabel(item: { video_width?: number | null; video_height?: number | null }): string | null {
   const width = item.video_width ?? 0;

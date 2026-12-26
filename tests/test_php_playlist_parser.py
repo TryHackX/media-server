@@ -9,60 +9,26 @@ external entity are all things a playlist can be.
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
-
-PHP_DIR = Path(__file__).resolve().parents[1] / "integrations" / "php"
-
-
-def _php() -> str:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
-    return php
+from php_runner import php
 
 
 def _parse(body: str | bytes) -> dict:
-    """
-    Run the parser over one document and return its result, or the refusal.
-
-    The document goes through a file rather than an environment variable: one of
-    these cases is deliberately twenty megabytes, and Windows caps the whole
-    environment block well below that.
-    """
-    environment = os.environ.copy()
-    environment["MEDIA_PHP_DIR"] = str(PHP_DIR)
-    with tempfile.TemporaryDirectory() as directory:
-        document = Path(directory) / "upload.bin"
-        # Bytes, not text: writing text on Windows turns a CRLF in a test
-        # document into CR CRLF, which is not what is being tested.
+    """The result of one document, or the refusal. Bytes in a file of their own: text on Windows turns a CRLF into CR CRLF."""
+    with tempfile.TemporaryDirectory() as folder:
+        document = Path(folder) / "upload.bin"
         document.write_bytes(body.encode("utf-8") if isinstance(body, str) else body)
-        environment["MEDIA_PARSER_FILE"] = str(document)
-        code = (
-            "require getenv('MEDIA_PHP_DIR') . '/BridgeException.php';"
-            "require getenv('MEDIA_PHP_DIR') . '/PlaylistParser.php';"
-            "$body = file_get_contents(getenv('MEDIA_PARSER_FILE'));"
-            "try {"
-            r"  $r = TryHackX\Media\Integration\PlaylistParser::parse($body);"
-            "  echo json_encode(['ok' => true, 'count' => count($r['entries']), 'entries' => array_slice($r['entries'], 0, 100)] + $r, JSON_UNESCAPED_UNICODE);"
-            "} catch (Throwable $e) {"
-            "  echo json_encode(['ok' => false, 'error' => $e->getMessage()], JSON_UNESCAPED_UNICODE);"
-            "}"
-        )
-        result = subprocess.run(
-            [_php(), "-r", code],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env=environment,
-            check=True,
-        )
-    return json.loads(result.stdout)
+        return php("""
+        try {
+            $parsed = PlaylistParser::parse(file_get_contents($data['document']));
+            out(['ok' => true, 'count' => count($parsed['entries']), 'entries' => array_slice($parsed['entries'], 0, 100)] + $parsed);
+        } catch (BridgeException $error) {
+            out(['ok' => false, 'error' => $error->getMessage()]);
+        }
+        """, document=str(document))
 
 
 def test_our_own_m3u_round_trips() -> None:
@@ -97,7 +63,6 @@ def test_a_foreign_playlist_keeps_the_name_and_drops_the_path() -> None:
     ("https://host/stream/?id=5", []),
 ])
 def test_a_path_keeps_every_character_and_an_address_is_read_as_one(line: str, names: list[str]) -> None:
-    """The tracks with a "?" in their name were never found."""
     entry = _parse(f"#EXTM3U\n{line}\n")["entries"][0]
     assert entry["file_names"] == names and entry["label"] == (names[-1] if names else line)
 
@@ -134,7 +99,7 @@ def test_an_xspf_cut_in_half_is_refused_rather_than_half_read() -> None:
     assert _parse('<?xml version="1.0"?><playlist><trackList><track><title>A</title></track><track><ti')["ok"] is False
 
 
-def test_an_external_entity_reads_nothing_off_disk() -> None:
+def test_an_external_entity_reads_nothing_off_disk(tmp_path: Path) -> None:
     """
     The reason XSPF is parsed as XML with entity substitution left off.
 
@@ -144,8 +109,10 @@ def test_an_external_entity_reads_nothing_off_disk() -> None:
     """
     assert _parse('<?xml version="1.0"?><!DOCTYPE p [<!ENTITY a "ha"><!ENTITY b "&a;&a;">]>'
                   "<playlist><trackList><track><title>&b;</title></track></trackList></playlist>")["ok"] is False
+    secret = tmp_path / "secret.txt"
+    secret.write_text("of this machine", encoding="utf-8")
     parsed = _parse(
-        '<?xml version="1.0"?><!DOCTYPE p [<!ENTITY x SYSTEM "file:///C:/Windows/win.ini">]>'
+        f'<?xml version="1.0"?><!DOCTYPE p [<!ENTITY x SYSTEM "{secret.as_uri()}">]>'
         '<playlist xmlns="http://xspf.org/ns/0/"><trackList><track><title>&x;</title></track>'
         "</trackList></playlist>"
     )
@@ -186,7 +153,6 @@ SHEET = [
 @pytest.mark.parametrize("separator", [";", "\t"])
 @pytest.mark.parametrize("encoding", ["utf-8-sig", "cp1250"])
 def test_ratings_saved_by_a_polish_spreadsheet_are_still_ratings(separator: str, encoding: str) -> None:
-    """They were taken for a playlist, and the header and every row for a missing track."""
     lines = [separator.join(f'"{field}"' if ";" in field else field for field in row) for row in SHEET]
     parsed = _parse("\r\n".join(lines).encode(encoding))
     assert parsed["kind"] == "ratings"

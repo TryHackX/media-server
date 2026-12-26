@@ -58,14 +58,7 @@ def _cache_root(config: ThumbnailConfig) -> Path | None:
 
 
 def _cache_names(item: ResolvedItem, config: ThumbnailConfig) -> tuple[str, str, str, str]:
-    """The picture's name, the two names it had before, and the name of its "there is none" marker.
-
-    The name is made of the file's path, the place the frame is taken from, and
-    the file's size and time — so a film replaced by another under the same name
-    gets a picture of its own instead of wearing the old one for ever. Pictures
-    under the former names are still good, but for the grey ones of HDR films
-    (``_adopt_former``), so hardly any has to be made again.
-    """
+    """The picture's name, the two names it had before, and the name of its "there is none" marker."""
     canonical_media_path = str(item.path.resolve(strict=True))
     before = f"{canonical_media_path}\0{config.seek_seconds}\0{item.size}\0{item.mtime_ns}"
     current, second, first = (
@@ -132,13 +125,7 @@ def _known_to_have_none(cache_root: Path, name: str, ffmpeg_path: str) -> bool:
 
 
 def _seek_attempts(item: ResolvedItem, config: ThumbnailConfig) -> tuple[int | None, ...]:
-    """Where to look for a frame, in order; ``None`` is "no seeking" (an image, or a track's embedded cover).
-
-    The configured place first — two minutes in is past the studio logos — and
-    then nearer the start: a clip shorter than that has no frame there at all,
-    and twenty catalogued videos never got a picture because the only place
-    asked was beyond their end.
-    """
+    """Where to look for a frame, in order; ``None`` is "no seeking" (an image, or a track's embedded cover)."""
     suffix = item.path.suffix.lower()
     if suffix in VIDEO_EXTENSIONS:
         attempts: list[int | None] = []
@@ -215,16 +202,7 @@ async def generate_thumbnail(
     ffmpeg_path: str | None,
     semaphore: asyncio.Semaphore,
 ) -> ResolvedItem | None:
-    """Lazily extract embedded audio art, a video frame or a smaller copy of an image into the private cache.
-
-    Nothing here ever removes a picture: the cache grows with the library, and
-    what belongs to files that are gone is cleared by ``media-server
-    cache-prune`` (maintenance.py).
-
-    Every look at the cache resolves and stats paths — the film's among them — so
-    it happens in a thread: on a network share each one is a round trip the event
-    loop would otherwise sit through.
-    """
+    """Lazily extract embedded audio art, a video frame or a smaller copy of an image into the private cache."""
     existing = await asyncio.to_thread(cached_thumbnail, item, config)
     if existing is not None:
         return existing

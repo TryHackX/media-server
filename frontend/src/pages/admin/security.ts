@@ -14,6 +14,15 @@ export function securitySection(panel: Panel, data: AdminData): Section {
   const { settings } = data;
   const registration = checkbox(settings.registration_enabled);
   const activation = checkbox(settings.registration_requires_activation);
+  const keepWaiting = numberInput(settings.unconfirmed_account_days ?? 14, 0, 365);
+  const waiting = field(t("Po ilu dniach usunąć konto z niepotwierdzonym adresem (0 = nigdy)"), keepWaiting);
+  const byHand = el("p", { className: "admin-settings__note", text: t("Ten serwer nie wysyła poczty, więc każde nowe konto musisz uruchomić w zakładce Użytkownicy.") });
+  const explainActivation = (): void => {
+    setShown(waiting, activation.checked);
+    setShown(byHand, activation.checked && registration.checked && data.sends_mail === false);
+  };
+  for (const control of [registration, activation]) control.addEventListener("change", explainActivation);
+  explainActivation();
 
   const provider = choice([
     ["none", t("Wyłączona")], ["recaptcha", "Google reCAPTCHA v2"], ["recaptcha_v3", t("Google reCAPTCHA v3 (niewidoczna)")],
@@ -95,7 +104,7 @@ export function securitySection(panel: Panel, data: AdminData): Section {
       grid(field(t("Po ilu dniach bez używania wylogować"), idleDays), toggle(requireTwoFactor, t("Weryfikacja dwuetapowa administratorów")))),
     group("registration", t("Rejestracja"), "", grid(
       toggle(registration, t("Rejestracja otwarta")),
-      toggle(activation, t("Wymagaj potwierdzenia adresu e-mail")))),
+      toggle(activation, t("Wymagaj potwierdzenia adresu e-mail")), waiting), byHand),
     group("limits", t("Limity pobierania"), t("Ile plików i archiwów zwykłe konto może pobrać w podanym czasie. Grupa może mieć jeszcze własny limit. Administratorów limity nie obejmują."), grid(
       field(t("Pobrań w oknie (0 = bez limitu)"), downloadLimit),
       field(t("Okno czasu (minuty)"), downloadWindow))),
@@ -118,6 +127,7 @@ export function securitySection(panel: Panel, data: AdminData): Section {
       const saved = await saveAdminSettings({
         registration_enabled: registration.checked,
         registration_requires_activation: activation.checked,
+        unconfirmed_account_days: numberValue(keepWaiting, 14),
         captcha_provider: provider.value as typeof settings.captcha_provider,
         captcha_login_mode: loginMode.value as NonNullable<typeof settings.captcha_login_mode>,
         captcha_login_after: numberValue(loginAfter, 3),

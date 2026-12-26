@@ -49,3 +49,46 @@ def test_a_link_from_a_letter_leaves_somebody_signed_in_signed_in(site: Site, vi
     assert page.locator("input").count() == 0
     page.get_by_role("link", name="Przejdź do biblioteki").click()
     page.locator(".app-shell, .sidebar").first.wait_for()
+
+
+def _sign_up(viewer: Viewer, name: str) -> None:
+    page = viewer.page
+    page.fill("input[name=username]", name)
+    page.fill("input[name=email]", "nowa@example.test")
+    page.fill("input[name=password]", "wystarczajaco dlugie")
+    page.get_by_role("button", name="Załóż konto").click()
+
+
+def test_signing_up_says_who_opens_the_account(site: Site, viewer: Viewer) -> None:
+    """On a server without mail everybody waited for a letter that was never sent."""
+    site.database.setting("registration_enabled", "1")
+    # Who registers is not a robot here: the question is somebody else's test.
+    site.database.setting("captcha_protect_registration", "0")
+    page = viewer.page
+    page.goto(f"{site.url}/login/")
+    page.get_by_role("button", name="Nie masz konta?").click()
+    page.get_by_text("Konto uruchomi administrator. Ten serwer nie wysyła poczty.").wait_for()
+    for wrong in ("żółta łódź", "ab", "a/b/c"):
+        _sign_up(viewer, wrong)
+        assert not page.evaluate("document.querySelector('#username').validity.valid"), wrong
+        assert not any("action=register" in query for _method, _path, query, _status in site.requests), "poszło do serwera"
+    _sign_up(viewer, "nowa.osoba-1")
+    page.get_by_text("Konto założone. Ten serwer nie wysyła poczty, więc konto uruchomi administrator.").wait_for()
+    assert page.get_by_text("Nie dotarł link aktywacyjny?").count() == 0
+    page.fill("input[name=username]", "nowa.osoba-1")
+    page.fill("input[name=password]", "wystarczajaco dlugie")
+    page.press("input[name=password]", "Enter")
+    page.get_by_text("To konto czeka, aż uruchomi je administrator.").wait_for()
+
+
+def test_a_refused_sign_up_says_why_and_keeps_the_password(site: Site, viewer: Viewer) -> None:
+    for name, value in (("registration_enabled", "1"), ("captcha_protect_registration", "0"), ("registration_requires_activation", "0")):
+        site.database.setting(name, value)
+    site.database.user("zajeta")
+    page = viewer.page
+    page.goto(f"{site.url}/login/")
+    page.get_by_role("button", name="Nie masz konta?").click()
+    page.get_by_text("Zalogujesz się od razu po założeniu konta.").wait_for()
+    _sign_up(viewer, "zajeta")
+    page.get_by_text("Ta nazwa użytkownika jest już zajęta.").wait_for()
+    assert page.input_value("input[name=password]") == "wystarczajaco dlugie"

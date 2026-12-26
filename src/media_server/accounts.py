@@ -1,21 +1,4 @@
-"""Accounts from the command line — above all the first one.
-
-A fresh installation has no account, and registration comes switched off, so the
-login page under the server's address opens for nobody. Until now the way in was
-three rounds of SQL: open registration, sign up in a browser, promote the account
-by hand, close registration again. ``media-server account-create`` does it in one
-step and never opens the door to anybody else; ``account-password`` is the way back
-in for an owner who forgot the password.
-
-The password is hashed by PHP, not here. The bridge checks it with
-``password_verify()``, and what that accepts is whatever its own
-``password_hash()`` produces — bcrypt today, perhaps something else after a PHP
-upgrade. Producing the hash anywhere else would mean re-implementing that choice
-and hoping it stays in step; asking PHP is one short process, and PHP is on every
-machine this runs on (it serves the bridge; on Debian the digest unit runs
-``/usr/bin/php``). The password travels to it on stdin, never on a command line,
-where any other user of the machine could read it in the process list.
-"""
+"""Accounts from the command line — above all the first one."""
 from __future__ import annotations
 
 import json
@@ -127,14 +110,7 @@ def create_account(
     password_hash: str,
     role: str,
 ) -> int:
-    """Insert one active, confirmed account into the system user group.
-
-    Confirmed, because the operator typing the command vouches for it, and an
-    account waiting for an activation e-mail is exactly the dead end this command
-    exists to avoid. The group is the system ``user`` group, like every
-    self-registered account: the role opens the panel, the group decides what the
-    account may reach, and both can be changed there afterwards.
-    """
+    """Insert one active, confirmed account into the system user group."""
     validate_username(username)
     if role not in ROLES:
         raise AccountError("Nieznana rola.")
@@ -178,8 +154,8 @@ def create_account(
 
 
 def change_password(database: DatabaseConfig, *, username: str, password_hash: str) -> int:
-    """Set a new password the way the panel does it for somebody else's account: links already mailed
-    stop working and every open session ends."""
+    """Set a new password the way the panel does it for somebody else's account: links already mailed stop working and
+    every open session ends."""
     validate_username(username)
     try:
         with _connect(database) as connection, connection.cursor() as cursor:

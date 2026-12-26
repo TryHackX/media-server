@@ -6,15 +6,7 @@ namespace TryHackX\Media\Integration;
 
 use PDO;
 
-/**
- * Named permission groups and the rights they grant.
- *
- * The two original sets, `user` and `guest`, are ordinary rows flagged as system
- * groups. Keeping them in the same table as operator-defined groups means the
- * settings screen and the group manager read and write one place, so they cannot
- * drift apart. The group is the single source of truth for an account's rights;
- * `users.is_guest` merely mirrors membership of the system guest group.
- */
+/** Named permission groups and the rights they grant. */
 final class PermissionGroups
 {
     public const FLAGS = [
@@ -43,13 +35,7 @@ final class PermissionGroups
     {
     }
 
-    /**
-     * Tidy a hand-typed extension whitelist into one comparable form.
-     *
-     * The operator may type "MP3, .flac; mkv" — what gets stored is
-     * "flac,mkv,mp3", which is what the download check compares against. An
-     * empty list means no restriction at all.
-     */
+    /** Tidy a hand-typed extension whitelist into one comparable form. */
     public static function normalizeExtensions(mixed $raw): string
     {
         if (!is_string($raw)) {
@@ -91,10 +77,8 @@ final class PermissionGroups
     }
 
     /**
-     * Whether a group's rights open a source of the given kind
-     * (`media_roots.media_kind`): music with the music right, films with the
-     * film right, a mixed source with either. The transfer gateway and every
-     * listing ask this one question; it used to be written out in both.
+     * Whether a group's rights open a source of the given kind (`media_roots.media_kind`): music with the music right,
+     * films with the film right, a mixed source with either.
      *
      * @param array<string, bool|int|string> $effective what effective() returned
      */
@@ -141,9 +125,6 @@ final class PermissionGroups
 
     /**
      * Rights that actually apply to one account.
-     *
-     * An account with no group, or one whose group was deleted, falls back to the
-     * system group its guest flag implies, so nobody is ever left rightless.
      *
      * @return array<string, bool|int|string>
      */
@@ -251,8 +232,8 @@ final class PermissionGroups
     }
 
     /**
-     * Remove a group and move its members onto a replacement (the system user
-     * group when none is given), so no account is ever left without a group.
+     * Remove a group and move its members onto a replacement (the system user group when none is given), so no account
+     * is ever left without a group.
      */
     public function delete(int $id, ?int $replacementId): void
     {
@@ -270,11 +251,8 @@ final class PermissionGroups
             // would silently drop to their fallback group.
             $toGuests = (string) $replacement['slug'] === self::GUEST_SLUG;
             if ($toGuests) {
-                // An administrator is never a guest — createUser() and updateUser()
-                // refuse that combination, and this path used to make it anyway:
-                // a guest account fails every administrator check, so deleting a
-                // group into "guests" could lock the only super_admin out of the
-                // panel for good. Privileged members go to the ordinary user group.
+                // An administrator is never a guest: a guest fails every administrator's check, and with a group deleted
+                // into "guests" the only superadministrator would be out of the panel for good.
                 $users = $this->requireSystemGroup(self::USER_SLUG);
                 $this->database->prepare(
                     "UPDATE users SET permission_group_id = :target, is_guest = 0

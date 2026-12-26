@@ -1,5 +1,5 @@
 import { el } from "../../shared/dom";
-import { formatCount } from "../../shared/format";
+import { formatDateTime, formatCount } from "../../shared/format";
 import { t, tn } from "../../shared/i18n";
 import { icon, type IconName } from "../../shared/icons";
 import type { AdminData } from "../../shared/types";
@@ -58,7 +58,7 @@ export function overviewSection(data: AdminData): Section {
     const outdated = schemaNotice(schema);
     element.replaceChildren(
       ...(outdated ? [outdated] : []),
-      ...notices.map(({ text, detail }) => el("div", { className: "notice notice--error", text: `${t(text)}: ${detail}` })),
+      ...notices.map(({ text, detail, at }) => el("div", { className: "notice notice--error", text: `${t(text)}${at ? ` (${formatDateTime(at)})` : ""}: ${detail}` })),
       el("section", { className: "admin-metrics admin-metrics--quad" },
         metric("user", users.length, tn(users.length, { one: "konto", few: "konta", many: "kont" })),
         metric("check", active, tn(active, { one: "aktywne", few: "aktywne", many: "aktywnych" })),

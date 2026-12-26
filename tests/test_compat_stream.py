@@ -14,17 +14,13 @@ import pytest
 from fastapi.testclient import TestClient
 from media_tools import item_of, ticket
 
-import media_server.app as app_module
-from media_server import stereo
+from media_server import ffmpeg_process, media_info, routes_compat
 from media_server.app import create_app
+from media_server.compatible_stream import CompatibleProcessRegistry, compatible_stream_command
 from media_server.config import AppConfig, StereoConfig
+from media_server.media_info import copies_video
 from media_server.paths import ResolvedItem
-from media_server.stereo import (
-    CompatibleProcessRegistry,
-    compatible_stream_command,
-    copies_video,
-    subtitle_webvtt_command,
-)
+from media_server.webvtt import subtitle_webvtt_command
 
 
 class _FakeLease:
@@ -104,7 +100,7 @@ def test_compatible_command_copies_video_and_downmixes_audio(tmp_path: Path) -> 
 def _compatible(film: Path, **options: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """What the service says of a film, and the streams a browser would get of it."""
     config = StereoConfig(ffmpeg_path=shutil.which("ffmpeg"))
-    info = asyncio.run(stereo.probe_media_info(item_of(film), config))
+    info = asyncio.run(media_info.probe_media_info(item_of(film), config))
     command = compatible_stream_command(item_of(film), config, video_codec=info["video_codec"], pixel_format=info["video_pixel_format"], **options)
     made = film.with_suffix(".out.mp4")
     made.write_bytes(subprocess.run(command, check=True, capture_output=True).stdout)
@@ -130,7 +126,7 @@ def test_a_cover_inside_a_film_is_not_its_picture(ffmpeg: Callable[..., Path]) -
     assert [stream["codec_name"] for stream in streams if stream["codec_type"] == "video"] == ["h264"]
     assert next(stream for stream in streams if stream["codec_type"] == "video")["width"] == 128
     sound = ffmpeg("sound.m4a", "-map", "1:a", "-map", "2:v", "-c:a", "aac", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic")
-    assert asyncio.run(stereo.probe_media_info(item_of(sound), StereoConfig(ffmpeg_path=shutil.which("ffmpeg"))))["video_codec"] is None
+    assert asyncio.run(media_info.probe_media_info(item_of(sound), StereoConfig(ffmpeg_path=shutil.which("ffmpeg"))))["video_codec"] is None
 
 
 def test_ten_bits_of_h264_are_encoded_anew_and_eight_are_not(ffmpeg: Callable[..., Path]) -> None:
@@ -201,7 +197,7 @@ def test_compatible_command_transcodes_legacy_video_and_builds_webvtt(tmp_path: 
             resolved, StereoConfig(ffmpeg_path="ffmpeg", video_encoder="h264_nvenc"), video_codec=codec, video_profile="h264_fallback", pixel_format=pixels)
         assert through_the_card[through_the_card.index("-c:v") + 1] == "h264_nvenc"
         assert through_the_card[through_the_card.index("-pix_fmt") + 1] == "yuv420p", "the card gave an empty file for ten bits"
-    subtitle = subtitle_webvtt_command(resolved, config, subtitle_track=1, start_seconds=12.5)
+    subtitle = subtitle_webvtt_command(resolved, config, subtitle_track=1)
     assert subtitle[subtitle.index("-map") + 1] == "0:s:1"
     assert subtitle[subtitle.index("-f") + 1] == "webvtt"
 
@@ -251,9 +247,9 @@ def test_stereo_endpoint_streams_one_compatible_media_response(
     async def fake_subtitles(*_args, **_kwargs) -> bytes:
         return b"WEBVTT\n\n00:00.000 --> 00:01.000\nTest\n"
 
-    monkeypatch.setattr(app_module, "compatible_media_chunks", fake_chunks)
-    monkeypatch.setattr(app_module, "probe_media_info", fake_info)
-    monkeypatch.setattr(app_module, "extract_subtitle_webvtt", fake_subtitles)
+    monkeypatch.setattr(routes_compat, "compatible_media_chunks", fake_chunks)
+    monkeypatch.setattr(routes_compat, "probe_media_info", fake_info)
+    monkeypatch.setattr(routes_compat, "extract_subtitle_webvtt", fake_subtitles)
     with TestClient(create_app(config)) as client:
         info = client.get(f"/v1/stereo-info/{token}")
         response = client.get(f"/v1/stereo/{token}?start_seconds=120.5&audio_track=0")
@@ -287,7 +283,7 @@ def test_stereo_endpoint_reports_startup_failure_before_sending_200(
     async def broken_chunks(*_args, **_kwargs):
         if False:
             yield b""
-        raise app_module.StereoTranscodeError("invalid ffmpeg command")
+        raise ffmpeg_process.StereoTranscodeError("invalid ffmpeg command")
 
     async def fake_info(*_args, **_kwargs) -> dict[str, object]:
         return {
@@ -298,8 +294,8 @@ def test_stereo_endpoint_reports_startup_failure_before_sending_200(
             "subtitle_tracks": [],
         }
 
-    monkeypatch.setattr(app_module, "compatible_media_chunks", broken_chunks)
-    monkeypatch.setattr(app_module, "probe_media_info", fake_info)
+    monkeypatch.setattr(routes_compat, "compatible_media_chunks", broken_chunks)
+    monkeypatch.setattr(routes_compat, "probe_media_info", fake_info)
     with TestClient(create_app(config), raise_server_exceptions=False) as client:
         response = client.get(f"/v1/stereo/{token}")
 
@@ -324,9 +320,9 @@ def test_one_seek_looks_for_the_place_to_start_once(app_config: AppConfig, media
     async def fake_info(*_args, **_kwargs) -> dict[str, object]:
         return {"duration_seconds": 600.0, "video_codec": "h264", "audio_tracks": [], "subtitle_tracks": []}
 
-    monkeypatch.setattr(app_module, "resolve_seek_plan", fake_plan)
-    monkeypatch.setattr(app_module, "compatible_media_chunks", fake_chunks)
-    monkeypatch.setattr(app_module, "probe_media_info", fake_info)
+    monkeypatch.setattr(routes_compat, "resolve_seek_plan", fake_plan)
+    monkeypatch.setattr(routes_compat, "compatible_media_chunks", fake_chunks)
+    monkeypatch.setattr(routes_compat, "probe_media_info", fake_info)
     with TestClient(create_app(config)) as client:
         plan = client.get(f"/v1/stereo-keyframe/{token}?start_seconds=300").json()
         assert plan["start_seconds"] == 296

@@ -11,6 +11,7 @@ import shutil
 import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 import pymysql
@@ -33,8 +34,20 @@ from .security import MAX_TOKEN_BYTES, GrantItem, seal_grant
 from .title_worker import TitleWorkerError, clear_episode_years, enqueue_only, lookups_stopped, run_title_lookups
 
 
+class _Parser(argparse.ArgumentParser):
+    """Takes the names of options in full only: `--password` used to mean `--password-stdin`."""
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(allow_abbrev=False, **options)
+
+
+class _NoPassword(argparse.Action):
+    def __call__(self, parser: argparse.ArgumentParser, *_: Any) -> None:
+        parser.error("Hasła nie podaje się w wierszu polecenia. Użyj pytania albo --password-stdin.")
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="media-server", description="TryHackX Media Server")
+    parser = _Parser(prog="media-server", description="TryHackX Media Server")
     parser.add_argument("--config", help="Ścieżka do config.local.toml")
     commands = parser.add_subparsers(dest="command")
 
@@ -190,6 +203,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--password-stdin", action="store_true", help="Czytaj hasło z pierwszej linii standardowego wejścia"
         )
+        # What is typed after this name would stay in the shell's history and in the list of processes.
+        command.add_argument("--password", action=_NoPassword, nargs="?", help=argparse.SUPPRESS)
         command.add_argument("--php", help="Plik wykonywalny PHP, który liczy skrót hasła (domyślnie php z PATH)")
 
     token = commands.add_parser("token", help="Wygeneruj token diagnostyczny")
@@ -223,14 +238,7 @@ def _load(selected: str | None) -> AppConfig:
 
 
 def _ffmpeg_report(config: AppConfig) -> dict[str, str | bool | None]:
-    """
-    Whether the two binaries the media features stand on are actually reachable.
-
-    Without them the installation still passes every other check — the service
-    starts, the catalogue scans, the frontend builds — and then quietly produces
-    no thumbnails, no video facts, no picture subtitles and no compatibility
-    streams. That is worth one line of output rather than a discovery weeks later.
-    """
+    """Whether the two binaries the media features stand on are actually reachable."""
     configured = config.stereo.ffmpeg_path
     if configured is None:
         return {"configured": None, "ffmpeg": None, "ffprobe": None}
@@ -254,16 +262,7 @@ def _normalised_base(value: str) -> str:
 
 
 def _app_base_report(config: AppConfig) -> dict[str, str | bool | None]:
-    """
-    Whether the two halves of "where the application lives" still say the same thing.
-
-    The frontend is built with a base (`MEDIA_APP_BASE`, the root unless asked
-    otherwise) and the bridge builds activation, guest and digest links from
-    `[app] base_url`. Nothing connects them, and a disagreement fails in the one
-    place nobody is watching: the link inside an e-mail. The application looks
-    perfect, and a stranger who tries to sign up lands on a 404 — a failure that
-    only shows up as nobody ever registering.
-    """
+    """Whether the two halves of "where the application lives" still say the same thing."""
     built_page = PROJECT_ROOT / "public" / "assets" / "build" / "index.html"
     if not built_page.is_file():
         # No build here — a release that ships prebuilt assets, or a checkout
@@ -332,9 +331,8 @@ def _check(config: AppConfig, with_database: bool) -> int:
             f"  Set-ItemProperty 'HKLM:\\{_LONG_PATHS_KEY}' LongPathsEnabled 1",
             file=sys.stderr,
         )
-    # A warning, not a failure: a catalogue-only installation is a legitimate
-    # state, and refusing to start over a missing optional binary would be worse
-    # than saying plainly what stops working.
+    # A warning, not a failure: a catalogue-only installation is a legitimate state, and refusing to start over a
+    # missing optional binary would be worse than saying plainly what stops working.
     if ffmpeg["ffmpeg"] is None or ffmpeg["ffprobe"] is None:
         print(
             "Uwaga: nie znaleziono FFmpeg/ffprobe — bez nich nie ma miniatur, danych o ścieżkach\n"
@@ -381,13 +379,7 @@ def _long_paths_allowed() -> bool | None:
 
 
 def _title_worker(args: argparse.Namespace, config: AppConfig) -> int:
-    """
-    Open lookup rows for a root, then work through some of them.
-
-    Enqueueing and looking up are one command because they are one intention —
-    "find out what these films are" — but --enqueue-only exists so the size of
-    the queue can be seen before a single request leaves the machine.
-    """
+    """Open lookup rows for a root, then work through some of them."""
     cache_path = PROJECT_ROOT / "runtime" / "filmweb-cache"
     if args.enqueue_only:
         report = {"status": "queued", "opened": enqueue_only(config.database, args.root)}
@@ -411,22 +403,15 @@ def _bounded(value: float, name: str, minimum: float, maximum: float) -> None:
 
 
 def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
-    """
-    One scheduled run of everything that has to happen regularly.
-
-    Exits non-zero when any step failed, so a systemd timer or a scheduled task
-    reports it instead of quietly succeeding every night; the report still lists
-    what did work, because a failed lookup does not undo a finished scan.
-    """
+    """One scheduled run of everything that has to happen regularly."""
     steps = STEPS
     if args.only:
         steps = tuple(name.strip() for name in args.only.split(",") if name.strip())
         unknown = sorted(set(steps) - set(STEPS) - set(OPTIONAL_STEPS))
         if unknown:
             raise ValueError("Nieznane kroki: " + ", ".join(unknown))
-    # Sprawdzane tutaj, a nie w środku przebiegu: workery mają własne zakresy
-    # i odrzucają złą wartość dopiero, gdy do nich dojdzie — czyli po skanie
-    # i kolejce metadanych, które zdążyły już zrobić swoje.
+    # Sprawdzane tutaj, a nie w środku przebiegu: workery mają własne zakresy i odrzucają złą wartość dopiero, gdy do
+    # nich dojdzie — czyli po skanie i kolejce metadanych, które zdążyły już zrobić swoje.
     _bounded(args.scan_batch, "--scan-batch", 10, 5000)
     _bounded(args.metadata_limit, "--metadata-limit", 1, 100000)
     _bounded(args.metadata_minutes, "--metadata-minutes", 1, 1440)
@@ -474,13 +459,7 @@ def _read_password(from_stdin: bool) -> str:
 
 
 def _migration_account(args: argparse.Namespace, config: AppConfig):
-    """The account migrations run as: the application's own, or the one named with --as-user.
-
-    The application account holds data rights only, so on an installation set up
-    the way the guides say, ``migrate`` as that account stops at the first
-    ``CREATE TABLE``. The administrator's password is taken like every other
-    password here: never from the command line.
-    """
+    """The account migrations run as: the application's own, or the one named with --as-user."""
     if not args.as_user:
         if args.password_stdin:
             raise ValueError("--password-stdin dotyczy konta podanego przez --as-user")
@@ -576,9 +555,8 @@ def _diagnostic_token(args: argparse.Namespace, config: AppConfig) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        # Reports go out as JSON with ensure_ascii=False, so one Polish file
-        # name — or one diagnostic — is enough to end the command with a
-        # UnicodeEncodeError on a console still using the system code page.
+        # Reports go out as JSON with ensure_ascii=False, so one Polish file name — or one diagnostic — is enough to
+        # end the command with a UnicodeEncodeError on a console still using the system code page.
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="replace")
@@ -701,8 +679,7 @@ def main(argv: list[str] | None = None) -> int:
     return 1
 
 
-# `python -m media_server.cli …` runs this module as a script; without the guard it
-# defined `main` and returned without doing anything (`python -m media_server`
-# goes through __main__.py, which always had one).
+# `python -m media_server.cli …` runs this module as a script; without the guard it defined `main` and returned
+# without doing anything (`python -m media_server` goes through __main__.py, which always had one).
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -7,26 +7,13 @@ namespace TryHackX\Media\Integration;
 use PDO;
 use RuntimeException;
 
-require_once __DIR__ . '/TrustedProxy.php';
-
-/**
- * Owns sign-in, sign-up and activation for this application.
- *
- * Authentication no longer leans on the legacy portal: passwords are verified
- * here, against this schema, and the session this class establishes is the one
- * the rest of the bridge trusts.
- */
+/** Owns sign-in, sign-up and activation for this application. */
 final class AccountGateway
 {
     /** Sign-in attempts allowed from one client inside the window. */
     private const LOGIN_ATTEMPT_LIMIT = 10;
     private const LOGIN_WINDOW_SECONDS = 900;
-    /**
-     * Failed sign-ins one account may take inside the window from devices that
-     * have never signed in to it. Devices that have (see deviceCookieFor) are
-     * not counted here, so this soft limit cannot shut the owner out of a
-     * browser they already use.
-     */
+    /** Failed sign-ins one account may take inside the window from devices that have never signed in to it. */
     private const ACCOUNT_ATTEMPT_LIMIT = 20;
     /** Failures one device cookie may carry inside the window before it stops counting as known. */
     private const DEVICE_ATTEMPT_LIMIT = 10;
@@ -38,6 +25,8 @@ final class AccountGateway
     private const REGISTER_ATTEMPT_LIMIT = 5;
     private const REGISTER_WINDOW_SECONDS = 86400;
     private const ACTIVATION_TTL_SECONDS = 86400;
+    /** Of `users u`: signed up, and never confirmed, opened by an operator, signed in to or switched off. */
+    private const NEVER_OPENED = 'u.email_verified_at IS NULL AND u.disabled_at IS NULL AND u.last_login_at IS NULL';
     /** One password and username policy for every path that sets them (sign-up, self-service, admin panel). */
     public const MINIMUM_PASSWORD_LENGTH = 12;
     public const USERNAME_PATTERN = '/\A[A-Za-z0-9._-]{3,32}\z/D';
@@ -58,17 +47,7 @@ final class AccountGateway
     }
 
     /**
-     * The first step of signing in: limits, the password and the account's
-     * state. Returns the account's row and touches no session, so the bridge
-     * can ask for a second factor before anything is opened.
-     *
-     * Two limits apply before the password is checked: the per-address one, and
-     * a per-account one that counts only devices which have never signed in to
-     * that account (deviceCookieFor). The second is kept under the account the
-     * typed name resolves to — or under the name, when there is no such account.
-     *
-     * The state of the account is said only to whoever knew its password; anybody
-     * else hears the same as about an account that does not exist.
+     * The first step of signing in: limits, the password and the account's state.
      *
      * @return array<string, mixed>
      * @throws BridgeAccountStateException when the password is right and the account is closed
@@ -141,7 +120,9 @@ final class AccountGateway
             throw new BridgeAccountStateException('To konto jest wyłączone. Włączyć je może administrator.', 'account_disabled');
         }
         if ($this->activationRequired() && $row['email_verified_at'] === null) {
-            throw new BridgeAccountStateException('Konto nie zostało jeszcze potwierdzone. Otwórz link z listu, który wysłaliśmy.', 'account_pending');
+            throw new BridgeAccountStateException($this->mailer->usesSpool()
+                ? 'To konto czeka, aż uruchomi je administrator.'
+                : 'Konto nie zostało jeszcze potwierdzone. Otwórz link z listu, który wysłaliśmy.', 'account_pending');
         }
         if ((int) $row['is_active'] !== 1) {
             throw new BridgeAccountStateException('To konto jest wyłączone. Włączyć je może administrator.', 'account_disabled');
@@ -149,8 +130,8 @@ final class AccountGateway
     }
 
     /**
-     * The account row again, for the second step of a sign-in: the state may
-     * have changed in the minutes between the password and the code.
+     * The account row again, for the second step of a sign-in: the state may have changed in the minutes between the
+     * password and the code.
      *
      * @return array<string, mixed>
      */
@@ -175,7 +156,7 @@ final class AccountGateway
      * @param array<string, mixed> $session
      * @param array<string, mixed> $row
      */
-    public function openSession(array &$session, array $row): LegacyIdentity
+    public function openSession(array &$session, array $row): Identity
     {
         $this->database->prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP(6) WHERE id = :id')
             ->execute(['id' => (int) $row['id']]);
@@ -188,27 +169,16 @@ final class AccountGateway
         $session['logged_in'] = true;
         $session['user_id'] = (int) $row['id'];
         $session['username'] = (string) $row['username'];
-        $session['is_admin'] = in_array((string) $row['role'], ['admin', 'super_admin'], true);
-        $session['is_super_admin'] = (string) $row['role'] === 'super_admin';
-        $session['is_guest'] = (int) $row['is_guest'] === 1;
 
-        return LegacyIdentity::fromDatabaseRow($row);
+        return Identity::fromDatabaseRow($row);
     }
 
     /**
      * Create an unconfirmed account and send its activation link.
      *
-     * While sign-up needs activation the answer is the same whatever the name
-     * and address were — same status, same fields, the password hashed either
-     * way — and the specifics go to the mailbox of the address that was given:
-     * the activation link, a note that the name is taken, or a note that the
-     * address already has an account. Without activation the account is usable
-     * at once and its existence shows at sign-in regardless, so there a taken
-     * name is still reported directly.
-     *
      * @return array{status: string, spooled: bool}
      */
-    public function register(string $username, string $email, string $password, string $clientAddress): array
+    public function register(string $username, string $email, string $password, string $clientAddress, string $language = 'pl'): array
     {
         if (!$this->registrationEnabled()) {
             throw new BridgeRequestException('Rejestracja jest wyłączona.');
@@ -224,37 +194,37 @@ final class AccountGateway
         $requiresActivation = $this->activationRequired();
         $hash = password_hash($password, PASSWORD_DEFAULT);
 
-        $nameTaken = $this->database->prepare('SELECT 1 FROM users WHERE username = :username LIMIT 1');
-        $nameTaken->execute(['username' => $username]);
-        $addressOwner = $this->database->prepare('SELECT username FROM users WHERE email = :email LIMIT 1');
+        $nameOwner = $this->database->prepare('SELECT id FROM users WHERE username = :username LIMIT 1');
+        $nameOwner->execute(['username' => $username]);
+        $addressOwner = $this->database->prepare(
+            'SELECT u.id, u.username, u.preferences_json,
+                    u.is_active = 0 AND ' . self::NEVER_OPENED . ' AS is_waiting,
+                    EXISTS (SELECT 1 FROM user_activation_tokens t WHERE t.user_id = u.id AND t.purpose = \'activation\'
+                              AND t.consumed_at IS NULL AND t.expires_at > CURRENT_TIMESTAMP(6)) AS has_link
+             FROM users u WHERE u.email = :email LIMIT 1'
+        );
         $addressOwner->execute(['email' => $email]);
-        $owner = $addressOwner->fetchColumn();
-        if ($nameTaken->fetchColumn() !== false || $owner !== false) {
-            if (!$requiresActivation) {
-                // Usable at once, so sign-in shows whether it exists anyway: the
-                // answer says which of the two is taken. (A taken address used
-                // to answer "active" although nothing had been created.)
-                throw new BridgeRequestException($owner === false
-                    ? 'Ta nazwa użytkownika jest już zajęta.'
-                    : 'Ten adres e-mail ma już konto.');
-            }
-            $this->deliver(fn () => $owner !== false
-                ? $this->sendAlreadyRegistered($email, (string) $owner)
-                : $this->sendNameTaken($email, $username));
-            return ['status' => 'pending', 'spooled' => $this->mailer->usesSpool()];
+        $owner = $addressOwner->fetch(PDO::FETCH_ASSOC);
+        // Somebody's slip of the finger, or somebody else's address given on purpose: once the link sent to it has
+        // expired, an account nobody ever opened makes way for whoever gives the address now.
+        $abandoned = is_array($owner) && (int) $owner['is_waiting'] === 1 && (int) $owner['has_link'] === 0 ? (int) $owner['id'] : null;
+        $nameId = $nameOwner->fetchColumn();
+        if (($nameId !== false && (int) $nameId !== $abandoned) || (is_array($owner) && $abandoned === null)) {
+            return $this->alreadyTaken($username, $email, $owner, $requiresActivation, $language);
         }
 
         $this->database->beginTransaction();
         try {
-            // Self-registered accounts join the system user group outright, so the
-            // group — not a NULL fallback — is what governs their rights from day one.
-            // The confirmation time comes from the database clock, like every
-            // other timestamp it is later compared with.
+            if ($abandoned !== null) {
+                $this->database->prepare('DELETE FROM users WHERE id = :id')->execute(['id' => $abandoned]);
+            }
+            // Self-registered accounts join the system user group outright, so the group — not a NULL fallback — is
+            // what governs their rights from day one.
             $insert = $this->database->prepare(
-                'INSERT INTO users (username, email, password_hash, role, is_guest, is_active, permission_group_id, email_verified_at)
+                'INSERT INTO users (username, email, password_hash, role, is_guest, is_active, permission_group_id, email_verified_at, preferences_json)
                  VALUES (:username, :email, :hash, \'user\', 0, :active,
                          (SELECT id FROM permission_groups WHERE slug = \'user\' AND is_system = 1 LIMIT 1),
-                         IF(:verified = 1, CURRENT_TIMESTAMP(6), NULL))'
+                         IF(:verified = 1, CURRENT_TIMESTAMP(6), NULL), :preferences)'
             );
             $insert->execute([
                 'username' => $username,
@@ -262,34 +232,57 @@ final class AccountGateway
                 'hash' => $hash,
                 'active' => $requiresActivation ? 0 : 1,
                 'verified' => $requiresActivation ? 0 : 1,
+                'preferences' => json_encode(['language' => $language], JSON_THROW_ON_ERROR),
             ]);
             $userId = (int) $this->database->lastInsertId();
             $token = $requiresActivation ? $this->issueToken($userId, 'activation') : null;
             $this->database->commit();
         } catch (\Throwable $error) {
             $this->database->rollBack();
+            if ($error instanceof \PDOException && ($error->errorInfo[1] ?? null) === 1062) {
+                // Somebody took the name or the address in the moment since it was free.
+                $addressOwner->execute(['email' => $email]);
+                return $this->alreadyTaken($username, $email, $addressOwner->fetch(PDO::FETCH_ASSOC), $requiresActivation, $language);
+            }
             throw $error;
         }
 
         if ($token === null) {
             return ['status' => 'active', 'spooled' => false];
         }
-        // The account exists from the commit above. A mail server that is down
-        // must not turn that into "internal error" with the account left
-        // behind and its name taken: the answer is the same "check your
-        // mailbox", and "send the link again" works once mail does.
-        $this->deliver(fn () => $this->sendActivation($email, $username, $token));
+        // The account exists from the commit above.
+        $this->deliver(fn () => $this->sendActivation($email, $username, $token, $language));
         return ['status' => 'pending', 'spooled' => $this->mailer->usesSpool()];
     }
 
     /**
-     * Send one message of the sign-up flow; a failure is logged, never thrown.
-     *
-     * Every branch of sign-up sends something (the link, "that name is taken",
-     * "that address has an account"), so letting a refused or unreachable mail
-     * server decide the answer would make the three branches tell themselves
-     * apart — and, on the branch that created the account, answer 500.
+     * @param array<string, mixed>|false $owner whose address it is; false when only the name is taken
+     * @return array{status: string, spooled: bool}
      */
+    private function alreadyTaken(string $username, string $email, array|false $owner, bool $requiresActivation, string $language): array
+    {
+        if (!$requiresActivation) {
+            // Usable at once, so sign-in shows whether it exists anyway: the answer says which of the two is taken.
+            throw new BridgeRequestException($owner === false
+                ? 'Ta nazwa użytkownika jest już zajęta.'
+                : 'Ten adres e-mail ma już konto.');
+        }
+        $which = $owner === false ? 'name_taken' : ((int) $owner['is_waiting'] === 1 ? 'waiting' : 'has_account');
+        // An account nobody has confirmed says nothing of whose address it is, so its language is not the reader's.
+        $this->deliver(fn () => $this->mailer->send($email, ...AccountMail::letter(
+            $which,
+            $which === 'has_account' ? AccountMail::languageOf($owner['preferences_json']) : $language,
+            ['name' => $owner === false ? $username : (string) $owner['username'], 'link' => $this->address('/login/')]
+        )));
+        return ['status' => 'pending', 'spooled' => $this->mailer->usesSpool()];
+    }
+
+    private function address(string $path): string
+    {
+        return rtrim($this->baseUrl, '/') . $path;
+    }
+
+    /** Send one message of the sign-up flow; a failure is logged, never thrown. */
     private function deliver(callable $send): bool
     {
         try {
@@ -355,7 +348,7 @@ final class AccountGateway
         return $this->takingAsLong(function () use ($email): bool {
             // Pending only: a disabled account gets no new link.
             $statement = $this->database->prepare(
-                'SELECT id, username, email FROM users
+                'SELECT id, username, email, preferences_json FROM users
                  WHERE email = :email AND email_verified_at IS NULL AND disabled_at IS NULL LIMIT 1'
             );
             $statement->execute(['email' => trim($email)]);
@@ -369,14 +362,14 @@ final class AccountGateway
             )->execute(['id' => (int) $row['id'], 'purpose' => 'activation']);
             $token = $this->issueToken((int) $row['id'], 'activation');
             return $this->deliver(
-                fn () => $this->sendActivation((string) $row['email'], (string) $row['username'], $token)
+                fn () => $this->sendActivation((string) $row['email'], (string) $row['username'], $token, AccountMail::languageOf($row['preferences_json']))
             );
         });
     }
 
     /**
      * An answer that is the same whether or not somebody has the address has to take the same time too: a message is
-     * sent before the answer. A mail server slower than the floor still shows; one that fails is logged, not reported.
+     * sent before the answer.
      *
      * @template T
      * @param callable(): T $work
@@ -397,10 +390,6 @@ final class AccountGateway
 
     /**
      * Change the caller's password after re-verifying the current one.
-     *
-     * Every link mailed to the account dies with the old password. Whoever had it could
-     * have asked for a change of address, and that link used to work for a day after the
-     * owner had done exactly what the warning about it advises.
      *
      * @throws BridgeRateLimitException after too many wrong guesses
      */
@@ -430,10 +419,6 @@ final class AccountGateway
     /**
      * Start an e-mail change: the new address gets a one-time confirmation link.
      *
-     * The address only changes after that link is opened, so a typo cannot lock
-     * the account out and the new mailbox is proven to exist. A taken address
-     * reports success without sending, the same non-leak rule as registration.
-     *
      * @return array{spooled: bool, sent: bool}
      */
     public function requestEmailChange(int $userId, string $newEmail, string $currentPassword, string $clientAddress, string $session): array
@@ -443,15 +428,14 @@ final class AccountGateway
             throw new BridgeRequestException('Nieprawidłowy adres e-mail.');
         }
         $this->requirePassword($userId, $currentPassword, $clientAddress, $session);
-        $statement = $this->database->prepare('SELECT username, email FROM users WHERE id = :id LIMIT 1');
+        $statement = $this->database->prepare('SELECT username, email, preferences_json FROM users WHERE id = :id LIMIT 1');
         $statement->execute(['id' => $userId]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
         if (strcasecmp((string) $row['email'], $newEmail) === 0) {
             throw new BridgeRequestException('To jest już Twój obecny adres e-mail.');
         }
-        // Throttle per account so this endpoint cannot be turned into a mail relay firing
-        // confirmation messages at arbitrary addresses. A taken address counts too: a limit
-        // that is never reached would say that it is taken.
+        // Throttle per account so this endpoint cannot be turned into a mail relay firing confirmation messages at
+        // arbitrary addresses.
         $this->enterGuess('email_change', $this->clientDigest('user:' . $userId), (string) $userId, 'Zbyt wiele zmian adresu w ciągu doby.', perClient: self::REGISTER_ATTEMPT_LIMIT);
         $this->takingAsLong(fn () => $this->mailAboutNewAddress($userId, $row, $newEmail));
         return ['spooled' => $this->mailer->usesSpool()];
@@ -460,15 +444,15 @@ final class AccountGateway
     /** @param array<string, mixed> $row the account that asked */
     private function mailAboutNewAddress(int $userId, array $row, string $newEmail): void
     {
-        $taken = $this->database->prepare('SELECT username FROM users WHERE email = :email LIMIT 1');
+        $taken = $this->database->prepare('SELECT username, preferences_json FROM users WHERE email = :email LIMIT 1');
         $taken->execute(['email' => $newEmail]);
-        $owner = $taken->fetchColumn();
-        if ($owner !== false) {
-            $this->deliver(fn () => $this->mailer->send($newEmail, 'Ten adres ma już konto', "Cześć {$owner},\n\n"
-                . "Ktoś chciał podpiąć ten adres e-mail do innego konta w bibliotece TryHackX Media,\n"
-                . "ale należy on już do Twojego konta, więc nic się nie zmieniło.\n\n"
-                . "Jeżeli to Ty, zaloguj się na to konto albo najpierw zmień w nim adres.\n"
-                . "Jeżeli to nie Ty, zignoruj tę wiadomość.\n"));
+        $owner = $taken->fetch(PDO::FETCH_ASSOC);
+        if (is_array($owner)) {
+            $this->deliver(fn () => $this->mailer->send($newEmail, ...AccountMail::letter(
+                'address_of_another',
+                AccountMail::languageOf($owner['preferences_json']),
+                ['name' => (string) $owner['username']]
+            )));
             return;
         }
         $this->database->prepare(
@@ -476,26 +460,18 @@ final class AccountGateway
              WHERE user_id = :id AND purpose = :purpose AND consumed_at IS NULL'
         )->execute(['id' => $userId, 'purpose' => 'email_change']);
         $token = $this->issueToken($userId, 'email_change', $newEmail);
-        $link = rtrim($this->baseUrl, '/') . '/login/?email_change=' . rawurlencode($token);
-        $hours = (int) (self::ACTIVATION_TTL_SECONDS / 3600);
-        $body = "Cześć {$row['username']},\n\n"
-            . "Aby potwierdzić zmianę adresu e-mail w bibliotece TryHackX Media, otwórz poniższy link:\n\n"
-            . "{$link}\n\n"
-            . "Link jest ważny {$hours} godziny i można go użyć jeden raz.\n"
-            . "Jeżeli to nie Ty prosisz o zmianę, zignoruj tę wiadomość — adres pozostanie bez zmian.\n";
-        $sent = $this->deliver(fn () => $this->mailer->send($newEmail, 'Potwierdź nowy adres e-mail', $body));
-        // The address the account has now hears about it as well: if somebody
-        // else is at the keyboard, this is the only message its owner gets
-        // before the address — and with it every later "reset" — moves away.
+        $language = AccountMail::languageOf($row['preferences_json']);
+        $values = [
+            'name' => (string) $row['username'],
+            'link' => $this->address('/login/?email_change=' . rawurlencode($token)),
+            'hours' => intdiv(self::ACTIVATION_TTL_SECONDS, 3600),
+        ];
+        $sent = $this->deliver(fn () => $this->mailer->send($newEmail, ...AccountMail::letter('address_change', $language, $values)));
+        // The address the account has now hears about it as well: if somebody else is at the keyboard, this is the
+        // only message its owner gets before the address — and with it every later "reset" — moves away.
         $oldEmail = is_string($row['email']) ? trim($row['email']) : '';
         if ($sent && $oldEmail !== '' && filter_var($oldEmail, FILTER_VALIDATE_EMAIL) !== false) {
-            $notice = "Cześć {$row['username']},\n\n"
-                . "Na Twoim koncie w bibliotece TryHackX Media poproszono o zmianę adresu e-mail.\n"
-                . "Nowy adres zacznie obowiązywać dopiero po kliknięciu linku wysłanego na ten nowy adres.\n\n"
-                . "Jeżeli to Ty — nic więcej nie trzeba robić.\n"
-                . "Jeżeli to nie Ty, zmień hasło w zakładce „Moje konto” i zamknij pozostałe sesje:\n"
-                . "ktoś zna Twoje obecne hasło.\n";
-            $this->deliver(fn () => $this->mailer->send($oldEmail, 'Prośba o zmianę adresu e-mail', $notice));
+            $this->deliver(fn () => $this->mailer->send($oldEmail, ...AccountMail::letter('address_change_notice', $language, $values)));
         }
     }
 
@@ -550,14 +526,11 @@ final class AccountGateway
         return (string) $row['username'];
     }
 
-    /**
-     * Re-send an activation link for a specific pending account, on the
-     * operator's request from the panel.
-     */
+    /** Re-send an activation link for a specific pending account, on the operator's request from the panel. */
     public function adminResendActivation(int $userId): bool
     {
         $statement = $this->database->prepare(
-            'SELECT id, username, email, email_verified_at, disabled_at FROM users WHERE id = :id LIMIT 1'
+            'SELECT id, username, email, preferences_json, email_verified_at, disabled_at FROM users WHERE id = :id LIMIT 1'
         );
         $statement->execute(['id' => $userId]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
@@ -573,14 +546,14 @@ final class AccountGateway
              WHERE user_id = :id AND purpose = :purpose AND consumed_at IS NULL'
         )->execute(['id' => (int) $row['id'], 'purpose' => 'activation']);
         $token = $this->issueToken((int) $row['id'], 'activation');
-        $this->sendActivation((string) $row['email'], (string) $row['username'], $token);
+        if (!$this->deliver(fn () => $this->sendActivation((string) $row['email'], (string) $row['username'], $token, AccountMail::languageOf($row['preferences_json'])))) {
+            throw new BridgeRequestException('Nie udało się wysłać wiadomości. Sprawdź ustawienia poczty.');
+        }
         return $this->mailer->usesSpool();
     }
 
     /**
-     * The settings the security classes need (CaptchaGuard::settingKeys() and
-     * friends), read in one query. A key with no row is absent, so each class
-     * falls back to its own default rather than to an empty string.
+     * The settings the security classes need (CaptchaGuard::settingKeys() and friends), read in one query.
      *
      * @param list<string> $keys
      * @return array<string, string>
@@ -618,7 +591,7 @@ final class AccountGateway
 
     private function issueToken(int $userId, string $purpose, ?string $payload = null): string
     {
-        $token = self::base64Url(random_bytes(32));
+        $token = Encoding::base64Url(random_bytes(32));
         // Dated by the database, which is also the clock activate() reads it
         // with; PHP's clock runs in another time zone on this machine.
         $this->database->prepare(
@@ -634,40 +607,13 @@ final class AccountGateway
         return $token;
     }
 
-    /** A sign-up asked for a name that is already in use; the address it gave hears so. */
-    private function sendNameTaken(string $email, string $username): void
+    private function sendActivation(string $email, string $username, string $token, string $language): void
     {
-        $link = rtrim($this->baseUrl, '/') . '/login/';
-        $body = "Cześć,\n\n"
-            . "Ktoś (zapewne Ty) próbował założyć konto „{$username}” w bibliotece TryHackX Media z tym adresem e-mail.\n"
-            . "Ta nazwa jest już zajęta, więc konto nie powstało. Wybierz inną nazwę i spróbuj ponownie:\n\n"
-            . "{$link}\n\n"
-            . "Jeżeli to nie Ty, zignoruj tę wiadomość — nic się nie stało.\n";
-        $this->mailer->send($email, 'Ta nazwa użytkownika jest zajęta', $body);
-    }
-
-    /** A sign-up gave an address that already has an account; its owner hears so. */
-    private function sendAlreadyRegistered(string $email, string $username): void
-    {
-        $link = rtrim($this->baseUrl, '/') . '/login/';
-        $body = "Cześć {$username},\n\n"
-            . "Ktoś próbował założyć nowe konto w bibliotece TryHackX Media z tym adresem e-mail,\n"
-            . "ale ten adres należy już do Twojego konta, więc nic nie zostało założone. Zalogować się możesz tutaj:\n\n"
-            . "{$link}\n\n"
-            . "Jeżeli to nie Ty, zignoruj tę wiadomość — Twoje konto pozostaje bez zmian.\n";
-        $this->mailer->send($email, 'Ten adres ma już konto', $body);
-    }
-
-    private function sendActivation(string $email, string $username, string $token): void
-    {
-        $link = rtrim($this->baseUrl, '/') . '/login/?activate=' . rawurlencode($token);
-        $hours = (int) (self::ACTIVATION_TTL_SECONDS / 3600);
-        $body = "Cześć {$username},\n\n"
-            . "Aby dokończyć zakładanie konta w bibliotece TryHackX Media, otwórz poniższy link:\n\n"
-            . "{$link}\n\n"
-            . "Link jest ważny {$hours} godziny i można go użyć jeden raz.\n"
-            . "Jeżeli to nie Ty zakładałeś konto, zignoruj tę wiadomość — bez kliknięcia nic się nie stanie.\n";
-        $this->mailer->send($email, 'Potwierdź swoje konto', $body);
+        $this->mailer->send($email, ...AccountMail::letter('activation', $language, [
+            'name' => $username,
+            'link' => $this->address('/login/?activate=' . rawurlencode($token)),
+            'hours' => intdiv(self::ACTIVATION_TTL_SECONDS, 3600),
+        ]));
     }
 
     private function settingValue(string $key, string $fallback): string
@@ -684,20 +630,14 @@ final class AccountGateway
         return is_string($value) && $value !== '' ? $value : $fallback;
     }
 
-    /**
-     * A cookie that marks this browser as one the account has signed in on.
-     *
-     * Signed, bound to the account and dated; it proves nothing about who is
-     * typing, it only exempts the device from the per-account limit in login().
-     * Null when the bridge was given no key.
-     */
+    /** A cookie that marks this browser as one the account has signed in on. */
     public function deviceCookieFor(int $userId): ?string
     {
         if ($this->deviceKey === null || $userId < 1) {
             return null;
         }
         $issued = (string) time();
-        $nonce = self::base64Url(random_bytes(16));
+        $nonce = Encoding::base64Url(random_bytes(16));
         return 'v1.' . $userId . '.' . $issued . '.' . $nonce . '.' . $this->deviceMac($userId, $issued, $nonce);
     }
 
@@ -719,7 +659,7 @@ final class AccountGateway
 
     private function deviceMac(int $userId, string $issued, string $nonce): string
     {
-        return self::base64Url(hash_hmac('sha256', "device|v1|{$userId}|{$issued}|{$nonce}", (string) $this->deviceKey, true));
+        return Encoding::base64Url(hash_hmac('sha256', "device|v1|{$userId}|{$issued}|{$nonce}", (string) $this->deviceKey, true));
     }
 
     /**
@@ -787,16 +727,7 @@ final class AccountGateway
         return mb_check_encoding($username, 'UTF-8') && mb_strlen($username, 'UTF-8') <= 191 && preg_match('/\p{C}/u', $username) !== 1;
     }
 
-    /**
-     * What the per-account limit is kept under.
-     *
-     * The account itself when the typed name resolves to one. The name column
-     * compares without case, accents or trailing spaces, so `ádmin`, `ADMIN`
-     * and `admin ` are all the row `admin` — and a key made from the spelling
-     * gave each of them twenty guesses of its own at one password. A name that
-     * matches no account keeps a counter under its folded spelling, so the
-     * answer still does not say whether the account exists.
-     */
+    /** What the per-account limit is kept under. */
     private static function accountSubject(string $username, ?int $userId): string
     {
         return $userId !== null
@@ -807,12 +738,7 @@ final class AccountGateway
     /** One password policy for every form that sets one (sign-up, "Moje konto", the panel). */
     public const MAXIMUM_PASSWORD_BYTES = 4096;
 
-    /**
-     * The least is counted in characters, here, in accounts.py and in the installers: in bytes, six
-     * letters "ż" passed for twelve. bcrypt itself reads the first 72 bytes only; longer passwords are
-     * accepted (and verified the same way), they are just no stronger for it. The ceiling is there so
-     * a megabyte of "password" cannot be handed to the hash, and it cannot take a NUL at all.
-     */
+    /** The least is counted in characters, here, in accounts.py and in the installers: in bytes, six letters "ż" passed for twelve. */
     public static function assertPassword(string $password): void
     {
         if (str_contains($password, "\0")) {
@@ -826,15 +752,7 @@ final class AccountGateway
         }
     }
 
-    private static function base64Url(string $value): string
-    {
-        return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
-    }
-
-    /**
-     * Recent failures of one kind, by client digest or — for the account
-     * limit — by the identifier the attempt was recorded under.
-     */
+    /** Recent failures of one kind, by client digest or — for the account limit — by the identifier the attempt was recorded under. */
     private function recentAttempts(string $kind, string $clientHash, bool $byIdentifier = false): int
     {
         $column = $byIdentifier ? 'identifier' : 'client_hash';
@@ -851,7 +769,8 @@ final class AccountGateway
     }
 
     /**
-     * A device the account knows is counted by itself, or whoever learned the password could keep the owner out with wrong codes.
+     * A device the account knows is counted by itself, or whoever learned the password could keep the owner out with
+     * wrong codes.
      *
      * @template T
      * @param callable(): (T|null) $check null when the code is wrong
@@ -902,21 +821,15 @@ final class AccountGateway
     }
 
     /**
-     * The digest a client is known by everywhere (never the address itself):
-     * of the IPv4 address, or of the IPv6 /64 the address belongs to
-     * (TrustedProxy::limitKey says why).
+     * The digest a client is known by everywhere (never the address itself): of the IPv4 address, or of the IPv6 /64 the
+     * address belongs to (TrustedProxy::limitKey says why).
      */
     public function clientDigest(string $address): string
     {
         return hash_hmac('sha256', 'auth|' . TrustedProxy::limitKey($address), $this->digestKey);
     }
 
-    /**
-     * The digest of a device cookie this installation issued and that is still
-     * good, whichever account it is for; null for anything else. For counting a
-     * browser before sign-in (StepUpGuard::subjects) — the cookie as it arrives
-     * is the visitor's own choice of bytes.
-     */
+    /** The digest of a device cookie this installation issued and that is still good, whichever account it is for; null for anything else. */
     public function deviceDigest(?string $cookie): ?string
     {
         if ($cookie === null || preg_match('/\Av1\.([1-9][0-9]{0,18})\./', $cookie, $parts) !== 1) {
@@ -925,14 +838,7 @@ final class AccountGateway
         return $this->knownDevice($cookie, (int) $parts[1]);
     }
 
-    /**
-     * Whether a sign-in in "after N failures" mode must first prove a person is there.
-     *
-     * Failures from this client count; so do failures on the typed account,
-     * except from a device that has signed in to it before — the same rule as
-     * the per-account limit, so a stranger guessing at the owner's password
-     * does not make the owner's own browser solve puzzles.
-     */
+    /** Whether a sign-in in "after N failures" mode must first prove a person is there. */
     public function loginChallengeDue(string $username, string $clientAddress, ?string $deviceCookie, int $threshold): bool
     {
         if ($this->recentAttempts('login', $this->clientDigest($clientAddress)) >= $threshold) {

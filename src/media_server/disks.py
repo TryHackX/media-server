@@ -1,9 +1,4 @@
-"""Blocking work on the media disks, done on a few threads of each source's own.
-
-A share that went silent, or a disk that is spinning up, holds every thread that
-asks it something. With one pool for all sources a single such disk stopped the
-films and the music of all the others; now it holds its own threads only.
-"""
+"""Blocking work on the media disks, done on a few threads of each source's own."""
 from __future__ import annotations
 
 import asyncio

@@ -416,7 +416,7 @@ export class MediaViewer {
       seekBy: (seconds) => this.film?.seekBy(seconds),
       seekTo: (seconds) => this.film?.seekTo(seconds)
     });
-    this.system.describe({ title: fileTitle(item.title), artist: item.artist, album: item.album }, new URL(previewUrl(item.id), window.location.href).href);
+    this.system.describe({ title: fileTitle(item.title), artist: item.artist, album: item.album }, new URL(previewUrl(item.id, item.artwork_revision), window.location.href).href);
     const report = (): void => {
       this.system?.setPlaying(this.desiredVideoPlaying);
       this.system?.setPosition({

@@ -1,13 +1,9 @@
 """One reading of an episode number, written twice, in ``EpisodeOrder.php`` and ``naming.py``: the same names are put to both."""
 from __future__ import annotations
 
-import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 
-import pytest
+from php_runner import php
 
 from media_server.naming import _bare_number, bare_episode_folders, episode_marker
 
@@ -22,7 +18,7 @@ NAMES: list[tuple[str, tuple[int, int] | None, int | None]] = [
     ("Show S01 E02", (1, 2), None),
     ("Show S01-E02", (1, 2), None),
     ("Show S01_E02", (1, 2), None),
-    ("Firefly - 1x02 - The Train Job", (1, 2), None),
+    ("Fernway - 1x02 - The Tram Stop", (1, 2), None),
     ("Bartek i Tosia - 3x09 - Doktor Bartek", (3, 9), None),
     ("Show 12X103 finale", (12, 103), None),
     ("E01 - Mr Pear [DD 2.0] 10Bit", (0, 1), None),
@@ -98,43 +94,29 @@ def _php_reading(names: list[str]) -> list[dict[str, object] | None]:
 
 
 def _php(function: str, arguments: list) -> list:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
-    environment = os.environ.copy()
-    environment["MEDIA_EPISODE_ORDER"] = str(EPISODE_ORDER)
-    environment["MEDIA_EPISODE_NAMES"] = json.dumps(arguments)
-    result = subprocess.run(
-        [
-            php, "-r",
-            "require getenv('MEDIA_EPISODE_ORDER');"
-            f"echo json_encode(array_map(TryHackX\\Media\\Integration\\{function}(...), json_decode(getenv('MEDIA_EPISODE_NAMES'), true)));",
-        ],
-        capture_output=True, text=True, encoding="utf-8", env=environment, check=True, timeout=60,
-    )
-    return json.loads(result.stdout)
+    return php(f"out(array_map({function}(...), $data['arguments']));", arguments=arguments)
 
 
 def test_the_player_and_the_title_queue_read_a_name_the_same_way() -> None:
     # The player is handed the file's name, the queue its stem: the extension must not matter.
     from_php = _php_reading([f"{name}.mkv" for name, _, _ in NAMES])
-    for (name, explicit, bare), php in zip(NAMES, from_php, strict=True):
+    for (name, explicit, bare), read in zip(NAMES, from_php, strict=True):
         assert episode_marker(name) == explicit, name
         if explicit is not None:
-            assert php == {"season": explicit[0], "episode": explicit[1], "scheme": "explicit"}, name
+            assert read == {"season": explicit[0], "episode": explicit[1], "scheme": "explicit"}, name
             continue
         assert _bare_number(name) == bare, name
         if bare is None:
-            assert php is None, name
+            assert read is None, name
         else:
-            assert php == {"season": 0, "episode": bare, "scheme": "bare"}, name
+            assert read == {"season": 0, "episode": bare, "scheme": "bare"}, name
 
 
 def test_the_player_and_the_title_queue_take_the_same_folders_for_series() -> None:
     from_php = _php_scheme([[f"{name}.mkv" for name in names] for names, _ in FOLDERS.values()])
-    for (what, (names, bare)), php in zip(FOLDERS.items(), from_php, strict=True):
+    for (what, (names, bare)), read in zip(FOLDERS.items(), from_php, strict=True):
         assert bool(bare_episode_folders(f"Folder/{name}.mkv" for name in names)) is bare, what
-        assert (php == "bare") is bare, what
+        assert (read == "bare") is bare, what
     assert from_php[list(FOLDERS).index("marked episodes")] == "explicit"
 
 

@@ -1,23 +1,9 @@
 """Two-factor sign-in: TOTP (RFC 6238 / RFC 4226 vectors), replay, recovery codes, encryption at rest."""
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
-from pathlib import Path
+from php_runner import php
 
-import pytest
-
-PHP_INTEGRATION = Path(__file__).resolve().parents[1] / "integrations" / "php"
-
-PRELUDE = r"""<?php
-declare(strict_types=1);
-foreach (['BridgeException.php', 'Totp.php', 'TwoFactor.php'] as $file) {
-    require __INTEGRATION__ . '/' . $file;
-}
-use TryHackX\Media\Integration\Totp;
-use TryHackX\Media\Integration\TwoFactor;
-if (!in_array('sqlite', PDO::getAvailableDrivers(), true) || !extension_loaded('openssl')) { echo json_encode(['skip' => true]); exit; }
+PRELUDE = r"""
 $db = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 $db->exec('CREATE TABLE user_two_factor (user_id INTEGER PRIMARY KEY, secret_ciphertext TEXT NOT NULL, enabled_at INTEGER, pending_since INTEGER NOT NULL, last_step INTEGER, recovery_codes TEXT)');
 $now = 1800000000;
@@ -32,22 +18,12 @@ RFC6238 = {59: "94287082", 1111111109: "07081804", 1111111111: "14050471",
 RFC4226 = ["755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583", "399871", "520489"]
 
 
-def _php(tmp_path: Path, body: str) -> dict:
-    php = shutil.which("php")
-    if php is None:
-        pytest.skip("PHP nie jest dostępne w PATH")
-    script = tmp_path / "case.php"
-    script.write_text(PRELUDE.replace("__INTEGRATION__", json.dumps(str(PHP_INTEGRATION))) + body, encoding="utf-8")
-    result = subprocess.run([php, str(script)], capture_output=True, text=True, check=True, timeout=60)
-    decoded = json.loads(result.stdout)
-    if decoded.get("skip"):
-        pytest.skip("pdo_sqlite albo openssl niedostępne w PHP CLI")
-    return decoded
+def _php(body: str) -> dict:
+    return php(PRELUDE + body, needs="pdo_sqlite")
 
 
-def test_rfc_vectors(tmp_path: Path) -> None:
+def test_rfc_vectors() -> None:
     result = _php(
-        tmp_path,
         r"""
         $seed = '12345678901234567890';
         $secret = Totp::base32Encode($seed);
@@ -57,7 +33,7 @@ def test_rfc_vectors(tmp_path: Path) -> None:
         }
         $hotp = [];
         for ($c = 0; $c < 10; $c++) { $hotp[] = Totp::hotp($seed, $c); }
-        echo json_encode(['secret' => $secret, 'totp' => $totp, 'hotp' => $hotp,
+        out(['secret' => $secret, 'totp' => $totp, 'hotp' => $hotp,
             'roundtrip' => Totp::base32Decode(strtolower(chunk_split($secret, 4, ' '))) === $seed,
             'bad' => Totp::base32Decode('not base32!'), 'generated' => strlen(Totp::generateSecret())]);
         """,
@@ -69,15 +45,46 @@ def test_rfc_vectors(tmp_path: Path) -> None:
     assert result["generated"] == 32
 
 
-def test_verify_window_and_replay(tmp_path: Path) -> None:
+def test_of_two_requests_with_one_code_only_one_gets_in() -> None:
+    """The other one stands between the look at the code and the moment it is marked as spent."""
+    result = _php(r"""
+    final class Meanwhile extends PDO
+    {
+        public ?Closure $other = null;
+        public function prepare(string $query, array $options = []): PDOStatement|false
+        {
+            if (str_starts_with($query, 'UPDATE user_two_factor SET last_step') || str_contains($query, 'recovery_codes = :new')) {
+                [$other, $this->other] = [$this->other, null];
+                $other === null || $other();
+            }
+            return parent::prepare($query, $options);
+        }
+    }
+    $db = new Meanwhile('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $db->exec('CREATE TABLE user_two_factor (user_id INTEGER PRIMARY KEY, secret_ciphertext TEXT NOT NULL, enabled_at INTEGER, pending_since INTEGER NOT NULL, last_step INTEGER, recovery_codes TEXT)');
+    $twoFactor = new TwoFactor($db, str_repeat('e', 32), str_repeat('r', 32), $clock);
+    $secret = $twoFactor->beginSetup(1, 'owner', 'media')['secret'];
+    $recovery = $twoFactor->confirmSetup(1, Totp::codeAt($secret, $now));
+    $now += 60;
+    $answers = [];
+    foreach ([Totp::codeAt($secret, $now), $recovery[0]] as $code) {
+        $first = null;
+        $db->other = function () use ($twoFactor, $code, &$first): void { $first = $twoFactor->verify(1, $code); };
+        $answers[] = [$twoFactor->verify(1, $code), $first];
+    }
+    out($answers);
+    """)
+    assert result == [[None, "totp"], [None, "recovery"]]
+
+
+def test_verify_window_and_replay() -> None:
     result = _php(
-        tmp_path,
         r"""
         $secret = Totp::base32Encode('12345678901234567890');
         $t = 1111111111;
         $step = Totp::step($t);
         $code = fn (int $s) => Totp::codeAt($secret, $s * 30);
-        echo json_encode([
+        out([
             'now' => Totp::verify($secret, $code($step), $t) === $step,
             'previous' => Totp::verify($secret, $code($step - 1), $t) === $step - 1,
             'next' => Totp::verify($secret, $code($step + 1), $t) === $step + 1,
@@ -103,9 +110,8 @@ def test_verify_window_and_replay(tmp_path: Path) -> None:
     )
 
 
-def test_setup_codes_recovery_and_replay(tmp_path: Path) -> None:
+def test_setup_codes_recovery_and_replay() -> None:
     result = _php(
-        tmp_path,
         r"""
         $setup = $twoFactor->beginSetup(7, 'listener', 'TryHackX Media');
         $pending = $twoFactor->status(7);
@@ -123,7 +129,7 @@ def test_setup_codes_recovery_and_replay(tmp_path: Path) -> None:
         $newWorks = $twoFactor->verify(7, $fresh[0]);
         try { $twoFactor->beginSetup(7, 'listener', 'TryHackX Media'); $again = 'allowed'; } catch (Throwable) { $again = 'refused'; }
         $disabled = $twoFactor->disable(7);
-        echo json_encode(['uri' => $setup['otpauth_uri'], 'pending' => $pending, 'wrong' => $wrong, 'codes' => $codes,
+        out(['uri' => $setup['otpauth_uri'], 'pending' => $pending, 'wrong' => $wrong, 'codes' => $codes,
             'enabled' => $enabled, 'same_code' => $sameCode, 'next_code' => $nextCode,
             'recovery_once' => $recoveryOnce, 'recovery_twice' => $recoveryTwice, 'left' => $left,
             'old_after_regenerate' => $oldAfterRegenerate, 'new_works' => $newWorks, 'again' => $again,
@@ -148,9 +154,8 @@ def test_setup_codes_recovery_and_replay(tmp_path: Path) -> None:
     assert result["ids"] == []
 
 
-def test_the_secret_is_encrypted_and_bound_to_its_account(tmp_path: Path) -> None:
+def test_the_secret_is_encrypted_and_bound_to_its_account() -> None:
     result = _php(
-        tmp_path,
         r"""
         $setup = $twoFactor->beginSetup(7, 'listener', 'TryHackX Media');
         $stored = $db->query('SELECT secret_ciphertext FROM user_two_factor WHERE user_id = 7')->fetchColumn();
@@ -160,7 +165,7 @@ def test_the_secret_is_encrypted_and_bound_to_its_account(tmp_path: Path) -> Non
         $now += TwoFactor::SETUP_TTL_SECONDS + 1;
         $expired = $twoFactor->status(7);
         try { $twoFactor->confirmSetup(7, Totp::codeAt($setup['secret'], $now)); $late = 'accepted'; } catch (Throwable) { $late = 'refused'; }
-        echo json_encode(['plain_in_db' => str_contains($stored, $setup['secret']), 'prefix' => substr($stored, 0, 3),
+        out(['plain_in_db' => str_contains($stored, $setup['secret']), 'prefix' => substr($stored, 0, 3),
             'decrypts' => $twoFactor->decrypt(7, $stored) === $setup['secret'], 'wrong_key' => $wrongKey,
             'moved' => $moved, 'expired' => $expired, 'late' => $late]);
         """,

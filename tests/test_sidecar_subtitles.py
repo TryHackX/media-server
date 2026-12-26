@@ -8,17 +8,17 @@ from pathlib import Path
 
 from media_tools import item_of
 
-from media_server import stereo, subtitle_jobs
+from media_server import media_info, subtitle_jobs, webvtt
 from media_server.config import StereoConfig
-from media_server.stereo import (
-    _external_subtitle_track,
+from media_server.media_info import stream_frame_rate
+from media_server.sidecars import (
     external_subtitle_files,
     external_subtitle_path,
     sidecar_format,
-    stream_frame_rate,
+    sidecar_track,
     subtitle_charset,
-    subtitle_webvtt_command,
 )
+from media_server.webvtt import subtitle_webvtt_command
 
 
 def test_sidecar_subtitles_belong_to_the_film_they_are_named_after(tmp_path: Path) -> None:
@@ -47,7 +47,7 @@ def test_sidecar_subtitles_belong_to_the_film_they_are_named_after(tmp_path: Pat
     ]
 
     # A sidecar's name is read for a language, and never sent on as a path.
-    tracks = [_external_subtitle_track(item_of(film), path, index)
+    tracks = [sidecar_track(item_of(film), path, index)
               for index, path in enumerate(external_subtitle_files(item_of(film)))]
     assert [track["language"] for track in tracks] == ["pol", "eng", "pol", "und"]
     assert tracks[1]["forced"] is True
@@ -96,8 +96,9 @@ def test_sidecar_track_numbers_continue_after_the_embedded_ones(tmp_path: Path) 
 
     config = StereoConfig(ffmpeg_path="ffmpeg", bitrate_kbps=192)
     sidecar = external_subtitle_path(resolved, info, 1)
-    command = subtitle_webvtt_command(resolved, config, 1, 0.0, sidecar, "cp1250")
-    # The file is the track, so the film is not even opened.
+    command = subtitle_webvtt_command(resolved, config, 1, sidecar, "cp1250")
+    # The file is the track, so the film is not even opened and the number is
+    # not carried into the mapping.
     assert command[command.index("-i") + 1] == str(sidecar)
     assert command[command.index("-map") + 1] == "0:s:0"
     assert command[command.index("-sub_charenc") + 1] == "cp1250"
@@ -167,7 +168,7 @@ def test_a_sub_file_is_offered_only_when_it_is_microdvd_text(tmp_path: Path) -> 
     assert sidecar_format(tmp_path / "Film.en.sub") is None
     found = external_subtitle_files(item_of(film))
     assert [path.name for path in found] == ["Film.pl.sub"]
-    track = _external_subtitle_track(item_of(film), found[0], 0)
+    track = sidecar_track(item_of(film), found[0], 0)
     assert (track["codec"], track["language"], track["supported"]) == ("microdvd", "pol", True)
 
 
@@ -182,19 +183,19 @@ def test_a_microdvd_sidecar_is_read_at_the_films_frame_rate(tmp_path: Path) -> N
     item = item_of(film)
     config = StereoConfig(ffmpeg_path="ffmpeg", subtitle_cache_path=tmp_path / "cache")
 
-    command = subtitle_webvtt_command(item, config, 2, 0.0, sidecar, None, "24000/1001")
+    command = subtitle_webvtt_command(item, config, 2, sidecar, None, "24000/1001")
     # The demuxer is named (FFmpeg's probe wants three lines), the fallback rate given, both before the input.
     assert command[command.index("-f") + 1] == "microdvd" and command.index("-f") < command.index("-i")
     assert command[command.index("-subfps") + 1] == "24000/1001" and command.index("-subfps") < command.index("-i")
     # Without a known rate FFmpeg's own default stands, and other sidecars are untouched.
-    assert "-subfps" not in subtitle_webvtt_command(item, config, 2, 0.0, sidecar)
-    plain = subtitle_webvtt_command(item, config, 2, 0.0, srt, None, "24000/1001")
+    assert "-subfps" not in subtitle_webvtt_command(item, config, 2, sidecar)
+    plain = subtitle_webvtt_command(item, config, 2, srt, None, "24000/1001")
     assert "-subfps" not in plain and "microdvd" not in plain
     # The rate is part of what a MicroDVD conversion is cached under, and of nothing else's.
-    assert stereo.subtitle_cache_file(item, config, 2, sidecar, "25") != stereo.subtitle_cache_file(
+    assert webvtt.subtitle_cache_file(item, config, 2, sidecar, "25") != webvtt.subtitle_cache_file(
         item, config, 2, sidecar, "24000/1001"
     )
-    assert stereo.subtitle_cache_file(item, config, 2, srt, "25") == stereo.subtitle_cache_file(item, config, 2, srt)
+    assert webvtt.subtitle_cache_file(item, config, 2, srt, "25") == webvtt.subtitle_cache_file(item, config, 2, srt)
 
 
 def test_the_films_frame_rate_is_read_back_the_way_ffmpeg_means_it() -> None:
@@ -222,9 +223,9 @@ def test_the_probe_offers_a_microdvd_sidecar_with_the_films_rate(tmp_path: Path,
     async def probe(_item, _config):
         return stderr
 
-    monkeypatch.setattr(stereo, "_probe_stderr", probe)
-    stereo._PROBE_CACHE.clear()
-    info = asyncio.run(stereo.probe_media_info(item_of(film), StereoConfig(ffmpeg_path="ffmpeg")))
+    monkeypatch.setattr(media_info, "_probe_stderr", probe)
+    media_info._PROBE_CACHE.clear()
+    info = asyncio.run(media_info.probe_media_info(item_of(film), StereoConfig(ffmpeg_path="ffmpeg")))
 
     assert info["video_frame_rate"] == "24000/1001"
     assert [(track["codec"], track["source"]) for track in info["subtitle_tracks"]] == [("microdvd", "external")]

@@ -1,27 +1,4 @@
-"""One command for everything that has to happen regularly.
-
-Until now the catalogue scan, the metadata queue and the film lookups were three
-buttons in the panel and three commands in a shell — which means they ran when
-somebody remembered. A scheduler needs a single entry point, and this is it.
-
-Three rules shape it. **Every step is bounded**: a run takes a batch, not the
-whole queue, so a nightly job finishes in minutes and the next one continues
-where this one stopped. **A failing step does not cancel the rest**: a Filmweb
-outage must not stop the metadata queue, so each step is caught, recorded and
-the run goes on. And **nothing here decides what a library is**: the kind of a
-root (music, movies, mixed) comes from ``media_roots``, written by the first
-scan; a root nobody has scanned yet is reported as skipped rather than guessed
-from its name, because ``archiwum`` says nothing about what is inside.
-
-Overlapping runs are the scheduler's job, not this module's: a systemd unit
-cannot run twice at once, and the Windows task is registered with
-``-MultipleInstances IgnoreNew``.
-
-One more step comes once a week: ``prune`` clears cache entries no catalogued file
-would ask for any more (``cacheprune``), with every guard that module has. The first
-time it only reports, so the panel can show what the next one will remove; a setting
-there switches it off. Asked for by name (``--only prune``) it runs at once.
-"""
+"""One command for everything that has to happen regularly."""
 from __future__ import annotations
 
 import json
@@ -145,9 +122,8 @@ def run_maintenance(
         for root_slug, root_path in sorted(config.roots.items()):
             kind = kinds.get(root_slug)
             if kind is None:
-                # Naming the command matters: on a fresh installation every root
-                # lands here, so a run that only says "skipped" looks like the
-                # scheduler works while nothing is ever indexed.
+                # Naming the command matters: on a fresh installation every root lands here, so a run that only says
+                # "skipped" looks like the scheduler works while nothing is ever indexed.
                 record(
                     "scan",
                     "skipped",

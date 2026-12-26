@@ -1,8 +1,4 @@
-"""Signing in, the second factor and the life of a session, over HTTP with more than one browser.
-
-What these protect is noticed only by whoever needs it: a phone's code that is no longer asked for, a
-browser that stays signed in after it was closed from another one, an address counted as the proxy's.
-"""
+"""Signing in, the second factor and the life of a session, over HTTP with more than one browser."""
 from __future__ import annotations
 
 import json
@@ -156,7 +152,7 @@ def _lasts(cookie: str) -> float:
 
 
 def test_an_unused_session_works_and_is_on_the_list_for_as_long_as_the_setting_says(bridge_http, bridge_db) -> None:
-    """The list forgot a session after 24 minutes while it still let its browser in, so nobody could close it."""
+    """A session that still lets its browser in has to be on the list, or nobody can close it."""
     bridge_db.user("listener")
     here, there = bridge_http.client(), bridge_http.client()
     assert there.sign_in("listener").status == 200
@@ -172,7 +168,7 @@ def test_an_unused_session_works_and_is_on_the_list_for_as_long_as_the_setting_s
 
 
 def test_the_cookie_lasts_as_long_as_the_session_unless_the_device_is_somebody_elses(bridge_http, bridge_db) -> None:
-    """It went with the browser, so a television asked for the password after every evening."""
+    """A television is not asked for the password after every evening."""
     bridge_db.user("listener")
     mine, borrowed = bridge_http.client(), bridge_http.client()
     [kept] = _session_cookies(mine.sign_in("listener"))
@@ -201,7 +197,7 @@ def test_the_cookie_lasts_as_long_as_the_session_unless_the_device_is_somebody_e
 
 @pytest.mark.parametrize("end", ["switched off", "deleted", "closed elsewhere"])
 def test_a_browser_whose_session_ended_can_sign_in_to_another_account(bridge_http, bridge_db, end: str) -> None:
-    """The sign-in page was told "signed in" and the application "signed out", and each sent the browser to the other."""
+    """The sign-in page and the application have to agree, or each sends the browser to the other."""
     user = bridge_db.user("listener")
     bridge_db.user("other")
     client = bridge_http.client()
@@ -298,7 +294,7 @@ def test_visits_to_the_sign_in_page_are_forgotten_after_a_day_and_sessions_are_n
     ("account_pending", "is_active = 0, email_verified_at = NULL"), ("account_disabled", "is_active = 0, disabled_at = CURRENT_TIMESTAMP(6)"),
 ])
 def test_the_state_of_an_account_is_said_to_whoever_knows_its_password(bridge_http, bridge_db, state: str, changes: str) -> None:
-    """The right password read "wrong login or password", and ten tries of it closed the whole house for a quarter of an hour."""
+    """A right password is not "wrong login or password", and does not count as a guess."""
     bridge_db.setting("captcha_login_mode", "never")
     user = bridge_db.user("listener")
     bridge_db.execute(f"UPDATE users SET {changes} WHERE id = %s", (user,))
@@ -333,7 +329,7 @@ def test_a_provider_of_puzzles_that_does_not_answer_locks_nobody_out(bridge_http
 
 
 def test_a_household_member_who_downloads_too_much_is_no_attack_to_the_firewall(bridge_http, bridge_db, bridge_library) -> None:
-    """The refusal of one account was logged like one of a stranger, and fail2ban shut out the address of the whole house."""
+    """Logged like the refusal of a stranger, it would make fail2ban shut out the address of the whole house."""
     bridge_library.scan("music", "music", ["Loose.mp3"])
     for key, value in {"stepup_download_soft": "1", "stepup_download_hard": "2", "stepup_block_after": "2"}.items():
         bridge_db.setting(key, value)

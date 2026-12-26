@@ -26,8 +26,9 @@ that. Therefore:
 
 1. **The PHP bridge** (`integrations/php/`): signing in, the library, collections, ratings, the panel and tickets for files. It knows no
    system paths outside the configuration and sends no bytes of files.
-2. **The service** (`src/media_server/app.py`): files with ranges, ZIP archives, thumbnails, subtitles and compatibility mode. It listens on
-   this computer only and gives nothing without a ticket.
+2. **The service** (`src/media_server/app.py` puts it together; the routes are in `routes_files.py`, `routes_compat.py` and `routes_jobs.py`,
+   the places in `slots.py`, the check of tickets in `grants.py`): files with ranges, ZIP archives, thumbnails, subtitles and compatibility
+   mode. It listens on this computer only and gives nothing without a ticket.
 3. **Jobs** (`maintenance.py` and the commands in `COMMANDS.md`): scanning, reading files, genres of films, cleaning the cache, forgetting
    old traces of sign-ins. The system's scheduler starts them, or a command, or the panel.
 
@@ -59,7 +60,7 @@ its group.
 - **Every source has threads of its own** (`disks.py`). A disk that is silent holds up only itself; after 25 s the answer is `503`.
 - Sending, compatibility mode, thumbnails, subtitles for a viewer and subtitles made in the background each have a limit. One account never
   takes every place, downloads leave two for those who watch, and guests of all links count as one account.
-- **Compatibility mode** (`stereo.py`) is FFmpeg sending a film in pieces, in a format the browser knows. A separate observer clears away a
+- **Compatibility mode** (`compatible_stream.py`) is FFmpeg sending a film in pieces, in a format the browser knows. A separate observer clears away a
   stream that was left.
 - **Music the browser does not know** (`audio.py`) is converted once to AAC and kept up to the size set. A download is always the original.
 - **A thumbnail** has the digest of the path, of the place of the frame and of the file's size and time in its name, so a replaced film gets a
@@ -97,6 +98,8 @@ The bridge enforces everything; the page only shows the challenge. Code: `Accoun
 The group is the only source of rights (`PermissionGroups.php`): what an account sees, what it may download, rate, share and edit, and how
 many streams and downloads it has in the set window. Administrators are not limited.
 
+- Every action of the bridge is a line in one table (`Actions.php`): how it is asked for, who may, how it is paced and what answers it.
+- What belongs to a library, and from when a file counts as begun (2%) and as finished (95%), stands in one place, `LibraryRules.php`.
 - Access to an item is decided by **the kind of its source** (`music`, `movies`, `mixed`), by the same rule in every action of the bridge
   (`PermissionGroups::opensSource`).
 - A download is reserved with the account's row locked, and only after the ticket is made, so a failed request does not use up the limit.

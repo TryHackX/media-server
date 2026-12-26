@@ -33,7 +33,7 @@ export function normaliseDeviceLabel(value: string): string {
 /**
  * The name read from a user agent, coarse on purpose: anything finer would be
  * guesswork dressed up as fact. The list of sessions reads the same ones
- * (LegacySessionBridge::deviceLabel, tests/device-names.json). An iPad signs
+ * (SessionBridge::deviceLabel, tests/device-names.json). An iPad signs
  * itself as a Mac; that it is one shows only in the screen it has.
  */
 export function agentLabel(agent: string, touch: boolean): string {

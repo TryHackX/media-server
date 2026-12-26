@@ -23,8 +23,8 @@ import { sameListing } from "../shared/player-state";
 import { playSource } from "../shared/queue-loaders";
 import { mountShell, openMetadataEditor } from "../shared/shell";
 import { showToast } from "../shared/toast";
-import type { ArchiveTransfer, CollectionPage, EmptyLibrary, LibraryDirectory, LibraryKind, LibraryPage, MediaItem, QueueSourceState as QueueSource, UserCollection } from "../shared/types";
-import { folderCard, itemCard, morePlaylistsCard, playlistCard, type CardContext } from "./library/cards";
+import type { ArchiveTransfer, CollectionPage, EmptyLibrary, ItemEdited, LibraryDirectory, LibraryKind, LibraryPage, MediaItem, QueueSourceState as QueueSource, UserCollection } from "../shared/types";
+import { editedCard, folderCard, itemCard, morePlaylistsCard, playlistCard, type CardContext } from "./library/cards";
 import { openCoverDialog } from "./library/cover-dialog";
 import { createLibraryFilters } from "./library/filters";
 import { createGridWindow, markCard } from "./library/grid-window";
@@ -430,7 +430,10 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     },
     addToCollection,
     addFolder: (folder) => openCollectionPicker(options.kind, { kind: options.kind, directory_id: folder.id }),
-    editTags: openMetadataEditor,
+    // The card it was opened from may have been drawn anew by then, so the focus has nowhere to go back to.
+    editTags: (item) => openMetadataEditor(item, () => {
+      if (!grid.contains(document.activeElement)) grid.querySelector<HTMLElement>(`[data-media-id="${item.id}"] .media-card__more`)?.focus({ preventScroll: true });
+    }),
     moveItem: (item, delta) => void moveItem(item.id, delta),
     removeItem: (item) => void removeItem(item)
   };
@@ -447,6 +450,18 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   };
   document.addEventListener("media:track-changed", (event) => {
     markPlaying((event as CustomEvent<{ id?: number }>).detail?.id ?? null);
+  }, { signal });
+
+  // Also the cards out of sight: scrolled past, and of the folders kept for coming back to.
+  document.addEventListener("media:item-edited", (event) => {
+    const words = (event as CustomEvent<ItemEdited>).detail;
+    const drawnAnew = (all: HTMLElement[]): HTMLElement[] => all.map((card) => {
+      const fresh = editedCard(card, words);
+      return fresh === card ? card : markCard(fresh, card.dataset.windowKey!);
+    });
+    gridWindow.cards = drawnAnew(gridWindow.cards);
+    for (const folder of kept.values()) folder.cards = drawnAnew(folder.cards);
+    redraw();
   }, { signal });
 
   /** A listing on screen: cards that joined it fade in and nothing more, for the stagger is for a new place. */

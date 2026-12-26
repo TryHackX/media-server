@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-SONGS = ["Abba/01 - Money.mp3", "Abba/02 - Waterloo.mp3", "Abba/03 - Lossless.flac"]
+SONGS = ["Abel/01 - Money.mp3", "Abel/02 - Waterhen.mp3", "Abel/03 - Lossless.flac"]
 LISTENING = {"can_access_music": 1, "can_access_movies": 1, "can_browse_collections": 1}
 TAKING = {"can_download_file": 1, "can_download_selection": 1, "can_download_folder": 1, "can_download_library": 1}
 
@@ -18,7 +18,7 @@ TAKING = {"can_download_file": 1, "can_download_selection": 1, "can_download_fol
 def shelf(bridge_http, bridge_db, bridge_library):
     """``shelf(**rights)`` signs in an account whose group has these rights and nothing else."""
     bridge_library.scan("music", "music", SONGS)
-    bridge_library.scan("movies", "movies", ["Alien (1979).mkv"])
+    bridge_library.scan("movies", "movies", ["Alder (1979).mkv"])
     bridge_db.setting("stepup_enabled", "0")
 
     def signed_in(**rights):
@@ -32,7 +32,7 @@ def shelf(bridge_http, bridge_db, bridge_library):
 
 
 def _ways(database) -> dict[str, tuple[str, dict]]:
-    song, folder = database.item_id(SONGS[0]), database.directory_id("Abba", "music")
+    song, folder = database.item_id(SONGS[0]), database.directory_id("Abel", "music")
     owner = database.user("keeper")
     playlist = database.insert("user_collections", user_id=owner, name="Hers", media_kind="music", is_shared=1)
     database.insert("user_collection_items", collection_id=playlist, media_item_id=song, position=1)
@@ -80,7 +80,7 @@ def test_the_limit_of_downloads_counts_packages_and_files_alike(shelf, bridge_db
 
 
 def test_compatibility_mode_is_a_right_and_only_for_films(shelf, bridge_db) -> None:
-    film, song = bridge_db.item_id("Alien (1979).mkv"), bridge_db.item_id(SONGS[0])
+    film, song = bridge_db.item_id("Alder (1979).mkv"), bridge_db.item_id(SONGS[0])
     assert shelf().post("stereo", {"media_item_id": film}).status == 403
     client = shelf(can_stream_compat=1)
     assert client.post("stereo", {"media_item_id": film}).status == 200
@@ -113,9 +113,9 @@ def test_two_downloads_at_the_same_moment_do_not_share_the_last_place(shelf, bri
 
 
 def test_a_backslash_in_a_name_is_part_of_it_and_never_of_the_saved_file(bridge_php) -> None:
-    """On Linux "AC\\DC.mp3" is one file; it was saved as "DC.mp3", and Windows allows no such character."""
+    """On Linux "AB\\CD.mp3" is one file, and Windows allows no such character in a name."""
     names = bridge_php.run(r"""
         $name = (new ReflectionMethod(CatalogTransferGateway::class, 'fileName'))->invoke(...);
-        out(array_map(static fn (string $path): string => $name(null, $path), ['Rock/AC\DC.mp3', 'Rock/Żółw i ąę.mp3', 'a.mp3', '']));
+        out(array_map(static fn (string $path): string => $name(null, $path), ['Rock/AB\CD.mp3', 'Rock/Żółw i ąę.mp3', 'a.mp3', '']));
     """)
-    assert names == ["AC_DC.mp3", "Żółw i ąę.mp3", "a.mp3", "media.bin"]
+    assert names == ["AB_CD.mp3", "Żółw i ąę.mp3", "a.mp3", "media.bin"]

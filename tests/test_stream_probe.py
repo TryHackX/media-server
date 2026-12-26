@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 from media_tools import item_of
 
-from media_server import stereo
+from media_server import compatible_stream, ffmpeg_process, media_info
 from media_server.config import StereoConfig
-from media_server.stereo import _STREAM_PATTERN, _parsed_media_info, _stream_facts, ffmpeg_reason
+from media_server.ffmpeg_process import ffmpeg_reason
+from media_server.media_info import _STREAM_PATTERN, _parsed_media_info, _stream_facts
 
 
 def test_a_file_held_for_a_moment_is_asked_about_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -21,9 +22,9 @@ def test_a_file_held_for_a_moment_is_asked_about_again(tmp_path: Path, monkeypat
     async def header(*_: object) -> bytes:
         return answers.pop(0) if len(answers) > 1 else answers[0]
 
-    monkeypatch.setattr(stereo, "_probe_header", header)
+    monkeypatch.setattr(media_info, "_probe_header", header)
     config = StereoConfig(ffmpeg_path="ffmpeg")
-    assert [asyncio.run(stereo.probe_media_info(item_of(film), config))["video_codec"] for _ in range(2)] == [None, "h264"]
+    assert [asyncio.run(media_info.probe_media_info(item_of(film), config))["video_codec"] for _ in range(2)] == [None, "h264"]
 
 
 def test_stream_lines_are_read_whichever_order_the_container_prints() -> None:
@@ -93,11 +94,13 @@ class _CountingProcess:
     running = 0
     peak = 0
 
+    stdout = stderr = None
+
     def __init__(self) -> None:
         self.returncode: int | None = None
         self.pid = 0
 
-    async def communicate(self) -> tuple[bytes, bytes]:
+    async def wait(self) -> int:
         type(self).running += 1
         type(self).peak = max(type(self).peak, type(self).running)
         try:
@@ -105,10 +108,11 @@ class _CountingProcess:
         finally:
             type(self).running -= 1
         self.returncode = 0
-        return b"", b""
+        return 0
 
 
 def test_a_burst_of_probes_shares_a_few_slots(tmp_path: Path, monkeypatch) -> None:
+    """A scrubbing viewer's stereo-keyframe burst used to start one FFmpeg per request."""
     film = tmp_path / "film.mkv"
     film.write_bytes(b"film")
     item = item_of(film)
@@ -118,17 +122,17 @@ def test_a_burst_of_probes_shares_a_few_slots(tmp_path: Path, monkeypatch) -> No
     async def spawn(*_args, **_kwargs):
         return _CountingProcess()
 
-    monkeypatch.setattr(stereo.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
 
     async def burst() -> None:
         # Landing probes and stream probes draw from the same slots.
         await asyncio.gather(
-            *(stereo._seek_landing(item, config, 10.0 + second) for second in range(12)),
-            *(stereo._probe_stderr(item, config) for _ in range(6)),
+            *(compatible_stream._seek_landing(item, config, 10.0 + second) for second in range(12)),
+            *(media_info._probe_stderr(item, config) for _ in range(6)),
         )
 
     asyncio.run(burst())
-    assert _CountingProcess.peak == stereo._PROBE_SLOTS
+    assert _CountingProcess.peak == media_info._PROBE_SLOTS
 
 
 def test_a_probe_that_cannot_get_a_slot_answers_as_a_failed_probe(tmp_path: Path, monkeypatch) -> None:
@@ -142,20 +146,20 @@ def test_a_probe_that_cannot_get_a_slot_answers_as_a_failed_probe(tmp_path: Path
         started.append(object())
         return _CountingProcess()
 
-    monkeypatch.setattr(stereo.asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(stereo, "_PROBE_QUEUE_SECONDS", 0.05)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(media_info, "_PROBE_QUEUE_SECONDS", 0.05)
 
     async def scenario() -> tuple[object, object]:
-        gate = stereo._probe_gate()
-        for _ in range(stereo._PROBE_SLOTS):
+        gate = media_info._probe_gate()
+        for _ in range(media_info._PROBE_SLOTS):
             await gate.acquire()
         try:
             return (
-                await stereo._seek_landing(item, StereoConfig(ffmpeg_path="ffmpeg"), 10.0),
-                await stereo._probe_stderr(item, StereoConfig(ffmpeg_path="ffmpeg")),
+                await compatible_stream._seek_landing(item, StereoConfig(ffmpeg_path="ffmpeg"), 10.0),
+                await media_info._probe_stderr(item, StereoConfig(ffmpeg_path="ffmpeg")),
             )
         finally:
-            for _ in range(stereo._PROBE_SLOTS):
+            for _ in range(media_info._PROBE_SLOTS):
                 gate.release()
 
     assert asyncio.run(scenario()) == (None, None)
@@ -163,7 +167,11 @@ def test_a_probe_that_cannot_get_a_slot_answers_as_a_failed_probe(tmp_path: Path
 
 
 def test_the_background_probe_asks_again_and_says_why_when_it_cannot(tmp_path: Path, monkeypatch) -> None:
-    """A slow answer is not a film with nothing in it."""
+    """The pass had a viewer's twelve seconds, and took a slow answer for a film with nothing in it.
+
+    23 films of the first full run were passed over that way without a word; asked
+    again, every one of them was described in a tenth of a second.
+    """
     film = tmp_path / "Film.mkv"
     film.write_bytes(b"film")
     (tmp_path / "Film.pl.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHej\n", encoding="utf-8")
@@ -174,7 +182,7 @@ def test_the_background_probe_asks_again_and_says_why_when_it_cannot(tmp_path: P
         b"  Stream #0:0: Video: h264 (High), yuv420p(progressive), 1920x1080, 23.98 fps, 23.98 tbr, 1k tbn\n"
         b"  Stream #0:1(pol): Subtitle: hdmv_pgs_subtitle (pgssub), 1920x1080\n"
     )
-    slow = stereo.ProbeFailed("FFmpeg did not describe the file within 60 s")
+    slow = media_info.ProbeFailed("FFmpeg did not describe the file within 60 s")
     answers: list[object] = []
     deadlines: list[float] = []
 
@@ -185,11 +193,11 @@ def test_the_background_probe_asks_again_and_says_why_when_it_cannot(tmp_path: P
             raise answer
         return answer
 
-    monkeypatch.setattr(stereo, "_probe_header", header_read)
+    monkeypatch.setattr(media_info, "_probe_header", header_read)
 
     def probe():
-        stereo._PROBE_CACHE.clear()
-        return asyncio.run(stereo.probe_media_info_patiently(item, config, pause_seconds=0))
+        media_info._PROBE_CACHE.clear()
+        return asyncio.run(media_info.probe_media_info_patiently(item, config, pause_seconds=0))
 
     answers[:] = [slow, header]
     info, problem = probe()
@@ -197,24 +205,27 @@ def test_the_background_probe_asks_again_and_says_why_when_it_cannot(tmp_path: P
     assert [(track["codec"], track["source"]) for track in info["subtitle_tracks"]] == [
         ("hdmv_pgs_subtitle", "embedded"), ("srt", "external")
     ]
-    assert deadlines == [stereo._BACKGROUND_PROBE_SECONDS] * 2
-    assert stereo._BACKGROUND_PROBE_SECONDS > stereo._PROBE_SECONDS
+    assert deadlines == [media_info._BACKGROUND_PROBE_SECONDS] * 2
+    assert media_info._BACKGROUND_PROBE_SECONDS > media_info._PROBE_SECONDS
 
-    # The reason comes back, the sidecar is still offered, and nothing is remembered.
+    # Never described: the reason comes back, the sidecar is still offered, and
+    # nothing is remembered for the next asker.
     answers[:] = [slow, slow]
     info, problem = probe()
     assert problem == "FFmpeg did not describe the file within 60 s"
-    assert not stereo.described(info)
+    assert not media_info.described(info)
     assert [track["source"] for track in info["subtitle_tracks"]] == ["external"]
-    assert not stereo._PROBE_CACHE
+    assert not media_info._PROBE_CACHE
 
-    # FFmpeg's own verdict is not asked for twice, and is passed on without the absolute path.
+    # FFmpeg's own verdict on the file is not asked for twice, and is passed on
+    # without the film's absolute path.
     answers[:] = [f"{film}: Invalid data found when processing input\n".encode()]
     info, problem = probe()
     assert problem == "Invalid data found when processing input" and answers == []
 
 
 def test_a_failed_probe_says_why(tmp_path: Path, monkeypatch) -> None:
+    import pytest
 
     film = tmp_path / "film.mkv"
     film.write_bytes(b"film")
@@ -224,37 +235,33 @@ def test_a_failed_probe_says_why(tmp_path: Path, monkeypatch) -> None:
     async def cannot_start(*_args, **_kwargs):
         raise OSError("[WinError 1455] The paging file is too small")
 
-    monkeypatch.setattr(stereo.asyncio, "create_subprocess_exec", cannot_start)
-    with pytest.raises(stereo.ProbeFailed, match="could not be started: .*paging file"):
-        asyncio.run(stereo._probe_header(item, config, 1.0))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", cannot_start)
+    with pytest.raises(media_info.ProbeFailed, match="could not be started: .*paging file"):
+        asyncio.run(media_info._probe_header(item, config, 1.0))
 
-    async def spawn(*_args, **_kwargs):
-        return _CountingProcess()
-
-    async def too_slow(_process, _seconds):
+    async def too_slow(*_args, **_kwargs):
         raise TimeoutError
 
-    monkeypatch.setattr(stereo.asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(stereo, "_communicate_bounded", too_slow)
-    with pytest.raises(stereo.ProbeFailed, match="did not describe the file within 1 s"):
-        asyncio.run(stereo._probe_header(item, config, 1.0))
+    monkeypatch.setattr(media_info, "run_ffmpeg", too_slow)
+    with pytest.raises(media_info.ProbeFailed, match="did not describe the file within 1 s"):
+        asyncio.run(media_info._probe_header(item, config, 1.0))
 
-    monkeypatch.setattr(stereo, "_PROBE_QUEUE_SECONDS", 0.05)
+    monkeypatch.setattr(media_info, "_PROBE_QUEUE_SECONDS", 0.05)
 
     async def busy() -> None:
-        gate = stereo._probe_gate()
-        for _ in range(stereo._PROBE_SLOTS):
+        gate = media_info._probe_gate()
+        for _ in range(media_info._PROBE_SLOTS):
             await gate.acquire()
         try:
-            await stereo._probe_header(item, config, 1.0)
+            await media_info._probe_header(item, config, 1.0)
         finally:
-            for _ in range(stereo._PROBE_SLOTS):
+            for _ in range(media_info._PROBE_SLOTS):
                 gate.release()
 
-    with pytest.raises(stereo.ProbeFailed, match="no probe slot came free within 0.05 s"):
+    with pytest.raises(media_info.ProbeFailed, match="no probe slot came free within 0.05 s"):
         asyncio.run(busy())
     # The viewer's probe still answers every one of these with "nothing known".
-    assert asyncio.run(stereo._probe_stderr(item, StereoConfig(ffmpeg_path=None))) is None
+    assert asyncio.run(media_info._probe_stderr(item, StereoConfig(ffmpeg_path=None))) is None
 
 
 def test_ffmpegs_reason_is_its_last_telling_line_without_addresses_or_paths(tmp_path: Path) -> None:
@@ -293,20 +300,24 @@ def test_a_blu_ray_menu_clip_is_described_with_nothing_in_it(tmp_path: Path, mon
     async def header_read(_item, _config, _deadline):
         return header
 
-    monkeypatch.setattr(stereo, "_probe_header", header_read)
-    stereo._PROBE_CACHE.clear()
+    monkeypatch.setattr(media_info, "_probe_header", header_read)
+    media_info._PROBE_CACHE.clear()
     info, problem = asyncio.run(
-        stereo.probe_media_info_patiently(item, StereoConfig(ffmpeg_path="ffmpeg"), pause_seconds=0)
+        media_info.probe_media_info_patiently(item, StereoConfig(ffmpeg_path="ffmpeg"), pause_seconds=0)
     )
     assert problem is None
     assert info["subtitle_tracks"] == [] and info["video_codec"] is None and info["duration_seconds"] is None
     # What FFmpeg says after every description is never the reason for anything.
     complaint = b"[in#0 @ 000001] Some real complaint\nAt least one output file must be specified\n"
-    assert stereo.ffmpeg_reason(complaint) == "Some real complaint"
+    assert ffmpeg_process.ffmpeg_reason(complaint) == "Some real complaint"
 
 
 def test_a_probe_reads_at_normal_io_priority(tmp_path: Path, monkeypatch) -> None:
-    """The service inherits low I/O priority from its scheduled task, and a viewer waits for a probe."""
+    """The service inherits low I/O priority from its scheduled task, and so did every probe.
+
+    Behind one ordinary reader of the media disk a description took 4.7–26 s
+    instead of 0.2–1.2 s; four films of the full run of 09.11 never got theirs.
+    """
     film = tmp_path / "film.mkv"
     film.write_bytes(b"film")
     item = item_of(film)
@@ -321,12 +332,12 @@ def test_a_probe_reads_at_normal_io_priority(tmp_path: Path, monkeypatch) -> Non
     async def spawn(*_args, **_kwargs):
         return _Started()
 
-    monkeypatch.setattr(stereo.asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(stereo, "read_at_normal_priority", lambda pid: lifted.append(pid) or True)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(ffmpeg_process, "read_at_normal_priority", lambda pid: lifted.append(pid) or True)
 
     async def both() -> None:
-        await stereo._probe_header(item, config, 5.0)
-        await stereo._seek_landing(item, config, 10.0)
+        await media_info._probe_header(item, config, 5.0)
+        await compatible_stream._seek_landing(item, config, 10.0)
 
     asyncio.run(both())
     assert lifted == [4242, 4242]

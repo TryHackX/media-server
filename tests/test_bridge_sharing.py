@@ -8,21 +8,21 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
 
-from bridge_harness import PHP_INTEGRATION, TEST_PASSWORD, php_binary
+from bridge_harness import TEST_PASSWORD
+from php_runner import PHP_INTEGRATION, run_php
 
 from media_server.security import open_grant
 
 MUSIC = [
-    "Abba/Arrival/01 - Dancing Queen.mp3",
-    "Abba/Arrival/02 - Money.mp3",
-    "Queen/01 - Bohemian.mp3",
-    "Other/01 - Bohemian.mp3",
+    "Abel/Arcades/01 - Dancing Quill.mp3",
+    "Abel/Arcades/02 - Money.mp3",
+    "Quill/01 - Boatsman.mp3",
+    "Other/01 - Boatsman.mp3",
     "Loose.mp3",
 ]
-MOVIES = ["Dune (2021)/Dune (2021).mkv", "Alien (1979).mkv"]
+MOVIES = ["Dorn (2021)/Dorn (2021).mkv", "Alder (1979).mkv"]
 
 
 def _catalogue(bridge_db, bridge_library) -> None:
@@ -38,8 +38,8 @@ def _catalogue(bridge_db, bridge_library) -> None:
 
 def test_a_guest_link_opens_its_folder_and_nothing_else(bridge_db, bridge_library, bridge_php) -> None:
     _catalogue(bridge_db, bridge_library)
-    folder = bridge_db.directory_id("Abba", "music")
-    inside = bridge_db.item_id("Abba/Arrival/02 - Money.mp3")
+    folder = bridge_db.directory_id("Abel", "music")
+    inside = bridge_db.item_id("Abel/Arcades/02 - Money.mp3")
     outside = bridge_db.item_id("Loose.mp3")
     result = bridge_php.run(r"""
     $links = new GuestLinks($db);
@@ -55,7 +55,7 @@ def test_a_guest_link_opens_its_folder_and_nothing_else(bridge_db, bridge_librar
         'keys' => array_keys($opened['items'][0]),
         'total' => $opened['total'],
         'play_inside' => attempt(fn () => $links->transfer($token, INSIDE, true, $gateway)['media_kind']),
-        'ticket' => $links->transfer($token, INSIDE, true, $gateway)['token'],
+        'ticket' => $links->transfer($token, INSIDE, true, $gateway)['url'],
         'link_id' => $links->mine($author)['links'][0]['id'],
         'whole_library' => attempt(fn () => $links->issue($author, ['target_kind' => 'directory', 'target_id' => TOP], 'http://media.test')),
         'play_outside' => attempt(fn () => $links->transfer($token, OUTSIDE, true, $gateway)),
@@ -66,12 +66,12 @@ def test_a_guest_link_opens_its_folder_and_nothing_else(bridge_db, bridge_librar
         'others_see' => $links->mine(identity($db, 'other'))['total'],
     ]);
     """.replace("FOLDER", str(folder)).replace("INSIDE", str(inside)).replace("OUTSIDE", str(outside)).replace("TOP", str(bridge_db.directory_id("", "music"))))
-    for ticket in (result["ticket"], result["download_once"]["token"]):
+    for ticket in (url.rpartition("/")[2] for url in (result["ticket"], result["download_once"]["url"])):
         assert open_grant(ticket, key=bridge_php.transfer_key, clock_skew_seconds=5, now=int(time.time())).subject == f"link:{result['link_id']}"
     assert result["whole_library"]["error"] == "BridgeRequestException"
     assert result["url_names_the_token"] is True
     assert result["stored_plain"] == 0
-    assert sorted(result["titles"]) == ["01 - Dancing Queen", "02 - Money"] and result["total"] == 2
+    assert sorted(result["titles"]) == ["01 - Dancing Quill", "02 - Money"] and result["total"] == 2
     # Titles and lengths, never a path or an owner.
     assert sorted(result["keys"]) == ["artist", "duration_ms", "id", "media_kind", "title"]
     assert result["play_inside"] == {"ok": True, "value": "audio"}
@@ -79,7 +79,7 @@ def test_a_guest_link_opens_its_folder_and_nothing_else(bridge_db, bridge_librar
     assert result["download_once"]["name"] == "02 - Money.mp3"
     assert result["download_twice"]["error"] == "BridgeAuthorizationException"
     assert result["wrong_token"]["error"] == "CatalogItemNotFoundException"
-    assert result["mine"] == [["Abba", 1, 1]]
+    assert result["mine"] == [["Abel", 1, 1]]
     assert result["others_see"] == 0
 
 
@@ -99,12 +99,12 @@ def test_two_guests_at_the_same_moment_do_not_share_the_last_download(bridge_db,
     _catalogue(bridge_db, bridge_library)
     token = bridge_php.run(
         "out((new GuestLinks($db))->issue(identity($db, 'author'), ['target_kind' => 'directory', 'target_id' => %d,"
-        " 'days' => 3, 'max_downloads' => 1], 'http://media.test')['token']);" % bridge_db.directory_id("Abba", "music")
+        " 'days' => 3, 'max_downloads' => 1], 'http://media.test')['token']);" % bridge_db.directory_id("Abel", "music")
     )
     answers = bridge_php.at_once(
         "SELECT id FROM guest_links FOR UPDATE", (),
         "out(attempt(fn () => (new GuestLinks($db))->transfer('%s', %d, false, new CatalogTransferGateway($db, $transferKey))['name']));"
-        % (token, bridge_db.item_id("Abba/Arrival/02 - Money.mp3")),
+        % (token, bridge_db.item_id("Abel/Arcades/02 - Money.mp3")),
     )
     assert sorted(answer["ok"] for answer in answers) == [False, True]
     assert bridge_db.value("SELECT downloads_used FROM guest_links") == 1
@@ -114,7 +114,7 @@ def test_a_link_is_withdrawn_by_its_author_and_by_nobody_else(bridge_http, bridg
     _catalogue(bridge_db, bridge_library)
     author, other, guest = (bridge_http.client() for _ in range(3))
     assert author.sign_in("author").status == 200 and other.sign_in("other").status == 200
-    made = author.post("guest_link_create", {"target_kind": "directory", "target_id": bridge_db.directory_id("Abba", "music")})
+    made = author.post("guest_link_create", {"target_kind": "directory", "target_id": bridge_db.directory_id("Abel", "music")})
     token = made.json["link"]["token"]
     link = bridge_db.value("SELECT id FROM guest_links")
     assert guest.post("guest", {"token": token}).status == 200
@@ -129,7 +129,7 @@ def test_a_new_password_says_how_many_links_are_still_open_and_all_go_at_once(br
     _catalogue(bridge_db, bridge_library)
     author = bridge_http.client()
     assert author.sign_in("author").status == 200
-    folder = {"target_kind": "directory", "target_id": bridge_db.directory_id("Abba", "music")}
+    folder = {"target_kind": "directory", "target_id": bridge_db.directory_id("Abel", "music")}
     for _ in range(3):
         assert author.post("guest_link_create", folder).status == 201
     bridge_db.execute("UPDATE guest_links SET expires_at = DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 1 DAY) LIMIT 1")
@@ -141,7 +141,7 @@ def test_a_new_password_says_how_many_links_are_still_open_and_all_go_at_once(br
 def test_a_link_dies_with_whatever_made_it_legal(bridge_db, bridge_library, bridge_php) -> None:
     """Rights are read on every visit: the switch, the expiry, the author's rights, the list's sharing."""
     _catalogue(bridge_db, bridge_library)
-    folder = bridge_db.directory_id("Abba", "music")
+    folder = bridge_db.directory_id("Abel", "music")
     script = r"""
     $links = new GuestLinks($db);
     $author = identity($db, 'author');
@@ -150,13 +150,14 @@ def test_a_link_dies_with_whatever_made_it_legal(bridge_db, bridge_library, brid
         $actions = new CatalogActions($db);
         $list = $actions->createCollection($author, ['name' => 'Shared', 'media_kind' => 'music'])['id'];
         $actions->setCollectionItems($author, ['collection_id' => $list, 'media_item_id' => ITEM]);
+        $other = identity($db, 'other');
+        $theirs = $actions->createCollection($other, ['name' => 'Theirs', 'media_kind' => 'music'])['id'];
+        $actions->setCollectionShared($other, ['collection_id' => $theirs, 'shared' => true]);
         out(['folder' => $links->issue($author, ['target_kind' => 'directory', 'target_id' => FOLDER], 'http://media.test')['token'],
              'list' => $links->issue($author, ['target_kind' => 'collection', 'target_id' => $list], 'http://media.test')['token'],
-             'list_id' => $list]);
+             'theirs' => $links->issue($author, ['target_kind' => 'collection', 'target_id' => $theirs], 'http://media.test')['token']]);
     } else {
-        $tokens = json_decode((string) getenv('TOKENS'), true);
-        out(['folder' => attempt(fn () => $links->open($tokens['folder'])['total']),
-             'list' => attempt(fn () => $links->open($tokens['list'])['total'])]);
+        out(array_map(fn (string $token): array => attempt(fn () => $links->open($token)['total']), json_decode((string) getenv('TOKENS'), true)));
     }
     """.replace("FOLDER", str(folder)).replace("ITEM", str(bridge_db.item_id("Loose.mp3")))
 
@@ -167,7 +168,10 @@ def test_a_link_dies_with_whatever_made_it_legal(bridge_db, bridge_library, brid
 
     tokens = run("make")
     gone = {"ok": False, "error": "CatalogItemNotFoundException", "message": "Ten link wygasł albo nie istnieje."}
-    assert run("open", tokens) == {"folder": {"ok": True, "value": 2}, "list": {"ok": True, "value": 1}}
+    assert run("open", tokens) == {"folder": {"ok": True, "value": 2}, "list": {"ok": True, "value": 1}, "theirs": {"ok": True, "value": 0}}
+    bridge_db.execute("UPDATE user_collections SET is_shared = 0")
+    assert run("open", tokens) == {"folder": {"ok": True, "value": 2}, "list": {"ok": True, "value": 1}, "theirs": gone}
+    del tokens["theirs"]
 
     bridge_db.setting("guest_links_enabled", "0")
     switched_off = run("open", tokens)
@@ -221,16 +225,16 @@ def test_who_may_make_a_link_and_to_what(bridge_db, bridge_library, bridge_php) 
         'cannot_share' => attempt(fn () => $actions->assertCanShare(identity($db, 'noshare'))),
         'links' => (int) $db->query('SELECT COUNT(*) FROM guest_links')->fetchColumn(),
     ]);
-    """.replace("MUSIC_FOLDER", str(bridge_db.directory_id("Abba", "music")))
-       .replace("FILM_FOLDER", str(bridge_db.directory_id("Dune (2021)", "movies"))))
+    """.replace("MUSIC_FOLDER", str(bridge_db.directory_id("Abel", "music")))
+       .replace("FILM_FOLDER", str(bridge_db.directory_id("Dorn (2021)", "movies"))))
     assert result["guest_account"]["error"] == "BridgeAuthorizationException"
     assert result["other_private_list"]["error"] == "CatalogItemNotFoundException"
     assert result["other_shared_list"] == {"ok": True, "value": "Shared"}
-    # Without the right to browse other people's lists the link would be dead on its first visit (C-10).
+    # Without the right to browse other people's lists the link would be dead on its first visit.
     assert result["nobrowse_shared_list"]["error"] == "BridgeAuthorizationException"
     assert result["nobrowse_own_list"] == {"ok": True, "value": "Own"}
     assert result["musiconly_film_folder"]["error"] == "BridgeAuthorizationException"
-    assert result["musiconly_music_folder"] == {"ok": True, "value": "Abba"}
+    assert result["musiconly_music_folder"] == {"ok": True, "value": "Abel"}
     for key in ("too_long", "bad_kind"):
         assert result[key]["error"] == "BridgeRequestException", key
     assert result["missing"]["error"] == "CatalogItemNotFoundException"
@@ -242,10 +246,10 @@ def test_the_guest_page_needs_no_session_and_is_given_none(bridge_http, bridge_d
     _catalogue(bridge_db, bridge_library)
     token = bridge_php.run(r"""
     out((new GuestLinks($db))->issue(identity($db, 'author'), ['target_kind' => 'directory', 'target_id' => FOLDER, 'max_downloads' => 5], 'http://media.test')['token']);
-    """.replace("FOLDER", str(bridge_db.directory_id("Abba", "music"))))
+    """.replace("FOLDER", str(bridge_db.directory_id("Abel", "music"))))
     visitor = bridge_http.client()
     opened = visitor.post("guest", {"token": token})
-    assert opened.status == 200 and opened.json["guest"]["label"] == "Abba"
+    assert opened.status == 200 and opened.json["guest"]["label"] == "Abel"
     assert visitor.cookie("TRYHACKXTESTSESSID") is None
     item = opened.json["guest"]["items"][0]["id"]
     grant = visitor.request("POST", "guest_file", {"token": token, "media_item_id": item, "inline": True},
@@ -273,13 +277,13 @@ def test_an_uploaded_playlist_waits_for_a_person_and_then_becomes_a_list(bridge_
     playlist = "\n".join([
         "#EXTM3U",
         "#TRYHACKX-SOURCE:MARK",
-        "#EXTINF:210,Abba - Dancing Queen",
-        "C:\\Music\\Abba\\Arrival\\01 - Dancing Queen.mp3",
-        "#EXTINF:200,Queen - Bohemian",
-        "/home/me/music/01 - Bohemian.mp3",
+        "#EXTINF:210,Abel - Dancing Quill",
+        "C:\\Music\\Abel\\Arcades\\01 - Dancing Quill.mp3",
+        "#EXTINF:200,Quill - Boatsman",
+        "/home/me/music/01 - Boatsman.mp3",
         "nowhere/Missing Track.mp3",
         f"tryhackx:item:{bridge_db.item_id('Loose.mp3')}",
-        f"tryhackx:item:{bridge_db.item_id('Alien (1979).mkv')}",
+        f"tryhackx:item:{bridge_db.item_id('Alder (1979).mkv')}",
     ])
     result = bridge_php.run(IMPORT + r"""
     $started = $importer->start($me, str_replace('MARK', $actions->installation(), PLAYLIST), 'Wieczór.m3u', 'music');
@@ -298,7 +302,7 @@ def test_an_uploaded_playlist_waits_for_a_person_and_then_becomes_a_list(bridge_
          'list' => [$page['collection']['name'], array_column($page['items'], 'relative_path')],
          'lists' => (int) $db->query('SELECT COUNT(*) FROM user_collections')->fetchColumn(),
          'pending' => $importer->pending($me)]);
-    """.replace("PLAYLIST", json.dumps(playlist)).replace("OUTSIDE", str(bridge_db.item_id("Abba/Arrival/02 - Money.mp3"))))
+    """.replace("PLAYLIST", json.dumps(playlist)).replace("OUTSIDE", str(bridge_db.item_id("Abel/Arcades/02 - Money.mp3"))))
     # One by file name, one named twice in the library, one nowhere, one by our own id; the film id is not music.
     assert result["counts"] == {"matched": 2, "ambiguous": 1, "missing": 2, "skipped": 0}
     assert result["name"] == "Wieczór" and result["candidates"] == 2
@@ -308,23 +312,23 @@ def test_an_uploaded_playlist_waits_for_a_person_and_then_becomes_a_list(bridge_
     assert result["chosen"] == "matched" and result["applied"] == ["playlist", 3]
     assert result["again"] == [True, True] and result["lists"] == 1
     assert result["list"][0] == "Wieczór"
-    assert result["list"][1][0] == "Abba/Arrival/01 - Dancing Queen.mp3" and result["list"][1][2] == "Loose.mp3"
+    assert result["list"][1][0] == "Abel/Arcades/01 - Dancing Quill.mp3" and result["list"][1][2] == "Loose.mp3"
     assert result["pending"] == []
 
 
 def test_importing_ratings_adds_to_what_is_there_and_takes_nothing_away(bridge_db, bridge_library, bridge_php) -> None:
-    """A file of ratings cleared favourites, a file of favourites nulled ratings (C-03)."""
+    """A file of ratings cleared favourites, a file of favourites nulled ratings."""
     _catalogue(bridge_db, bridge_library)
     author = bridge_db.value("SELECT id FROM users WHERE username = 'author'")
-    queen, money, loose = (bridge_db.item_id(path) for path in
-                           ("Queen/01 - Bohemian.mp3", "Abba/Arrival/02 - Money.mp3", "Loose.mp3"))
+    quill, money, loose = (bridge_db.item_id(path) for path in
+                           ("Quill/01 - Boatsman.mp3", "Abel/Arcades/02 - Money.mp3", "Loose.mp3"))
     bridge_db.user("norate", group=bridge_db.group("norate", can_access_music=1, can_favorite=1))
-    bridge_db.insert("user_ratings", user_id=author, media_item_id=queen, rating=None, favorite=1)
+    bridge_db.insert("user_ratings", user_id=author, media_item_id=quill, rating=None, favorite=1)
     bridge_db.insert("user_ratings", user_id=author, media_item_id=money, rating=4.5, favorite=0)
     ratings = "\n".join([
         "media_item_id,fingerprint,media_kind,title,artist,rating,favorite,source",
-        f"{queen},,audio,Bohemian,Queen,3.5,0,MARK",
-        f"{money},,audio,Money,Abba,,1,MARK",
+        f"{quill},,audio,Boatsman,Quill,3.5,0,MARK",
+        f"{money},,audio,Money,Abel,,1,MARK",
         f"{loose},,audio,Loose,,5,1,MARK",
     ])
     result = bridge_php.run(IMPORT + r"""
@@ -338,12 +342,12 @@ def test_importing_ratings_adds_to_what_is_there_and_takes_nothing_away(bridge_d
     assert result["kind"] == "ratings" and result["applied"] == 3
     assert result["norate"]["error"] == "BridgeAuthorizationException"
     rows = {int(row[0]): (None if row[1] is None else float(row[1]), int(row[2])) for row in result["rows"]}
-    assert rows == {queen: (3.5, 1), money: (4.5, 1), loose: (5.0, 1)}
+    assert rows == {quill: (3.5, 1), money: (4.5, 1), loose: (5.0, 1)}
     assert result["other_rows"] == 0
 
 
 def test_finished_imports_are_forgotten_and_open_ones_are_capped(bridge_db, bridge_library, bridge_php) -> None:
-    """Nothing ever deleted an import: up to 5000 rows per upload, for good (C-05)."""
+    """Nothing ever deleted an import: up to 5000 rows per upload, for good."""
     _catalogue(bridge_db, bridge_library)
     author = bridge_db.value("SELECT id FROM users WHERE username = 'author'")
     for status, age in (("applied", 31), ("discarded", 31), ("applied", 5), ("review", 91), ("review", 60)):
@@ -379,21 +383,19 @@ $digest = new LibraryDigest($db, $mailer, 'http://media.test/');
 
 
 def test_the_digest_reports_what_entered_the_catalogue_not_what_a_scan_touched(bridge_db, bridge_library, bridge_php) -> None:
-    """Every scan rewrites indexed_at for every file; "new" was the whole library, every week (C-01)."""
+    """"New" is what came since, and not what a scan has seen since: that was the whole library, every week."""
     _catalogue(bridge_db, bridge_library)
     bridge_db.user("musiconly", group=bridge_db.group("musiconly", can_access_music=1))
     bridge_db.execute("UPDATE media_items SET created_at = '2026-01-01 00:00:00'")
-    for path in ("Loose.mp3", "Alien (1979).mkv"):
+    for path in ("Loose.mp3", "Alder (1979).mkv"):
         bridge_db.execute("UPDATE media_items SET created_at = CURRENT_TIMESTAMP(6) WHERE id = %s", (bridge_db.item_id(path),))
     # A scan that finds nothing new still stamps everything it saw.
     bridge_library.scan("music", "music", MUSIC)
-    assert bridge_db.value("SELECT COUNT(*) FROM media_items WHERE indexed_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 1 HOUR)") >= 5
     for name in ("author", "musiconly", "other"):
         user = bridge_db.value("SELECT id FROM users WHERE username = %s", (name,))
         if name != "other":
             bridge_db.insert("user_digests", user_id=user, frequency="weekly")
     result = bridge_php.run(DIGEST + r"""
-    $week = date('Y-m-d H:i:s', time() - 7 * 86400);
     $since = $db->query('SELECT DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 7 DAY)')->fetchColumn();
     $news = fn (string $who) => $digest->news(identity($db, $who)->userId, $since);
     $run = $digest->run();
@@ -402,7 +404,7 @@ def test_the_digest_reports_what_entered_the_catalogue_not_what_a_scan_touched(b
     out(['author' => $news('author'), 'musiconly' => $news('musiconly'), 'run' => $run, 'second' => $second, 'forced' => $forced]);
     """)
     author = {row["kind"]: (row["count"], row["titles"]) for row in result["author"]["libraries"]}
-    assert author == {"music": (1, ["Loose"]), "movies": (1, ["Alien (1979)"])}
+    assert author == {"music": (1, ["Loose"]), "movies": (1, ["Alder (1979)"])}
     assert result["author"]["total"] == 2
     # An account without the film library is not told about films.
     assert [row["kind"] for row in result["musiconly"]["libraries"]] == ["music"]
@@ -413,9 +415,9 @@ def test_the_digest_reports_what_entered_the_catalogue_not_what_a_scan_touched(b
     assert result["forced"]["sent"] == 0
     mail = bridge_php.mail()
     assert len(mail) == 2
-    film_mail = [message for message in mail if "Alien" in message]
+    film_mail = [message for message in mail if "Alder" in message]
     assert len(film_mail) == 1 and "To: <author@example.test>" in film_mail[0]
-    assert all("Abba" not in message for message in mail), "what a scan merely saw again is not news"
+    assert all("Abel" not in message for message in mail), "what a scan merely saw again is not news"
 
 
 def test_a_digest_run_inside_a_request_stops_at_its_budget(bridge_db, bridge_library, bridge_php) -> None:
@@ -433,15 +435,13 @@ def test_a_digest_run_inside_a_request_stops_at_its_budget(bridge_db, bridge_lib
 
 
 def test_the_digest_command_says_when_mail_could_not_be_sent(bridge_db, bridge_library, bridge_http, tmp_path) -> None:
-    """It printed three numbers, left the failures out and exited 0 even when every send had failed (C-06)."""
+    """It printed three numbers, left the failures out and exited 0 even when every send had failed."""
     _catalogue(bridge_db, bridge_library)
     bridge_db.insert("user_digests", user_id=bridge_db.value("SELECT id FROM users WHERE username = 'author'"),
                      frequency="weekly", covered_until="2026-01-01 00:00:00")
-    # Its error_log() goes to a file of the test's own, not to wherever php.ini points
-    # (on WAMP that is the installation's PHP log, and with nothing set it is stderr).
-    command = [php_binary(), "-d", "display_errors=stderr", "-d", "log_errors=1",
-               "-d", f"error_log={tmp_path / 'php-error.log'}", str(PHP_INTEGRATION / "stage" / "digest.php")]
-    good = dict(os.environ, TRYHACKX_BRIDGE_CONFIG=str(bridge_http.work / "bridge-config.php"))
+    def digest(config):
+        return run_php(str(PHP_INTEGRATION / "stage" / "digest.php"), error_log=tmp_path / "php-error.log", env=dict(os.environ, TRYHACKX_BRIDGE_CONFIG=str(config)))
+
     blocked = tmp_path / "spool-is-a-file"
     blocked.write_text("x", encoding="utf-8")
     # The same configuration, with a spool that cannot be written to.
@@ -451,9 +451,8 @@ def test_the_digest_command_says_when_mail_could_not_be_sent(bridge_db, bridge_l
         "$config['mail']['spool_path'] = " + json.dumps(str(blocked)) + ";\nreturn $config;\n",
         encoding="utf-8",
     )
-    failed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=60,
-                            env=dict(os.environ, TRYHACKX_BRIDGE_CONFIG=str(broken_config)))
+    failed = digest(broken_config)
     assert failed.returncode == 1
     assert "nie udało się: 1" in failed.stdout and "author" in failed.stderr
-    sent = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=60, env=good)
+    sent = digest(bridge_http.work / "bridge-config.php")
     assert sent.returncode == 0 and "Wysłano: 1, nie udało się: 0" in sent.stdout

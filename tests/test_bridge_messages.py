@@ -51,7 +51,7 @@ def _sentences(module: str) -> set[str]:
 
 
 def test_every_sentence_the_service_writes_down_has_its_english_one() -> None:
-    """The panel shows them, and asked for the reason in English while everything around was Polish (M01-32)."""
+    """The panel shows them, in the reader's language."""
     said = set().union(*(_sentences(module) for module in ("catalog", "filmweb", "metadata", "metadata_worker", "paths", "probe", "title_worker", "told")))
     assert len(said) > 50
     assert sorted(said - _known("app", "server", "admin")) == []

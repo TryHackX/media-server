@@ -487,7 +487,7 @@ export class QueuePanel {
     // Signed in there now — "Przejmij" pauses that device and plays on here.
     // Its session has ended by itself — nothing is playing there to take from,
     // so "Wznów tutaj", and it can be forgotten. Signed-out devices are not
-    // listed at all (CatalogActions::visibleQueueDevices).
+    // listed at all (PlaybackQueues::visibleQueueDevices).
     const live = devices.filter((device) => device.is_live !== false);
     const recent = devices.filter((device) => device.is_live === false);
     const group = (title: string, rows: PlaybackQueueDevice[]): void => {

@@ -65,20 +65,12 @@ final class BridgeRateLimitException extends BridgeException
     }
 }
 
-/**
- * Something this request needs is not answering right now (a captcha provider,
- * the indexing service). Nothing is wrong with the request and nothing is wrong
- * with the bridge: 503 with the message, not "internal error".
- */
+/** Something this request needs is not answering right now (a captcha provider, the indexing service). */
 final class BridgeUnavailableException extends BridgeException
 {
 }
 
-/**
- * The request may go on once a person proves to be there (StepUpGuard, the
- * sign-in forms). Carries what the page needs to show the challenge: the
- * provider, its public key and the action name a v3 token must carry.
- */
+/** The request may go on once a person proves to be there (StepUpGuard, the sign-in forms). */
 final class BridgeCaptchaRequiredException extends BridgeException
 {
     /** @param array{provider:string,site_key:string,action?:string} $challenge */

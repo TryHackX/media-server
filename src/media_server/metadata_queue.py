@@ -13,15 +13,7 @@ def _chunks(values: list[bytes], size: int = 500) -> Iterable[list[bytes]]:
 
 
 def metadata_job_key(item_id: int, mtime_ns: int, media_kind: str) -> str:
-    """
-    What makes a queued reading distinct.
-
-    The key used to be the file and its mtime alone, which is right for "the file
-    changed" but wrong for "we changed what we read out of it": after a schema
-    bump the scan correctly classified every film as updated, and then the
-    INSERT IGNORE matched the job that had already run and queued nothing at all.
-    Naming the extraction version makes a bump a new job for the same bytes.
-    """
+    """What makes a queued reading distinct."""
     version = PROBE_SCHEMA if media_kind == "video" else TAG_SCHEMA
     return f"metadata:{item_id}:{mtime_ns}:{media_kind[0]}{version}"
 

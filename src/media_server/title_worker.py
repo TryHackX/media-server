@@ -1,28 +1,4 @@
-"""
-Filling in genre and year from Filmweb, one work at a time.
-
-The queue is `media_title_lookups` itself rather than a row in `background_jobs`
-next to the metadata jobs. A metadata job has two outcomes — it worked or it
-failed — so a plain queue fits it; a lookup has four, because "I found something
-but I am not sure" and "I found nothing" are different answers and one of them
-needs a person. Those states, the alternatives offered, and the decision an
-administrator eventually makes all belong on one row, and keeping a second row
-in another table in step with it would only be a way to let the two disagree.
-
-What the worker will not do:
-
-* **It will not overrule a person.** A year or a genre whose source says
-  'manual' is left exactly as it is, however confident this run happens to be.
-* **It will not guess.** Anything under the acceptance bar is parked with its
-  alternatives for review instead of being written into the catalogue.
-* **It will not hurry.** One request at a time with a pause between them, every
-  answer cached, and a limit on each run. This is somebody else's server.
-* **It will not stall on one work.** A lookup that fails — Filmweb down, or an
-  answer the parser cannot read — fails for that row alone: it is recorded, the
-  run goes on, and the row is asked again after a pause that grows with each
-  failure (``RETRY_AFTER_SECONDS``). When Filmweb itself stops answering, the run
-  stops instead of marking the rest of the queue as failed.
-"""
+"""Filling in genre and year from Filmweb, one work at a time."""
 
 from __future__ import annotations
 
@@ -71,19 +47,13 @@ class TitleWorkerError(ToldError):
     pass
 
 
-# How long an answer from Filmweb is trusted before it is asked again. "Nothing
-# found" and a failure are worth another try within a season; a match is a year's
-# answer, for genres and years are seldom corrected there. Only so many come back
-# in one run: a library looked up in a week does not return whole a season later.
+# How long an answer from Filmweb is trusted before it is asked again.
 RECHECK_DAYS = 90
 RECHECK_MATCHED_DAYS = 365
 RECHECKED_A_RUN = 20
 
-# How long a row that failed waits before it is asked again, by how many times in
-# a row it has failed: an hour, six hours, a day, three days, a week, then a month
-# for as long as it keeps failing. Short at first, because most failures are a
-# dropped connection; long later, because a record that has failed five times is
-# not going to be fixed by asking more often.
+# How long a row that failed waits before it is asked again, by how many times in a row it has failed: an hour, six
+# hours, a day, three days, a week, then a month for as long as it keeps failing.
 RETRY_AFTER_SECONDS: tuple[int, ...] = (3600, 6 * 3600, 24 * 3600, 3 * 24 * 3600, 7 * 24 * 3600, 30 * 24 * 3600)
 
 # Failures in a row, from Filmweb not answering at all, after which a run stops.
@@ -106,22 +76,7 @@ def retry_delay(attempts: int) -> int:
 
 
 def reopen_stale_lookups(connection: Any, *, root_id: int, days: int = RECHECK_DAYS) -> int:
-    """
-    Put answers older than `days` back in the queue, and say how many.
-
-    Two kinds of row are deliberately left alone. A decision somebody made by
-    hand (`source = 'manual'`) is the whole point of the review queue and must
-    never be quietly re-fetched. A row still waiting for review keeps its
-    candidates, because those are what the panel is about to offer — refreshing
-    it would throw away the list the owner was halfway through reading.
-
-    No more than ``RECHECKED_A_RUN`` a run, the oldest answers first: every one of
-    them is a request, for a cached answer is kept for a month only.
-
-    A row that failed comes back sooner, when its ``retry_at`` has passed — the
-    back-off its failures earned (``retry_delay``). Rows that failed before there
-    was a back-off have no ``retry_at`` and keep the 90-day recheck.
-    """
+    """Put answers older than `days` back in the queue, and say how many."""
     reopened = 0
     with connection.cursor() as cursor:
         cursor.execute(
@@ -157,22 +112,7 @@ def reopen_stale_lookups(connection: Any, *, root_id: int, days: int = RECHECK_D
 
 
 def enqueue_title_lookups(connection: Any, *, root_id: int) -> int:
-    """
-    Open a lookup row for every work in this root that has none yet.
-
-    Grouping is already done: the catalogue sweep wrote title_subject_hash, so
-    one row per hash is one row per film or per series. query_title and
-    query_year are stored rather than recomputed so that the panel can show what
-    was actually asked when a match looks wrong.
-
-    The subject is read with the library's numbered folders in view, as the
-    sweep read it (``bare_episode_folders``), so a run of bare-numbered episodes
-    is asked about as its series. The rows this leaves without a file — the
-    numbered episodes' rows of their own — are ``prune_orphaned_lookups``'s.
-
-    A work whose files carry a person's genres was decided before it got this
-    name (it was renamed, or the rules that read names have changed), and stays so.
-    """
+    """Open a lookup row for every work in this root that has none yet."""
     from .naming import bare_episode_folders, search_subject_from_path
 
     with connection.cursor() as cursor:
@@ -233,13 +173,7 @@ def enqueue_title_lookups(connection: Any, *, root_id: int) -> int:
 
 
 def share_decisions(connection: Any, *, root_id: int) -> int:
-    """
-    Give what a work was decided to be to its files that came later; how many files.
-
-    Genres and years are written on files, so an episode added to a settled
-    series, or a second copy of a film, had none, and with the question closed
-    nobody would ever ask again. Only files with no genre at all are touched.
-    """
+    """Give what a work was decided to be to its files that came later; how many files."""
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -281,15 +215,7 @@ def share_decisions(connection: Any, *, root_id: int) -> int:
 
 
 def prune_orphaned_lookups(connection: Any, *, root_id: int) -> int:
-    """
-    Drop the unanswered rows of works that no longer have a single file; how many.
-
-    A row is a question about the files that share its subject hash. When the
-    sweep regroups those files — ten numbered episodes become one series — or the
-    files go, the row asks about nothing, and the panel would go on offering it
-    for review with nowhere to apply the answer. Only rows nobody has answered
-    are dropped: a match and a person's decision stay, files or not.
-    """
+    """Drop the unanswered rows of works that no longer have a single file; how many."""
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -311,13 +237,7 @@ def prune_orphaned_lookups(connection: Any, *, root_id: int) -> int:
 
 
 def clear_episode_years(database: DatabaseConfig, *, apply: bool) -> dict[str, Any]:
-    """
-    Take back the years that series used to give to their episodes.
-
-    Every episode had the year its series began in. A year the file's own path
-    states comes in its place, and where it states none there is none again. A
-    year typed by a person is somebody's answer and stays.
-    """
+    """Take back the years that series used to give to their episodes."""
     with _connect(database) as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -340,19 +260,8 @@ def clear_episode_years(database: DatabaseConfig, *, apply: bool) -> dict[str, A
 
 
 def _pending_lookups(connection: Any, limit: int, root_id: int | None = None) -> list[dict[str, Any]]:
-    """
-    The next works waiting to be looked up — in ``root_id`` when one is given,
-    those nobody has asked about yet before those asked about again.
-
-    No per-row claim and no in-flight status: the worker holds an exclusive lock
-    for its whole run, so there is never a second one to race with, and a row
-    left untouched by a crash simply stays pending and is picked up next time —
-    which is what should happen to it.
-
-    The root used to be ignored here: a run started for one source drained the
-    pending rows of every source, and the periodic pass, which asks root by root,
-    spent its whole budget on whichever root came first.
-    """
+    """The next works waiting to be looked up — in ``root_id`` when one is given, those nobody has asked about yet
+    before those asked about again."""
     where = "status = 'pending'" + ("" if root_id is None else " AND root_id = %s")
     params: tuple[Any, ...] = (limit,) if root_id is None else (root_id, limit)
     with connection.cursor() as cursor:
@@ -370,12 +279,7 @@ def _pending_lookups(connection: Any, limit: int, root_id: int | None = None) ->
 
 
 def _longest_duration(connection: Any, root_id: int, subject_hash: bytes) -> int | None:
-    """
-    How long the main file of this work runs, in milliseconds.
-
-    The longest one, because a film folder also holds trailers and making-ofs,
-    and it is the feature that has to agree with the runtime Filmweb reports.
-    """
+    """How long the main file of this work runs, in milliseconds."""
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -411,14 +315,7 @@ def apply_match(
     is_episode: bool,
     source: str = "filmweb",
 ) -> int:
-    """
-    Write one accepted match onto every file of the work, and say how many.
-
-    A person's correction is never touched: only rows whose release_year_source
-    is empty, 'filename' or this same source are moved, and only genre rows this
-    source wrote itself are cleared before the new ones go in. The year of a
-    series is the one it began in, and says nothing about an episode of it.
-    """
+    """Write one accepted match onto every file of the work, and say how many."""
     genre_ids = _genre_ids_for(connection, candidate.genre_ids)
     connection.begin()
     try:
@@ -471,9 +368,8 @@ def _record(connection: Any, lookup_id: int, status: str, match: Match | None, e
     candidate = match.candidate if match else None
     offered: list[dict[str, Any]] = []
     if match is not None and not match.accepted:
-        # Only an unsettled row carries alternatives, and the best guess is the
-        # first of them: the panel offers a list to choose from, and the one the
-        # matcher liked most has no special standing until somebody agrees.
+        # Only an unsettled row carries alternatives, and the best guess is the first of them: the panel offers a list
+        # to choose from, and the one the matcher liked most has no special standing until somebody agrees.
         if candidate is not None:
             offered.append({**candidate.as_dict(), "confidence": match.confidence})
         offered.extend({**other.as_dict(), "confidence": value} for other, value in match.alternatives)
@@ -536,12 +432,7 @@ def rejudge_review(
     *,
     duration_ms: int | None,
 ) -> Match | None:
-    """
-    The current scorer's verdict on a row waiting for review, from what it stored.
-
-    None when the stored list cannot be read. Pure, so it is tested without a
-    database; `rescore_reviews` is the loop around it.
-    """
+    """The current scorer's verdict on a row waiting for review, from what it stored."""
     try:
         rows = json.loads(stored) if isinstance(stored, (str, bytes)) else stored
     except ValueError:
@@ -555,17 +446,7 @@ def rejudge_review(
 
 
 def rescore_reviews(connection: Any, root_id: int | None = None) -> dict[str, int]:
-    """
-    Settle what the scorer can now settle among the rows waiting for review.
-
-    Every candidate of such a row is kept in `candidates_json` with the facts it
-    was judged on, so a better scorer can be applied to the backlog without a
-    single request to Filmweb. A row that now clears both bars — the score and
-    the margin over the runner-up — is written exactly as an unattended match
-    would be; one whose best candidate is not even plausible moves to "nothing
-    found". Everything else is left untouched, `checked_at` included, because the
-    panel is in the middle of offering it. Only rows of ``root_id`` when given.
-    """
+    """Settle what the scorer can now settle among the rows waiting for review."""
     report = {"rescored": 0, "matched": 0, "dismissed": 0, "items_updated": 0}
     with connection.cursor() as cursor:
         cursor.execute(
@@ -668,14 +549,7 @@ def run_title_lookups(
     min_interval: float = 1.2,
     recheck_days: int = RECHECK_DAYS,
 ) -> dict[str, Any]:
-    """
-    Open lookup rows for one root and work through a batch of them.
-
-    One entry point for two callers — the panel button and the command line —
-    because "find out what these films are" is one intention, and a queue that
-    only fills when somebody remembers a second command is a queue that stays
-    empty.
-    """
+    """Open lookup rows for one root and work through a batch of them."""
     with _connect(database) as connection:
         root = _root_id(connection, root_slug)
         pruned = prune_orphaned_lookups(connection, root_id=root)
@@ -702,14 +576,7 @@ def run_title_worker(
     root_id: int | None = None,
     client: FilmwebClient | None = None,
 ) -> dict[str, Any]:
-    """
-    Drain part of the lookup queue and report what happened to each work.
-
-    `limit` is deliberately small by default. A library can hold thousands
-    of works, and doing them in batches spread over time is both
-    kinder to Filmweb and easier to stop when something looks wrong. With
-    `root_id`, only that source's works are looked up.
-    """
+    """Drain part of the lookup queue and report what happened to each work."""
     if not 1 <= limit <= 5000:
         raise TitleWorkerError("Liczba tytułów musi mieścić się w zakresie 1..5000")
 
@@ -753,10 +620,7 @@ def run_title_worker(
                     except Exception as exc:  # noqa: BLE001 - one record must not stop the queue
                         if _connection_gone(exc):
                             raise
-                        # Anything at all: the parser choking on a record, a value
-                        # the database refuses. It used to be only FilmwebError,
-                        # and anything else ended the run — on the same row, the
-                        # first in line, every run until its cached answer expired.
+                        # Anything at all: the parser choking on a record, a value the database refuses.
                         error = exc.note if isinstance(exc, FilmwebError) else f"Nie udało się odczytać odpowiedzi Filmwebu\t{type(exc).__name__}: {exc}"
                         delay = _record_failure(connection, lookup, error)
                         report["failed"] += 1

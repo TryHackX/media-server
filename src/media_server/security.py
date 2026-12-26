@@ -16,27 +16,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _AAD = b"tryhackx-media-transfer:v1"
 _TOKEN_PREFIX = "v1."
 
-# What a grant was issued for. The bridge seals exactly one of these and every
-# route of the transfer service names the ones it serves, so a token handed out
-# for one job cannot be spent on another:
-#
-# * ``download`` — the file or archive as an attachment (``/v1/files``, ``/v1/archives``);
-# * ``play``     — the file inline, for the player (``/v1/files``);
-# * ``thumb``    — a preview picture of the file (``/v1/thumbnails``);
-# * ``compat``   — compatibility mode: transcoding, track probing, subtitles
-#   (``/v1/stereo*``, ``/v1/subtitles``, ``/v1/subtitle-picture(s)``).
-#
-# Before this, the only check was ``kind == "file"``, so any playback token —
-# a thumbnail's, a guest link's — opened transcoding, also for an account whose
-# group has compatibility mode switched off, and with no stream cap at all.
-#
-# A token that names no purpose is refused. (For as long as tokens sealed before
-# 08.11.2026 could still be alive — fifteen minutes — they were read by what the
-# bridge of that time could have meant by them; none of them exists any more.)
-#
-# The number is how long a grant for that purpose may live, in seconds, the same as in
-# TransferToken.php. A film and what belongs to it are read with one grant for as long as
-# the film is watched; everything else is asked for at once.
+# What a grant was issued for.
 MAX_TTL_SECONDS = {"download": 900, "play": 21600, "thumb": 900, "compat": 21600}
 # How long after its grant ran out a download that had begun may be taken up again where it broke.
 RESUME_SECONDS = 12 * 3600
@@ -62,12 +42,7 @@ _MANIFEST_HEX = re.compile(r"[0-9a-f]{64}")
 
 @dataclass(frozen=True, slots=True)
 class ManifestRef:
-    """An archive's file list kept in ``archive_manifests`` rather than in its token.
-
-    The bridge seals the row's key, the SHA-256 of the exact bytes it stored and
-    the number of entries; ``manifest_items`` accepts a stored list only if all
-    three agree, so the archive is built from the list the bridge sealed.
-    """
+    """An archive's file list kept in ``archive_manifests`` rather than in its token."""
 
     id: str
     sha256: str
@@ -77,7 +52,6 @@ class ManifestRef:
 @dataclass(frozen=True, slots=True)
 class TransferGrant:
     kind: str
-    issued_at: int
     expires_at: int
     download_name: str
     disposition: str
@@ -126,7 +100,7 @@ def _b64decode(value: str) -> bytes:
     return decoded
 
 
-def _clean_text(value: Any, name: str, maximum: int, *, allow_empty: bool = False) -> str:
+def _clean_text(value: Any, maximum: int, *, allow_empty: bool = False) -> str:
     if not isinstance(value, str):
         raise TokenError("Niepoprawny token")
     if not allow_empty and not value:
@@ -258,9 +232,9 @@ def open_grant(
     if late > (RESUME_SECONDS if resuming and kind == "file" and purpose == "download" else 0):
         raise TokenError("Token wygasł")
     uses = frozenset({purpose})
-    name = _clean_text(raw.get("name"), "name", 512)
+    name = _clean_text(raw.get("name"), 512)
     subject_raw = raw.get("sub")
-    subject = None if subject_raw is None else _clean_text(subject_raw, "sub", 191)
+    subject = None if subject_raw is None else _clean_text(subject_raw, 191)
     max_streams_raw = raw.get("max_streams", 0)
     if not isinstance(max_streams_raw, int) or isinstance(max_streams_raw, bool) or not 0 <= max_streams_raw <= 10000:
         raise TokenError("Niepoprawny token")
@@ -289,7 +263,6 @@ def open_grant(
 
     return TransferGrant(
         kind=kind,
-        issued_at=issued_at,
         expires_at=expires_at,
         download_name=name,
         disposition=disposition,
@@ -311,10 +284,10 @@ def _grant_items(rows: Any) -> tuple[GrantItem, ...]:
     for row in rows:
         if not isinstance(row, dict):
             raise TokenError("Niepoprawny token")
-        root = _clean_text(row.get("root"), "root", 32)
-        path = _clean_text(row.get("path"), "path", 4096)
+        root = _clean_text(row.get("root"), 32)
+        path = _clean_text(row.get("path"), 4096)
         archive_raw = row.get("archive_name")
-        archive_name = None if archive_raw is None else _clean_text(archive_raw, "archive_name", 1024)
+        archive_name = None if archive_raw is None else _clean_text(archive_raw, 1024)
         items.append(GrantItem(root=root, path=path, archive_name=archive_name))
     return tuple(items)
 
@@ -339,11 +312,7 @@ def _manifest_ref(raw: Any) -> ManifestRef:
 
 
 def manifest_items(data: bytes, manifest: ManifestRef) -> tuple[GrantItem, ...]:
-    """The entries of a stored archive list, if it is the list the token sealed.
-
-    The digest covers the exact stored bytes and the count must agree too, so a
-    row that was changed, swapped or cut short is refused rather than served.
-    """
+    """The entries of a stored archive list, if it is the list the token sealed."""
     if not hmac.compare_digest(hashlib.sha256(data).hexdigest(), manifest.sha256):
         raise TokenError("Niepoprawny token")
     try:

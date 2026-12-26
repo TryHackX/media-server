@@ -1,20 +1,24 @@
 """Who may do what: every action of the bridge against five kinds of account, over HTTP.
 
-One table. An action added to stage/bridge.php without a line here fails, and so does a check that
-is taken out of the code: the status of its line changes for the account it used to stop.
+One table. An action added to Actions.php without a line here fails, and so does a check that is taken out of the code:
+the status of its line changes for the account it stops.
 """
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
-from bridge_harness import PHP_INTEGRATION, TEST_PASSWORD, settle_code, totp
+from bridge_harness import TEST_PASSWORD, settle_code, totp
+from php_runner import php
 
 ACCOUNTS = ("guest", "musician", "listener", "operator", "owner")
-SONGS = ["Abba/01 - Money.mp3", "Abba/02 - Waterloo.mp3", "Loose.flac"]
-FILMS = ["Alien (1979).mkv", "Firefly/Firefly - 1x01.mkv", "Firefly/Firefly - 1x02.mkv"]
+SONGS = ["Abel/01 - Money.mp3", "Abel/02 - Waterhen.mp3", "Loose.flac"]
+FILMS = ["Alder (1979).mkv", "Fernway/Fernway - 1x01.mkv", "Fernway/Fernway - 1x02.mkv"]
 GONE = 999_999
+# How a script of the page names an action.
+CALLED = re.compile(r'[?&]action=([a-z0-9_]+)|\baction: "([a-z0-9_]+)"|\b(?:post|ask|tell)(?:<[^(]*>)?\(\s*"([a-z0-9_]+)"')
 
 # Action, method, what is sent ("@name" is an object of the world below) and the status for the shared guest
 # account, one that may only listen to music, an ordinary one, an administrator and a super administrator.
@@ -23,6 +27,7 @@ GONE = 999_999
 TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     # -- before anybody signs in
     ("auth_state", "GET", {}, "200 200 200 200 200"),
+    ("health", "GET", {}, "503 503 503 503 503"),
     ("captcha_challenge", "GET", {}, "200 200 200 200 200"),
     ("captcha_pass", "POST", {"token": "x"}, "422 422 422 422 422"),
     ("activate", "POST", {"token": "x"}, "422 422 422 422 422"),
@@ -66,7 +71,6 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("up_next", "GET", {"media_item_id": "@film"}, "200 403 200 200 200"),
     ("home", "GET", {}, "200 200 200 200 200"),
     ("home_dismiss", "POST", {"media_item_id": "@film"}, "403 422 422 422 422"),
-    ("continue", "GET", {}, "200 200 200 200 200"),
     ("continue_dismiss", "POST", {"media_item_id": "@film"}, "200 403 200 200 200"),
     ("preview", "GET", {"media_item_id": "@film"}, "302 403 302 302 302"),
     ("preview", "GET", {"media_item_id": "@song"}, "302 302 302 302 302"),
@@ -110,7 +114,6 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("collection_share", "POST", {"collection_id": "@open", "shared": True}, "403 403 404 404 404"),
     ("collection_item", "POST", {"collection_id": "@open", "media_item_id": "@song"}, "403 403 404 404 404"),
     ("collection_move", "POST", {"collection_id": "@open", "media_item_id": "@song", "position": 1}, "403 403 422 422 422"),
-    ("collection_reorder", "POST", {"collection_id": "@open", "media_item_ids": ["@song"]}, "403 403 404 404 404"),
     ("collection_rating", "POST", {"collection_id": "@open", "rating": 4}, "403 403 200 200 200"),
     ("collection_artwork", "POST", {"collection_id": "@open", "action": "remove"}, "403 403 404 404 404"),
     ("imports", "GET", {}, "200 200 200 200 200"),
@@ -126,7 +129,7 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("admin_activity", "GET", {}, "403 403 403 200 200"),
     ("admin_indexing_status", "GET", {}, "403 403 403 200 200"),
     ("admin_title_folders", "GET", {}, "403 403 403 200 200"),
-    ("admin_title_folder_works", "GET", {"folder": "Firefly"}, "403 403 403 200 200"),
+    ("admin_title_folder_works", "GET", {"folder": "Fernway"}, "403 403 403 200 200"),
     ("admin_title_lookups", "GET", {}, "403 403 403 200 200"),
     ("admin_title_folder_decide", "POST", {"folder": "Nowhere", "decision": "skip"}, "403 403 403 422 422"),
     ("admin_title_lookup_decide", "POST", {"lookup_id": "@gone", "decision": "skip"}, "403 403 403 422 422"),
@@ -169,7 +172,7 @@ def world(database: Any, library: Any) -> dict[str, int]:
     database.execute("UPDATE users SET profile_public = 0 WHERE id = %s", (keeper,))
     things = {
         "song": database.item_id(SONGS[0]), "film": database.item_id(FILMS[0]),
-        "songs": database.directory_id("Abba", "music"), "films": database.directory_id("Firefly", "movies"),
+        "songs": database.directory_id("Abel", "music"), "films": database.directory_id("Fernway", "movies"),
         "gone": GONE, "boss": database.value("SELECT id FROM users WHERE username = 'owner'"), "keeper": keeper,
     }
     for name, shared in (("hers", 0), ("open", 1)):
@@ -205,9 +208,24 @@ def test_every_action_answers_each_kind_of_account_as_the_table_says(bridge_http
 
 
 def test_the_table_has_a_line_for_every_action() -> None:
-    script = (PHP_INTEGRATION / "stage" / "bridge.php").read_text(encoding="utf-8")
-    known = {action for action, *_rest in TABLE} | {"login", "logout"}
-    assert set(re.findall(r"\$action === '([a-z0-9_]+)'", script)) == known
+    asked = php("out(array_map(static fn (array $rule): array => [$rule[0], $rule[1]], Actions::TABLE));")
+    assert {action for action, *_rest in TABLE} | {"login", "logout"} == set(asked)
+    for action, method, _sent, statuses in TABLE:
+        guest, musician, listener, *operators = statuses.split()
+        assert method == asked[action][0], action
+        if asked[action][1] == "admin":
+            assert (guest, musician, listener) == ("403", "403", "403"), action
+        if asked[action][1] == "person":
+            assert guest == "403" and "403" not in (musician, listener, *operators), action
+
+
+def test_the_page_calls_every_action_and_no_other() -> None:
+    called = {("health",)}
+    for script in (Path(__file__).resolve().parents[1] / "frontend" / "src").rglob("*.ts"):
+        if "visualizations" not in script.parts and not script.name.endswith(".test.ts"):
+            text = script.read_text(encoding="utf-8")
+            called |= set(CALLED.findall(text))
+    assert {name for names in called for name in names if name} == set(php("out(Actions::TABLE);"))
 
 
 def test_a_library_closed_to_a_group_is_closed_at_every_door_and_for_that_reason(bridge_http, bridge_db, bridge_library) -> None:
@@ -223,7 +241,7 @@ def test_a_library_closed_to_a_group_is_closed_at_every_door_and_for_that_reason
         client.get("browse", kind="movies"), client.get("library_filters", kind="movies"), client.get("up_next", media_item_id=film),
         client.get("item", kind="movies", id=film),
         client.get("queue", kind="movies", directory_id=folder), client.get("preview", media_item_id=film),
-        client.post("search_archive", {"kind": "movies", "directory_id": folder, "query": "firefly"}),
+        client.post("search_archive", {"kind": "movies", "directory_id": folder, "query": "fernway"}),
         client.post("directory_archive", {"kind": "movies", "directory_id": folder}), client.post("archive", {"media_item_ids": [film]}),
         client.post("file", {"media_item_id": film, "inline": True}), client.post("file", {"media_item_id": film, "inline": False}),
         client.post("stereo", {"media_item_id": film}), client.post("rating", {"media_item_id": film, "rating": 4}),
@@ -234,7 +252,7 @@ def test_a_library_closed_to_a_group_is_closed_at_every_door_and_for_that_reason
 
 
 def test_what_gives_lasting_access_asks_for_the_password_again(bridge_http, bridge_db, bridge_library) -> None:
-    """A minute at an open panel was enough to make a second owner, and with it to lock out the first."""
+    """A minute at an open panel is not enough to make a second owner."""
     things = world(bridge_db, bridge_library)
     pair = {"password": TEST_PASSWORD, "password_confirm": TEST_PASSWORD}
     listener = bridge_db.value("SELECT id FROM users WHERE username = 'listener'")
@@ -255,7 +273,7 @@ def test_what_gives_lasting_access_asks_for_the_password_again(bridge_http, brid
     assert client.post("admin_settings", {"registration_enabled": False, "download_rate_limit": 5}).status == 200
     assert client.post("admin_user_delete", {"user_id": things["keeper"], "dry_run": True}).status == 200
 
-    assert client.confirm("wrong").status == 422 and client.confirm().json["expires_in"] == 600
+    assert client.confirm("wrong").status == 422 and client.confirm().status == 200
     assert [client.post(*one).status for one in lasting] == [201, 200, 200, 200, 200, 200]
     bridge_http.edit_session(client, r"confirmed_until\|i:\d+", "confirmed_until|i:1")
     assert client.post("admin_user_twofa_reset", {"user_id": listener}).json["error"] == "confirm_password"
@@ -319,7 +337,7 @@ def test_a_hidden_profile_is_nobody_elses_and_a_public_one_is_everybodys(bridge_
 
 def test_nothing_but_signing_in_answers_a_stranger(bridge_http, bridge_db, bridge_library) -> None:
     things = world(bridge_db, bridge_library)
-    open_to_all = {action for action, *_rest in TABLE[:12]}
+    open_to_all = {action for action, *_rest in TABLE[:13]}
     stranger = bridge_http.client()
     assert stranger.get("auth_state").status == 200
     for action, method, sent, _statuses in TABLE:
