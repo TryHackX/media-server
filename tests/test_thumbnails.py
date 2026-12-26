@@ -260,10 +260,10 @@ def test_an_image_is_shown_smaller_and_a_small_one_as_it_is(tmp_path: Path, app_
     config = replace(app_config, thumbnails=_config(tmp_path), stereo=replace(app_config.stereo, ffmpeg_path=ffmpeg_binary()),
                      transfer=replace(app_config.transfer, chunk_size=1024 * 1024))
     with TestClient(create_app(config)) as client:
-        def picture(name: str):
+        def picture(name: str, size: str = ""):
             token = seal_grant(key=config.security.transfer_key, kind="file", items=[GrantItem(root="music", path=name)], download_name=name,
                                disposition="inline", purpose="thumb", ttl_seconds=300, now=int(time.time()))
-            return client.get(f"/v1/thumbnails/{token}")
+            return client.get(f"/v1/thumbnails/{token}{size}")
 
         for name, size in (("100%d poster.png", (640, 960)), ("wide.png", (700, 500))):
             answer = picture(name)
@@ -274,6 +274,38 @@ def test_an_image_is_shown_smaller_and_a_small_one_as_it_is(tmp_path: Path, app_
             assert picture(name).headers["etag"] == answer.headers["etag"]
         for name in ("small.jpg", "broken.png"):
             assert picture(name).content == (media_root / name).read_bytes(), name
+
+        # And smaller still for a card, from the image itself when that is small enough to be shown whole.
+        for name, size in (("100%d poster.png", (480, 720)), ("wide.png", (480, 343))):
+            answer = picture(name, "?size=small")
+            (tmp_path / "seen.jpg").write_bytes(answer.content)
+            assert _size(tmp_path / "seen.jpg")[0] == size[0] and abs(_size(tmp_path / "seen.jpg")[1] - size[1]) <= 1, name
+            assert picture(name, "?size=small").headers["etag"] == answer.headers["etag"]
+        assert picture("broken.png", "?size=small").content == (media_root / "broken.png").read_bytes()
+
+
+def test_the_night_makes_what_is_missing_the_newest_first_and_stops_in_time(bridge_db, bridge_library, app_config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    config = replace(app_config, database=bridge_db.config, roots={"movies": bridge_library.root_path("movies")}, thumbnails=_config(tmp_path),
+                     stereo=replace(app_config.stereo, ffmpeg_path="ffmpeg"))
+    bridge_library.scan("movies", "movies", ["Dawny.mkv", "Nowy.mkv", "Bez obrazu.mkv", "Zniknie.mkv", "Tekst.srt"])
+    bridge_db.execute("UPDATE media_items SET created_at = DATE_SUB(created_at, INTERVAL id DAY)")
+    bridge_db.execute("UPDATE media_items SET created_at = CURRENT_TIMESTAMP(6) WHERE relative_path = 'Nowy.mkv'")
+    (config.roots["movies"] / "Zniknie.mkv").unlink()
+    asked: list[str] = []
+
+    async def small(item: ResolvedItem, settings: ThumbnailConfig, ffmpeg: str, _semaphore: asyncio.Semaphore) -> ResolvedItem | None:
+        asked.append(item.path.name)
+        whole, *_rest, missing = thumbnails._cache_names(item, settings)
+        name = missing if item.path.name == "Bez obrazu.mkv" else thumbnails.small_name(whole)
+        settings.cache_path.joinpath(name).write_text(f"none\n{ffmpeg}", encoding="utf-8")
+        return None if name == missing else item
+
+    monkeypatch.setattr(thumbnails, "small_thumbnail", small)
+    assert thumbnails.make_thumbnails(config, minutes=0) == {"made": 0, "without": 0, "away": 0, "remaining": 4}
+    assert thumbnails.make_thumbnails(config) == {"made": 2, "without": 1, "away": 1, "remaining": 0}
+    assert asked[0] == "Nowy.mkv" and sorted(asked) == ["Bez obrazu.mkv", "Dawny.mkv", "Nowy.mkv"]
+    # The next night nothing is asked of the disk with the films but the file that was away.
+    assert thumbnails.make_thumbnails(config) == {"made": 0, "without": 0, "away": 1, "remaining": 0} and len(asked) == 3
 
 
 def _colourfulness(picture: Path) -> float:
@@ -349,7 +381,7 @@ def test_thumbnail_endpoint_serves_a_picture_cached_under_the_former_name(
     assert response.status_code == 200
     assert response.content == b"jpeg-thumbnail"
     assert response.headers["content-type"].startswith("image/jpeg")
-    assert response.headers["cache-control"].startswith("private, max-age=3600")
+    assert response.headers["cache-control"].startswith("private, max-age=86400")
 
 
 def test_thumbnail_endpoint_returns_cacheable_204_without_available_thumbnail(

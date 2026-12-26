@@ -122,12 +122,32 @@ final class Context
 
     public function transfers(): CatalogTransferGateway
     {
-        return new CatalogTransferGateway($this->database, $this->value('transfer', 'key'), (string) ($this->config['transfer']['base_url'] ?? '/media-transfer'));
+        return new CatalogTransferGateway($this->database, $this->value('transfer', 'key'), (string) ($this->config['transfer']['base_url'] ?? '/media-transfer'), $this->downloadRate());
+    }
+
+    /**
+     * How fast this visitor may download: megabits of the settings as bytes a second. At home the way out of the house is
+     * not used, so there is no limit.
+     *
+     * @return array{0:int,1:int}
+     */
+    private function downloadRate(): array
+    {
+        if (TrustedProxy::isAtHome($this->clientAddress)) {
+            return [0, 0];
+        }
+        $settings = new AppSettings($this->database);
+        return array_map(static fn (string $name): int => max(0, (int) $settings->storedSetting($name, '0')) * 125000, AppSettings::DOWNLOAD_SPEEDS);
     }
 
     public function service(): MediaService
     {
         return new MediaService((string) ($this->config['transfer']['internal_url'] ?? 'http://127.0.0.1:8765'), $this->value('transfer', 'key'));
+    }
+
+    public function alerts(): AccountAlerts
+    {
+        return new AccountAlerts($this->database, $this->mailer(), $this->twoFactor);
     }
 
     public function deviceLogins(): DeviceLogins

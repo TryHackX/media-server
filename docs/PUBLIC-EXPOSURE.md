@@ -1,6 +1,6 @@
 # Where the server can be reached from
 
-There are four ways. The installer sets up each of them: on Windows the wizard, on its “Access” page, on Debian `zainstaluj-debian.sh`. Here is
+There are four ways. The installer sets up each of them: on Windows the wizard, on its “Access” page, on Debian `install-debian.sh`. Here is
 what the installer sets then, why, and how to do it by hand.
 
 | Way | Who ends HTTPS | What a visitor sees |

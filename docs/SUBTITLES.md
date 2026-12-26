@@ -4,12 +4,21 @@ How the server makes subtitles, and what to watch when changing it. The code in 
 `sidecars.py` (files beside it), `webvtt.py` (text), `subtitle_pictures.py` (pictures), `subtitle_jobs.py` (the background work). What is
 ready lies in `runtime/subtitles`.
 
+Subtitles that come too early or too late are moved on the page, half a second at a press, and the server keeps by how much for the film, the track
+and the account (`SubtitleShifts.php`). Text is then asked for from that much earlier or later in the film (`shiftedStart` in
+`viewer/addresses.ts`), so the line on screen at the start of a stream is there as well; pictures only follow a moved clock. Subtitles that run away
+more and more need another frame rate, and this does not help them.
+
 ## Where they come from
 
 - **Text inside a film or beside it** is turned into WebVTT. A file beside the film has to be an ordinary file: a link is skipped,
   because FFmpeg would follow it anywhere.
 - **Pictures** (PGS, VobSub, DVB) are drawn into PNG files with a list of times, and the player lays them over the film.
 - **`.sub`** is taken only when it is MicroDVD text. It counts in frames, so the film's rate is part of the name of the finished file.
+
+A film played as it is has the text files that lie beside it as well (`viewer/beside.ts`), in the browser's own player: a ticket with the purpose
+`subs` opens those and nothing else, and no film is converted for them. Subtitles inside the film, and pictures, need compatibility mode, because
+they would have to be read out of the whole film.
 
 ## Rules
 

@@ -18,6 +18,16 @@ final class AccountMail
                 . "The link works for {hours} hours and only once.\n"
                 . "If it is not you who is making the account, ignore this message. Nothing happens without the click.\n"],
         ],
+        'password' => [
+            'pl' => ['Link do nowego hasła', "Cześć {name},\n\n"
+                . "Aby ustawić nowe hasło w bibliotece TryHackX Media, otwórz poniższy link:\n\n{link}\n\n"
+                . "Link jest ważny {minutes} minut i można go użyć jeden raz.\n"
+                . "Jeżeli to nie Ty prosisz o nowe hasło, zignoruj tę wiadomość. Obecne hasło działa dalej.\n"],
+            'en' => ['A link for a new password', "Hello {name},\n\n"
+                . "To set a new password in the TryHackX Media library, open this link:\n\n{link}\n\n"
+                . "The link works for {minutes} minutes and only once.\n"
+                . "If it is not you who asked for a new password, ignore this message. Your present password still works.\n"],
+        ],
         'name_taken' => [
             'pl' => ['Ta nazwa użytkownika jest zajęta', "Cześć,\n\n"
                 . "Ktoś (zapewne Ty) próbował założyć konto „{name}” w bibliotece TryHackX Media z tym adresem e-mail.\n"
@@ -47,6 +57,20 @@ final class AccountMail
                 . "An account called \"{name}\" was made in the TryHackX Media library with this e-mail address, and it is waiting to be confirmed.\n"
                 . "Open the link in the message before this one, or ask for a new one on the sign-in page (\"No activation link?\"):\n\n{link}\n\n"
                 . "If the account is not yours, do nothing. Left unconfirmed it goes away by itself, and then you can make your own.\n"],
+        ],
+        'server_trouble' => [
+            'pl' => ['Serwer potrzebuje Twojej uwagi', "Cześć {name},\n\n"
+                . "Od co najmniej dnia coś nie działa na serwerze TryHackX Media:\n\n{what}\n\n"
+                . "Więcej jest w panelu, na zakładce Przegląd:\n\n{link}\n\n"
+                . "O tej samej rzeczy nie napiszemy drugi raz. Dostaniesz jeszcze list, gdy wszystko wróci do normy.\n"],
+            'en' => ['The server needs your attention', "Hello {name},\n\n"
+                . "For a day or more something has not been working on the TryHackX Media server:\n\n{what}\n\n"
+                . "The panel says more, under Overview:\n\n{link}\n\n"
+                . "You will not be told of the same thing twice. One more letter comes when it is all right again.\n"],
+        ],
+        'server_well' => [
+            'pl' => ['Serwer znowu działa jak trzeba', "Cześć {name},\n\nTo, o czym pisaliśmy, już działa:\n\n{what}\n\nPanel: {link}\n"],
+            'en' => ['The server works as it should again', "Hello {name},\n\nWhat we wrote about works again:\n\n{what}\n\nThe panel: {link}\n"],
         ],
         'address_of_another' => [
             'pl' => ['Ten adres ma już konto', "Cześć {name},\n\n"
@@ -99,6 +123,48 @@ final class AccountMail
             'why' => "This summary is sent once a week, because the account asks for it.\nIt can be switched off in \"My account\"."],
     ];
 
+    /** What happened to an account, line by line; no letter about it has a link, for a link is what a forged one would have. */
+    private const CHANGED = [
+        'pl' => [
+            'subject' => 'Zmiana na Twoim koncie',
+            'text' => "Cześć {name},\n\nNa Twoim koncie w bibliotece TryHackX Media coś się zmieniło:\n\n{what}\n\nKiedy: {when}\nSkąd: {who}\n\n"
+                . "Jeżeli to Ty albo ktoś, kogo o to prosisz, nic nie rób.\n"
+                . "Jeżeli nie, wejdź na stronę tak jak zwykle, zmień hasło i w „Moje konto” wyloguj pozostałe urządzenia.\n"
+                . "Gdy nie możesz się zalogować, od razu daj znać administratorowi serwera.\n\nW tym liście celowo nie ma żadnego linku.\n",
+            'own' => 'z tego konta', 'other' => 'z panelu administratora',
+            'password' => 'Hasło zostało zmienione.', 'address' => 'Adres e-mail został zmieniony.',
+            'factor_on' => 'Weryfikacja dwuetapowa została włączona.', 'factor_off' => 'Weryfikacja dwuetapowa została wyłączona.',
+            'admin_now' => 'Konto dostało prawa administratora.', 'super_admin_now' => 'Konto dostało prawa superadministratora.',
+            'only_user' => 'Konto nie ma już praw administratora.', 'only_admin' => 'Konto nie ma już praw superadministratora, tylko administratora.',
+        ],
+        'en' => [
+            'subject' => 'A change of your account',
+            'text' => "Hello {name},\n\nSomething has changed in your account in the TryHackX Media library:\n\n{what}\n\nWhen: {when}\nFrom: {who}\n\n"
+                . "If it was you, or somebody you asked, do nothing.\n"
+                . "If not, open the site the way you always do, change the password, and under \"My account\" sign the other devices out.\n"
+                . "If you cannot sign in, tell the administrator of the server at once.\n\nThere is no link in this letter, on purpose.\n",
+            'own' => 'this account', 'other' => 'the administrator\'s panel',
+            'password' => 'The password has been changed.', 'address' => 'The e-mail address has been changed.',
+            'factor_on' => 'Two-step verification has been switched on.', 'factor_off' => 'Two-step verification has been switched off.',
+            'admin_now' => 'The account has been given an administrator\'s rights.', 'super_admin_now' => 'The account has been given a super administrator\'s rights.',
+            'only_user' => 'The account no longer has an administrator\'s rights.', 'only_admin' => 'The account no longer has a super administrator\'s rights, only an administrator\'s.',
+        ],
+    ];
+
+    /**
+     * @param list<string> $what keys of CHANGED
+     * @param bool $own whether it was done from the account itself
+     * @return array{0:string,1:string} subject and text
+     */
+    public static function accountChanged(string $language, string $username, array $what, bool $own, string $when): array
+    {
+        $words = self::CHANGED[$language];
+        return [$words['subject'], self::filled($words['text'], [
+            'name' => $username, 'when' => $when, 'who' => $words[$own ? 'own' : 'other'],
+            'what' => implode("\n", array_map(static fn (string $one): string => '  · ' . $words[$one], $what)),
+        ])];
+    }
+
     /** The language a letter is written in, of a value from a request or from an account's preferences. */
     public static function language(mixed $wanted): string
     {
@@ -112,7 +178,7 @@ final class AccountMail
     }
 
     /**
-     * @param array<string, string|int> $values what stands for `{name}`, `{link}` and `{hours}`
+     * @param array<string, string|int> $values what stands for `{name}`, `{link}`, `{hours}` and `{minutes}`
      * @return array{0:string,1:string} subject and text
      */
     public static function letter(string $which, string $language, array $values): array

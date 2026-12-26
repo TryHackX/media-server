@@ -15,10 +15,12 @@ import type {
   AccountEntrySort,
   ActiveSession,
   ActivityPage,
-  SubtitleCacheStatus,
+  Duplicates,
+  HealthRow, SubtitleCacheStatus,
   AdminSettings,
   AdminData,
   ArchiveTransfer,
+  BackupState,
   CollectionItemSort,
   CollectionPage,
   CollectionQueueFavorite,
@@ -32,6 +34,8 @@ import type {
   FileTransfer,
   GuestLink,
   GuestLinkRow,
+  GuestTarget,
+  HouseLinkRow,
   HomeData,
   ImportStatus,
   PendingImport,
@@ -62,7 +66,8 @@ import type {
   UserPreferences,
   UserRole
 } from "./types";
-import type { RememberedTracks } from "./viewer/track-choice";
+import type { OriginalFilm } from "./viewer/beside";
+import type { RememberedTracks, SubtitleShift, TrackWords } from "./viewer/track-choice";
 
 export { ApiError, failureText, isAborted } from "./failure";
 
@@ -316,6 +321,16 @@ export async function resetUserTwoFactor(userId: number): Promise<boolean> {
   return response.removed;
 }
 
+/** Asks for a link for a new password by mail. The answer never says whether the address has an account. */
+export async function forgottenPassword(email: string): Promise<void> {
+  await post<{ success: true }>("password_forgotten", { email });
+}
+
+/** Whose password the link sets; with a new password, sets it. */
+export async function passwordByLink(token: string, password?: string, again?: string): Promise<string> {
+  return (await post<{ username: string }>("password_link", { token, ...(password === undefined ? {} : { password, password_confirm: again }) })).username;
+}
+
 export async function signUp(
   username: string,
   email: string,
@@ -430,9 +445,18 @@ export async function getLibraryFilters(kind: LibraryKind): Promise<LibraryFilte
 }
 
 /** The picture of a file. `revision` names the cover somebody gave it, so that another one has another address. */
-export function previewUrl(mediaItemId: number, revision?: string | null): string {
-  const query = new URLSearchParams({ action: "preview", media_item_id: String(mediaItemId), ...(revision ? { revision } : {}) });
+export function previewUrl(mediaItemId: number, revision?: string | null, small = false): string {
+  const query = new URLSearchParams({ action: "preview", media_item_id: String(mediaItemId), ...(revision ? { revision } : {}), ...(small ? { small: "1" } : {}) });
   return `${apiBase}?${query}`;
+}
+
+/**
+ * The same for a card, as attributes of an image: the browser takes the small copy where it is enough. On a phone a card is
+ * `onPhone` wide, said a little short of the truth so that a sharp screen settles for the small one too.
+ */
+export function cardPicture(mediaItemId: number, revision?: string | null, onPhone = "40vw"): { src: string; srcset: string; sizes: string } {
+  const src = previewUrl(mediaItemId, revision);
+  return { src, srcset: `${previewUrl(mediaItemId, revision, true)} 480w, ${src} 960w`, sizes: `(max-width: 40rem) ${onPhone}, 20rem` };
 }
 
 /** `keepalive` lets a request outlive the page that started it — the browser finishes it after the tab is gone. */
@@ -456,9 +480,19 @@ export async function createFileTransfer(mediaItemId: number, inline: boolean): 
   return response.transfer;
 }
 
+/** A film played as it is, with what the server knows of the subtitle files beside it. */
+export function createOriginalFilm(mediaItemId: number): Promise<{ transfer: FileTransfer } & OriginalFilm> {
+  return post("file", { media_item_id: mediaItemId, inline: true });
+}
+
 /** A film's ticket for compatibility mode, and the tracks this account watches the film's folder with. */
-export function createStereoTransfer(mediaItemId: number): Promise<{ transfer: FileTransfer; tracks: RememberedTracks }> {
+export function createStereoTransfer(mediaItemId: number): Promise<{ transfer: FileTransfer; tracks: RememberedTracks; shifts?: SubtitleShift[] }> {
   return post("stereo", { media_item_id: mediaItemId });
+}
+
+/** Subtitles made for another release of this film come this much later (or earlier) for this account from now on. */
+export async function rememberShift(mediaItemId: number, track: TrackWords, shiftMs: number): Promise<void> {
+  await post("subtitle_shift", { media_item_id: mediaItemId, track, shift_ms: shiftMs }, { background: true });
 }
 
 /** What the next film of the folder is to start with. */
@@ -531,17 +565,28 @@ export async function rateCollection(
 }
 
 /**
- * Hand one folder or one playlist to somebody without an account. The token comes back exactly once — it is stored
+ * Hand one folder, playlist, film or track to somebody without an account. The token comes back exactly once — it is stored
  * only as a hash, so a link that is not copied now cannot be recovered later, only reissued.
  */
 export async function createGuestLink(request: {
-  target_kind: "directory" | "collection";
+  target_kind: GuestTarget;
   target_id: number;
   days: number;
   max_downloads: number;
+  /** Empty for none. */
+  password: string;
 }): Promise<GuestLink> {
   const response = await post<{ link: GuestLink }>("guest_link_create", request);
   return response.link;
+}
+
+/** Everybody's links, for the administrator: those that still open something, or all of them. */
+export async function getHouseLinks(open: boolean, page: number): Promise<{ links: HouseLinkRow[]; total: number }> {
+  return request(`${apiBase}?${new URLSearchParams({ action: "admin_guest_links", open: open ? "1" : "0", page: String(page) })}`);
+}
+
+export async function closeHouseLink(linkId: number): Promise<void> {
+  await post<{ success: true }>("admin_guest_link_revoke", { link_id: linkId });
 }
 
 /** The links this account handed out: every one that still opens something, and the last `limit` of the others. */
@@ -905,15 +950,13 @@ export async function setFavorites(mediaItemIds: number[], favorite: boolean): P
   return (await post<{ changed: number[] }>("favorites", { media_item_ids: mediaItemIds, favorite })).changed;
 }
 
-/** Null is the genre the file itself names. */
-export interface GenreChange {
-  genre: string | null;
-  media_item_ids: number[];
-}
+/** The words the files of an album share. Null is what the file itself says, and empty is none. */
+export type SharedWords = Partial<Record<"artist" | "album" | "year" | "genre", string | null>>;
+export type Correction = SharedWords & { media_item_ids: number[] };
 
-/** Gives files a genre; the answer takes it back. */
-export async function setGenres(changes: GenreChange[]): Promise<GenreChange[]> {
-  return (await post<{ before: GenreChange[] }>("genres", { changes })).before;
+/** Gives many files the same words; the answer takes it back. */
+export async function correctMany(changes: Correction[]): Promise<Correction[]> {
+  return (await post<{ before: Correction[] }>("corrections", { changes })).before;
 }
 
 export async function setCollectionShared(collectionId: number, shared: boolean): Promise<void> {
@@ -1126,6 +1169,13 @@ export async function releaseStepUp(subject: string): Promise<StepUpSubject[]> {
   return response.stepup;
 }
 
+/** How checking one folder ended: `started` is still at it. */
+export interface FolderCheck { status: "completed" | "started" | "already_running" | "failed"; new?: number; updated?: number; moved?: number; missing?: number }
+
+export async function checkFolder(kind: LibraryKind, directoryId: number): Promise<FolderCheck> {
+  return (await post<{ scan: FolderCheck }>("admin_scan", { kind, directory_id: directoryId })).scan;
+}
+
 export async function startCatalogScan(root: string, kind: string): Promise<void> {
   await post<{ scan: { status: string; root: string } }>("admin_scan", { root, kind });
 }
@@ -1133,6 +1183,18 @@ export async function startCatalogScan(root: string, kind: string): Promise<void
 export async function startMetadataWorker(limit: number): Promise<{ status: string }> {
   const response = await post<{ metadata: { status: string } }>("admin_metadata", { limit });
   return response.metadata;
+}
+
+export async function askForBackup(operation: "start" | "status"): Promise<BackupState> {
+  return (await post<{ backup: BackupState }>("admin_backup", { operation })).backup;
+}
+
+export async function getServerHealth(): Promise<HealthRow[]> {
+  return (await request<{ health: { rows: HealthRow[] } }>(`${apiBase}?action=admin_health`)).health.rows;
+}
+
+export async function getDuplicates(page: number): Promise<Duplicates> {
+  return (await request<{ duplicates: Duplicates }>(`${apiBase}?action=admin_duplicates&page=${page}`)).duplicates;
 }
 
 /**
@@ -1175,15 +1237,18 @@ export async function startSubtitleCache(payload: { root: string; mode: "missing
  * The permission group is the single source of truth for an account's rights;
  * the "guest" nature of an account is simply membership of the system guest group.
  */
+/** Makes an account: with a password, or for somebody who sets their own through the link in the answer. */
 export async function createUser(payload: {
   username: string;
-  password: string;
-  password_confirm: string;
   role: UserRole;
   permission_group_id: number;
-}): Promise<number> {
-  const response = await post<{ success: true; id: number }>("admin_user_create", payload);
-  return response.id;
+} & ({ password: string; password_confirm: string } | { invite: true })): Promise<string | undefined> {
+  return (await post<{ success: true; id: number; link?: string }>("admin_user_create", payload)).link;
+}
+
+/** A new link through which somebody sets the password of their account; the one before it stops working. */
+export async function makePasswordLink(userId: number): Promise<string> {
+  return (await post<{ link: string }>("admin_user_password_link", { user_id: userId })).link;
 }
 
 export async function updateUser(payload: {

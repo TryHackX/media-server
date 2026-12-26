@@ -741,6 +741,28 @@
   }
 
   /* --- Indexing --- */
+  .admin-health {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+    margin: 0;
+    padding: 0;
+    gap: var(--space-3) var(--space-6);
+    list-style: none;
+  }
+
+  .admin-health__row {
+    display: grid;
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-3);
+    padding-block: var(--space-2);
+  }
+
+  .admin-health__row p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
   .admin-failures {
     min-width: 0;
     border: 1px solid var(--color-border);
@@ -777,6 +799,10 @@
     gap: var(--space-2) var(--space-4);
     padding-block: var(--space-3);
     border-top: 1px solid var(--color-border);
+  }
+
+  .admin-failures__list:first-child > .admin-failures__row:first-child {
+    border-top: 0;
   }
 
   .admin-failures__row.is-resolved {

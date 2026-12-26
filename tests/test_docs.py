@@ -20,9 +20,9 @@ NOT_IN_GIT = re.compile(r"config/(?:config\.(?:local|migrate)\.toml|origin|insta
 #: Files of other projects, and the ones a person, a build or the installer makes.
 ELSEWHERE = {"dump.sql", "vps-setup.sh", "LICENSE.md", "npm.md", "MossBall.ts", "Flame.ts", "AuroraWaves.ts", "GlowSphere.ts", "ParticlesStream.ts", "InsideQuantum.ts", "name-plugin.ts", "config.local.php"}
 SCRIPTS = {
-    "install.py": ["scripts/install.py"], "release-debian.sh": ["scripts/release-debian.sh"], "install-debian.sh": ["scripts/install-debian.sh"],
+    "install.py": ["scripts/install.py"], "release-debian.sh": ["scripts/release-debian.sh"],
     "check.py": ["scripts/check.py"], "secret-backup.py": ["scripts/secret-backup.py"], "package-release.py": ["scripts/package-release.py"],
-    "lock-deps.py": ["scripts/lock-deps.py"], "zainstaluj-debian.sh": ["zainstaluj-debian.sh", *(str(path.relative_to(ROOT)) for path in (ROOT / "installer/debian/lib").glob("*.sh"))],
+    "lock-deps.py": ["scripts/lock-deps.py"], "install-debian.sh": ["install-debian.sh", *(str(path.relative_to(ROOT)) for path in (ROOT / "installer/debian/lib").glob("*.sh"))],
 }
 
 

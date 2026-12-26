@@ -11,6 +11,7 @@ import { convertedUrl } from "../shared/audio-kinds";
 import { loadLanguage, t, tn, visitorLanguage } from "../shared/i18n";
 import { RenewedSource } from "../shared/renewed-source";
 import { walkWithArrows } from "../shared/spatial-nav";
+import type { GuestTarget } from "../shared/types";
 
 // A visitor has no account to read a language from, so this page follows the browser, exactly as the sign-in page does.
 primeIconFont();
@@ -35,7 +36,7 @@ interface GuestItem {
 
 interface GuestView {
   label: string;
-  target_kind: "directory" | "collection";
+  target_kind: GuestTarget;
   expires_at: string;
   max_downloads: number;
   downloads_used: number;
@@ -43,6 +44,8 @@ interface GuestView {
   /** How many files the link covers; the list stops earlier when `truncated`. */
   total?: number;
   truncated?: boolean;
+  /** What to show with every file of a link that asked for a password. */
+  pass?: string;
 }
 
 interface GuestTransfer {
@@ -59,12 +62,14 @@ function takeKey(): string {
 }
 const token = takeKey();
 
+let pass: string | undefined;
+
 async function ask<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
   const response = await reach(`${apiBase}?action=${action}`, {
     method: "POST",
     credentials: "omit",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify({ token, ...payload })
+    body: JSON.stringify({ token, pass, ...payload })
   });
   if (!response.ok) {
     const refusal = await response.json().catch(() => ({}));
@@ -75,6 +80,38 @@ async function ask<T>(action: string, payload: Record<string, unknown> = {}): Pr
 
 function transfer(itemId: number, inline: boolean): Promise<{ transfer: GuestTransfer }> {
   return ask<{ transfer: GuestTransfer }>("guest_file", { media_item_id: itemId, inline });
+}
+
+/** Asks for the password of the link until one is right. */
+function unlock(host: HTMLElement): Promise<GuestView> {
+  const password = el("input", { className: "input", attrs: { type: "password", required: true, autocomplete: "off", "aria-label": t("Hasło") } });
+  const open = el("button", { className: "button button--primary", attrs: { type: "submit" } }, t("Otwórz"));
+  const status = el("p", { className: "form-status is-error", attrs: { role: "status" } });
+  const form = el("form", { className: "guest-password" },
+    el("h1", { text: t("Ten link jest chroniony hasłem") }),
+    el("p", { className: "muted", text: t("Hasło zna osoba, która dała Ci ten link.") }),
+    el("div", { className: "guest-password__row" }, password, open), status);
+  host.replaceChildren(form);
+  password.focus();
+  return new Promise((opened, refused) => {
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      open.disabled = true;
+      ask<{ guest: GuestView }>("guest", { password: password.value }).then(({ guest }) => {
+        form.remove();
+        opened(guest);
+      }, (error: unknown) => {
+        open.disabled = false;
+        if (error instanceof ApiError && error.status === 404) {
+          form.remove();
+          refused(error);
+          return;
+        }
+        status.textContent = error instanceof ApiError && error.status === 401 ? t("To nie jest hasło do tego linku.") : failureText(error, t("Nie udało się otworzyć linku."));
+        password.select();
+      });
+    });
+  });
 }
 
 export async function mount(): Promise<void> {
@@ -88,7 +125,11 @@ export async function mount(): Promise<void> {
 
   let view: GuestView;
   try {
-    view = (await ask<{ guest: GuestView }>("guest")).guest;
+    view = await ask<{ guest: GuestView }>("guest").then(({ guest }) => guest, (error: unknown) => {
+      if (error instanceof ApiError && error.status === 401) return unlock(host);
+      throw error;
+    });
+    pass = view.pass;
   } catch (error) {
     host.append(el("div", { className: "notice notice--error", text: failureText(error, t("Ten link wygasł albo nie istnieje.")) }));
     return;
@@ -96,14 +137,18 @@ export async function mount(): Promise<void> {
 
   const status = el("p", { className: "form-status", attrs: { role: "status" } });
   const stage = el("div", { className: "guest-player" });
+  const playingNow = el("p", { className: "guest-player__title" });
+  /** The film or track of a link that opens just one: the page itself is about it, so it needs no list. */
+  const only = view.target_kind === "item" ? view.items[0] : undefined;
+  const details = (item: GuestItem): string => [item.artist, item.duration_ms ? formatDuration(item.duration_ms) : ""].filter(Boolean).join(" · ");
   document.title = `${view.label} · TryHackX Media`;
   const budget = (): string => downloadsText(view.downloads_used, view.max_downloads);
   const total = view.total ?? view.items.length;
   const meta = el("p", { className: "muted", text: [
-    tn(total, { one: "{count} pozycja", few: "{count} pozycje", many: "{count} pozycji" }),
+    only ? details(only) : tn(total, { one: "{count} pozycja", few: "{count} pozycje", many: "{count} pozycji" }),
     t("ważny do {when}", { when: formatDateTime(view.expires_at) }),
     budget()
-  ].join(" · ") });
+  ].filter(Boolean).join(" · ") });
   // The server lists the first part of a large share; say so instead of
   // letting the visitor take it for everything.
   const cut = view.truncated
@@ -165,8 +210,8 @@ export async function mount(): Promise<void> {
       }
       playing = item;
       source.start(playableUrl(item, answer.transfer.url));
-      if (media.parentElement !== stage || stage.childElementCount !== 2) stage.replaceChildren(el("p", { className: "guest-player__title" }), media);
-      stage.firstElementChild!.textContent = item.title;
+      if (media.parentElement !== stage) stage.replaceChildren(...(only ? [] : [playingNow]), media);
+      playingNow.textContent = item.title;
       for (const row of Array.from(host.querySelectorAll<HTMLElement>(".guest-item"))) {
         if (row.dataset.itemId === String(item.id)) row.setAttribute("aria-current", "true");
         else row.removeAttribute("aria-current");
@@ -195,27 +240,32 @@ export async function mount(): Promise<void> {
     }
   };
 
+  const controls = (item: GuestItem): HTMLElement => {
+    const listen = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("play"), el("span", { text: t("Odtwórz") }));
+    listen.addEventListener("click", () => void play(item));
+    const save = view.downloads_used >= view.max_downloads ? null
+      : el("button", { className: "icon-button guest-item__save", attrs: { type: "button", "aria-label": t("Pobierz {title}", { title: item.title }) } }, icon("download"));
+    save?.addEventListener("click", () => void download(item));
+    return el("div", { className: "guest-item__actions" }, listen, save);
+  };
+  const what = only
+    ? only.media_kind === "video" ? t("Udostępniony film") : t("Udostępniony utwór")
+    : view.target_kind === "collection" ? t("Udostępniona playlista") : t("Udostępniony folder");
+
   host.append(
     el("header", { className: "guest-header" },
-      el("span", { className: "eyebrow", text: view.target_kind === "collection" ? t("Udostępniona playlista") : t("Udostępniony folder") }),
+      el("span", { className: "eyebrow", text: what }),
       el("h1", { text: view.label }),
       meta,
       cut,
+      only ? controls(only) : null,
       status
     ),
     stage,
-    el("ol", { className: "guest-list" }, ...view.items.map((item) => {
-      const listen = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("play"), el("span", { text: t("Odtwórz") }));
-      listen.addEventListener("click", () => void play(item));
-      const save = view.downloads_used >= view.max_downloads ? null
-        : el("button", { className: "icon-button guest-item__save", attrs: { type: "button", "aria-label": t("Pobierz {title}", { title: item.title }) } }, icon("download"));
-      save?.addEventListener("click", () => void download(item));
-      return el("li", { className: "guest-item", dataset: { itemId: item.id } },
-        el("div", { className: "guest-item__copy" },
-          el("strong", { text: item.title }),
-          el("span", { text: [item.artist, item.duration_ms ? formatDuration(item.duration_ms) : ""].filter(Boolean).join(" · ") })),
-        el("div", { className: "guest-item__actions" }, listen, save));
-    })),
+    ...(only ? [] : [el("ol", { className: "guest-list" }, ...view.items.map((item) =>
+      el("li", { className: "guest-item", dataset: { itemId: item.id } },
+        el("div", { className: "guest-item__copy" }, el("strong", { text: item.title }), el("span", { text: details(item) })),
+        controls(item))))]),
     el("footer", { className: "guest-footer" },
       el("p", { className: "muted", text: t("Ten link został udostępniony przez właściciela biblioteki. Nie wymaga konta i przestanie działać po upływie ważności.") }))
   );

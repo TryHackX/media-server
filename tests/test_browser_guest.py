@@ -64,6 +64,49 @@ def test_the_key_of_a_link_is_never_part_of_an_address_the_server_sees(shared: N
     assert viewer.page.url == f"{site.url}/guest/#{key}"
 
 
+def test_one_film_is_shared_from_its_card_with_a_code_to_scan(shared: None, site: Site, viewer: Viewer) -> None:
+    site.catalogue()
+    site.database.user("gospodarz")
+    site.database.setting("guest_links_enabled", "1")
+    viewer.sign_in("gospodarz")
+    page = viewer.page
+    page.goto(f"{site.url}/movies/?directory={site.database.directory_id('Dla gościa', 'movies')}")
+    page.locator(".media-card", has_text="Film").first.get_by_role("button", name="Więcej").click()
+    page.get_by_role("menuitem", name="Link dla osoby bez konta").click()
+    page.get_by_role("button", name="Utwórz link").click()
+    address = page.get_by_role("textbox", name="Adres linku")
+    viewer.wait_until(lambda: "/guest/#" in address.input_value(), "nie ma adresu")
+    code = page.get_by_role("img", name="Kod QR do zeskanowania telefonem").bounding_box()
+    assert code is not None and min(code["width"], code["height"]) > 150
+    page.goto(f"{site.url}/guest/{address.input_value().partition('/guest/')[2]}")
+    page.wait_for_selector(".guest-header h1")
+    assert page.locator(".guest-header").inner_text().splitlines()[:2] == ["UDOSTĘPNIONY FILM", "Film"]
+    assert page.locator(".guest-item").count() == 0
+    page.get_by_role("button", name="Odtwórz").click()
+    viewer.wait_until(lambda: _media(viewer)["running"] and _media(viewer)["time"] > 1, "film nie ruszył")
+
+
+def test_a_link_with_a_password_asks_for_it_once(shared: None, site: Site, viewer: Viewer) -> None:
+    site.catalogue()
+    site.database.user("gospodarz")
+    site.database.setting("guest_links_enabled", "1")
+    key = site.runner.run(
+        "$links = new GuestLinks($db);"
+        "out($links->issue(identity($db, 'gospodarz'), ['target_kind' => 'directory', 'target_id' => %d, 'password' => 'sesam'], '')['token']);" % site.database.directory_id("Trzy krótkie", "music")
+    )
+    page = viewer.page
+    page.goto(f"{site.url}/guest/#{key}")
+    password = page.get_by_label("Hasło")
+    password.fill("sezam")
+    password.press("Enter")
+    viewer.wait_until(lambda: "To nie jest hasło" in page.locator(".guest-password").inner_text(), "brak słowa o złym haśle")
+    password.fill("sesam")
+    password.press("Enter")
+    page.wait_for_selector(".guest-item")
+    _press(viewer, "Utwór 1")
+    viewer.wait_until(lambda: _media(viewer)["running"], "utwór nie ruszył mimo hasła")
+
+
 def test_a_guest_hears_a_recording_their_browser_does_not_know(shared: None, site: Site, viewer: Viewer) -> None:
     folder = site.media / "music" / "Dla gościa obce"
     folder.mkdir(parents=True, exist_ok=True)

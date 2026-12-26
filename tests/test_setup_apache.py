@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from media_tools import rules_of
 from setup_harness import CERTS, HTTPD_CONF, SECURE_HOST, STOCK_VHOSTS, WAMP_EXAMPLE, _render
-from test_apache_examples import BROAD_OPEN, NARROW_DENY, _internal_routes
+from test_apache_examples import BROAD_OPEN, NARROW_DENY, _internal_routes, closes
 
 from installer.setup_helper import apacheconf
 
@@ -32,7 +32,7 @@ def test_every_generated_file_keeps_the_examples_guarantees(options: dict[str, o
     broad = next(i for i, line in enumerate(lines) if BROAD_OPEN.search(line))
     assert deny > broad
     for route in ["health", *_internal_routes()]:
-        assert route in lines[deny]
+        assert closes(lines[deny], route)
     assert 'Header always set Cache-Control "no-store" "expr=-z %{resp:Cache-Control}"' in rules_of(text)
     # Loopback HTTP stays possible in every shape: that is how the owner opens http://localhost/.
     assert 'SetEnv TRYHACKX_BRIDGE_ALLOW_HTTP_LOCAL "1"' in rules_of(text)

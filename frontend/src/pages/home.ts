@@ -1,4 +1,4 @@
-import { dismissContinue, dismissHomeCard, failureText, getHome, isAborted, previewUrl, restoreHomeCards } from "../shared/api";
+import { dismissContinue, dismissHomeCard, cardPicture, failureText, getHome, isAborted, previewUrl, restoreHomeCards } from "../shared/api";
 import { appUrl } from "../shared/config";
 import { arrive, el } from "../shared/dom";
 import { formatCount, formatDuration } from "../shared/format";
@@ -151,9 +151,10 @@ function cover(card: HomeCard, className: string, eager = false): HTMLElement {
   const attempt = (): void => {
     const candidate = candidates[index];
     if (!candidate) return;
+    const revision = candidate.id === card.item.id ? card.item.artwork_revision : null;
     const image = el("img", {
       className: `${className}-image`,
-      attrs: { alt: "", loading: eager ? "eager" : "lazy", decoding: "async", src: previewUrl(candidate.id, candidate.id === card.item.id ? card.item.artwork_revision : null) }
+      attrs: { alt: "", loading: eager ? "eager" : "lazy", decoding: "async", ...(eager ? { src: previewUrl(candidate.id, revision) } : cardPicture(candidate.id, revision, "64vw")) }
     });
     image.addEventListener("load", () => visual.classList.add("has-image"), { once: true });
     image.addEventListener("error", () => {

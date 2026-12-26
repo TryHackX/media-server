@@ -347,17 +347,26 @@ export interface GuestLink {
 }
 
 /** One link this account handed out, as its author sees it afterwards. */
+/** What a link for a guest opens; an `item` is one film or track. */
+export type GuestTarget = "directory" | "collection" | "item";
+
 export interface GuestLinkRow {
   id: number;
-  target_kind: "directory" | "collection";
+  target_kind: GuestTarget;
   target_id: number;
   label: string;
+  has_password: boolean;
   max_downloads: number;
   downloads_used: number;
   expires_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
   created_at: string;
+}
+
+/** A link as the administrator sees it: with whose it is. */
+export interface HouseLinkRow extends GuestLinkRow {
+  username: string;
 }
 
 export type DigestFrequency = "off" | "weekly";
@@ -760,6 +769,8 @@ interface AdminScanRow {
   discovered_count: number;
   new_count: number;
   missing_count: number;
+  /** The folders that were looked at; null when it was the whole source. */
+  part?: string | null;
   /** Files and folders the scan stepped over. */
   error_count: number;
   notes: ToldNote[];
@@ -922,6 +933,21 @@ export interface ToldNote {
   detail: string;
 }
 
+/** The copy of the settings, the keys and the database: `ready` when the settings file says where it goes. */
+export interface BackupState { ready: boolean; state: "idle" | "running" | "done" | "failed"; reason: ToldNote | null }
+
+/** One thing that can stop on the server, already in the reader's language. */
+export interface HealthRow { key: string; state: "ok" | "warn" | "bad" | "unknown"; name: string; says: string; detail: string }
+
+/** Files that lie in the library more than once. */
+export interface Duplicates {
+  groups: { size_bytes: number; files: { id: number; root: string; path: string }[] }[];
+  total: number;
+  spare_bytes: number;
+  page: number;
+  has_more: boolean;
+}
+
 /** One file behind the "failed" counter of the metadata queue, with its last reason. */
 export interface AdminMetadataFailure {
   media_item_id: number;
@@ -1059,11 +1085,17 @@ export interface AdminSettings {
   stepup_thresholds?: Partial<Record<StepUpContext, StepUpThreshold>>;
   /** Panel only: administrators without 2FA set it up at their next sign-in. */
   twofa_require_admins?: boolean;
+  account_alerts?: boolean;
   /** Panel only: after how many days without use a browser is signed out. */
   session_idle_days?: number;
   unconfirmed_account_days?: number;
   title_lookup_enabled?: boolean;
   cache_cleaning?: boolean;
+  library_watch?: boolean;
+  library_watch_minutes?: number;
+  download_speed_one?: number;
+  download_speed_all?: number;
+  health_letters?: boolean;
   /** Room for music turned into what browsers play; 0 when nothing is turned. */
   audio_cache_gb?: number;
   /** Global download quota inside download_rate_window_minutes; 0 disables it. */

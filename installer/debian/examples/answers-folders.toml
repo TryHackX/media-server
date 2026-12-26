@@ -1,0 +1,18 @@
+# Answers: another list of folders in an installation that is here already.
+#
+#   sudo bash install-debian.sh --reconfigure folders --answers installer/debian/examples/answers-folders.toml
+#        bash install-debian.sh --dry-run --reconfigure folders --answers installer/debian/examples/answers-folders.toml
+#
+# The list is complete: a folder that is not here is switched off (nothing is deleted), and comes back with its ratings and
+# collections when it is on the list again under the same path.
+
+[[folders]]
+path = "/srv/media/music"
+kind = "music"
+
+[[folders]]
+path = "/srv/media/films"
+kind = "movies"
+
+[options]
+start_scan = true                     # index the new folders at once, in the background

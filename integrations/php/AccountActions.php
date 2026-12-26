@@ -99,7 +99,8 @@ final class AccountActions
             throw new BridgeRequestException('Potwierdzenie hasła nie pasuje.');
         }
         $context = $this->context;
-        $context->accounts->changePassword($identity->userId, $request->text('current_password', ''), $new, $context->clientAddress, $context->sessionPrint());
+        $current = $request->text('current_password', '');
+        $this->watched($identity, static fn () => $context->accounts->changePassword($identity->userId, $current, $new, $context->clientAddress, $context->sessionPrint()));
         $this->logOwnStep($identity, 'user.password_change');
         $context->sessionBridge->revokeOtherSessions(session_id() ?: '', $identity->userId, $identity->userId);
         return ['success' => true, 'guest_links' => (new GuestLinks($context->database))->countOpen($identity->userId)];
@@ -152,7 +153,7 @@ final class AccountActions
             $identity->userId,
             $context->clientAddress,
             $context->deviceCookie,
-            static fn (): ?array => $context->twoFactor->confirmSetup($identity->userId, $code) ?: null
+            fn (): ?array => $this->watched($identity, static fn (): array => $context->twoFactor->confirmSetup($identity->userId, $code)) ?: null
         );
         if ($codes === null) {
             throw new BridgeRequestException('Nieprawidłowy kod.');
@@ -166,7 +167,7 @@ final class AccountActions
     {
         $this->requirePassword($identity, $request->text('current_password', ''));
         $accepted = $this->requireCode($identity, $request);
-        $this->context->twoFactor->disable($identity->userId);
+        $this->watched($identity, fn (): bool => $this->context->twoFactor->disable($identity->userId));
         $this->logOwnStep($identity, 'user.twofa_disable', ['with' => $accepted]);
         return ['twofa' => $this->context->twoFactor->status($identity->userId)];
     }
@@ -236,6 +237,12 @@ final class AccountActions
         $digest = $this->letters();
         $digest->subscribe($identity->userId, $request->text('frequency', 'off'));
         return ['success' => true, 'digest' => $digest->subscription($identity->userId)];
+    }
+
+    /** A change its owner hears of by mail. */
+    private function watched(Identity $identity, callable $change): mixed
+    {
+        return $this->context->alerts()->watch($identity->userId, $identity->userId, $change);
     }
 
     private function profiles(): Profiles

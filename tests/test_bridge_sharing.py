@@ -6,6 +6,7 @@ both sides: what goes through, and what is refused.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -93,6 +94,68 @@ def test_a_link_that_works_can_always_be_withdrawn_however_many_are_closed(bridg
                           (f"link {age}", f"{age}", author, age, age))
     listed = bridge_php.run("$mine = (new GuestLinks($db))->mine(identity($db, 'author')); out([$mine['total'], array_column($mine['links'], 'label')]);")
     assert listed == [56, ["55", *(str(age) for age in range(50))]]
+
+
+def test_a_link_to_one_film_opens_that_film_and_nothing_beside_it(bridge_http, bridge_db, bridge_library) -> None:
+    _catalogue(bridge_db, bridge_library)
+    film, beside = bridge_db.item_id("Dorn (2021)/Dorn (2021).mkv"), bridge_db.item_id("Alder (1979).mkv")
+    bridge_db.tag("Dorn (2021)/Dorn (2021).mkv", title="A title that never ends " * 20)
+    author, visitor = bridge_http.client(), bridge_http.client()
+    assert author.sign_in("author").status == 200
+    made = author.post("guest_link_create", {"target_kind": "item", "target_id": film, "max_downloads": 1})
+    assert made.status == 201 and len(made.json["link"]["label"]) == 191
+    assert bridge_db.value("SELECT target_type FROM audit_log WHERE action = 'guest_link.create'") == "media_item"
+    token = made.json["link"]["token"]
+    opened = visitor.post("guest", {"token": token}).json["guest"]
+    assert (opened["target_kind"], opened["total"], [item["id"] for item in opened["items"]]) == ("item", 1, [film])
+
+    def file(item: int, inline: bool) -> int:
+        return visitor.post("guest_file", {"token": token, "media_item_id": item, "inline": inline}).status
+
+    assert [file(beside, True), file(beside, False), file(film, True), file(film, False), file(film, False)] == [404, 404, 200, 200, 403]
+    # To a program from before 1.7.0 the number of the film is the number of a folder: there the key has to open nothing.
+    assert bridge_db.value("SELECT COUNT(*) FROM guest_links WHERE token_hash = %s", (hashlib.sha256(f"guest|{token}".encode()).digest(),)) == 0
+    bridge_db.execute("UPDATE permission_groups SET can_access_movies = 0 WHERE id = %s", (bridge_db.group_id("user"),))
+    assert visitor.post("guest", {"token": token}).status == 404
+
+
+def test_a_link_with_a_password_opens_to_who_knows_it_and_closes_to_who_guesses(bridge_http, bridge_db, bridge_library) -> None:
+    _catalogue(bridge_db, bridge_library)
+    author, visitor = bridge_http.client(), bridge_http.client()
+    assert author.sign_in("author").status == 200
+    track = {"target_kind": "item", "target_id": bridge_db.item_id("Loose.mp3")}
+    assert author.post("guest_link_create", track | {"password": "abc"}).status == 422
+    token = author.post("guest_link_create", track | {"password": "sesam otwórz się"}).json["link"]["token"]
+    assert author.get("guest_links").json["links"][0]["has_password"] is True
+    assert "sesam" not in str(bridge_db.value("SELECT password_hash FROM guest_links"))
+
+    def ask(**more: str) -> int:
+        return visitor.post("guest", {"token": token, **more}).status
+
+    assert [ask()] + [ask(password="sezam") for _ in range(19)] == [401] * 20
+    opened = visitor.post("guest", {"token": token, "password": "sesam otwórz się"}).json["guest"]
+    file = {"token": token, "media_item_id": opened["items"][0]["id"], "inline": True}
+    assert [visitor.post("guest_file", file | more).status for more in ({}, {"pass": "x" * 43}, {"pass": opened["pass"]})] == [401, 401, 200]
+    # A right one starts the count anew, and twenty wrong ones in a row are the end of the link.
+    assert [ask(password="sezam") for _ in range(21)] == [401] * 20 + [404]
+    assert visitor.post("guest_file", file | {"pass": opened["pass"]}).status == 404
+
+
+def test_an_administrator_sees_every_link_and_closes_one(bridge_http, bridge_db, bridge_library) -> None:
+    _catalogue(bridge_db, bridge_library)
+    bridge_db.user("boss", role="admin")
+    author, other, boss = (bridge_http.client() for _ in range(3))
+    for client, name in ((author, "author"), (other, "other"), (boss, "boss")):
+        assert client.sign_in(name).status == 200
+    folder = {"target_kind": "directory", "target_id": bridge_db.directory_id("Abel", "music")}
+    assert [client.post("guest_link_create", folder).status for client in (author, other, author)] == [201] * 3
+    newest, theirs, _ = boss.get("admin_guest_links").json["links"]
+    assert (newest["username"], theirs["username"], newest["label"]) == ("author", "other", "Abel")
+    assert boss.post("admin_guest_link_revoke", {"link_id": theirs["id"]}).status == 200
+    assert [link["username"] for link in boss.get("admin_guest_links").json["links"]] == ["author", "author"]
+    everything = boss.get("admin_guest_links", open="0", limit=2, page=2).json
+    assert everything["total"] == 3 and len(everything["links"]) == 1
+    assert "other" in bridge_db.value("SELECT details_json FROM audit_log WHERE action = 'guest_link.revoke'")
 
 
 def test_two_guests_at_the_same_moment_do_not_share_the_last_download(bridge_db, bridge_library, bridge_php) -> None:
@@ -219,6 +282,8 @@ def test_who_may_make_a_link_and_to_what(bridge_db, bridge_library, bridge_php) 
         'nobrowse_own_list' => $make('nobrowse', 'collection', $own),
         'musiconly_film_folder' => $make('musiconly', 'directory', FILM_FOLDER),
         'musiconly_music_folder' => $make('musiconly', 'directory', MUSIC_FOLDER),
+        'musiconly_film' => $make('musiconly', 'item', FILM),
+        'musiconly_track' => $make('musiconly', 'item', TRACK),
         'too_long' => $make('author', 'directory', MUSIC_FOLDER, ['days' => 91]),
         'bad_kind' => $make('author', 'file', MUSIC_FOLDER),
         'missing' => $make('author', 'directory', 999999),
@@ -226,7 +291,8 @@ def test_who_may_make_a_link_and_to_what(bridge_db, bridge_library, bridge_php) 
         'links' => (int) $db->query('SELECT COUNT(*) FROM guest_links')->fetchColumn(),
     ]);
     """.replace("MUSIC_FOLDER", str(bridge_db.directory_id("Abel", "music")))
-       .replace("FILM_FOLDER", str(bridge_db.directory_id("Dorn (2021)", "movies"))))
+       .replace("FILM_FOLDER", str(bridge_db.directory_id("Dorn (2021)", "movies")))
+       .replace("FILM)", f"{bridge_db.item_id('Alder (1979).mkv')})").replace("TRACK", str(bridge_db.item_id("Quill/01 - Boatsman.mp3"))))
     assert result["guest_account"]["error"] == "BridgeAuthorizationException"
     assert result["other_private_list"]["error"] == "CatalogItemNotFoundException"
     assert result["other_shared_list"] == {"ok": True, "value": "Shared"}
@@ -235,11 +301,13 @@ def test_who_may_make_a_link_and_to_what(bridge_db, bridge_library, bridge_php) 
     assert result["nobrowse_own_list"] == {"ok": True, "value": "Own"}
     assert result["musiconly_film_folder"]["error"] == "BridgeAuthorizationException"
     assert result["musiconly_music_folder"] == {"ok": True, "value": "Abel"}
+    assert result["musiconly_film"]["error"] == "BridgeAuthorizationException"
+    assert result["musiconly_track"] == {"ok": True, "value": "01 - Boatsman"}
     for key in ("too_long", "bad_kind"):
         assert result[key]["error"] == "BridgeRequestException", key
     assert result["missing"]["error"] == "CatalogItemNotFoundException"
     assert result["cannot_share"]["error"] == "BridgeAuthorizationException"
-    assert result["links"] == 3
+    assert result["links"] == 4
 
 
 def test_the_guest_page_needs_no_session_and_is_given_none(bridge_http, bridge_db, bridge_library, bridge_php) -> None:

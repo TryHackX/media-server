@@ -103,9 +103,8 @@ final class LibraryActions
         if ($own !== null) {
             Response::image($own['mime_type'], $own['image_data']);
         }
-        // For as long as the grant it points at is good, less a margin: a cover drawn again inside that time costs no
-        // request at all.
-        Response::redirect($this->context->transfers()->thumbnail($identity, $itemId)['url'], CatalogTransferGateway::THUMBNAIL_REDIRECT_SECONDS);
+        $small = $request->text('small', '') === '1';
+        Response::redirect($this->context->transfers()->thumbnail($identity, $itemId, $small), CatalogTransferGateway::THUMBNAIL_REDIRECT_SECONDS);
     }
 
     /** @return array<string, mixed> */
@@ -133,9 +132,18 @@ final class LibraryActions
     }
 
     /** @return array<string, mixed> */
-    public function giveGenres(Request $request, Identity $identity): array
+    public function shiftSubtitles(Request $request, Identity $identity): array
     {
-        return (new ArtworkAndTags($this->context->database))->setGenres($identity, $request->fields);
+        $itemId = $request->id('media_item_id');
+        $this->access->assertItem($identity, $itemId, 'video');
+        (new SubtitleShifts($this->context->database))->save($identity, $itemId, $request->fields);
+        return ['success' => true];
+    }
+
+    /** @return array<string, mixed> */
+    public function correct(Request $request, Identity $identity): array
+    {
+        return (new ArtworkAndTags($this->context->database))->correctMany($identity, $request->fields);
     }
 
     /** @return array<string, mixed> */

@@ -205,7 +205,7 @@ function Get-SetupPreviewShots {
         (& $shot '09-progress-failed' 'install' 'progress' { param($s) Set-SetupSampleProgress $s 'apache-test' $true }),
         (& $shot '10-finish' 'install' 'finish' { param($s)
                 Set-SetupSampleAccess $s 'vps'
-                $guide = if ($script:SetupContext.Language -eq 'en') { 'VPS-GUIDE.txt' } else { 'INSTRUKCJA-VPS.txt' }
+                $guide = if ($script:SetupContext.Language -eq 'en') { 'VPS-GUIDE.txt' } else { 'VPS-GUIDE.pl.txt' }
                 $s.Results = @{ BundleDir = 'C:\TryHackX\MediaServer\runtime\vps-bundle'; GuideFile = ('C:\TryHackX\MediaServer\runtime\vps-bundle\' + $guide)
                     ScanStarted = $true; Warnings = (New-Object System.Collections.ArrayList) }
             }),

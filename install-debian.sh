@@ -49,15 +49,16 @@ option_value() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        # The Polish spellings are those of the notes people have from before 1.7.0.
         --lang|--jezyk) option_value "$@"; LANG_CODE="$2"; LANG_GIVEN=1; shift 2 ;;
         --dry-run|--na-probe) DRY_RUN=1; shift ;;
         --answers|--odpowiedzi) option_value "$@"; ANSWERS_FILE="$2"; UNATTENDED=1; shift 2 ;;
-        --zmien|--reconfigure)
+        --reconfigure|--zmien)
             MODE="change"
             shift
             if [[ $# -gt 0 && "$1" != -* ]]; then TOPIC="$1"; shift; fi ;;
-        --odnow|--rotate) MODE="rotate"; shift ;;
-        --odinstaluj|--uninstall) MODE="uninstall"; shift ;;
+        --rotate|--odnow) MODE="rotate"; shift ;;
+        --uninstall|--odinstaluj) MODE="uninstall"; shift ;;
         --status) MODE="status"; shift ;;
         --plain|--bez-okien) FORCE_PLAIN=1; shift ;;
         --log) option_value "$@"; LOG_FILE="$2"; shift 2 ;;
@@ -70,14 +71,14 @@ done
 
 case "$TOPIC" in
     "") ;;
-    foldery|folders) TOPIC="folders" ;;
-    dostep|access) TOPIC="access" ;;
+    folders|foldery) TOPIC="folders" ;;
+    access|dostep) TOPIC="access" ;;
     admin) TOPIC="admin" ;;
-    aktualizacja|update) TOPIC="update" ;;
-    migracje|migrate) TOPIC="migrate" ;;
+    update|aktualizacja) TOPIC="update" ;;
+    migrate|migracje) TOPIC="migrate" ;;
     vps) TOPIC="vps" ;;
     *)
-        printf 'Nie wiem, co zmienic / unknown topic: %s (foldery, dostep, admin, aktualizacja, migracje, vps)\n' "$TOPIC" >&2
+        printf 'Nie wiem, co zmienic / unknown topic: %s (folders, access, admin, update, migrate, vps)\n' "$TOPIC" >&2
         exit 2 ;;
 esac
 case "$LANG_CODE" in
@@ -107,6 +108,14 @@ load_language() {
     source "$THX_INSTALLER/debian/lang/$LANG_CODE.sh"
     # Every program the installer starts answers in it too.
     export MEDIA_SERVER_LANGUAGE="$LANG_CODE"
+}
+
+system_language() {
+    # Polish on a Polish system, English on any other.
+    case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in
+        pl|pl_*) printf 'pl' ;;
+        *) printf 'en' ;;
+    esac
 }
 
 ensure_utf8() {
@@ -154,8 +163,8 @@ dispatch() {
 
 main() {
     local flow
+    if [[ -z "$LANG_CODE" ]]; then LANG_CODE="$(system_language)"; fi
     ensure_utf8
-    if [[ -z "$LANG_CODE" ]]; then LANG_CODE="pl"; fi
     load_language
     if [[ "$MODE" == "help" ]]; then
         t help.text

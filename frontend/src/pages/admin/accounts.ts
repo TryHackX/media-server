@@ -1,10 +1,11 @@
-import { activateUser, createUser, deleteUser, failureText, previewUserDeletion, resendUserActivation, resetUserTwoFactor, updateUser } from "../../shared/api";
+import { activateUser, createUser, deleteUser, failureText, makePasswordLink, previewUserDeletion, resendUserActivation, resetUserTwoFactor, updateUser } from "../../shared/api";
 import { appUrl } from "../../shared/config";
 import { confirmDialog } from "../../shared/confirm";
 import { el } from "../../shared/dom";
 import { checkbox, field, fieldChanges, passwordPair, toggle } from "../../shared/fields";
 import { t } from "../../shared/i18n";
 import { icon, type IconName } from "../../shared/icons";
+import { showMadeLink } from "../../shared/made-link";
 import { showToast } from "../../shared/toast";
 import type { AdminData, AdminUser, PermissionGroup, UserRole } from "../../shared/types";
 import { outcomeLine, rowList, sectionHeading, sectionPanel, type Panel, type Row, type Section } from "./parts";
@@ -36,6 +37,10 @@ function offerGroups(select: HTMLSelectElement, groups: PermissionGroup[], chose
 function passwordInput(placeholder: string, required: boolean): HTMLInputElement {
   return el("input", { className: "input", attrs: { type: "password", minlength: 12, required, placeholder, autocomplete: "new-password" } });
 }
+
+/** The link on the screen, for whoever it is to be handed to. */
+const handOver = (title: string, username: string, link: string): void => showMadeLink(title,
+  t("Pod tym adresem {username} ustawi sobie hasło. Link działa 7 dni i tylko raz.", { username }), link);
 
 interface Account {
   user: AdminUser;
@@ -176,6 +181,10 @@ function accountCard(account: Account, panel: Panel): Row<Account> {
       }))
     ] : []),
     ...(user.two_factor === true && mayChange ? [button("lock", t("Zresetuj 2FA"), "secondary", (pressed) => void resetTwoFactor(pressed))] : []),
+    ...(!self && mayChange && !user.disabled_at ? [button("link", t("Link do nowego hasła"), "secondary", (pressed) => void act(pressed, t("Tworzenie…"), t("Nie udało się utworzyć linku."), async () => {
+      handOver(t("Nowe hasło dla {username}", { username: user.username }), user.username, await makePasswordLink(user.id));
+      return "";
+    }, false))] : []),
     ...(!self && mayChange ? [button("trash", t("Usuń konto"), "danger", (pressed) => void remove(pressed))] : [])
   ];
 
@@ -215,26 +224,29 @@ function newAccountForm(panel: Panel): { element: HTMLFormElement; offer(groups:
   const role = roleSelect("user", panel.session.user.role === "super_admin");
   const group = el("select", { className: "input" });
   const submit = el("button", { className: "button button--primary", attrs: { type: "submit" } }, icon("user"), t("Utwórz konto"));
+  const invite = el("button", { className: "button button--secondary", attrs: { type: "button" } }, icon("link"), t("Zaproś linkiem"));
   const outcome = outcomeLine();
   const element = el("form", { className: "admin-create" },
     field(t("Nazwa użytkownika"), username), field(t("Hasło"), password), field(t("Powtórz hasło"), again),
     field(t("Rola"), role), field(t("Grupa uprawnień"), group),
-    el("div", { className: "admin-create__actions" }, submit, outcome.element));
-  element.addEventListener("submit", (event) => {
-    event.preventDefault();
-    submit.disabled = true;
+    el("div", { className: "admin-create__actions" }, submit, invite, outcome.element));
+  const create = (secret: { password: string; password_confirm: string } | { invite: true }): void => {
+    submit.disabled = invite.disabled = true;
     outcome.say(t("Tworzenie konta…"));
     const name = username.value;
-    void createUser({
-      username: name, password: password.value, password_confirm: again.value,
-      role: role.value as UserRole, permission_group_id: Number(group.value)
-    }).then(() => {
+    void createUser({ username: name, role: role.value as UserRole, permission_group_id: Number(group.value), ...secret }).then((link) => {
       element.reset();
       outcome.say(t("Konto {username} utworzone.", { username: name }), "success");
+      if (link !== undefined) handOver(t("Zaproszenie dla {username}", { username: name }), name, link);
       return panel.refresh();
     }, (error: unknown) => outcome.say(failureText(error, t("Nie udało się utworzyć konta.")), "error"))
-      .finally(() => { submit.disabled = false; });
+      .finally(() => { submit.disabled = invite.disabled = false; });
+  };
+  element.addEventListener("submit", (event) => {
+    event.preventDefault();
+    create({ password: password.value, password_confirm: again.value });
   });
+  invite.addEventListener("click", () => { if (username.reportValidity()) create({ invite: true }); });
   return { element, offer: (groups) => offerGroups(group, groups), unsaved: () => username.value !== "" || password.value !== "" };
 }
 
@@ -251,7 +263,7 @@ export function accountsSection(panel: Panel, data: AdminData): Section {
   update(data);
   return {
     element: el("div", { className: "stack" },
-      sectionPanel(sectionHeading(t("Dostęp"), t("Nowe konto"), t("Konto działa od razu. Hasło można potem zmienić na stronie „Moje konto”.")), form.element),
+      sectionPanel(sectionHeading(t("Dostęp"), t("Nowe konto"), t("Podaj hasło albo zaproś linkiem, pod którym ta osoba ustawi własne. Konto działa od razu.")), form.element),
       sectionPanel(sectionHeading(t("Uprawnienia"), t("Użytkownicy"), t("Co konto może robić, decyduje jego grupa. Konto dla gościa to konto w grupie „Goście”.")), host)),
     update,
     unsaved: () => form.unsaved() || list.unsaved()

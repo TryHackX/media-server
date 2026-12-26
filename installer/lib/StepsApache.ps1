@@ -441,7 +441,7 @@ function Step-VpsBundle {
     $State.Results.BundleDir = $paths.BundleDir
     if (-not (Test-Path -LiteralPath $paths.OriginCert)) {
         # A dry run of a fresh installation: there is no certificate to read yet.
-        Write-SetupLog (T 'log.bundle.files' $paths.BundleDir 'tryhackx-media.conf, tryhackx-media-ssl.conf, origin.crt, maintenance.html, INSTRUKCJA-VPS.md, VPS-GUIDE.md, vps-setup.sh') 'dry'
+        Write-SetupLog (T 'log.bundle.files' $paths.BundleDir 'tryhackx-media.conf, tryhackx-media-ssl.conf, origin.crt, maintenance.html, VPS-GUIDE.pl.md, VPS-GUIDE.md, vps-setup.sh') 'dry'
         return
     }
     try {
@@ -452,8 +452,8 @@ function Step-VpsBundle {
     $level = if ($script:SetupContext.DryRun) { 'dry' } else { 'ok' }
     Write-SetupLog (T 'log.bundle.files' $paths.BundleDir (@($answer.files) -join ', ')) $level
     # Windows opens nothing with .md, so each guide has a .txt twin.
-    $guide = if ($script:SetupContext.Language -eq 'en') { 'VPS-GUIDE' } else { 'INSTRUKCJA-VPS' }
-    foreach ($name in @('INSTRUKCJA-VPS', 'VPS-GUIDE')) {
+    $guide = if ($script:SetupContext.Language -eq 'en') { 'VPS-GUIDE' } else { 'VPS-GUIDE.pl' }
+    foreach ($name in @('VPS-GUIDE.pl', 'VPS-GUIDE')) {
         $markdown = Join-Path $paths.BundleDir ($name + '.md')
         if ($script:SetupContext.DryRun -or -not (Test-Path -LiteralPath $markdown)) { continue }
         Copy-Item -LiteralPath $markdown -Destination (Join-Path $paths.BundleDir ($name + '.txt')) -Force

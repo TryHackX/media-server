@@ -101,6 +101,21 @@ def test_json_log_rotates_at_configured_size(tmp_path: Path) -> None:
             assert json.loads(line)["event"] == "rotation_probe"
 
 
+def test_a_stream_somebody_left_does_not_fill_the_log(tmp_path: Path) -> None:
+    log_path = configure_logging(tmp_path)
+    log = logging.getLogger("asyncio")
+    try:
+        for _ in range(90):
+            log.warning("socket.send() raised exception.")
+        log.warning("Executing %s took %.3f seconds", "a callback", 0.2)
+        (line,) = log_path.read_text(encoding="utf-8").splitlines()
+        assert json.loads(line)["message"] == "Executing a callback took 0.200 seconds"
+    finally:
+        for handler in logging.getLogger().handlers:
+            handler.close()
+        logging.getLogger().handlers.clear()
+
+
 def test_picture_subtitle_routes_are_sanitized() -> None:
     # Polled every few seconds, and the address holds a ticket.
     assert sanitize_route("/v1/subtitle-pictures/secret-token") == "/v1/subtitle-pictures/{token}"

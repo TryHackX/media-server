@@ -1,4 +1,4 @@
-"""Words and covers people give to files (CatalogActions::saveMetadata, saveArtwork): they live in the catalogue and never in the file."""
+"""Words and covers people give to files live in the catalogue and never in the file."""
 from __future__ import annotations
 
 import base64

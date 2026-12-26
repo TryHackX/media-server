@@ -22,9 +22,9 @@ export function setupView(secret: string, otpauthUri: string): HTMLElement {
   } catch {
     qr = el("p", { className: "muted", text: t("Nie udało się narysować kodu QR — wpisz klucz ręcznie.") });
   }
-  return el("div", { className: "twofa-setup" },
-    el("div", { className: "twofa-setup__qr" }, qr),
-    el("div", { className: "twofa-setup__text" },
+  return el("div", { className: "qr-beside" },
+    el("div", { className: "qr-beside__code" }, qr),
+    el("div", { className: "qr-beside__text" },
       el("p", { className: "muted", text: t("Zeskanuj kod w aplikacji uwierzytelniającej (np. Aegis, Google Authenticator, 1Password) albo wpisz klucz ręcznie.") }),
       el("code", { className: "twofa-setup__secret", text: grouped(secret), attrs: { "aria-label": t("Klucz") } }),
       el("a", { className: "button button--secondary twofa-setup__link", attrs: { href: otpauthUri } },

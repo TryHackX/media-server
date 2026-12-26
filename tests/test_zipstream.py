@@ -45,7 +45,7 @@ def test_a_file_that_goes_during_the_download_is_left_out_and_named(tmp_path: Pa
     with zipfile.ZipFile(io.BytesIO(archive + b"".join(chunks))) as opened:
         assert opened.testzip() is None and opened.namelist() == ["album/one.bin", "album/three.bin", MISSING_NOTE_NAME]
         note = opened.read(MISSING_NOTE_NAME).decode()
-        assert "Brakujące pliki: 2" in note and "- album/zero.bin" in note and "- album/two.bin" in note
+        assert "brakujące pliki: 2" in note and "- album/zero.bin" in note and "- album/two.bin" in note
 
 
 def test_an_archive_with_everything_in_it_has_no_note(tmp_path: Path) -> None:

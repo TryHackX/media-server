@@ -20,7 +20,7 @@ from installer.setup_helper import cli as helper_cli
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STUBS = PROJECT_ROOT / "tests" / "debian_stubs"
-ENTRY = PROJECT_ROOT / "zainstaluj-debian.sh"
+ENTRY = PROJECT_ROOT / "install-debian.sh"
 
 # Every system command the installer or vps-setup.sh runs, or the real program of this machine would be run.
 COMMANDS = (
@@ -80,15 +80,15 @@ class Machine:
         self.log = base / "commands.log"
         for folder in (
             self.bin, self.tmp, self.root / "etc/apache2/sites-enabled", self.root / "etc/apache2/sites-available",
-            self.root / "run/systemd/system", self.root / "var/log", self.root / "srv/media/muzyka",
-            self.root / "srv/media/filmy", self.root / "srv/media/seriale", self.root / "home/jan/muzyka",
+            self.root / "run/systemd/system", self.root / "var/log", self.root / "srv/media/music",
+            self.root / "srv/media/films", self.root / "srv/media/seriale", self.root / "home/jan/music",
         ):
             folder.mkdir(parents=True, exist_ok=True)
         (self.root / "etc/os-release").write_text(os_release, encoding="utf-8", newline="\n")
         for state in ("sites-enabled", "sites-available"):
             (self.root / "etc/apache2" / state / "000-default.conf").write_text("# Debian default site\n", encoding="utf-8")
         # A media file that must still be there, byte for byte, whatever the installer does.
-        (self.root / "srv/media/muzyka/utwor.flac").write_bytes(b"fLaC not really")
+        (self.root / "srv/media/music/utwor.flac").write_bytes(b"fLaC not really")
         names = [*COMMANDS, *(["whiptail"] if with_whiptail else [])]
         stub = (STUBS / "system-command.sh").read_bytes().replace(b"\r\n", b"\n")
         for name in names:
@@ -114,11 +114,12 @@ class Machine:
                 "TRYHACKX_SOURCE_LAYOUT": "package",
                 "THX_STUB_LOG": self.log.as_posix(),
                 "TMPDIR": self.tmp.as_posix(),
-                "LC_ALL": "C.UTF-8",
+                # The tests read Polish sentences.
+                "LANG": "pl_PL.UTF-8",
                 "PYTHONIOENCODING": "utf-8",
             }
         )
-        for name in ("SSH_CONNECTION", "MSYS_NO_PATHCONV", "MSYS2_ARG_CONV_EXCL"):
+        for name in ("LC_ALL", "LC_MESSAGES", "SSH_CONNECTION", "MSYS_NO_PATHCONV", "MSYS2_ARG_CONV_EXCL"):
             env.pop(name, None)
         env.update(extra or {})
         return env
@@ -142,7 +143,7 @@ class Machine:
         )
 
     def install(self, *arguments: str, env: dict[str, str] | None = None, stdin: str = "") -> subprocess.CompletedProcess[str]:
-        """Run ``zainstaluj-debian.sh``."""
+        """Run ``install-debian.sh``."""
         # Git Bash rewrites arguments that look like paths when it starts Python; the installer sees to that itself, vps-setup.sh does not.
         literal = {"MSYS_NO_PATHCONV": "1", "MSYS2_ARG_CONV_EXCL": "*"}
         return self.script(ENTRY, *arguments, env={**literal, **(env or {})}, stdin=stdin)
@@ -227,7 +228,7 @@ MACHINE = {"lan_cidrs": ["192.168.1.20/24"], "lan_address": "192.168.1.20", "ssh
 
 
 def _plan(access: dict, environment: dict | None = None, **sections: dict) -> tuple[dict, list[str], list[str]]:
-    raw = {"flow": "install", "access": access, "folders": [{"path": "/srv/media/filmy", "kind": "movies"}],
+    raw = {"flow": "install", "access": access, "folders": [{"path": "/srv/media/films", "kind": "movies"}],
            "admin": {"username": "jan", "password_file": "/root/haslo"}, **sections}
     answer = helper_cli.run("debian-plan", {"answers": raw, "env": {**MACHINE, **(environment or {})}})
     assert answer["ok"], answer

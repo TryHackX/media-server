@@ -2,12 +2,14 @@
 
 declare(strict_types=1);
 
-/** Weekly library digest, from the command line. */
+/** The letters of the schedule: what has been wrong with the server for a day, and the weekly digest of the library. */
 
 use TryHackX\Media\Integration\BridgeConfigLoader;
 use TryHackX\Media\Integration\Database;
 use TryHackX\Media\Integration\LibraryDigest;
 use TryHackX\Media\Integration\Mailer;
+use TryHackX\Media\Integration\MediaService;
+use TryHackX\Media\Integration\ServerHealth;
 
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
@@ -38,6 +40,13 @@ $digest = new LibraryDigest(
     Mailer::fromConfig($config, $database),
     (string) ($config['app']['base_url'] ?? '/')
 );
+
+$base = rtrim((string) ($config['app']['base_url'] ?? '/'), '/');
+$service = new MediaService((string) ($config['transfer']['internal_url'] ?? 'http://127.0.0.1:8765'), (string) $config['transfer']['key']);
+$health = (new ServerHealth($database, $service, Mailer::fromConfig($config, $database), $config))->tell($base . '/admin/');
+if ($health['told'] !== [] || $health['over'] !== []) {
+    printf("Stan serwera: do naprawy: %s; już działa: %s\n", implode(', ', $health['told']) ?: '-', implode(', ', $health['over']) ?: '-');
+}
 
 $force = in_array('--force', $argv ?? [], true);
 $result = $digest->run($force);

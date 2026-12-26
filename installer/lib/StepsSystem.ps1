@@ -175,20 +175,25 @@ function Stop-SetupMaintenance {
 }
 
 function Start-SetupMaintenance {
+    <# Says whether it runs: Task Scheduler may accept a start and drop it at once, so "Running" has to last. #>
     param([hashtable] $State)
     $name = [string] $State.Names.MaintenanceTask
-    Invoke-SetupChange -What "Start-ScheduledTask -TaskName '$name'" -Do {
+    $State.Results.MaintenanceStopped = $false
+    return (Invoke-SetupChange -What "Start-ScheduledTask -TaskName '$name'" -Do {
         $before = (Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue).LastRunTime
         Start-ScheduledTask -TaskName $name -ErrorAction Stop
         $deadline = [DateTime]::UtcNow.AddSeconds(15)
-        do {
-            if ((Get-SetupTaskInfo $name).State -eq 'Running' -or (Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue).LastRunTime -ne $before) { return }
+        $running = 0
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if ((Get-ScheduledTaskInfo -TaskName $name -ErrorAction SilentlyContinue).LastRunTime -ne $before) { return $true }
+            $running = if ((Get-SetupTaskInfo $name).State -eq 'Running') { $running + 1 } else { 0 }
+            if ($running -ge 10) { return $true }
             Start-Sleep -Milliseconds 300
-        } while ([DateTime]::UtcNow -lt $deadline)
+        }
         Write-SetupLog (T 'log.scan.notStarted' $name) 'warn'
         [void] $State.Results.Warnings.Add((T 'log.scan.notStarted' $name))
-    } | Out-Null
-    $State.Results.MaintenanceStopped = $false
+        return $false
+    })
 }
 
 function Step-Tasks {
@@ -267,7 +272,7 @@ function Step-StartService {
     param([hashtable] $State)
     Start-SetupMediaService $State
     $scanFollows = ($State.Options.StartScan -and @('install', 'folders') -contains $State.Flow)
-    if ($State.Results.MaintenanceStopped -and -not $scanFollows) { Start-SetupMaintenance $State }
+    if ($State.Results.MaintenanceStopped -and -not $scanFollows) { [void] (Start-SetupMaintenance $State) }
     if ($script:SetupContext.DryRun) { return }
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     $health = @{ Ready = $false }
@@ -287,8 +292,7 @@ function Step-FirstScan {
     param([hashtable] $State)
     # A run that is still going does not know the folders just changed, and the task never starts a second one beside it.
     Stop-SetupMaintenance $State
-    Start-SetupMaintenance $State
-    $State.Results.ScanStarted = $true
+    $State.Results.ScanStarted = [bool] (Start-SetupMaintenance $State)
 }
 
 function Step-SaveState {
@@ -339,6 +343,7 @@ function Step-Verify {
     <# The last look: does the address answer, does the bridge answer, are the internal routes closed. #>
     param([hashtable] $State)
     if (@('update', 'back') -contains $State.Flow) { Clear-SetupUpdateMarker $State }
+    if (@('update', 'repair') -contains $State.Flow) { Remove-SetupFormerLaunchers $State }
     if ($script:SetupContext.DryRun) { Write-SetupLog 'GET http://127.0.0.1/ ; GET http://127.0.0.1/media-next-api?action=auth_state ; GET http://127.0.0.1/media-transfer/health/ready (403)' 'dry'; return }
     $get = {
         param($url)

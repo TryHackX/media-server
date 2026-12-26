@@ -25,7 +25,7 @@ From a package:
 ```bash
 tar xzf TryHackX-Media-Server-X.Y.Z-debian.tar.gz
 cd TryHackX-Media-Server-X.Y.Z
-sudo bash zainstaluj-debian.sh --lang en
+sudo bash install-debian.sh
 ```
 
 From a clone:
@@ -34,10 +34,11 @@ From a clone:
 sudo apt install git
 git clone https://github.com/TryHackX/media-server.git
 cd media-server
-sudo bash zainstaluj-debian.sh --lang en
+sudo bash install-debian.sh
 ```
 
-`--lang en` makes the installer speak English. The options below follow `sudo bash zainstaluj-debian.sh --lang en`:
+The installer speaks Polish on a Polish system and English on any other; `--lang en` or `--lang pl` chooses. The options below follow
+`sudo bash install-debian.sh`:
 
 | Option | What it does |
 |---|---|

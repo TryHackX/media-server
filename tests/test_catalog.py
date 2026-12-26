@@ -234,14 +234,14 @@ def test_a_name_the_database_cannot_store_is_skipped_not_fatal(
     (tmp_path / "Album").mkdir()
     (tmp_path / "Album" / "good.mp3").write_bytes(b"x")
     (tmp_path / "Album" / "bad.mp3").write_bytes(b"x")
-    original = catalog._path_hash
+    original = catalog.path_hash_of
 
     def refusing_hash(root_slug: str, relative_path: str) -> bytes:
         if relative_path.endswith("bad.mp3"):
             raise UnicodeEncodeError("utf-8", relative_path, 0, 1, "surrogates not allowed")
         return original(root_slug, relative_path)
 
-    monkeypatch.setattr(catalog, "_path_hash", refusing_hash)
+    monkeypatch.setattr(catalog, "path_hash_of", refusing_hash)
     entries = list(catalog.discover_catalog("music", tmp_path, "music"))
 
     files = [entry.relative_path for entry in entries if isinstance(entry, catalog.DiscoveredFile)]
@@ -479,13 +479,13 @@ def test_a_numbered_run_becomes_its_series_except_where_a_person_decided() -> No
     ]
 
     def own(path: str) -> bytes:
-        return catalog._path_hash("movies", search_subject_from_path(path).group_key)
+        return catalog.path_hash_of("movies", search_subject_from_path(path).group_key)
 
     def item(item_id: int, path: str, subject_hash: bytes | None) -> dict:
         return {"id": item_id, "relative_path": path, "release_year": None, "release_year_source": None,
                 "title_subject_hash": subject_hash}
 
-    series = catalog._path_hash("movies", "Krasnale")
+    series = catalog.path_hash_of("movies", "Krasnale")
     # The first file was decided by a person as a work of its own.
     connection = _SweepConnection(
         [item(1, paths[0], own(paths[0])), item(2, paths[1], own(paths[1])), item(3, paths[2], None),

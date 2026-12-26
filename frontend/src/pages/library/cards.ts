@@ -37,6 +37,7 @@ interface CardRights {
   rate: boolean;
   favorite: boolean;
   collections: boolean;
+  scan: boolean;
   share: boolean;
   editTags: boolean;
   /** A server-wide switch: links for people without an account. */
@@ -63,6 +64,10 @@ export interface CardContext {
   openItem(item: MediaItem): void;
   addToCollection(item: MediaItem): void;
   addFolder(folder: LibraryDirectory): void;
+  /** Correct what the tracks of the folder share. */
+  editAlbum(folder: LibraryDirectory): void;
+  /** Have the server look at the folder on the disk now, instead of at night. */
+  checkFolder(folder: LibraryDirectory): void;
   editTags(item: MediaItem): void;
   /** Swap a playlist's item with its neighbour (the caller's own hand-arranged list only). */
   moveItem(item: MediaItem, delta: -1 | 1): void;
@@ -222,6 +227,8 @@ export function folderCard(context: CardContext, folder: LibraryDirectory, allTr
           .catch((error) => showToast(failureText(error, t("Nie udało się przygotować folderu ZIP.")), "error"))
       });
     }
+    if (rights.editTags && kind === "music" && !allTracks) list.push({ label: t("Popraw opisy"), icon: "edit", run: () => context.editAlbum(folder) });
+    if (rights.scan) list.push({ label: t("Sprawdź ten folder teraz"), icon: "history", run: () => context.checkFolder(folder) });
     return list;
   };
 
@@ -621,6 +628,13 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
         icon: "share",
         run: () => void copyShareLink({ play: String(item.id) })
       });
+      if (rights.guestLinks && media) {
+        list.push({
+          label: t("Link dla osoby bez konta"),
+          icon: "link",
+          run: () => openGuestLinkDialog({ kind: "item", id: item.id, name: title })
+        });
+      }
     }
     if (rights.downloadFile) {
       list.push({

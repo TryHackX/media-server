@@ -6,6 +6,7 @@ import os
 import stat
 import time
 from collections import Counter, defaultdict
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator, Literal
@@ -41,6 +42,10 @@ LOGGER = logging.getLogger("media_server.catalog")
 
 class CatalogError(ToldError):
     pass
+
+
+class CatalogBusyError(CatalogError):
+    """Somebody else is scanning the source right now."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +107,20 @@ def _is_system_directory(name: str, *, at_drive: bool) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
+class Part:
+    """What of a source is looked at: ``whole`` folders with everything below them, and ``folders`` of which only the files lying directly in them."""
+
+    whole: frozenset[str] = frozenset()
+    folders: frozenset[str] = frozenset()
+
+    def holds(self, relative_path: str) -> bool:
+        return relative_path.rpartition("/")[0] in self.folders or _below(relative_path, self.whole)
+
+    def __str__(self) -> str:
+        return " · ".join(sorted(self.whole | self.folders))
+
+
+@dataclass(frozen=True, slots=True)
 class ExistingItem:
     id: int
     size_bytes: int | None
@@ -119,11 +138,11 @@ class ExistingItem:
 _ROOT_KINDS = frozenset({"music", "movies", "mixed"})
 
 
-def _path_hash(root_slug: str, relative_path: str) -> bytes:
+def path_hash_of(root_slug: str, relative_path: str) -> bytes:
     return hashlib.sha256(f"{root_slug}\0{relative_path}".encode("utf-8")).digest()
 
 
-def _is_reparse_or_symlink(entry: os.DirEntry[str]) -> bool:
+def leads_elsewhere(entry: os.DirEntry[str]) -> bool:
     if entry.is_symlink():
         return True
     attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
@@ -153,6 +172,31 @@ _ROOT_GONE = "Nie ma folderu tej biblioteki. Podłącz dysk i uruchom skan jeszc
 _ROOT_CHANGED = "Dysk z biblioteką był przez chwilę niedostępny, więc niczego nie ukryto. Uruchom skan jeszcze raz."
 
 
+def never_scanned(relative_path: str, *, at_drive: bool) -> bool:
+    """Whether the path lies in a folder of the system's own (a bin, the places of drivers), or a Mac's note beside a file."""
+    names = relative_path.split("/")
+    return names[-1].startswith("._") or any(_is_system_directory(name, at_drive=at_drive and place == 0) for place, name in enumerate(names))
+
+
+def is_of_interest(name: str) -> bool:
+    """Whether a file of this name can be in the catalogue at all, whatever the source holds."""
+    return _kind_for_suffix("mixed", Path(name).suffix.lower(), include_auxiliary=True) is not None
+
+
+def _reached(root: Path, relative_path: str) -> Path | None:
+    """A folder of a source by the way a whole scan would take to it, or None where that one never comes: past a link or into a system folder."""
+    current = root
+    for name in filter(None, relative_path.split("/")):
+        if name in {".", ".."} or _is_system_directory(name, at_drive=root.parent == root and current == root):
+            return None
+        current /= name
+        with suppress(OSError):
+            found = os.lstat(current)
+            if stat.S_ISLNK(found.st_mode) or getattr(found, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+                return None
+    return current
+
+
 def _canonical_root(root_path: Path) -> Path:
     try:
         canonical_root = root_path.expanduser().resolve(strict=True)
@@ -175,8 +219,8 @@ def _directory(root_slug: str, relative_path: str) -> DiscoveredDirectory:
     parent, _, name = relative_path.rpartition("/")
     return DiscoveredDirectory(
         relative_path=relative_path,
-        path_hash=_path_hash(root_slug, relative_path),
-        parent_path_hash=_path_hash(root_slug, parent) if relative_path else None,
+        path_hash=path_hash_of(root_slug, relative_path),
+        parent_path_hash=path_hash_of(root_slug, parent) if relative_path else None,
         name=name or root_slug,
         depth=relative_path.count("/") + 1 if relative_path else 0,
     )
@@ -186,6 +230,7 @@ def discover_catalog(
     root_slug: str,
     root_path: Path,
     root_kind: str,
+    part: Part | None = None,
 ) -> Iterator[DiscoveredDirectory | DiscoveredFile | SkippedEntry]:
     if root_kind not in _ROOT_KINDS:
         raise CatalogError("Nieznany rodzaj źródła", str(root_kind))
@@ -196,6 +241,11 @@ def discover_catalog(
     # Whatever is not seen is marked missing at the end.
     disappeared: list[tuple[Path, str]] = []
     pending = [canonical_root]
+    only_files: set[Path] = set()
+    if part is not None:
+        whole = {folder for relative in part.whole if (folder := _reached(canonical_root, relative)) is not None and folder.is_dir()}
+        only_files = {folder for relative in part.folders if not _below(relative, part.whole) and (folder := _reached(canonical_root, relative)) is not None and folder.is_dir()}
+        pending = sorted({folder for folder in whole if not whole.intersection(folder.parents)} | only_files, reverse=True)
     while pending:
         current = pending.pop()
         try:
@@ -232,7 +282,7 @@ def discover_catalog(
         subfolders: list[Path] = []
         for entry in entries:
             try:
-                if _is_reparse_or_symlink(entry):
+                if leads_elsewhere(entry):
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     if not _is_system_directory(entry.name, at_drive=at_drive and current == canonical_root):
@@ -251,7 +301,7 @@ def discover_catalog(
                 discovered = DiscoveredFile(
                     path=candidate,
                     relative_path=relative_path,
-                    path_hash=_path_hash(root_slug, relative_path),
+                    path_hash=path_hash_of(root_slug, relative_path),
                     media_kind=media_kind,
                     mime_type=mime_type_for(suffix),
                     fallback_title=candidate.stem,
@@ -271,7 +321,8 @@ def discover_catalog(
                 yield SkippedEntry(_shown(entry.path), "Nie można odczytać pliku, więc zostaje bez zmian", f"{relative_directory}/{entry.name}".lstrip("/"))
                 continue
             yield discovered
-        pending.extend(reversed(subfolders))
+        if current not in only_files:
+            pending.extend(reversed(subfolders))
 
     if _root_identity(canonical_root) != identity:
         raise CatalogError(_ROOT_CHANGED, str(canonical_root))
@@ -455,11 +506,11 @@ _UPSERT_SQL = """
 
 
 def _directory_ancestors(root_slug: str, directory_path: str) -> list[bytes]:
-    values = [_path_hash(root_slug, "")]
+    values = [path_hash_of(root_slug, "")]
     if not directory_path:
         return values
     parts = directory_path.split("/")
-    values.extend(_path_hash(root_slug, "/".join(parts[:index])) for index in range(1, len(parts) + 1))
+    values.extend(path_hash_of(root_slug, "/".join(parts[:index])) for index in range(1, len(parts) + 1))
     return values
 
 
@@ -515,7 +566,7 @@ def _upsert_directories(
         )
         preview_rows = [
             (item_hash, root_id, directory_hash)
-            for directory_hash, (_, item_hash) in preview_candidates.items()
+            for directory_hash, (_, item_hash) in preview_candidates.items() if directory_hash in directories
         ]
         if preview_rows:
             cursor.executemany(
@@ -591,7 +642,7 @@ def _apply_name_derived_fields(connection: Any, root_id: int, root_slug: str) ->
         decided = {bytes(row["subject_hash"]) for row in cursor.fetchall()}
 
         def hashed(subject: SearchSubject | None) -> bytes | None:
-            return _path_hash(root_slug, subject.group_key) if subject is not None else None
+            return path_hash_of(root_slug, subject.group_key) if subject is not None else None
 
         changes = []
         for row in rows:
@@ -739,7 +790,7 @@ def _inherit_first_seen(connection: Any, root_id: int, scan_id: int, fingerprint
     return moved
 
 
-def _start_scan(connection: Any, root_id: int) -> int:
+def _start_scan(connection: Any, root_id: int, part: Part | None = None) -> int:
     """Called with the lock of the source held, so a scan still said to be running was cut off with its process."""
     with connection.cursor() as cursor:
         cursor.execute(
@@ -750,37 +801,42 @@ def _start_scan(connection: Any, root_id: int) -> int:
             """,
             (root_id,),
         )
-        cursor.execute("INSERT INTO catalog_scans (root_id) VALUES (%s)", (root_id,))
+        cursor.execute("INSERT INTO catalog_scans (root_id, part) VALUES (%s, %s)", (root_id, None if part is None else str(part)[:500]))
         return int(cursor.lastrowid)
 
 
-def _finish_scan(connection: Any, scan_id: int, report: dict[str, Any], root_id: int) -> None:
+def _not_seen(cursor: Any, table: str, root_id: int, scan_id: int, part: Part) -> list[int]:
+    """Of the part that was looked at: outside it nothing was seen, and nothing is gone."""
+    cursor.execute(
+        f"SELECT id, relative_path FROM {table} WHERE root_id = %s AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> %s) AND deleted_at IS NULL",
+        (root_id, scan_id),
+    )
+    holds = part.holds if table == "media_items" else lambda path: _below(path, part.whole)
+    return [int(row["id"]) for row in cursor.fetchall() if holds(str(row["relative_path"]))]
+
+
+def _finish_scan(connection: Any, scan_id: int, report: dict[str, Any], root_id: int, part: Part | None = None) -> None:
     connection.begin()
     try:
         with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                UPDATE media_items
-                SET catalog_status = 'missing',
-                    deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP(6))
-                WHERE root_id = %s
-                  AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> %s)
-                  AND deleted_at IS NULL
-                """,
-                (root_id, scan_id),
-            )
-            report["missing"] = int(cursor.rowcount)
-            cursor.execute(
-                """
-                UPDATE media_directories
-                SET deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP(6)),
-                    preview_media_item_id = NULL
-                WHERE root_id = %s
-                  AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> %s)
-                  AND deleted_at IS NULL
-                """,
-                (root_id, scan_id),
-            )
+            unseen = "root_id = %s AND (last_seen_scan_id IS NULL OR last_seen_scan_id <> %s) AND deleted_at IS NULL"
+            report["missing"] = 0
+            for table, gone in (
+                ("media_items", "catalog_status = 'missing', deleted_at = CURRENT_TIMESTAMP(6)"),
+                ("media_directories", "deleted_at = CURRENT_TIMESTAMP(6), preview_media_item_id = NULL"),
+            ):
+                hidden = 0
+                if part is None:
+                    cursor.execute(f"UPDATE {table} SET {gone} WHERE {unseen}", (root_id, scan_id))
+                    hidden = int(cursor.rowcount)
+                else:
+                    ids = _not_seen(cursor, table, root_id, scan_id, part)
+                    for offset in range(0, len(ids), _WRITE_CHUNK):
+                        chunk = ids[offset : offset + _WRITE_CHUNK]
+                        cursor.execute(f"UPDATE {table} SET {gone} WHERE id IN ({', '.join(['%s'] * len(chunk))})", chunk)
+                        hidden += int(cursor.rowcount)
+                if table == "media_items":
+                    report["missing"] = hidden
             cursor.execute(
                 """
                 UPDATE catalog_scans
@@ -931,8 +987,8 @@ def _move(connection: Any, root_id: int, scan_id: int, root_slug: str, existing:
     folders = []
     for row in rows:
         target = renamed.get(str(row["relative_path"])) if row["is_active"] and bytes(row["path_hash"]) not in directories else None
-        if target is not None and _path_hash(root_slug, target) not in known:
-            folders.append((target, _path_hash(root_slug, target), int(row["id"])))
+        if target is not None and path_hash_of(root_slug, target) not in known:
+            folders.append((target, path_hash_of(root_slug, target), int(row["id"])))
     changes = [
         (_lost(item), Place(
             root_id, candidate.relative_path, candidate.path_hash, candidate.directory_hash, candidate.mime_type,
@@ -964,7 +1020,9 @@ def scan_catalog(
     batch_size: int = 500,
     allow_mass_missing: bool = False,
     fingerprint_limit: int = 2000,
+    part: Part | None = None,
 ) -> dict[str, Any]:
+    """Compare a source with the catalogue and, with ``apply``, write the difference down. With ``part`` the rest of it stays as it is known."""
     if root_kind not in _ROOT_KINDS:
         raise CatalogError("Nieznany rodzaj źródła", str(root_kind))
     if not 10 <= batch_size <= 5000:
@@ -1010,17 +1068,17 @@ def scan_catalog(
                     cursor.execute("SELECT GET_LOCK(%s, 0) AS acquired", (lock,))
                     row = cursor.fetchone()
                 if not row or int(row["acquired"] or 0) != 1:
-                    raise CatalogError("Skan tej biblioteki już trwa", root_slug)
+                    raise CatalogBusyError("Skan tej biblioteki już trwa", root_slug)
                 locked = True
             try:
                 root_id = _find_root(connection, root_slug)
                 if apply:
                     if root_id is not None:
                         # Before the folder is looked at: a disk that is away has to be said in the panel too.
-                        scan_id = report["scan_id"] = _start_scan(connection, root_id)
+                        scan_id = report["scan_id"] = _start_scan(connection, root_id, part)
                     root_id = _register_root(connection, root_slug, _canonical_root(root_path), root_kind)
                     if scan_id is None:
-                        scan_id = report["scan_id"] = _start_scan(connection, root_id)
+                        scan_id = report["scan_id"] = _start_scan(connection, root_id, part)
 
                 existing = _load_existing(connection, root_id)
                 sizes = {(item.size_bytes, item.media_kind) for item in existing.values() if item.fingerprint}
@@ -1050,7 +1108,7 @@ def scan_catalog(
                         )
                     )
 
-                for entry in discover_catalog(root_slug, root_path, root_kind):
+                for entry in discover_catalog(root_slug, root_path, root_kind, part):
                     if isinstance(entry, DiscoveredDirectory):
                         directories[entry.path_hash] = entry
                         continue
@@ -1103,6 +1161,15 @@ def scan_catalog(
                         if row["is_active"] and _below(str(row["relative_path"]), unread):
                             directories.setdefault(bytes(row["path_hash"]), _directory(root_slug, str(row["relative_path"])))
 
+                if part is not None:
+                    for path_hash, item in existing.items():
+                        if path_hash not in tally.seen and not item.deleted and not part.holds(item.relative_path):
+                            tally.add(item.relative_path, path_hash, item.media_kind, item.size_bytes or 0)
+                    for folder in part.whole | part.folders:
+                        while folder:
+                            folder = folder.rpartition("/")[0]
+                            directories.setdefault(path_hash_of(root_slug, folder), _directory(root_slug, folder))
+
                 moved, unclear = _recognise_moved(_canonical_root(root_path), existing, tally.seen, perhaps_moved)
                 report["moved"] = len(moved)
                 report["new"] -= len(moved)
@@ -1123,6 +1190,9 @@ def scan_catalog(
                     if not item.deleted and path_hash not in tally.seen and item.id not in elsewhere
                 )
                 report["metadata_jobs"] = len(set(metadata_hashes))
+                if part is not None and potential_missing and not any(_canonical_root(root_path).iterdir()):
+                    # The place where a disk is mounted, without the disk. A whole scan finds nothing there and stops by itself.
+                    raise CatalogError(_ROOT_GONE, str(root_path))
                 if apply:
                     if scan_id is None or root_id is None:
                         raise CatalogError("Skan się nie udał", "scan state")
@@ -1164,7 +1234,7 @@ def scan_catalog(
                             root_id=root_id,
                             path_hashes=metadata_hashes,
                         )
-                    _finish_scan(connection, scan_id, report, root_id)
+                    _finish_scan(connection, scan_id, report, root_id, part)
                     report["status"] = "completed"
                 else:
                     report["missing"] = potential_missing

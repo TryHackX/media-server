@@ -1,10 +1,10 @@
 @echo off
-rem TryHackX Media Server - installer and configurator for Windows (WampServer).
-rem The English twin of Zainstaluj.cmd: the same wizard, in English from the first page
-rem (the language can still be switched there). Double-click it; it asks for UAC itself.
+rem TryHackX Media Server: installer and configurator for Windows (WampServer).
+rem Double-click it. The wizard speaks the language of Windows, Polish or English, and asks for administrator rights itself.
 rem
-rem   Install.cmd              the wizard (installation, or changing settings)
-rem   Install.cmd -DryRun      a wizard that changes nothing - it only shows what it would do
+rem   Install.cmd                 the wizard (an installation, or a change of settings)
+rem   Install.cmd -DryRun         changes nothing, only shows what it would do
+rem   Install.cmd -Language pl    the language of your choice, pl or en
 rem
 rem The execution policy is bypassed for this one process only.
 setlocal
@@ -18,14 +18,17 @@ if not exist "%SETUP%" (
   echo installer\Setup.ps1 was not found.
   echo Extract the whole archive and run Install.cmd from the extracted folder.
   echo.
+  echo Nie znaleziono installer\Setup.ps1.
+  echo Rozpakuj cale archiwum i uruchom Install.cmd z rozpakowanego folderu.
+  echo.
   pause
   exit /b 1
 )
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%SETUP%" -Language en %*
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%SETUP%" %*
 set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" if "%~1"=="" (
   echo.
-  echo The wizard ended with an error ^(code %CODE%^).
+  echo The wizard ended with an error ^(code %CODE%^). / Kreator zakonczyl sie bledem ^(kod %CODE%^).
   pause
 )
 exit /b %CODE%

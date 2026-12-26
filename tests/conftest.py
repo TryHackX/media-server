@@ -22,6 +22,9 @@ from media_server.config import (
     TransferConfig,
 )
 
+# The tests read Polish sentences, and by itself every script speaks the language of the computer.
+os.environ["MEDIA_SERVER_LANGUAGE"] = "pl"
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _only_the_named_database():
@@ -213,6 +216,7 @@ def viewer(site, _browser_session, request: pytest.FixtureRequest):
     page.on("pageerror", lambda error: faults.append(str(error)))
     yield Viewer(page, site)
     context.close()
+    site.settle()
     assert faults == [], "błędy na stronie"
 
 

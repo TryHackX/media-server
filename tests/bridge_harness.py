@@ -332,7 +332,7 @@ use TryHackX\Media\Integration\{Access, AccountGateway, AppSettings, ArchiveSele
     GuestLinks, HomeCards, HomeDismissals, HomePicks, HomeShelves, Identity, IndexingStatus, Input, LibraryBrowser,
     LibraryDigest, LibraryFilters, LibraryFolders, LibrarySearch, Mailer, MediaItem, NextUp, PermissionGroups,
     PlaybackActions, PlaybackQueues, PlaylistImporter, PlaylistParser, PlayQueue, Preferences, Profiles,
-    ProofOfWork, RandomDraw, SessionBridge, Sessions, SessionStore, StepUpGuard, TitleReview, TransferToken,
+    ProofOfWork, RandomDraw, MediaService, ServerHealth, SessionBridge, Sessions, SessionStore, StepUpGuard, TitleReview, TransferToken,
     TrustedProxy, TwoFactor, UserAdmin, Visualizers};
 /** Every part of the bridge that a snippet may ask, under one name. */
 final class CatalogActions {

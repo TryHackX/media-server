@@ -30,9 +30,11 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("health", "GET", {}, "503 503 503 503 503"),
     ("captcha_challenge", "GET", {}, "200 200 200 200 200"),
     ("captcha_pass", "POST", {"token": "x"}, "422 422 422 422 422"),
-    ("activate", "POST", {"token": "x"}, "422 422 422 422 422"),
+    ("activate", "POST", {"token": "x"}, "404 404 404 404 404"),
     ("resend_activation", "POST", {"email": "nobody@example.test"}, "200 200 200 200 200"),
-    ("email_change_confirm", "POST", {"token": "x"}, "422 422 422 422 422"),
+    ("email_change_confirm", "POST", {"token": "x"}, "404 404 404 404 404"),
+    ("password_forgotten", "POST", {"email": "nobody@example.test"}, "200 200 200 200 200"),
+    ("password_link", "POST", {"token": "x"}, "404 404 404 404 404"),
     ("register", "POST", {"username": "new", "email": "new@example.test", "password": "a long password"}, "422 422 422 422 422"),
     ("login_2fa", "POST", {"code": "000000"}, "422 422 422 422 422"),
     ("device_code", "POST", {}, "201 201 201 201 201"),
@@ -88,13 +90,14 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("visualizer_favorites", "GET", {}, "200 200 200 200 200"),
     ("visualizer_favorites_save", "POST", {"visualizer_id": "unknown", "presets": []}, "403 422 422 422 422"),
     ("metadata", "POST", {"media_item_id": "@gone", "title": "New"}, "403 403 403 404 404"),
-    ("genres", "POST", {"changes": [{"genre": "Rock", "media_item_ids": ["@gone"]}]}, "403 403 403 404 404"),
+    ("corrections", "POST", {"changes": [{"genre": "Rock", "media_item_ids": ["@gone"]}]}, "403 403 403 404 404"),
     ("artwork", "POST", {"media_item_id": "@gone", "action": "remove"}, "403 403 403 404 404"),
     # -- what is taken away
     ("file", "POST", {"media_item_id": "@song", "inline": True}, "200 200 200 200 200"),
     ("file", "POST", {"media_item_id": "@song", "inline": False}, "403 403 200 200 200"),
     ("file", "POST", {"media_item_id": "@film", "inline": True}, "200 403 200 200 200"),
     ("stereo", "POST", {"media_item_id": "@film"}, "200 403 200 200 200"),
+    ("subtitle_shift", "POST", {"media_item_id": "@film", "track": {"language": "pol"}, "shift_ms": 500}, "200 403 200 200 200"),
     ("archive", "POST", {"media_item_ids": ["@song"]}, "403 403 200 200 200"),
     ("directory_archive", "POST", {"kind": "music", "directory_id": "@songs"}, "403 403 200 200 200"),
     ("directory_archive", "POST", {"kind": "movies", "directory_id": "@films"}, "403 403 200 200 200"),
@@ -124,10 +127,15 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("guest_links", "GET", {}, "200 200 200 200 200"),
     ("guest_link_create", "POST", {"target_kind": "directory", "target_id": "@gone"}, "403 403 404 404 404"),
     ("guest_link_revoke", "POST", {"link_id": "@gone"}, "200 200 200 200 200"),
+    ("admin_guest_links", "GET", {}, "403 403 403 200 200"),
+    ("admin_guest_link_revoke", "POST", {"link_id": "@gone"}, "403 403 403 404 404"),
     # -- the panel
     ("admin", "GET", {}, "403 403 403 200 200"),
     ("admin_activity", "GET", {}, "403 403 403 200 200"),
+    ("admin_health", "GET", {}, "403 403 403 200 200"),
+    ("admin_backup", "POST", {}, "403 403 403 503 503"),
     ("admin_indexing_status", "GET", {}, "403 403 403 200 200"),
+    ("admin_duplicates", "GET", {}, "403 403 403 200 200"),
     ("admin_title_folders", "GET", {}, "403 403 403 200 200"),
     ("admin_title_folder_works", "GET", {"folder": "Fernway"}, "403 403 403 200 200"),
     ("admin_title_lookups", "GET", {}, "403 403 403 200 200"),
@@ -143,12 +151,15 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("admin_user_delete", "POST", {"user_id": "@gone"}, "403 403 403 404 404"),
     ("admin_user_delete", "POST", {"user_id": "@boss"}, "403 403 403 403 422"),
     ("admin_user_resend_activation", "POST", {"user_id": "@gone"}, "403 403 403 404 404"),
+    ("admin_user_password_link", "POST", {"user_id": "@keeper"}, "403 403 403 200 200"),
+    ("admin_user_password_link", "POST", {"user_id": "@boss"}, "403 403 403 403 422"),
     ("admin_user_twofa_reset", "POST", {"user_id": "@keeper"}, "403 403 403 200 200"),
     ("admin_user_twofa_reset", "POST", {"user_id": "@boss"}, "403 403 403 403 422"),
     ("admin_group_save", "POST", {"name": ""}, "403 403 403 422 422"),
     ("admin_group_delete", "POST", {"id": "@gone"}, "403 403 403 404 404"),
     ("admin_stepup_release", "POST", {"subject": "nobody"}, "403 403 403 422 422"),
     ("admin_scan", "POST", {"root": "Bad root", "kind": "music"}, "403 403 403 422 422"),
+    ("admin_scan", "POST", {"directory_id": "@gone", "kind": "music"}, "403 403 403 404 404"),
     ("admin_metadata", "POST", {"limit": 0}, "403 403 403 422 422"),
     ("admin_metadata_retry", "POST", {"media_item_id": "@gone"}, "403 403 403 404 404"),
     ("admin_title_worker", "POST", {"limit": 0}, "403 403 403 422 422"),
@@ -337,7 +348,7 @@ def test_a_hidden_profile_is_nobody_elses_and_a_public_one_is_everybodys(bridge_
 
 def test_nothing_but_signing_in_answers_a_stranger(bridge_http, bridge_db, bridge_library) -> None:
     things = world(bridge_db, bridge_library)
-    open_to_all = {action for action, *_rest in TABLE[:13]}
+    open_to_all = {action for action, *_rest in TABLE[:15]}
     stranger = bridge_http.client()
     assert stranger.get("auth_state").status == 200
     for action, method, sent, _statuses in TABLE:

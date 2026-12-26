@@ -21,10 +21,15 @@ final class UserAdmin
     {
         Access::assertAdmin($identity);
         $username = Input::username($payload['username'] ?? null);
-        $password = Input::password($payload['password'] ?? null);
-        $passwordConfirm = $payload['password_confirm'] ?? null;
-        if (!is_string($passwordConfirm) || !hash_equals($password, $passwordConfirm)) {
-            throw new BridgeRequestException('Hasła nie są identyczne.');
+        if (($payload['invite'] ?? false) === true) {
+            // Nobody knows this one: whoever is invited sets their own through a link (AccountGateway::passwordLink).
+            $password = Encoding::base64Url(random_bytes(32));
+        } else {
+            $password = Input::password($payload['password'] ?? null);
+            $passwordConfirm = $payload['password_confirm'] ?? null;
+            if (!is_string($passwordConfirm) || !hash_equals($password, $passwordConfirm)) {
+                throw new BridgeRequestException('Hasła nie są identyczne.');
+            }
         }
         $role = Input::role($payload['role'] ?? 'user');
         if ($role !== 'user' && $identity->role !== 'super_admin') {

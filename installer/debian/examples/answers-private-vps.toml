@@ -1,55 +1,55 @@
-# Plik odpowiedzi: „Przez VPS” (P), serwer domowy za publicznym VPS-em.
+# Answers: through a VPS (P), a home server behind a public VPS.
 #
-#   sudo bash zainstaluj-debian.sh --answers installer/debian/examples/answers-private-vps.toml
-#        bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-private-vps.toml
+#   sudo bash install-debian.sh --answers installer/debian/examples/answers-private-vps.toml
+#        bash install-debian.sh --dry-run --answers installer/debian/examples/answers-private-vps.toml
 #
-# Hasła administratora w tym pliku się nie podaje: admin.password_file (plik z chmod 600,
-# hasło w pierwszej linii) albo zmienna środowiskowa TRYHACKX_ADMIN_PASSWORD - wtedy
-# sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD bash zainstaluj-debian.sh ... (sudo czyści środowisko).
+# The administrator's password does not go into this file: use admin.password_file (a file with chmod 600, the password on its
+# first line) or the variable TRYHACKX_ADMIN_PASSWORD, and then
+# sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD bash install-debian.sh ... (sudo clears the environment).
 #
-# Adresy niżej są przykładowe (zakresy dokumentacyjne) — wpisz własne.
-# Nieznany klucz jest błędem, a nie szumem: literówka nie przejdzie po cichu.
+# The addresses below are examples (ranges for documentation): put in your own.
+# An unknown key is an error, so a slip of the finger does not go unnoticed.
 
 flow = "install"
-language = "pl"
+# language = "en"                     # en or pl; without this line the language of the system
 
 [access]
-mode = "vps"                          # P; pozostałe: "direct" (S), "lan" (D), "local" (C)
-host_name = "media.example.org"       # domena — jej rekord DNS ma wskazywać na VPS, nie na dom
-vps_addresses = ["203.0.113.10"]      # publiczny adres VPS-a (liczbowo); IPv6 można dopisać obok
-home_address = "198.51.100.7"         # publiczny adres łącza domowego albo nazwa z dynamicznego DNS
-allow_lan = false                     # true: sieć domowa może też wejść wprost na https://adres-w-sieci/
-acme_email = "admin@example.org"      # dla Let's Encrypt na VPS-ie; może być pusty
-acme_agree_tos = true                 # akceptacja regulaminu Let's Encrypt (https://letsencrypt.org/repository/)
-# disable_existing_https = false      # true: inna strona na porcie 443 tego Apache'a zostanie wyłączona (inaczej: odmowa)
-# regenerate_certificate = false      # true: nowy certyfikat domu - VPS pokaże stronę przerwy, dopóki nie dostanie nowej paczki
-#                                     #       (wymiana bez przerwy to --odnow)
+mode = "vps"                          # P; the others: "direct" (S), "lan" (D), "local" (C)
+host_name = "media.example.org"       # the domain; its DNS record has to point at the VPS and not at the house
+vps_addresses = ["203.0.113.10"]      # the public address of the VPS (in numbers); IPv6 can stand beside it
+home_address = "198.51.100.7"         # the public address of the home line, or a name of dynamic DNS
+allow_lan = false                     # true: the home network may also open https://address-in-the-network/ directly
+acme_email = "admin@example.org"      # for Let's Encrypt on the VPS; may be empty
+acme_agree_tos = true                 # consent to the terms of Let's Encrypt (https://letsencrypt.org/repository/)
+# disable_existing_https = false      # true: another site on port 443 of this Apache is switched off (otherwise: a refusal)
+# regenerate_certificate = false      # true: a new certificate of the house; the VPS shows its page for a break until it gets the new bundle
+#                                     #       (--rotate replaces it without a break)
 
 [[folders]]
-path = "/srv/media/muzyka"            # nie w /home ani /root — usługa tych katalogów nie widzi
+path = "/srv/media/music"             # not in /home or /root: the service does not see them
 kind = "music"                        # music | movies | mixed
 
 [[folders]]
-path = "/srv/media/filmy"
+path = "/srv/media/films"
 kind = "movies"
 
 [admin]
 username = "jan"
 email = "jan@example.org"
-# password_file = "/root/haslo-administratora"
+# password_file = "/root/administrator-password"
 
 [firewall]
-manage = true                         # false: instalator nie rusza zapory
-trust_lan = true                      # włączając zaporę, zostaw sieć domową taką, jaka była (SMB, SSH…)
-# lan_subnets = ["192.168.1.0/24"]    # domyślnie: sieć, w której stoi ten komputer
+manage = true                         # false: the installer leaves the firewall alone
+trust_lan = true                      # when it switches the firewall on, the home network stays as it was (SMB, SSH…)
+# lan_subnets = ["192.168.1.0/24"]    # unless given: the network this computer is in
 
 [vps]
-run = "manual"                        # "ssh": wyślij vps-setup.sh i uruchom (bez pytań — tylko z kluczem)
+run = "manual"                        # "ssh": send vps-setup.sh and run it (no questions, so only with a key)
 # ssh_user = "root"
 # ssh_port = 22
 # ssh_identity_file = "/root/.ssh/id_ed25519"
-# ssh_host_fingerprint = "SHA256:…"   # wymagany przy pierwszym połączeniu bez pytań
+# ssh_host_fingerprint = "SHA256:…"   # needed for the first connection without questions
 
 [options]
-start_scan = true                     # pierwsze indeksowanie rusza w tle, instalator na nie nie czeka
-title_lookup = true                   # pytaj filmweb.pl o gatunki i lata filmów: raz na dobę wysyła tytuły z nazw plików, nic o osobach
+start_scan = true                     # the first indexing starts in the background, and the installer does not wait for it
+title_lookup = true                   # ask filmweb.pl for genres and years of films: once a day it sends titles from file names, nothing about people

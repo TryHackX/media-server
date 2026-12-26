@@ -19,7 +19,10 @@ from .compatible_stream import CompatibleProcessRegistry
 from .config import PROJECT_ROOT, AppConfig
 from .database import load_archive_manifest
 from .disks import DiskSilentError, disk_pools
+from .jobs import Jobs
+from .library_watch import LibraryWatch
 from .observability import RuntimeMetrics, sanitize_route
+from .pace import Line
 from .refusals import refusal_page
 from .routes_compat import compat_routes
 from .routes_files import file_routes
@@ -117,10 +120,11 @@ def create_app(config: AppConfig) -> FastAPI:
                 except Exception:  # noqa: BLE001 - a diary must not stop the server
                     LOGGER.warning("stats sample failed", exc_info=True)
 
-        stats_task = asyncio.create_task(record_stats(), name="stats-sampler")
+        background = [asyncio.create_task(record_stats(), name="stats-sampler"), asyncio.create_task(application.state.library_watch.run(), name="library-watch")]
         yield
-        stats_task.cancel()
-        await asyncio.gather(stats_task, return_exceptions=True)
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
         subtitle_task = application.state.subtitle_cache_task
         if subtitle_task is not None and not subtitle_task.done():
             subtitle_task.cancel()
@@ -160,6 +164,7 @@ def create_app(config: AppConfig) -> FastAPI:
     app.state.subject_streams = SubjectStreams()
     app.state.subject_downloads = SubjectTransfers()
     app.state.subject_inline = SubjectTransfers()
+    app.state.line = Line(watched=lambda: bool(app.state.subject_inline) or bool(app.state.compatible_processes))
     app.state.archive_manifest_loader = lambda manifest_id: load_archive_manifest(config.database, manifest_id)
     app.state.metrics = RuntimeMetrics()
     app.state.stats_sampler = StatsSampler(
@@ -171,7 +176,9 @@ def create_app(config: AppConfig) -> FastAPI:
         },
     )
     # The panel's jobs that are running, by name.
-    app.state.jobs = {}
+    app.state.jobs = Jobs()
+    app.state.library_watch = LibraryWatch(config, app.state.jobs)
+    app.state.backup_status = {"state": "idle", "reason": None}
     app.state.subtitle_cache_task = None
     app.state.subtitle_cache_status = dict(NO_SUBTITLE_JOB)
     # Tracks of picture subtitles being drawn, and those that came to nothing with when, by film and track.
@@ -222,7 +229,7 @@ def create_app(config: AppConfig) -> FastAPI:
     @app.get("/health/status")
     async def operational_status() -> Response:
         return JSONResponse(
-            app.state.metrics.snapshot(max_concurrent_transfers=config.transfer.max_concurrent_transfers),
+            {**app.state.metrics.snapshot(max_concurrent_transfers=config.transfer.max_concurrent_transfers), "library_watch": app.state.library_watch.states},
             headers={"Cache-Control": "no-store"},
         )
 

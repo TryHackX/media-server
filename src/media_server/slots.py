@@ -59,6 +59,9 @@ class SubjectTransfers:
         else:
             self._active[subject] = current - 1
 
+    def __bool__(self) -> bool:
+        return bool(self._active)
+
     def active(self, subject: str) -> int:
         return self._active.get(subject, 0)
 

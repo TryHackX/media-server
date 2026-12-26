@@ -1,8 +1,37 @@
 # Changes
 
-A dozen lines or so for each release: what a user will notice, and what has to be done when updating. Releases before 1.3.0 are described in Polish.
+A dozen lines or so for each release: what a user will notice, and what has to be done when updating.
 
 ## Unreleased
+
+## 1.7.0 (26.12.2026)
+
+**Guests and accounts**
+- A link for a guest can open one film or one track, shows a code to scan with a phone, and can ask for a password. The administrator sees every link in the panel, under Activity, and can withdraw one.
+- Somebody new can be invited with a link and sets their own password there. “I forgot my password” on the sign-in page sends a link by mail; a server without mail points to the administrator, who makes one in the panel.
+- With mail set up, the owner of an account gets a letter when its password, address, two-step verification or administrator's rights change, at the old address too when it is the address. There is no link in it. The switch is in the panel, under Security.
+
+**Films and music**
+- A film played as it is shows the subtitles from a file beside it: they are in the menu of the player, and the computer need not convert the film for them.
+- Subtitles made for another release of a film can be moved: “−” and “+” beside their list, half a second at a press. The film remembers it for your account.
+- “Correct the descriptions” in the menu of a folder with music sets the artist, album, year and genre of all its tracks at once, shows beforehand what will change, and can be undone.
+- Pictures of films and covers are made at night, so a folder opened for the first time is full at once. Cards use smaller copies and the browser keeps them for a day.
+
+**The panel and the library**
+- The panel begins with the state of the server: the media service, the disks, the run at night, mail, the certificate, and what to do when something is wrong. With mail set up, administrators get one letter when something has not worked for a day, and one when it works again.
+- The panel can make an encrypted copy of the database and the keys at a press, once the settings file says where to (`docs/BACKUP.md`). The new copy takes the place of the one before after it has been checked.
+- New films and tracks show in the library a few minutes after they were copied, with their descriptions, and not after the night (the switch is in the panel, under Indexing). An administrator can also have a folder checked at once, from its menu.
+- Downloads from outside the house can be given a speed limit, for the evenings when a film stutters because somebody else is downloading (the panel, under Security). It is off until you set it.
+- The panel, under Indexing, lists the films and tracks that lie on the disk twice, and how much room that takes. It deletes nothing.
+
+**Installers**
+- Each has one name, in English: `Install.cmd` on Windows, `install-debian.sh` on Debian. They speak Polish on a Polish system and English on any other, and an update takes the files with Polish names away.
+- One spelling of every option in the guides, such as `--reconfigure access`; the Polish ones from older notes still work. The example answers and the lists inside a ZIP or a backup have English names too.
+
+**Windows**
+- When Task Scheduler takes the order to start the service and does nothing (Windows can do that for a few minutes after a task is registered), the service starts without it, with ordinary rights and without a window, and the installation or update goes on. Before, it was taken back.
+- The service also starts when somebody signs in, if it is not running yet.
+- The last page of the wizard says that the library is being indexed only when the indexing has really begun.
 
 ## 1.6.0 (26.12.2026)
 

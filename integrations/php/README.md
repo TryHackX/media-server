@@ -7,7 +7,7 @@ describes the whole.
 | File | What it does |
 |---|---|
 | `AccountGateway.php` | signing in, signing up, activation, changes of password and address |
-| `AccountMail.php`, `Mailer.php`, `LibraryDigest.php` | the letters, sending them or writing them to a file, the summary of new things |
+| `AccountMail.php`, `AccountAlerts.php`, `Mailer.php`, `LibraryDigest.php` | the letters, those about a change of an account, sending them or writing them to a file, the summary of new things |
 | `Actions.php`, `Bridge.php` | the table of every action (how it is asked for, who may, what answers it), and the order in which that is checked |
 | `Context.php`, `Gate.php`, `Request.php`, `Response.php` | what an action works with, pacing and the proof that a person is there, the fields of a request, the answer |
 | `SignInActions.php`, `AccountActions.php`, `LibraryActions.php`, `PlaylistActions.php`, `TransferActions.php`, `GuestActions.php`, `AdminActions.php`, `HealthActions.php` | what answers each action |
@@ -19,9 +19,9 @@ describes the whole.
 | `LibraryBrowser.php`, `LibraryFolders.php`, `LibrarySearch.php`, `LibraryFilters.php`, `LibraryRules.php`, `MediaItem.php` | the library's lists: folders, search, filters, what belongs to a library, how a file is drawn |
 | `PlayQueue.php`, `NextUp.php`, `EpisodeOrder.php`, `ArchiveSelection.php` | what plays from a folder, what comes after a film, the order of episodes, what goes into an archive |
 | `HomeShelves.php`, `HomePicks.php`, `RandomDraw.php`, `HomeCards.php`, `HomeDismissals.php` | the start page |
-| `PlaybackActions.php`, `PlaybackQueues.php`, `TrackChoices.php`, `Visualizers.php` | ratings and progress, the queues of devices, chosen sound and subtitles, presets |
+| `PlaybackActions.php`, `PlaybackQueues.php`, `TrackChoices.php`, `SubtitleShifts.php`, `Visualizers.php` | ratings and progress, the queues of devices, chosen sound and subtitles, how far they are moved, presets |
 | `Collections.php`, `CollectionRules.php`, `CollectionExport.php` | playlists, the rules of a smart one, files to take elsewhere |
-| `ArtworkAndTags.php`, `TitleReview.php`, `IndexingStatus.php`, `MediaService.php` | corrections of descriptions, uncertain films, the state of the reading, jobs handed to the service |
+| `ArtworkAndTags.php`, `TitleReview.php`, `IndexingStatus.php`, `ServerHealth.php`, `MediaService.php` | corrections of descriptions, uncertain films, the state of the reading and of the server, jobs handed to the service |
 | `Profiles.php`, `Preferences.php`, `AppSettings.php`, `AuditLog.php` | profiles, an account's own settings, the settings of the installation, the log of who did what |
 | `GuestLinks.php` | guest links |
 | `PlaylistImporter.php`, `PlaylistParser.php` | importing playlists |
@@ -53,4 +53,4 @@ POST ?action=archive   {"media_item_ids": [123, 456], "download_name": "chosen.z
 
 `CatalogTransferGateway` checks the rights (`can_download_file`, `can_download_selection`, `can_download_folder`, `can_download_library`,
 `can_stream_compat`) and the limit of downloads in the set window, and `TransferToken` makes a ticket with a purpose: `download`, `play`,
-`thumb` or `compat`. The long ticket of an archive goes to the service as a form, `POST /media-transfer/v1/archives`.
+`thumb`, `compat` or `subs`. The long ticket of an archive goes to the service as a form, `POST /media-transfer/v1/archives`.

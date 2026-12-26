@@ -312,6 +312,30 @@
     min-width: 0;
   }
 
+  .viewer-tracks__mover {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .viewer-tracks__step {
+    font-size: 1.1rem;
+    line-height: 1;
+  }
+
+  .viewer-tracks__shift {
+    min-width: 3.6rem;
+    padding: var(--space-1);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
   .viewer-tracks__note {
     flex: 1 1 100%;
     max-width: 42rem;

@@ -1,7 +1,7 @@
 # fail2ban filter: refused sign-ins, codes and challenges of the TryHackX Media bridge.
 #
 # Copy to /etc/fail2ban/filter.d/tryhackx-media-auth.conf (without .example).
-# The Debian installer (zainstaluj-debian.sh) installs it for a standalone public
+# The Debian installer (install-debian.sh) installs it for a standalone public
 # server (S); by hand, copy it as above.
 #
 # The bridge (integrations/php/Gate.php) writes one line

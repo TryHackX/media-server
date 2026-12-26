@@ -25,9 +25,21 @@ class InstallError(RuntimeError):
     """Something the person can act on; the message is the whole output."""
 
 
+def _language() -> str:
+    """That of the installer that started this; by hand that of the system, Polish or English."""
+    chosen = os.environ.get("MEDIA_SERVER_LANGUAGE")
+    if chosen:
+        return chosen
+    if os.name == "nt":
+        import ctypes
+
+        return "pl" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x15 else "en"
+    spoken = next((os.environ[name] for name in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(name)), "")
+    return "pl" if spoken.startswith("pl") else "en"
+
+
 def _say(text: str, /, **values: object) -> str:
-    """One sentence in the language of the installer that started this, Polish when nobody did."""
-    template = ENGLISH[text] if os.environ.get("MEDIA_SERVER_LANGUAGE") == "en" else text
+    template = text if _language() == "pl" else ENGLISH[text]
     return template.format(**values) if values else template
 
 

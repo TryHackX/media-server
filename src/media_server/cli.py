@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -23,6 +22,7 @@ from .cacheprune import CACHES, PruneError, prune_caches
 from .catalog import CatalogError, scan_catalog
 from .config import PROJECT_ROOT, AppConfig, ConfigError, load_config
 from .database import MigrationError, apply_migrations, check_database
+from .health import ffmpeg_report
 from .maintenance import OPTIONAL_STEPS, STEPS, run_maintenance
 from .metadata_worker import TIMEOUT_RANGE, MetadataWorkerError, run_metadata_worker
 from .moved import MovedError, join_earlier_moves
@@ -160,6 +160,7 @@ def _parser() -> argparse.ArgumentParser:
     maintenance.add_argument(
         "--titles-min-interval", type=float, default=1.2, help="Odstęp między zapytaniami do Filmwebu"
     )
+    maintenance.add_argument("--thumbnail-minutes", type=float, default=30, help="Przez ile minut robić brakujące miniatury (0: wcale)")
     maintenance.add_argument("--loudness-minutes", type=float, default=60, help="Przez ile minut mierzyć głośność utworów (0: wcale)")
 
     prune = commands.add_parser(
@@ -237,17 +238,6 @@ def _load(selected: str | None) -> AppConfig:
     return load_config(selected)
 
 
-def _ffmpeg_report(config: AppConfig) -> dict[str, str | bool | None]:
-    """Whether the two binaries the media features stand on are actually reachable."""
-    configured = config.stereo.ffmpeg_path
-    if configured is None:
-        return {"configured": None, "ffmpeg": None, "ffprobe": None}
-    executable = Path(configured)
-    resolved = str(executable) if executable.is_absolute() and executable.exists() else shutil.which(configured)
-    probe = ffprobe_for(configured)
-    return {"configured": configured, "ffmpeg": resolved, "ffprobe": str(probe) if probe else None}
-
-
 def _thumbnail_folder_report(config: AppConfig) -> dict[str, str | bool | None]:
     folder = config.thumbnails.cache_path
     if folder is None:
@@ -300,7 +290,7 @@ def _check(config: AppConfig, with_database: bool) -> int:
     if with_database:
         check_database(config.database)
         database_status = "ready"
-    ffmpeg = _ffmpeg_report(config)
+    ffmpeg = ffmpeg_report(config)
     thumbnails = _thumbnail_folder_report(config)
     app_base = _app_base_report(config)
     long_paths = _long_paths_allowed()
@@ -418,6 +408,7 @@ def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
     _bounded(args.metadata_timeout_seconds, "--metadata-timeout-seconds", *TIMEOUT_RANGE)
     _bounded(args.titles_limit, "--titles-limit", 0, 5000)
     _bounded(args.titles_min_interval, "--titles-min-interval", 0, 60)
+    _bounded(args.thumbnail_minutes, "--thumbnail-minutes", 0, 600)
     _bounded(args.loudness_minutes, "--loudness-minutes", 0, 600)
     report = run_maintenance(
         config=config,
@@ -430,6 +421,7 @@ def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
         metadata_timeout_seconds=args.metadata_timeout_seconds,
         titles_limit=args.titles_limit,
         titles_min_interval=args.titles_min_interval,
+        thumbnail_minutes=args.thumbnail_minutes,
         loudness_minutes=args.loudness_minutes,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))

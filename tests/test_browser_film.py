@@ -230,6 +230,53 @@ def test_a_series_goes_on_with_the_sound_and_the_subtitles_chosen_once(household
     household.assert_in_step(captions=True)
 
 
+def test_subtitles_made_for_another_release_are_moved_and_stay_moved(household: Viewer) -> None:
+    def lag() -> float:
+        """How many seconds the line on screen is behind the picture."""
+        said, shown = household.caption(), household.picture()
+        return (shown - said + 30) % 60 - 30 if said >= 0 and shown >= 0 else 99
+
+    page = household.page
+    household.open_film(LONG)
+    page.get_by_role("combobox", name="Napisy").select_option(index=1)
+    household.wait(lambda: abs(lag()) <= 1.2, "napisy się nie pokazały")
+    for _ in range(6):
+        page.get_by_role("button", name="Napisy później o pół sekundy").click()
+    assert page.get_by_role("button", name="+3,0 s").count() == 1
+    household.wait(lambda: 1.8 <= lag() <= 4.2, "napisy nie przyszły później")
+    page.wait_for_timeout(1200)
+
+    page.reload()
+    household.open_film(LONG)
+    household.wait(lambda: 1.8 <= lag() <= 4.2, "przesunięcie nie zostało zapamiętane")
+    page.get_by_role("button", name="+3,0 s").click()
+    household.wait(lambda: abs(lag()) <= 1.2, "napisy nie wróciły do czasu z pliku")
+
+
+def test_a_film_played_as_it_is_shows_the_file_that_lies_beside_it(household: Viewer) -> None:
+    """Nothing said that the subtitles were there: one had to know that compatibility mode has them, and the computer converted a film that needed none of it."""
+    beside = household.site.media / "movies" / f"{PLAIN.rpartition('.')[0]}.pl.srt"
+    beside.write_text("".join(f"{second + 1}\n00:{second // 60:02}:{second % 60:02},000 --> 00:{second // 60:02}:{second % 60:02},950\nsekunda {second % 60}\n\n" for second in range(170)), encoding="utf-8")
+    try:
+        page = household.page
+        tracks = "() => Array.from(document.querySelector('video.viewer__video').textTracks, (track) => [track.label, track.mode])"
+        household.open_film(PLAIN)
+        assert page.locator("video.viewer__video[controls]").count() == 1
+        household.wait(lambda: len(page.evaluate(tracks)) == 1, "przeglądarka nie dostała napisów")
+        assert page.evaluate(tracks)[0][0].startswith("Polski") and page.evaluate(tracks)[0][1] != "showing"
+        page.get_by_text("Napisy z pliku obok filmu włączysz w menu odtwarzacza.").wait_for()
+        # What a press in the player's own menu does.
+        page.evaluate("() => { document.querySelector('video.viewer__video').textTracks[0].mode = 'showing'; }")
+        household.wait(lambda: household.caption() >= 0, "napisy się nie pokazały")
+        household.assert_in_step(captions=True)
+        page.wait_for_timeout(600)
+        household.open_film(PLAIN)
+        household.wait(lambda: household.caption() >= 0, "wybór nie został zapamiętany")
+        assert not any("/v1/stereo/" in path for _method, path, _query, _status in household.site.requests), "film był przerabiany"
+    finally:
+        beside.unlink()
+
+
 def test_a_dead_encoder_is_not_the_end_of_the_film(household: Viewer) -> None:
     household.open_film(LONG)
     household.page.wait_for_timeout(2000)

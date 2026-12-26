@@ -16,6 +16,24 @@ import pytest
 from scripts import install
 
 
+def test_by_hand_the_installer_speaks_the_language_of_the_system(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MEDIA_SERVER_LANGUAGE", "en")
+    assert install._say("Zastosuj migracje po instalacji") == "Apply the migrations after the installation"
+    monkeypatch.delenv("MEDIA_SERVER_LANGUAGE")
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    if os.name == "nt":
+        import ctypes
+
+        for windows, language in ((0x0415, "pl"), (0x0409, "en"), (0x0407, "en")):
+            monkeypatch.setattr(ctypes.windll.kernel32, "GetUserDefaultUILanguage", lambda answer=windows: answer)
+            assert install._language() == language
+        return
+    for name, value, language in (("LANG", "C.UTF-8", "en"), ("LANG", "pl_PL.UTF-8", "pl"), ("LC_ALL", "en_GB.UTF-8", "en")):
+        monkeypatch.setenv(name, value)
+        assert install._language() == language
+
+
 def test_frontend_build_uses_lockfile_and_npm_ci(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     frontend = tmp_path / "frontend"
     frontend.mkdir()

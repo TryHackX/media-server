@@ -20,7 +20,7 @@
     'close.confirm' = 'Zamknąć kreator? Niczego jeszcze nie zmieniono.'
     'close.action' = 'Zamknąć kreator? To działanie nie zostało jeszcze zaczęte.'
     'close.running' = 'Kreator pracuje. Przerwać i zamknąć? Pobieranie zatrzyma się od razu; kroku, którego nie wolno przerwać w połowie (migracja bazy, zadania Harmonogramu), kreator najpierw dokończy.'
-    'close.afterRun' = 'Zamknąć kreator? To, co już zostało zrobione, zostaje. Jeśli przebieg nie dobiegł końca, uruchom Zainstaluj.cmd ponownie — zaproponuje dokończenie.'
+    'close.afterRun' = 'Zamknąć kreator? To, co już zostało zrobione, zostaje. Jeśli przebieg nie dobiegł końca, uruchom Install.cmd ponownie — zaproponuje dokończenie.'
     'log.tasks.keptMaintenance' = 'Zadanie „{0}” zostaje takie, jak je ustawiono (instalacja przygotowana ręcznie)'
 
     # ---- strony: pozycja na liście, tytuł, podtytuł
@@ -82,7 +82,7 @@
     'welcome.step4' = 'Założysz konto administratora.'
     'welcome.step5' = 'Zobaczysz listę wszystkich zmian i dopiero wtedy zdecydujesz o instalacji.'
     'welcome.needs' = 'Kreator konfiguruje WampServer (Apache, PHP, MySQL), ale go nie instaluje. Zmienia w nim trzy rzeczy: dokłada własny plik w folderze alias, zmienia jedną linię w httpd-vhosts.conf i — jeśli trzeba — włącza moduły. Z każdego zmienianego pliku robi kopię. Uwaga: pod http://localhost/ będzie odtąd ten serwer — strona startowa WampServera i projekty z folderu www przestaną się tam otwierać, dopóki nie odinstalujesz serwera (odinstalowanie to cofa).'
-    'welcome.later' = 'Ustawienia można później zmienić, uruchamiając Zainstaluj.cmd ponownie na tym komputerze.'
+    'welcome.later' = 'Ustawienia można później zmienić, uruchamiając Install.cmd ponownie na tym komputerze.'
 
     # ---- wymagania
     'requirements.checking' = 'Sprawdzam…'
@@ -182,7 +182,7 @@
     'location.error.inside' = 'Ten folder leży wewnątrz folderu z pakietem ({0}) — kopia trafiłaby sama w siebie. Wybierz miejsce poza nim.'
     'location.error.webroot' = 'Ten folder leży w {0} — wszystko stamtąd jest publikowane przez serwer WWW. Wybierz inne miejsce.'
     'location.error.system' = 'Nie instaluj w folderze systemowym Windows.'
-    'location.error.installed' = 'W {0} jest już instalacja serwera. Uruchom Zainstaluj.cmd z tamtego folderu, żeby ją zmienić.'
+    'location.error.installed' = 'W {0} jest już instalacja serwera. Uruchom Install.cmd z tamtego folderu, żeby ją zmienić.'
     'location.error.notEmpty' = 'Folder {0} nie jest pusty. Wybierz pusty albo nieistniejący.'
     'location.error.drive' = 'Wybierz folder na dysku wbudowanym w komputer (nie sieciowym ani wymiennym).'
     'location.error.format' = 'Na dysku {0} jest system plików {1}, w którym pliki nie mają uprawnień: hasło bazy mógłby przeczytać każdy. Wybierz dysk NTFS.'
@@ -362,19 +362,19 @@
     'finish.open' = 'Otwórz w przeglądarce'
     'finish.bundle' = 'Otwórz folder dla VPS'
     'finish.guide' = 'Instrukcja VPS'
-    'finish.next.vps' = 'Teraz VPS: w folderze {0} leży INSTRUKCJA-VPS.md — rekord DNS, przekierowanie portu 443 na routerze i polecenia do wklejenia na VPS.'
+    'finish.next.vps' = 'Teraz VPS: w folderze {0} leży VPS-GUIDE.pl.md — rekord DNS, przekierowanie portu 443 na routerze i polecenia do wklejenia na VPS.'
     'address.unknown' = 'adres tego komputera w sieci'
     'finish.next.direct' = 'Na routerze przekieruj porty TCP 80 i 443 na {0}, a u dostawcy domeny ustaw rekord DNS na adres łącza domowego.'
     'finish.next.lan' = 'Urządzenia w domu otwierają adres „W sieci domowej”. Z internetu serwer nie jest dostępny.'
     'finish.scan' = 'Biblioteka indeksuje się w tle — pierwsze pozycje pojawią się po chwili, pełne dane (tagi, okładki) stopniowo.'
     'finish.signIn' = 'Zaloguj się jako „{0}”. Konta dla domowników założysz w panelu administracyjnym.'
-    'finish.later' = 'Zmiana ustawień, naprawa i odinstalowanie: uruchom Zainstaluj.cmd ponownie.'
+    'finish.later' = 'Zmiana ustawień, naprawa i odinstalowanie: uruchom Install.cmd ponownie.'
     'finish.copiesStay' = 'Kopie bazy ({0}) z kontami i historią oglądania zostały w {1}.'
     'finish.uninstalled' = 'Folder {0} możesz teraz usunąć ręcznie. Pliki mediów nie zostały ruszone.'
 
     # ---- istniejąca instalacja
     'resume.update.question' = 'Aktualizacja serwera w {0} nie dobiegła końca. Dokończyć ją teraz, do wersji {1}?'
-    'resume.update.package' = 'Aktualizacja tego serwera stanęła, zanim skopiowały się wszystkie pliki. Uruchom Zainstaluj.cmd z folderu nowej wersji: {0}'
+    'resume.update.package' = 'Aktualizacja tego serwera stanęła, zanim skopiowały się wszystkie pliki. Uruchom Install.cmd z folderu nowej wersji: {0}'
     'status.dryRun' = 'Tryb próbny (-DryRun): kreator niczego nie zmieni — każdą zmianę tylko opisze w dzienniku.'
     'status.back' = 'Wróć do wersji {0}'
     'status.actions' = 'Co chcesz zrobić?'

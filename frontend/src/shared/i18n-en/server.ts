@@ -129,12 +129,6 @@ export default {
   "Nieprawidłowy adres e-mail.": "Invalid e-mail address.",
   "Użytkownik nie istnieje.": "That user does not exist.",
   "Rejestracja jest wyłączona.": "Registration is switched off.",
-  "Link aktywacyjny jest nieprawidłowy.": "The activation link is invalid.",
-  "Link aktywacyjny wygasł. Poproś o nowy.": "The activation link has expired. Ask for a new one.",
-  "Nieprawidłowy link aktywacyjny.": "Invalid activation link.",
-  "Link potwierdzający jest nieprawidłowy.": "The confirmation link is invalid.",
-  "Link potwierdzający wygasł. Poproś o nowy.": "The confirmation link has expired. Ask for a new one.",
-  "Nieprawidłowy link potwierdzający.": "Invalid confirmation link.",
   "Ten link został już wykorzystany.": "That link has already been used.",
   "Konto nie oczekuje na aktywację albo nie ma adresu e-mail.": "The account is not waiting for activation, or has no e-mail address.",
   "Grupa nie istnieje.": "That group does not exist.",
@@ -158,5 +152,9 @@ export default {
   "Horror": "Horror",
   "Trwa aktualizacja serwera. Spróbuj za kilka minut.": "The server is being updated. Try again in a few minutes.",
   "Ten kod jest nieprawidłowy albo minął jego czas. Sprawdź kod na telewizorze.": "This code is wrong or its time has passed. Check the code on the television.",
-  "Folder jest pusty albo ma więcej niż 1000 plików.": "The folder is empty or holds more than 1000 files."
+  "Folder jest pusty albo ma więcej niż 1000 plików.": "The folder is empty or holds more than 1000 files.",
+  "Ten link jest nieprawidłowy.": "That link is not valid.",
+  "Ten link wygasł. Poproś o nowy.": "That link has expired. Ask for a new one.",
+  "Hasło linku musi mieć od 4 do 72 znaków.": "The password of a link must have 4 to 72 characters.",
+  "Tego linku już nie ma.": "That link is gone."
 };

@@ -32,7 +32,7 @@ FILES: tuple[tuple[str, str], ...] = (
     ("site-http.conf.tmpl", f"{SITE_NAME}.conf"),
     ("site-https.conf.tmpl", f"{SITE_NAME}-ssl.conf"),
     ("maintenance.html", "maintenance.html"),
-    ("INSTRUKCJA-VPS.md.tmpl", "INSTRUKCJA-VPS.md"),
+    ("VPS-GUIDE.pl.md.tmpl", "VPS-GUIDE.pl.md"),
     ("VPS-GUIDE.md.tmpl", "VPS-GUIDE.md"),
 )
 
@@ -85,10 +85,10 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         "NEW_BUNDLE_HINT_PL": "po każdym „Wygeneruj certyfikat od nowa” w kreatorze paczka jest nowa",
         "NEW_BUNDLE_HINT_EN": 'every "Generate a new certificate" in the wizard produces a new bundle',
         # The tile's own name: there is no "Change settings" button.
-        "FIX_VPS_ADDRESS_PL": "uruchom `Zainstaluj.cmd` → „Sposób dostępu” i popraw adres VPS",
+        "FIX_VPS_ADDRESS_PL": "uruchom `Install.cmd` → „Sposób dostępu” i popraw adres VPS",
         "FIX_VPS_ADDRESS_EN": 'run `Install.cmd` → "Access mode" and correct the VPS address',
         "VPS_CHANGED_PL": (
-            "w domu `Zainstaluj.cmd` → „Sposób dostępu”\n"
+            "w domu `Install.cmd` → „Sposób dostępu”\n"
             "  (kreator poprawi zaporę i listę zaufanych proxy), u dostawcy domeny popraw rekord DNS."
         ),
         "VPS_CHANGED_EN": (
@@ -108,7 +108,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         "HOME_NOTE_EXTRA_EN": "",
     },
     "debian": {
-        "GENERATOR": "zainstaluj-debian.sh",
+        "GENERATOR": "install-debian.sh",
         "EXTRA_ROWS_PL": (
             "\n| `vps-setup.sh` | nigdzie — uruchamiasz go na VPS; sam robi wszystko z kroku 4, sprawdza wynik "
             "i przy błędzie cofa zmiany |"
@@ -142,14 +142,14 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         ),
         "COPY_STEP_PL": (
             "Instalator proponuje zrobić ten i następny krok za Ciebie przez SSH — przy instalacji albo później:\n"
-            "`sudo bash zainstaluj-debian.sh --zmien vps`. Ręcznie, na serwerze domowym (pierwsze polecenie\n"
+            "`sudo bash install-debian.sh --reconfigure vps`. Ręcznie, na serwerze domowym (pierwsze polecenie\n"
             "usuwa poprzednią kopię paczki — bez niego nowa trafiłaby do środka starej):\n\n"
             "```bash\nsudo ssh root@{{VPS_PRIMARY}} 'rm -rf /root/tryhackx-bundle'\n"
             "sudo scp -r {{BUNDLE_DIR}} root@{{VPS_PRIMARY}}:/root/tryhackx-bundle\n```"
         ),
         "COPY_STEP_EN": (
             "The installer offers to do this step and the next one for you over SSH — during installation or later:\n"
-            "`sudo bash zainstaluj-debian.sh --reconfigure vps --lang en`. By hand, on the home server (the first command\n"
+            "`sudo bash install-debian.sh --reconfigure vps`. By hand, on the home server (the first command\n"
             "removes the previous copy of the bundle — without it the new one would land inside the old):\n\n"
             "```bash\nsudo ssh root@{{VPS_PRIMARY}} 'rm -rf /root/tryhackx-bundle'\n"
             "sudo scp -r {{BUNDLE_DIR}} root@{{VPS_PRIMARY}}:/root/tryhackx-bundle\n```"
@@ -157,7 +157,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         "STEP4_INTRO_PL": (
             "Najprościej jednym skryptem — robi wszystko, co niżej, sprawdza wynik i przy błędzie cofa zmiany:\n\n"
             "```bash\nbash /root/tryhackx-bundle/vps-setup.sh\n```\n\n"
-            "Można go uruchamiać wielokrotnie; `--dry-run` tylko pokazuje, co zrobi, `--usun` zdejmuje konfigurację.\n"
+            "Można go uruchamiać wielokrotnie; `--dry-run` tylko pokazuje, co zrobi, `--remove` zdejmuje konfigurację.\n"
             "Kod wyjścia 3 znaczy: VPS jest gotowy, ale dom jeszcze nie odpowiada (router, adres).\n"
             "To samo ręcznie, krok po kroku:\n\n"
         ),
@@ -165,42 +165,42 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
             "The simplest way is one script — it does everything below, checks the result and undoes its changes\n"
             "on failure:\n\n"
             "```bash\nbash /root/tryhackx-bundle/vps-setup.sh --lang en\n```\n\n"
-            "It can be run again at any time; `--dry-run` only shows what it would do, `--usun` removes the\n"
+            "It can be run again at any time; `--dry-run` only shows what it would do, `--remove` removes the\n"
             "configuration. Exit code 3 means: the VPS is ready, but home does not answer yet (router, address).\n"
             "The same by hand, step by step:\n\n"
         ),
         "STOP_HOME_PL": "`sudo systemctl stop apache2`, a potem `sudo systemctl start apache2`",
         "STOP_HOME_EN": "`sudo systemctl stop apache2`, then `sudo systemctl start apache2`",
-        "NEW_BUNDLE_HINT_PL": "po każdej wymianie certyfikatu paczka jest nowa; `--odnow` wymienia go bez przerwy",
+        "NEW_BUNDLE_HINT_PL": "po każdej wymianie certyfikatu paczka jest nowa; `--rotate` wymienia go bez przerwy",
         "NEW_BUNDLE_HINT_EN": "every certificate change produces a new bundle; `--rotate` rotates it without downtime",
-        "FIX_VPS_ADDRESS_PL": "uruchom w domu `sudo bash zainstaluj-debian.sh --zmien dostep` i popraw adres VPS",
+        "FIX_VPS_ADDRESS_PL": "uruchom w domu `sudo bash install-debian.sh --reconfigure access` i popraw adres VPS",
         "FIX_VPS_ADDRESS_EN": (
-            "at home run `sudo bash zainstaluj-debian.sh --reconfigure access --lang en` and correct the VPS address"
+            "at home run `sudo bash install-debian.sh --reconfigure access` and correct the VPS address"
         ),
         "VPS_CHANGED_PL": (
-            "w domu `sudo bash zainstaluj-debian.sh --zmien dostep`\n"
+            "w domu `sudo bash install-debian.sh --reconfigure access`\n"
             "  (instalator poprawi zaporę, listę zaufanych proxy i tę paczkę), u dostawcy domeny popraw rekord DNS."
         ),
         "VPS_CHANGED_EN": (
-            "at home run `sudo bash zainstaluj-debian.sh --reconfigure access --lang en` (the\n"
+            "at home run `sudo bash install-debian.sh --reconfigure access` (the\n"
             "  installer corrects the firewall, the trusted-proxy list and this bundle), and fix the DNS record."
         ),
         "CERT_RENEW_PL": (
             "Przed tą datą uruchom w domu\n"
-            "  `sudo bash zainstaluj-debian.sh --odnow` — wymienia certyfikat bez przerwy w działaniu strony\n"
+            "  `sudo bash install-debian.sh --rotate` — wymienia certyfikat bez przerwy w działaniu strony\n"
             "  (VPS przez chwilę ufa staremu i nowemu)."
         ),
         "CERT_RENEW_EN": (
             "Before that date run\n"
-            "  `sudo bash zainstaluj-debian.sh --rotate --lang en` at home — it replaces the certificate without\n"
+            "  `sudo bash install-debian.sh --rotate` at home — it replaces the certificate without\n"
             "  interrupting the site (for a moment the VPS trusts both the old and the new one)."
         ),
         "HOME_NOTE_EXTRA_PL": (
-            " Bez ręcznej edycji: w domu `sudo bash zainstaluj-debian.sh --zmien dostep` z nowym adresem, potem "
+            " Bez ręcznej edycji: w domu `sudo bash install-debian.sh --reconfigure access` z nowym adresem, potem "
             "jeszcze raz `vps-setup.sh` na VPS."
         ),
         "HOME_NOTE_EXTRA_EN": (
-            " Without editing by hand: at home run `sudo bash zainstaluj-debian.sh --reconfigure access --lang en` with the "
+            " Without editing by hand: at home run `sudo bash install-debian.sh --reconfigure access` with the "
             "new address, then `vps-setup.sh` on the VPS once more."
         ),
     },
@@ -433,6 +433,9 @@ def render_bundle(template_dir: Path, values: Mapping[str, str], certificate_pem
 
 def write_bundle(output_dir: Path, files: Mapping[str, str]) -> list[str]:
     output_dir.mkdir(parents=True, exist_ok=True)
+    # The Polish guide had another name before 1.7.0.
+    for former in output_dir.glob("INSTRUKCJA-VPS.*"):
+        former.unlink()
     written: list[str] = []
     for name, text in files.items():
         target = output_dir / name

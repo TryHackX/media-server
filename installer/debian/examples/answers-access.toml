@@ -1,0 +1,12 @@
+# Answers: another way of access in an installation that is here already.
+#
+#   sudo bash install-debian.sh --reconfigure access --answers installer/debian/examples/answers-access.toml
+#        bash install-debian.sh --dry-run --reconfigure access --answers installer/debian/examples/answers-access.toml
+#
+# Only what is in this file changes. The firewall, extra ports and fail2ban stay as they were.
+
+[access]
+mode = "direct"                       # S: your own domain, HTTPS
+host_name = "media.example.org"
+acme_email = "admin@example.org"
+acme_agree_tos = true                 # consent to the terms of Let's Encrypt

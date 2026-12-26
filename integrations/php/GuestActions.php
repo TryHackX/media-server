@@ -17,7 +17,7 @@ final class GuestActions
     /** @return array<string, mixed> */
     public function open(Request $request): array
     {
-        return ['guest' => $this->links->open($request->text('token', ''))];
+        return ['guest' => $this->links->open($request->text('token', ''), $request->optionalText('password'))];
     }
 
     /** @return array<string, mixed> */
@@ -27,7 +27,8 @@ final class GuestActions
             $request->text('token'),
             $request->id('media_item_id'),
             $request->flag('inline', true),
-            $this->context->transfers()
+            $this->context->transfers(),
+            $request->optionalText('pass')
         )];
     }
 
@@ -47,7 +48,7 @@ final class GuestActions
         (new AuditLog($this->context->database))->audit(
             $identity->userId,
             'guest_link.create',
-            (string) $request->fields['target_kind'],
+            $request->fields['target_kind'] === 'item' ? 'media_item' : (string) $request->fields['target_kind'],
             (string) $request->fields['target_id'],
             ['days' => $request->fields['days'] ?? null, 'max_downloads' => $link['max_downloads']]
         );
@@ -61,5 +62,20 @@ final class GuestActions
         $link = $request->fields['link_id'] ?? null;
         (new AuditLog($this->context->database))->audit($identity->userId, 'guest_link.revoke', 'guest_link', $link === null ? null : (string) $link);
         return $revoked;
+    }
+
+    /** @return array<string, mixed> */
+    public function everybodys(Request $request, Identity $identity): array
+    {
+        return $this->links->everybodys($request->text('open', '1') === '1', $request->number('page', 1, 1, 10000), $request->number('limit', 25, 1, 100));
+    }
+
+    /** @return array<string, mixed> */
+    public function close(Request $request, Identity $identity): array
+    {
+        $link = $request->id('link_id');
+        $owner = $this->links->close($link);
+        (new AuditLog($this->context->database))->audit($identity->userId, 'guest_link.revoke', 'guest_link', (string) $link, ['username' => $owner]);
+        return ['success' => true];
     }
 }

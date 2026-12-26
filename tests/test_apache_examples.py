@@ -72,9 +72,17 @@ def _internal_routes() -> list[str]:
     return routes
 
 
+def closes(rule: str, route: str) -> bool:
+    """Whether the closing block, as Apache reads it, stops a request for the route. An installed server keeps the block it was given, so a new route belongs under a name it closes already."""
+    pattern = re.search(r'<LocationMatch\s+"([^"]+)">', rule)
+    return pattern is not None and re.search(pattern.group(1), f"/media-transfer/{route}") is not None
+
+
 def test_the_internal_routes_are_found_at_all() -> None:
     # The test below must not turn into a loop over nothing.
-    assert sorted(_internal_routes()) == ["v1/catalog-scan", "v1/metadata-worker", "v1/stats", "v1/subtitle-cache", "v1/title-worker"]
+    assert sorted(_internal_routes()) == [
+        "v1/catalog-scan", "v1/metadata-worker", "v1/stats", "v1/stats/backup", "v1/stats/health", "v1/subtitle-cache", "v1/title-worker",
+    ]
 
 
 @pytest.mark.parametrize("config", TRANSFER_CONFIGS, ids=lambda p: p.name)
@@ -82,7 +90,7 @@ def test_the_closing_block_covers_every_internal_route(config: Path) -> None:
     """Każda trasa z kluczem wewnętrznym ma być zamknięta w Apache — plus zdrowie."""
     deny = next(line for line in _lines(config) if NARROW_DENY.search(line))
     for route in ["health", *_internal_routes()]:
-        assert route in deny, f"{config.name}: trasa {route} nie jest zamknięta regułą w Apache"
+        assert closes(deny, route), f"{config.name}: trasa {route} nie jest zamknięta regułą w Apache"
 
 
 BRIDGE_CONFIGS = [

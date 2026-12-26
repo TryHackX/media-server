@@ -166,9 +166,9 @@ def render_wamp_conf(template: str, conf: WampConf) -> str:
     }[conf.mode]
     header = [
         f"{MANAGED_MARKER} v1",
-        "# Plik wygenerowany przez kreator TryHackX Media Server (Zainstaluj.cmd).",
+        "# Plik wygenerowany przez kreator TryHackX Media Server (Install.cmd).",
         "# Nie edytuj go ręcznie: każde ponowne uruchomienie kreatora zapisuje go od nowa.",
-        "# Zmiana ustawień: Zainstaluj.cmd → „Sposób dostępu”. Opis: docs/INSTALL-WINDOWS.md.",
+        "# Zmiana ustawień: Install.cmd → „Sposób dostępu”. Opis: docs/INSTALL-WINDOWS.md.",
         f"# Tryb dostępu: {described}.",
     ]
     if conf.generated:

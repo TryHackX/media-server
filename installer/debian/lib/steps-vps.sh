@@ -14,7 +14,7 @@ write_bundle() {
     local certificate="$1" position count end
     if [[ ! -s "$SYS$certificate" ]]; then
         # A dry run of a fresh installation: there is no certificate to read yet.
-        emit "    (dry-run) $(t log.bundle.files "$BUNDLE_DIR" "vps-setup.sh, INSTRUKCJA-VPS.md, VPS-GUIDE.md, $HTTP_SITE.conf, $HTTPS_SITE.conf, origin.crt, maintenance.html")"
+        emit "    (dry-run) $(t log.bundle.files "$BUNDLE_DIR" "vps-setup.sh, VPS-GUIDE.pl.md, VPS-GUIDE.md, $HTTP_SITE.conf, $HTTPS_SITE.conf, origin.crt, maintenance.html")"
         return 0
     fi
     end="$(certificate_end_date "$certificate")"
@@ -65,7 +65,7 @@ step_bundle() {
 }
 
 step_bundle_refresh() {
-    # Behind a VPS: the bundle is built again from the new templates. When what the VPS runs changed, it says so.
+    # Behind a VPS: the bundle is built again from the new templates. When what the VPS runs changed, and not a comment in it, it says so.
     local before="$WORK_DIR/bundle-before" name changed=0
     if [[ "${A[access.mode]}" != "vps" ]]; then return 0; fi
     step step.bundleRefresh
@@ -79,7 +79,7 @@ step_bundle_refresh() {
     done
     write_bundle "$ORIGIN_CERT"
     for name in "$HTTP_SITE.conf" "$HTTPS_SITE.conf" maintenance.html vps-setup.sh; do
-        same_text "$before/$name" "$SYS$BUNDLE_DIR/$name" || changed=1
+        cmp -s <(grep -v '^[[:space:]]*#' "$before/$name" 2>/dev/null) <(grep -v '^[[:space:]]*#' "$SYS$BUNDLE_DIR/$name" 2>/dev/null) || changed=1
     done
     if [[ "$changed" -eq 1 ]]; then warn log.refresh.bundleChanged "$BUNDLE_DIR"; else ok log.refresh.bundleSame; fi
     return 0

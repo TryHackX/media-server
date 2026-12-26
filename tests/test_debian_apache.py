@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from debian_harness import INSTALLER, PROJECT_ROOT, VPS_TEMPLATES, Machine, _make_certificate, _openssl
 from media_tools import rules_of
-from test_apache_examples import BROAD_OPEN, NARROW_DENY, _internal_routes
+from test_apache_examples import BROAD_OPEN, NARROW_DENY, _internal_routes, closes
 
 from installer.setup_helper import apacheconf, debian, vpsbundle
 from installer.setup_helper import cli as helper_cli
@@ -98,7 +98,7 @@ def test_every_generated_site_keeps_the_examples_guarantees(options: dict) -> No
     opened = next(i for i, line in enumerate(lines) if BROAD_OPEN.search(line))
     assert deny > opened
     for route in ["health", *_internal_routes()]:
-        assert route in lines[deny]
+        assert closes(lines[deny], route)
     assert 'Header always set Cache-Control "no-store" "expr=-z %{resp:Cache-Control}"' in directives
     # Every directive of both examples is in the generated host — only the access rules differ.
     for example in (NEXT_EXAMPLE, TRANSFER_EXAMPLE):

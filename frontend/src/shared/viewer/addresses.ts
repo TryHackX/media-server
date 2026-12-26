@@ -33,6 +33,16 @@ export function compatibleCancelUrl(source: string, streamId: string): string {
   return url.href;
 }
 
+/**
+ * From where in the film to ask for text subtitles moved by `shift` seconds, for a stream that begins at `offset`, and by
+ * how much they are still to be moved here. Asked for that much earlier or later, they come at the right time by
+ * themselves, with the line that is on screen at the start; only before the beginning of the film there is nothing to ask for.
+ */
+export function shiftedStart(offset: number, shift: number): { start: number; late: number } {
+  const start = Math.max(0, offset - shift);
+  return { start, late: shift - offset + start };
+}
+
 export function subtitleUrl(source: string, subtitleTrack: number, startSeconds: number): string {
   const url = new URL(source, window.location.origin);
   url.pathname = url.pathname.replace("/v1/stereo/", "/v1/subtitles/");

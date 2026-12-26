@@ -26,6 +26,14 @@ final class TrustedProxy
         return array_values(array_filter(self::entries($configured), static fn (string $entry): bool => self::single($entry) === null));
     }
 
+    /** Whether the address is of a home network, or of this computer: such addresses are not used on the Internet. */
+    public static function isAtHome(string $address): bool
+    {
+        $packed = self::normalise($address);
+        $plain = $packed === null ? false : inet_ntop($packed);
+        return $plain !== false && filter_var($plain, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+    }
+
     /** @param list<string> $trusted packed addresses from parseList() */
     public static function isTrusted(string $remoteAddress, array $trusted): bool
     {

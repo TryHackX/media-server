@@ -32,7 +32,7 @@ final class MediaService
             CURLOPT_POST => true,
             CURLOPT_TIMEOUT => 8,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'X-Media-Internal-Key: ' . $this->key],
-            CURLOPT_POSTFIELDS => json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            CURLOPT_POSTFIELDS => json_encode((object) $payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
         ]);
         $response = curl_exec($handle);
         if (!is_string($response)) {

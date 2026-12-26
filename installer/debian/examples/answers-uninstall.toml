@@ -1,0 +1,14 @@
+# Answers: uninstalling.
+#
+#   sudo bash install-debian.sh --uninstall --answers installer/debian/examples/answers-uninstall.toml
+#        bash install-debian.sh --dry-run --uninstall --answers installer/debian/examples/answers-uninstall.toml
+#
+# Without this file the installer asks about each of these. It never touches media files.
+
+[uninstall]
+remove_data = false                   # thumbnails, subtitles, statistics, logs, copies of replaced files
+remove_copies = false                 # copies of the database made before updates
+remove_config = false                 # the configuration and the keys; useful when you install again
+drop_database = false                 # the database with accounts, ratings and playlists
+# confirm_database = "media_server"   # with drop_database = true: its name, to be sure
+disable_firewall = false              # switch ufw off, if the installer switched it on

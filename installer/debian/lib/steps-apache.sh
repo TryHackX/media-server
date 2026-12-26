@@ -266,7 +266,7 @@ letsencrypt_first() {
     if [[ "$UNATTENDED" -eq 1 ]] || ! ui_yesno "$(t cert.fallback.title)" "$(t cert.fallback.text "$host")" yes; then
         apache_refuse error.cert.le "$host"
     fi
-    # A temporary certificate: the site works, with a browser warning, until `--zmien dostep` gets a real one.
+    # A temporary certificate: the site works, with a browser warning, until `--reconfigure access` gets a real one.
     A[access.certificate]="selfsigned"
     P[certificate.kind]="selfsigned"
     P[certificate.file]="$SELF_CERT"

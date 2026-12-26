@@ -136,13 +136,16 @@ final class ArtworkAndTags
         return ['success' => true, 'metadata' => $this->itemWords($identity, $itemId)];
     }
 
+    /** What the files of an album have in common, and how long each may be. A title is a file's own. */
+    private const SHARED = ['artist' => 512, 'album' => 512, 'year' => 16, 'genre' => 191];
+
     /**
-     * Give many files one genre; the other corrections of their descriptions stay.
+     * Give many files the same words; the other corrections of their descriptions stay.
      *
-     * @param array<string, mixed> $payload `changes`: genres (null for the file's own) and the files that get each
-     * @return array{before:list<array{genre:string|null,media_item_ids:list<int>}>} the same the other way round, for taking it back
+     * @param array<string, mixed> $payload `changes`: some of the shared words (null for the file's own, empty for none) and the files that get them
+     * @return array{before:list<array<string, mixed>>} the same the other way round, for taking it back
      */
-    public function setGenres(Identity $identity, array $payload): array
+    public function correctMany(Identity $identity, array $payload): array
     {
         $this->access->assertPermission($identity, 'can_edit_metadata');
         $changes = $payload['changes'] ?? null;
@@ -151,36 +154,53 @@ final class ArtworkAndTags
         }
         $wanted = [];
         foreach ($changes as $change) {
-            $genre = Input::optionalText(is_array($change) ? $change['genre'] ?? null : null, 191);
+            $words = [];
+            foreach (array_intersect_key(self::SHARED, (array) $change) as $name => $longest) {
+                $words[$name] = Input::optionalText($change[$name], $longest) ?? ($change[$name] === null ? null : '');
+            }
+            if ($words === []) {
+                throw new BridgeRequestException('Brak zmian do zapisania.');
+            }
             foreach ($this->access->reachableItems($identity, Input::itemIds((array) $change), ['audio', 'video']) as $itemId) {
-                $wanted[$itemId] = $genre;
+                $wanted[$itemId] = $words + ($wanted[$itemId] ?? []);
             }
         }
-        $ids = array_keys($wanted);
-        $holders = implode(', ', array_fill(0, count($ids), '?'));
+        $sets = [];
+        foreach ($wanted as $itemId => $words) {
+            ksort($words);
+            $sets[implode(', ', array_keys($words))][$itemId] = $words;
+        }
+        $groups = [];
         $this->database->beginTransaction();
         try {
-            $statement = $this->database->prepare("SELECT media_item_id, genre FROM media_metadata_overrides WHERE media_item_id IN ({$holders})");
-            $statement->execute($ids);
-            $before = $statement->fetchAll(PDO::FETCH_KEY_PAIR);
-            $rows = [];
-            foreach ($wanted as $itemId => $genre) {
-                array_push($rows, $itemId, $genre, $identity->userId);
+            foreach ($sets as $columns => $files) {
+                $names = explode(', ', $columns);
+                $statement = $this->database->prepare("SELECT media_item_id, {$columns} FROM media_metadata_overrides WHERE media_item_id IN ("
+                    . implode(', ', array_fill(0, count($files), '?')) . ')');
+                $statement->execute(array_keys($files));
+                $before = array_column($statement->fetchAll(PDO::FETCH_ASSOC), null, 'media_item_id');
+                $rows = [];
+                foreach ($files as $itemId => $words) {
+                    array_push($rows, $itemId, $identity->userId, ...array_values($words));
+                    $had = array_map(static fn (string $name): ?string => $before[$itemId][$name] ?? null, array_combine($names, $names));
+                    $groups[$columns . json_encode($had, JSON_THROW_ON_ERROR)] ??= $had + ['media_item_ids' => []];
+                    $groups[$columns . json_encode($had, JSON_THROW_ON_ERROR)]['media_item_ids'][] = $itemId;
+                }
+                $holders = '(' . implode(', ', array_fill(0, count($names) + 2, '?')) . ')';
+                $this->database->prepare("INSERT INTO media_metadata_overrides (media_item_id, updated_by, {$columns}) VALUES "
+                    . implode(', ', array_fill(0, count($files), $holders)) . ' ON DUPLICATE KEY UPDATE updated_by = VALUES(updated_by), '
+                    . implode(', ', array_map(static fn (string $name): string => "{$name} = VALUES({$name})", $names)))->execute($rows);
             }
-            $this->database->prepare('INSERT INTO media_metadata_overrides (media_item_id, genre, updated_by) VALUES '
-                . implode(', ', array_fill(0, count($wanted), '(?, ?, ?)'))
-                . ' ON DUPLICATE KEY UPDATE genre = VALUES(genre), updated_by = VALUES(updated_by)')->execute($rows);
-            $this->trail->audit($identity->userId, 'media.genre', 'media_item', null, ['items' => count($wanted), 'genre' => implode(', ', array_unique(array_map(strval(...), $wanted)))]);
+            $told = ['items' => count($wanted)] + array_map(strval(...), array_intersect_key((array) $changes[0], self::SHARED));
+            if (array_keys($sets) === ['genre']) {
+                $this->trail->audit($identity->userId, 'media.genre', 'media_item', null, $told);
+            } else {
+                $this->trail->audit($identity->userId, 'media.corrections', 'media_item', null, $told);
+            }
             $this->database->commit();
         } catch (\Throwable $error) {
             $this->database->rollBack();
             throw $error;
-        }
-        $groups = [];
-        foreach ($ids as $itemId) {
-            $genre = $before[$itemId] ?? null;
-            $groups[(string) $genre] ??= ['genre' => $genre, 'media_item_ids' => []];
-            $groups[(string) $genre]['media_item_ids'][] = $itemId;
         }
         return ['before' => array_values($groups)];
     }

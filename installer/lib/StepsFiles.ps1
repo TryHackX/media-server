@@ -177,6 +177,18 @@ function Remove-SetupInstallRoot {
     } | Out-Null
 }
 
+function Remove-SetupFormerLaunchers {
+    <# Before 1.7.0 the installers had other names. An installation made by hand has no list of files, so they are known by what is in them. #>
+    param([hashtable] $State)
+    foreach ($kind in @(@('*.cmd', 'Install.cmd', 'installer\Setup.ps1'), @('*.sh', 'install-debian.sh', 'installer/debian/lib'))) {
+        foreach ($file in @(Get-ChildItem -LiteralPath $State.TargetRoot -Filter $kind[0] -File | Where-Object { $_.Name -ne $kind[1] })) {
+            $lines = [System.IO.File]::ReadAllLines($file.FullName)
+            if ($lines.Count -lt 2 -or $lines[1] -notmatch '^(rem|#) TryHackX Media Server' -or -not ($lines -join "`n").Contains($kind[2])) { continue }
+            Invoke-SetupChange -What (T 'log.copy.stale' $file.FullName) -Do { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop } | Out-Null
+        }
+    }
+}
+
 function Set-SetupUpdateMarker {
     <# While it is there the site says that an update is running, and the next start of the wizard offers to finish it. #>
     param([hashtable] $State, [hashtable] $Change)

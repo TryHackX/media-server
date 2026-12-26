@@ -17,6 +17,8 @@ final class TrackChoices
     /** A folder of one season: what was chosen in another season of the series is good there too. */
     private const SEASON = '~\b(?:season|sezon|seria|series|staffel)\s*\d{1,3}\b|\bS\d{1,2}\b|^\d{1,2}$~iu';
 
+    public const OFF = '{"off":true}';
+
     public function __construct(private readonly PDO $database)
     {
     }
@@ -79,7 +81,7 @@ final class TrackChoices
     }
 
     /** What is kept of a track, as JSON; null when none was named. */
-    private static function words(mixed $track): ?string
+    public static function words(mixed $track): ?string
     {
         if ($track === null) {
             return null;
@@ -88,7 +90,7 @@ final class TrackChoices
             throw new BridgeRequestException();
         }
         if (($track['off'] ?? false) === true) {
-            return '{"off":true}';
+            return self::OFF;
         }
         $language = $track['language'] ?? null;
         $title = $track['title'] ?? '';

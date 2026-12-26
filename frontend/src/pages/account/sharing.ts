@@ -35,7 +35,7 @@ export function guestLinksPanel(): HTMLElement {
             el("strong", { text: link.label || (link.target_kind === "collection" ? t("Playlista") : t("Folder")) }),
             el("span", { text: describe(link) }),
             el("small", {
-              text: downloadsText(link.downloads_used, link.max_downloads) + (link.last_used_at ? " · " + t("użyty {when}", { when: formatDateTime(link.last_used_at) }) : "")
+              text: (link.has_password ? t("z hasłem") + " · " : "") + downloadsText(link.downloads_used, link.max_downloads) + (link.last_used_at ? " · " + t("użyty {when}", { when: formatDateTime(link.last_used_at) }) : "")
             })),
           active ? revoke : el("span", { className: "status-pill", text: t("nieaktywny") }));
       }));
@@ -56,7 +56,7 @@ export function guestLinksPanel(): HTMLElement {
     { className: "panel account-panel" },
     el("div", { className: "section-heading" },
       el("div", {}, el("span", { className: "eyebrow", text: t("Udostępnianie") }), el("h2", { text: t("Linki gościnne") })),
-      el("p", { text: t("Tworzysz je przyciskiem przy folderze albo playliście. Działają bez konta, pokazują wyłącznie to jedno miejsce i same wygasają.") })
+      el("p", { text: t("Tworzysz je w menu folderu, playlisty, filmu albo utworu. Działają bez konta, otwierają tylko to jedno i same wygasają.") })
     ),
     list,
     el("div", { className: "account-sessions__actions" }, status)

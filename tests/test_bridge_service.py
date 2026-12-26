@@ -109,3 +109,36 @@ def test_the_first_account_opens_the_panel(bridge_db, bridge_http) -> None:
     for taken in ({"username": made["username"].upper(), "email": "other@example.test"}, {"username": "other"}):
         with pytest.raises(accounts.AccountError, match="już istnieje"):
             accounts.create_account(bridge_db.config, **made | taken)
+
+
+def test_one_folder_is_checked_at_once_and_says_what_it_found(together, bridge_db, bridge_library) -> None:
+    """A new film showed only after the night, or after a scan of the whole library."""
+    bridge_db.user("owner", role="super_admin")
+    client = together.bridge.client()
+    assert client.sign_in("owner").status == 200
+    folder = bridge_library.root_path("music") / "Album 00"
+    gone = next(folder.iterdir())
+    gone.unlink()
+    (folder / "nowy.mp3").write_bytes(b"just copied here")
+    (bridge_library.root_path("music") / "Album 01" / "obok.mp3").write_bytes(b"somebody else's folder")
+    asked = {"kind": "music", "directory_id": bridge_db.directory_id("Album 00", "music")}
+    answer = client.post("admin_scan", asked)
+    found = answer.json["scan"]
+    assert (answer.status, found["status"], found["new"], found["moved"], found["missing"]) == (202, "completed", 1, 0, 1)
+    assert bridge_db.value("SELECT COUNT(*) FROM media_items WHERE relative_path = 'Album 01/obok.mp3'") == 0
+    assert client.post("admin_scan", asked).json["scan"]["new"] == 0
+    assert client.get("admin_indexing_status").json["indexing"]["scans"][0]["part"] == "Album 00"
+    # The top of the library is the whole of it, which nobody waits for.
+    assert client.post("admin_scan", asked | {"directory_id": bridge_db.directory_id("", "music")}).json["scan"]["status"] == "started"
+
+
+def test_a_copy_is_asked_for_with_the_password_and_says_what_it_lacks(together, bridge_db) -> None:
+    bridge_db.user("owner", role="super_admin")
+    client = together.bridge.client()
+    assert client.sign_in("owner").status == 200
+    assert client.post("admin_backup").json["backup"] == {"ready": False, "state": "idle", "reason": None}
+    assert client.post("admin_backup", {"operation": "start"}).json["error"] == "confirm_password"
+    assert client.confirm().status == 200
+    # Nothing in the settings file says where copies go, so none is begun, and none is written down as begun.
+    assert client.post("admin_backup", {"operation": "start"}).json["backup"]["state"] == "idle"
+    assert bridge_db.value("SELECT COUNT(*) FROM audit_log WHERE action = 'backup.start'") == 0

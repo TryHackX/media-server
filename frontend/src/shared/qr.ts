@@ -375,6 +375,7 @@ export function qrSvg(code: QrCode, label: string): SVGSVGElement {
   const margin = 4;
   const extent = code.size + margin * 2;
   const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("class", "qr-code");
   svg.setAttribute("viewBox", `0 0 ${extent} ${extent}`);
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", label);

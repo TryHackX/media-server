@@ -48,7 +48,7 @@ WAMP_ROOTS = (Path("C:/wamp64"), Path("D:/wamp64"), PROJECT_ROOT.parent)
 BESIDE_CONFIG = ("config.migrate.toml", "installer.json", "installer.local.json", "vps_known_hosts", "origin", "tls")
 BRIDGE_CONFIG = "integrations/php/stage/config.local.php"
 DUMP_NAME = "database/dump.sql"
-OUTSIDE_LIST = "external/spis.txt"
+OUTSIDE_LIST = "external/list.txt"
 # What the application's own account (data rights only) is able to dump.
 DUMP_OPTIONS = ("--single-transaction", "--skip-lock-tables", "--no-tablespaces", "--skip-events", "--skip-triggers",
                 "--default-character-set=utf8mb4", "--hex-blob")

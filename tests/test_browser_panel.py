@@ -61,6 +61,30 @@ def test_a_password_repeated_wrong_once_can_be_put_right(operator: Viewer) -> No
     page.get_by_text("Hasło zmienione.").wait_for()
 
 
+def test_somebody_invited_with_a_link_sets_a_password_and_signs_in(operator: Viewer) -> None:
+    page = operator.page
+    _panel(operator, "accounts")
+    page.locator(".admin-create").get_by_label("Nazwa użytkownika").fill("ola")
+    page.get_by_role("button", name="Zaproś linkiem").click()
+    window = page.get_by_role("dialog", name="Zaproszenie dla ola")
+    window.get_by_role("img", name="Kod QR do zeskanowania telefonem").wait_for()
+    address = window.get_by_role("textbox", name="Adres linku").input_value()
+    page.goto(f"{operator.site.url}/login/{address.partition('/login/')[2]}")
+    page.get_by_text("Konto: ola").wait_for()
+    assert page.url == f"{operator.site.url}/login/"
+    page.get_by_label("Hasło (min. 12 znaków)").fill(NEW_PASSWORD)
+    page.get_by_label("Powtórz hasło").fill(NEW_PASSWORD)
+    page.get_by_role("button", name="Zapisz hasło").click()
+    page.get_by_text("Hasło ustawione. Możesz się zalogować.").wait_for()
+    assert page.locator("#username").input_value() == "ola"
+    page.locator("#password").fill(NEW_PASSWORD)
+    page.locator("#password").press("Enter")
+    page.wait_for_url(lambda url: "/login/" not in url)
+    # The link has done its work, and to who keeps it says so.
+    page.goto(f"{operator.site.url}/login/{address.partition('/login/')[2]}")
+    page.get_by_text("Ten link został już wykorzystany.").wait_for()
+
+
 def test_accounts_made_one_after_another_get_the_same_group_and_a_failed_refresh_is_no_failure(operator: Viewer) -> None:
     page, database = operator.page, operator.site.database
     _panel(operator, "groups")
@@ -201,6 +225,22 @@ def test_the_outcome_of_saving_the_library_settings_is_on_the_screen(operator: V
     page.get_by_text("Ustawienia zapisane.").wait_for()
 
 
+def test_a_link_of_somebody_else_is_withdrawn_from_the_panel(operator: Viewer) -> None:
+    site = operator.site
+    site.database.user("gospodarz")
+    site.database.setting("guest_links_enabled", "1")
+    site.runner.run(
+        "(new GuestLinks($db))->issue(identity($db, 'gospodarz'), ['target_kind' => 'directory', 'target_id' => %d], ''); out(1);" % site.database.directory_id("Album", "music")
+    )
+    page = operator.page
+    _panel(operator, "activity")
+    row = page.get_by_role("row", name=re.compile("^gospodarz Album"))
+    row.get_by_role("button", name="Wycofaj").click()
+    page.get_by_text("Nikt niczego nie udostępnia.").wait_for()
+    page.get_by_label("Które linki").select_option("all")
+    row.get_by_text("wycofany").wait_for()
+
+
 def test_every_film_waiting_for_a_decision_is_shown(operator: Viewer) -> None:
     """Twenty decided, and the next page began twenty further on: half of the queue was never seen."""
     page, database = operator.page, operator.site.database
@@ -282,3 +322,36 @@ def test_a_theme_chosen_here_leaves_the_language_chosen_elsewhere(operator: View
     page.get_by_text("Zapisano — motyw należy do konta").wait_for()
     kept = json.loads(operator.site.database.value("SELECT preferences_json FROM users WHERE username = 'szef'"))
     assert (kept["language"], kept["theme"], kept["queue"]["rating"]) == ("en", "blue", "none")
+
+
+def test_files_that_lie_twice_are_listed_when_somebody_asks(operator: Viewer) -> None:
+    # The films of the other tests are of one content here and there.
+    operator.site.database.execute("UPDATE media_items SET content_fingerprint = NULL")
+    operator.site.database.execute("UPDATE media_items SET content_fingerprint = REPEAT('a', 32), size_bytes = 20971520 WHERE media_kind = 'audio' ORDER BY id LIMIT 2")
+    _panel(operator, "scans")
+    card = operator.page.locator("article", has=operator.page.get_by_role("heading", name="Powtórki w bibliotece"))
+    card.get_by_role("button", name="Poszukaj powtórek").click()
+    card.get_by_text("1 plik leży tu więcej niż raz. Do odzyskania: 20 MB.").wait_for()
+    assert card.locator("li").count() == 1 and card.locator(".admin-lookup__path").count() == 2
+
+
+def test_a_copy_is_started_waited_for_and_said_to_be_ready(operator: Viewer) -> None:
+    page = operator.page
+    answers = [(False, "idle"), (True, "idle"), (True, "running"), (True, "running"), (True, "done")]
+
+    def service(route) -> None:
+        ready, state = answers.pop(0) if len(answers) > 1 else answers[0]
+        route.fulfill(json={"backup": {"ready": ready, "state": state, "reason": None}})
+
+    page.route(re.compile("action=admin_backup"), service)
+    _panel(operator, "overview")
+    card = page.locator("section", has=page.get_by_role("heading", name="Stan serwera"))
+    card.get_by_text("Kopie z panelu ruszą, gdy w pliku ustawień serwera będzie sekcja [backup].").wait_for()
+    make = card.get_by_role("button", name="Zrób kopię teraz")
+    assert make.is_disabled()
+    page.reload()
+    make.click()
+    card.get_by_text("Kopia się robi.").wait_for()
+    assert make.is_disabled()
+    card.get_by_text("Kopia gotowa.").wait_for()
+    assert make.is_enabled() and answers == [(True, "done")]

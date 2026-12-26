@@ -9,7 +9,7 @@ even a private one.
 
 - a tag `vX.Y.Z` in the public repository;
 - a **GitHub Release** with four files: `TryHackX-Media-Server-X.Y.Z-windows.zip` (what a user unpacks and starts with `Install.cmd`),
-  `TryHackX-Media-Server-X.Y.Z-debian.tar.gz` (the same for Debian: `sudo bash zainstaluj-debian.sh`) and their checksums (`….sha256`);
+  `TryHackX-Media-Server-X.Y.Z-debian.tar.gz` (the same for Debian: `sudo bash install-debian.sh`) and their checksums (`….sha256`);
 - a chapter of the release in `CHANGELOG.md`.
 
 The Debian package carries the built page, so the server needs no Node.js. Installing from a clone (`git clone` and `scripts/release-debian.sh --build-frontend`)
@@ -90,8 +90,8 @@ The Debian package: on a machine with Debian 13, a virtual one will do, also fro
 ```bash
 sha256sum -c TryHackX-Media-Server-X.Y.Z-debian.tar.gz.sha256
 tar xzf TryHackX-Media-Server-X.Y.Z-debian.tar.gz && cd TryHackX-Media-Server-X.Y.Z
-bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-standalone.toml   # changes nothing, no root
-sudo bash zainstaluj-debian.sh                                                                     # a full installation
+bash install-debian.sh --dry-run --answers installer/debian/examples/answers-standalone.toml   # changes nothing, no root
+sudo bash install-debian.sh                                                                     # a full installation
 ```
 
 This package does not run on Windows; `tests/test_debian_runs.py` does what can be checked without Debian (the generators, and dry runs on stand-ins for the
@@ -131,8 +131,8 @@ What git would show (`git ls-files --cached --others --exclude-standard`), **plu
 | `tests/`, `installer/tests/`, `.github/` | tests and CI |
 | `docs/RELEASE.md` | this description, for somebody who releases the program |
 | `scripts/check.py`, `scripts/lock-deps.py`, `scripts/package-release.py`, `requirements-dev.*`, `requirements-build.txt`, `.editorconfig`, `.gitattributes`, `.gitignore` | a programmer's tools |
-| `scripts/*-debian.sh`, `deploy/systemd/`, `deploy/fail2ban/`, `zainstaluj-debian.sh`, `installer/debian/` | belong to Debian and are only in the `-debian.tar.gz` package |
-| `Zainstaluj.cmd`, `Install.cmd`, `installer/Setup.ps1`, `installer/lib/`, `installer/lang/`, `installer/examples/`, `scripts/*-windows.ps1`, `scripts/*-windows.bat`, the example for WAMP | belong to Windows and are only in the `-windows.zip` package |
+| `scripts/release-debian.sh`, `deploy/systemd/`, `deploy/fail2ban/`, `install-debian.sh`, `installer/debian/` | belong to Debian and are only in the `-debian.tar.gz` package |
+| `Install.cmd`, `installer/Setup.ps1`, `installer/lib/`, `installer/lang/`, `installer/examples/`, `scripts/*-windows.ps1`, `scripts/*-windows.bat`, the example for WAMP | belong to Windows and are only in the `-windows.zip` package |
 
 The shared parts (the server itself, the helper of both installers in `installer/helper.py` and `installer/setup_helper/`, and the templates of the VPS bundle in
 `installer/templates/vps/`) are in both packages: the same commit gives the same server on both systems.

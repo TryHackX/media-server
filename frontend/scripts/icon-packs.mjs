@@ -31,9 +31,6 @@ import { hash, reason } from "./lib/build-files.mjs";
  * set, in each of their four weights. (Font Awesome 7 has newer families too —
  * chisel, jelly, slab and others — but each of them lacks a third of the icons
  * this interface uses, so none of them could be offered whole.)
- *
- * The ids are a contract: integrations/php/CatalogActions.php accepts exactly
- * these, and src/shared/icon-styles.ts lists them for the panel.
  */
 export const ICON_STYLES = [
   ["classic", "Font Awesome 7 Pro", [["solid", 900, "fa-solid-900"], ["regular", 400, "fa-regular-400"], ["light", 300, "fa-light-300"], ["thin", 100, "fa-thin-100"]]],

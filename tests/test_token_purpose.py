@@ -53,6 +53,16 @@ def _file(key: bytes, *, disposition: str = "inline", purpose: str | None = None
     )
 
 
+def test_a_picture_has_one_address_all_day_and_another_for_everybody_else(transfer_key: bytes) -> None:
+    key = base64.urlsafe_b64encode(transfer_key).rstrip(b"=").decode("ascii")
+    make = "TransferToken::file($data['key'], 'music', '{}', 'x.jpg', true, 172800, '{}', purpose: 'thumb')"
+    first, again, other_reader, other_picture = php("out([{}]);".format(", ".join(make.format(*of) for of in (("a.jpg", "u:1"), ("a.jpg", "u:1"), ("a.jpg", "u:2"), ("b.jpg", "u:1")))), key=key)
+    assert first == again and len({first, other_reader, other_picture}) == 3
+    now = int(time.time())
+    left = opened(first, transfer_key, now=now).expires_at - now
+    assert 86400 - 60 <= left <= 172800
+
+
 def test_every_purpose_round_trips_and_names_one_use(transfer_key: bytes) -> None:
     assert opened(_file(transfer_key, disposition="attachment"), transfer_key).uses == {"download"}
     assert opened(_file(transfer_key), transfer_key).uses == {"play"}
@@ -248,3 +258,32 @@ def test_a_token_that_names_no_purpose_opens_no_route(compat_config: AppConfig) 
             assert client.get(f"/v1/files/{token}").status_code == 403
             assert client.head(f"/v1/thumbnails/{token}").status_code == 403
             assert client.get(f"/v1/stereo-info/{token}").status_code == 403
+
+
+def test_the_ticket_for_files_beside_a_film_opens_those_and_nothing_else(app_config: AppConfig, media_root: Path, monkeypatch) -> None:
+    """A film played as it is shows the text file beside it; what is inside the film, and the converting, stay with compatibility mode."""
+    (media_root / "film.mp4").write_bytes(b"film")
+    said = {"video_codec": "h264", "audio_tracks": [{"index": 0}], "subtitle_tracks": [
+        {"index": 0, "source": "embedded", "supported": True, "language": "pol"}, {"index": 1, "source": "external", "supported": True, "language": "pol"},
+        {"index": 2, "source": "external", "supported": True, "image": True, "language": "eng"}]}
+
+    async def info(*_args, **_kwargs):
+        return said
+
+    async def text(_source, _config, track, *_args, **_kwargs):
+        return f"WEBVTT {track}".encode()
+
+    async def no_file(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(routes_compat, "probe_media_info", info)
+    monkeypatch.setattr(routes_compat, "extract_subtitle_webvtt", text)
+    monkeypatch.setattr(routes_compat, "find_external_subtitle", no_file)
+    config = replace(app_config, stereo=StereoConfig(ffmpeg_path="ffmpeg"))
+    token = ticket(config, "film.mp4", purpose="subs")
+    with TestClient(create_app(config)) as client:
+        assert client.get(f"/v1/stereo-info/{token}").json() == {"audio_tracks": [], "subtitle_tracks": [said["subtitle_tracks"][1]]}
+        assert client.get(f"/v1/subtitles/{token}?subtitle_track=1").text == "WEBVTT 1"
+        assert [client.get(f"/v1/subtitles/{token}?subtitle_track={track}").status_code for track in (0, 2)] == [422, 422]
+        assert {route: client.get(f"/v1/{route}/{token}").status_code for route in ("stereo", "stereo-keyframe", "files", "thumbnails")} == dict.fromkeys(("stereo", "stereo-keyframe", "files", "thumbnails"), 403)
+        assert client.get(f"/v1/subtitles/{ticket(config, 'film.mp4', purpose='compat')}?subtitle_track=0").status_code == 200

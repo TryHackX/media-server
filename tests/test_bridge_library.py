@@ -252,7 +252,7 @@ def test_a_library_the_group_cannot_open_is_refused_everywhere(bridge_db, bridge
     assert result["file_track"] == {"ok": True, "value": "audio"}
 
 
-def test_a_film_may_be_read_for_hours_and_everything_else_for_minutes(bridge_db, bridge_library, bridge_php) -> None:
+def test_a_picture_may_be_read_for_days_a_film_for_hours_and_everything_else_for_minutes(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
     result = bridge_php.run(r"""
     $gateway = new CatalogTransferGateway($db, $transferKey);
@@ -267,11 +267,11 @@ def test_a_film_may_be_read_for_hours_and_everything_else_for_minutes(bridge_db,
         'film' => $hours($gateway->file($me, FILM, true)),
         'film_compatible' => $hours($gateway->stereo($me, FILM)),
         'track' => $hours($gateway->file($me, TRACK, true)),
-        'picture' => $hours($gateway->thumbnail($me, FILM)),
+        'picture' => $hours(['url' => $gateway->thumbnail($me, FILM)]),
         'download' => $hours($gateway->file($me, FILM, false)),
     ]);
     """.replace("FILM", str(bridge_db.item_id("Dorn (2021)/Dorn (2021).mkv"))).replace("TRACK", str(bridge_db.item_id("Loose.mp3"))))
-    assert result == {"film": 21600, "film_compatible": 21600, "track": 900, "picture": 900, "download": 300}
+    assert result == {"film": 21600, "film_compatible": 21600, "track": 900, "picture": 172800, "download": 300}
 
 
 def test_folder_ratings_and_the_orders_built_on_them(bridge_db, bridge_library, bridge_php) -> None:

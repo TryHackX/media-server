@@ -71,11 +71,11 @@ def test_hearts_are_given_to_many_and_taken_back_from_those_that_got_them(house,
 def test_a_genre_is_given_to_many_and_the_other_corrections_stay(house, bridge_db) -> None:
     first, second, third = house.songs[:3]
     assert house.post("metadata", {"media_item_id": first, "title": "Własny tytuł", "genre": "Pop"}).status == 200
-    given = house.post("genres", {"changes": [{"genre": "Rock", "media_item_ids": [first, second, third]}]})
+    given = house.post("corrections", {"changes": [{"genre": "Rock", "media_item_ids": [first, second, third]}]})
     kept = "SELECT media_item_id AS id, title, genre FROM media_metadata_overrides ORDER BY media_item_id"
     assert [(row["title"], row["genre"]) for row in bridge_db.rows(kept)] == [("Własny tytuł", "Rock"), (None, "Rock"), (None, "Rock")]
     assert given.json["before"] == [{"genre": "Pop", "media_item_ids": [first]}, {"genre": None, "media_item_ids": [second, third]}]
-    assert house.post("genres", {"changes": given.json["before"]}).json["before"] == [{"genre": "Rock", "media_item_ids": [first, second, third]}]
+    assert house.post("corrections", {"changes": given.json["before"]}).json["before"] == [{"genre": "Rock", "media_item_ids": [first, second, third]}]
     assert [(row["title"], row["genre"]) for row in bridge_db.rows(kept)] == [("Własny tytuł", "Pop"), (None, None), (None, None)]
     detail = json.loads(bridge_db.value("SELECT details_json FROM audit_log WHERE action = 'media.genre' ORDER BY id LIMIT 1"))
     assert detail == {"items": 3, "genre": "Rock"}
@@ -85,4 +85,25 @@ def test_a_genre_is_given_to_many_and_the_other_corrections_stay(house, bridge_d
 def test_a_list_of_files_that_is_none_is_refused(house, wrong) -> None:
     for action, more in (("favorites", {"favorite": True}), ("collection_item", {"collection_id": house.playlist})):
         assert house.post(action, {"media_item_ids": wrong, **more}).status == 422
-    assert house.post("genres", {"changes": [{"genre": "Rock", "media_item_ids": wrong}]}).status == 422
+    assert house.post("corrections", {"changes": [{"genre": "Rock", "media_item_ids": wrong}]}).status == 422
+
+
+def test_an_album_is_corrected_at_once_and_put_back_as_it_was(house, bridge_db) -> None:
+    """Twelve tracks with the same mistake were twelve forms to fill in."""
+    ids = [row["id"] for row in bridge_db.rows("SELECT id FROM media_items WHERE media_kind = 'audio' ORDER BY id LIMIT 3")]
+    first, second, third = ids
+    own = {"media_item_id": first, "title": "Mój tytuł", "artist": "Kto inny"}
+    assert house.post("metadata", own).status == 200
+
+    def words() -> dict[int, tuple]:
+        return {row["media_item_id"]: (row["title"], row["artist"], row["album"], row["year"], row["genre"]) for row in bridge_db.rows("SELECT * FROM media_metadata_overrides")}
+
+    given = house.post("corrections", {"changes": [{"artist": "Quill", "year": "1981", "album": "", "media_item_ids": ids}]})
+    assert given.status == 200
+    assert words() == {first: ("Mój tytuł", "Quill", "", "1981", None), second: (None, "Quill", "", "1981", None), third: (None, "Quill", "", "1981", None)}
+    assert sorted((change["artist"] or "", change["media_item_ids"]) for change in given.json["before"]) == [("", [second, third]), ("Kto inny", [first])]
+    assert bridge_db.value("SELECT COUNT(*) FROM audit_log WHERE action = 'media.corrections'") == 1
+
+    assert house.post("corrections", {"changes": given.json["before"]}).status == 200
+    assert words() == {first: ("Mój tytuł", "Kto inny", None, None, None), second: (None,) * 5, third: (None,) * 5}
+    assert [house.post("corrections", {"changes": wrong}).status for wrong in ([{"media_item_ids": ids}], [{"title": "x", "media_item_ids": ids}], [])] == [422] * 3

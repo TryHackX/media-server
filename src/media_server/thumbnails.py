@@ -10,10 +10,13 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
-from .config import ThumbnailConfig
+from .config import AppConfig, ThumbnailConfig
+from .database import connect_rows
 from .mediatypes import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
-from .paths import ResolvedItem
+from .paths import PathAccessError, ResolvedItem, resolve_item
+from .security import GrantItem
 
 LOGGER = logging.getLogger("media_server.thumbnails")
 
@@ -24,9 +27,13 @@ _NO_PICTURE_SECONDS = {"none": 7 * 24 * 60 * 60, "timeout": 60 * 60}
 _FFMPEG_TIMEOUT_SECONDS = 45.0
 # An image no larger than this is its own thumbnail.
 SMALL_IMAGE_BYTES = 300 * 1024
+# And one no larger than this needs no smaller copy for a card.
+_TINY_IMAGE_BYTES = 40 * 1024
 _unusable_folders: set[Path] = set()
 _unusable_programs: set[str] = set()
 
+# The picture for a card, by width: enough for a phone, and a fifth of the whole one's bytes.
+_FOR_A_CARD = "scale='min(480,iw)':-2"
 _SMALLER = "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease"
 # The brightness and the colours of an HDR film brought down to an ordinary picture; without it the frame is grey.
 _FROM_HDR = (
@@ -59,12 +66,20 @@ def _cache_root(config: ThumbnailConfig) -> Path | None:
 
 def _cache_names(item: ResolvedItem, config: ThumbnailConfig) -> tuple[str, str, str, str]:
     """The picture's name, the two names it had before, and the name of its "there is none" marker."""
-    canonical_media_path = str(item.path.resolve(strict=True))
-    before = f"{canonical_media_path}\0{config.seek_seconds}\0{item.size}\0{item.mtime_ns}"
+    return _names_of(str(item.path.resolve(strict=True)), item.size, item.mtime_ns, config)
+
+
+def _names_of(canonical_media_path: str, size: int, mtime_ns: int, config: ThumbnailConfig) -> tuple[str, str, str, str]:
+    before = f"{canonical_media_path}\0{config.seek_seconds}\0{size}\0{mtime_ns}"
     current, second, first = (
         hashlib.sha1(text.encode("utf-8")).hexdigest() for text in (f"{before}\0colours", before, f"{canonical_media_path}{config.seek_seconds}")
     )
     return f"thumb_{current}.jpg", f"thumb_{second}.jpg", f"thumb_{first}.jpg", f"thumb_{current}.missing"
+
+
+def small_name(name: str) -> str:
+    """What the copy for a card is called, beside the picture itself."""
+    return f"{name.removesuffix('.jpg')}.small.jpg"
 
 
 def _resolved_cache_item(cache_root: Path, name: str) -> ResolvedItem | None:
@@ -258,6 +273,79 @@ async def generate_thumbnail(
             temporary.unlink(missing_ok=True)
         await asyncio.to_thread(_mark_missing, cache_root, negative_name, why, ffmpeg_path)
         return None
+
+
+async def small_thumbnail(
+    item: ResolvedItem, config: ThumbnailConfig, ffmpeg_path: str | None, semaphore: asyncio.Semaphore
+) -> ResolvedItem | None:
+    """The same picture for a card; the whole one when no smaller copy can be made."""
+    if is_image(item) and item.size <= _TINY_IMAGE_BYTES:
+        return item
+    cache_root = await asyncio.to_thread(_cache_root, config)
+    if cache_root is None:
+        return None
+    try:
+        name = small_name((await asyncio.to_thread(_cache_names, item, config))[0])
+    except OSError:
+        return None
+    existing = await asyncio.to_thread(_resolved_cache_item, cache_root, name)
+    if existing is not None:
+        return existing
+    whole = item if is_image(item) and item.size <= SMALL_IMAGE_BYTES else await generate_thumbnail(item, config, ffmpeg_path, semaphore)
+    if whole is None or ffmpeg_path is None:
+        return whole
+    temporary = cache_root.joinpath(f".{name}.{uuid.uuid4().hex}.tmp.jpg")
+    try:
+        async with semaphore:
+            if await _run([ffmpeg_path, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(whole.path),
+                           "-frames:v", "1", "-vf", _FOR_A_CARD, "-q:v", "5", "-y", str(temporary)]):
+                return await asyncio.to_thread(_store_thumbnail, cache_root, temporary, cache_root.joinpath(name), ()) or whole
+    except (TimeoutError, OSError):
+        pass
+    finally:
+        temporary.unlink(missing_ok=True)
+    return whole
+
+
+def make_thumbnails(config: AppConfig, *, minutes: float = 30) -> dict[str, Any]:
+    """The pictures of files that have none yet, the newest files first, until the time is up."""
+    ffmpeg, cache_root = config.stereo.ffmpeg_path, _cache_root(config.thumbnails)
+    if ffmpeg is None or cache_root is None:
+        return {"made": 0, "without": 0, "away": 0, "remaining": None, "reason": "brak FFmpeg" if ffmpeg is None else "brak folderu miniatur"}
+    until = time.monotonic() + minutes * 60
+    with connect_rows(config.database) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT mr.slug, mi.relative_path, mi.size_bytes, mi.mtime_ns, mi.media_kind FROM media_items mi"
+            " INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1"
+            " WHERE mi.media_kind IN ('audio', 'video', 'image') AND mi.deleted_at IS NULL AND mi.catalog_status = 'ready' ORDER BY mi.created_at DESC, mi.id DESC"
+        )
+        files = cursor.fetchall()
+    roots = {slug: path.resolve() for slug, path in config.roots.items()}
+    # Told by the catalogue alone where it can be: the disks with the films need not wake for what is made already.
+    there = {entry.name for entry in os.scandir(cache_root)}
+    counted = {"made": 0, "without": 0, "away": 0, "remaining": 0}
+
+    async def make() -> None:
+        one_at_a_time = asyncio.Semaphore(1)
+        for row in files:
+            if row["slug"] not in roots or (row["media_kind"] == "image" and (row["size_bytes"] or 0) <= _TINY_IMAGE_BYTES):
+                continue
+            path = str(roots[row["slug"]].joinpath(*row["relative_path"].split("/")))
+            whole, _second, _first, missing = _names_of(path, row["size_bytes"] or 0, row["mtime_ns"] or 0, config.thumbnails)
+            if small_name(whole) in there or (missing in there and _known_to_have_none(cache_root, missing, ffmpeg)):
+                continue
+            if time.monotonic() >= until:
+                counted["remaining"] += 1
+                continue
+            try:
+                item = resolve_item(GrantItem(root=row["slug"], path=row["relative_path"]), config.roots)
+            except PathAccessError:
+                counted["away"] += 1
+                continue
+            counted["without" if await small_thumbnail(item, config.thumbnails, ffmpeg, one_at_a_time) is None else "made"] += 1
+
+    asyncio.run(make())
+    return counted
 
 
 def _store_thumbnail(cache_root: Path, temporary: Path, target: Path, outdated: tuple[str, ...]) -> ResolvedItem | None:

@@ -19,7 +19,8 @@ def ticking(listener: Viewer) -> Viewer:
 
 def _tick(viewer: Viewer, *places: int) -> None:
     for place in places:
-        viewer.page.locator(".media-check").nth(place).click(force=True)
+        # Not before the cards have settled: a press on one still moving in lands beside its box.
+        viewer.page.locator(".media-check").nth(place).click()
 
 
 def _press(viewer: Viewer, name: str) -> None:
@@ -79,7 +80,8 @@ def test_a_folder_goes_to_a_list_from_its_menu(ticking: Viewer) -> None:
     page = ticking.page
     made = ticking.bridge("collection_create", {"name": "Cały", "media_kind": "music"})["body"]["id"]
     page.goto(f"{ticking.site.url}/music/")
-    page.locator(".media-card--folder", has_text="Album").get_by_role("button", name="Dodaj folder do kolekcji").click()
+    page.locator(".media-card--folder", has_text="Album").get_by_role("button", name=re.compile("Więcej działań")).click()
+    page.get_by_role("menuitem", name="Dodaj folder do kolekcji").click()
     page.get_by_role("dialog", name="Dodaj do kolekcji").get_by_role("button", name="Dodaj", exact=True).click()
     page.get_by_text("Dodano 8 pozycji do listy „Cały”.").wait_for()
     assert ticking.site.database.value("SELECT COUNT(*) FROM user_collection_items WHERE collection_id = %s", (made,)) == 8

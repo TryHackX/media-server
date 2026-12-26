@@ -1,4 +1,4 @@
-import { previewUrl } from "../../shared/api";
+import { cardPicture } from "../../shared/api";
 import { el } from "../../shared/dom";
 import { icon, type IconName } from "../../shared/icons";
 import { supportsThumbnail } from "../../shared/library-labels";
@@ -6,8 +6,8 @@ import type { MediaItem, MediaKind } from "../../shared/types";
 
 interface SlidingPreview {
   visual: HTMLElement;
-  /** Image URLs to try, in order; a failing one hands over to the next. */
-  candidates: string[];
+  /** Images to try, in order; a failing one hands over to the next. */
+  candidates: Array<{ src: string; srcset?: string; sizes?: string }>;
   index: number;
   visible: boolean;
   busy: boolean;
@@ -85,8 +85,8 @@ export function createPreviews(): Previews {
     if (usable.length === 0 && source.itemId !== null && supportsThumbnail(source.kind)) {
       usable.push({ id: source.itemId, kind: source.kind as MediaKind });
     }
-    const sources = usable.map((candidate) => previewUrl(candidate.id, candidate.id === source.itemId ? source.revision : null));
-    if (source.leadUrl) sources.unshift(source.leadUrl);
+    const sources: SlidingPreview["candidates"] = usable.map((candidate) => cardPicture(candidate.id, candidate.id === source.itemId ? source.revision : null));
+    if (source.leadUrl) sources.unshift({ src: source.leadUrl });
     const slideshow = source.slideshow === true && sources.length > 1;
     if (slideshow) {
       // The first is the one the server chose (a poster); the rest come in any order.
@@ -106,7 +106,7 @@ export function createPreviews(): Previews {
       state.busy = true;
       const image = el("img", {
         className: "media-preview__image",
-        attrs: { alt: "", loading: "lazy", decoding: "async", src: state.candidates[state.index]! }
+        attrs: { alt: "", loading: "lazy", decoding: "async", ...state.candidates[state.index]! }
       });
       image.addEventListener("load", () => {
         state.busy = false;
@@ -146,7 +146,7 @@ export function createPreviews(): Previews {
       state.visual.querySelector<HTMLImageElement>(".media-preview__image:not(.is-active)")?.remove();
       const candidate = state.candidates[state.index];
       if (!candidate) continue;
-      const next = el("img", { className: "media-preview__image", attrs: { alt: "", decoding: "async", src: candidate } });
+      const next = el("img", { className: "media-preview__image", attrs: { alt: "", loading: "lazy", decoding: "async", ...candidate } });
       state.busy = true;
       next.addEventListener("load", () => {
         state.busy = false;

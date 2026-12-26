@@ -27,13 +27,13 @@ $ConfigPath = Join-Path $ProjectRoot 'config\config.local.toml'
 $RunnerPath = Join-Path $PSScriptRoot 'run-maintenance-windows.ps1'
 
 if (-not (Test-Path -LiteralPath $MediaPython)) {
-    throw (Say "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw." "There is no Python environment ($MediaPython). Run Install.cmd and choose Repair.")
+    throw (Say "Brak srodowiska Pythona ($MediaPython). Uruchom Install.cmd i wybierz Napraw." "There is no Python environment ($MediaPython). Run Install.cmd and choose Repair.")
 }
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
     throw (Say "Brak prywatnej konfiguracji: $ConfigPath" "The private configuration is missing: $ConfigPath")
 }
 if (-not (Test-Path -LiteralPath $RunnerPath)) {
-    throw (Say "Brak pliku $RunnerPath. Wgraj program jeszcze raz (Zainstaluj.cmd, Aktualizacja)." "$RunnerPath is missing. Install the program again (Install.cmd, Update).")
+    throw (Say "Brak pliku $RunnerPath. Wgraj program jeszcze raz (Install.cmd, Aktualizacja)." "$RunnerPath is missing. Install the program again (Install.cmd, Update).")
 }
 if ($PhpPath -and -not (Test-Path -LiteralPath $PhpPath -PathType Leaf)) {
     throw (Say "Nie ma programu PHP: $PhpPath" "There is no PHP program: $PhpPath")

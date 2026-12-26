@@ -63,6 +63,11 @@ function Import-SetupStrings {
     return $strings
 }
 
+function Get-SetupSystemLanguage {
+    if ((Get-UICulture).TwoLetterISOLanguageName -eq 'pl') { return 'pl' }
+    return 'en'
+}
+
 function Set-SetupLanguage {
     param([string] $Language)
     $dir = Join-Path $script:SetupContext.InstallerDir 'lang'

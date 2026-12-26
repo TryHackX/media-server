@@ -322,7 +322,7 @@ def validate_access(request: dict[str, Any]) -> dict[str, Any]:
 
 
 # -- the Debian installer ----------------------------------------------------------------------
-# Called by zainstaluj-debian.sh with --shell. Nothing here runs a system command.
+# Called by install-debian.sh with --shell. Nothing here runs a system command.
 
 
 def _password_settled(request: dict[str, Any]) -> bool:

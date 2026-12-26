@@ -42,6 +42,14 @@ class ThumbnailConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class BackupConfig:
+    """Where the copy asked for in the panel goes, and the file whose first line locks it."""
+
+    folder: Path | None = None
+    passphrase_file: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class StereoConfig:
     ffmpeg_path: str | None = None
     bitrate_kbps: int = 192
@@ -74,6 +82,7 @@ class AppConfig:
     database: DatabaseConfig
     roots: Mapping[str, Path]
     thumbnails: ThumbnailConfig = ThumbnailConfig()
+    backup: BackupConfig = BackupConfig()
     stereo: StereoConfig = StereoConfig()
     # Whether titles may be looked up at Filmweb at all; the panel has a switch of its own.
     titles_enabled: bool = True
@@ -302,6 +311,8 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
     if not database.user:
         values.refuse("user", "nie może być pusty")
 
+    values = section("backup")
+    backup = BackupConfig(folder=values.project_path("folder"), passphrase_file=values.project_path("passphrase_file"))
     values = section("thumbnails")
     thumbnails = ThumbnailConfig(cache_path=values.project_path("cache_path"), seek_seconds=values.integer("seek_seconds", 120, 1, 3600))
 
@@ -345,6 +356,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
         database=database,
         roots=roots,
         thumbnails=thumbnails,
+        backup=backup,
         stereo=stereo,
         titles_enabled=section("titles").boolean("enabled", True),
         retired=tuple(f"[{name}] {setting}" for name, setting in _RETIRED_SETTINGS if setting in section(name).values),

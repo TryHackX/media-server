@@ -1,4 +1,4 @@
-import { failureText, setFavorites, setGenres, type GenreChange } from "../../shared/api";
+import { correctMany, failureText, setFavorites, type Correction } from "../../shared/api";
 import type { AudioPlayer } from "../../shared/audio-player";
 import { openCollectionPicker } from "../../shared/collection-picker";
 import { createDialog } from "../../shared/dialog";
@@ -95,8 +95,8 @@ export function createSelectionBar(options: SelectionBarOptions): { element: HTM
       save.disabled = true;
       const wanted = genre.value.trim() || null;
       const had = new Map(items.map((item) => [item, item.genre]));
-      const give = async (changes: GenreChange[], named: (item: MediaItem) => string | null | undefined): Promise<GenreChange[]> => {
-        const before = await setGenres(changes);
+      const give = async (changes: Correction[], named: (item: MediaItem) => string | null | undefined): Promise<Correction[]> => {
+        const before = await correctMany(changes);
         for (const item of items) item.genre = named(item) ?? null;
         return before;
       };

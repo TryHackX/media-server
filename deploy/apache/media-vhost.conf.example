@@ -12,7 +12,7 @@
 #
 # Inne sposoby dostępu opisuje docs/PUBLIC-EXPOSURE.md.
 
-Define TRYHACKX_SERVER_NAME "twoj.host"
+Define TRYHACKX_SERVER_NAME "media.example.org"
 Define TRYHACKX_MEDIA_ROOT "/opt/tryhackx-media-server/current"
 Define TRYHACKX_BRIDGE_CONFIG "/etc/tryhackx-media-server/config.local.toml"
 
@@ -35,8 +35,8 @@ Define TRYHACKX_BRIDGE_CONFIG "/etc/tryhackx-media-server/config.local.toml"
     DocumentRoot "${TRYHACKX_MEDIA_ROOT}/public/assets/build"
 
     SSLEngine on
-    SSLCertificateFile      /etc/letsencrypt/live/twoj.host/fullchain.pem
-    SSLCertificateKeyFile   /etc/letsencrypt/live/twoj.host/privkey.pem
+    SSLCertificateFile      /etc/letsencrypt/live/media.example.org/fullchain.pem
+    SSLCertificateKeyFile   /etc/letsencrypt/live/media.example.org/privkey.pem
 
     # Po pierwszej wizycie przeglądarka nie spróbuje już http://.
     Header always set Strict-Transport-Security "max-age=31536000"

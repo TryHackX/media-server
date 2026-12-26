@@ -103,13 +103,24 @@ class Server:
 
     def script(self, name: str, *arguments: str, tasks: str = "", start: str = "") -> subprocess.CompletedProcess[bytes]:
         quoted = " ".join(f"'{argument}'" if not argument.startswith("-") else argument for argument in arguments)
-        log = self.root / "scheduler.log"
-        stubs = (
-            "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) " + (tasks or "return") + " }; "
-            f"function Stop-ScheduledTask {{ [CmdletBinding()] param([string] $TaskName) Add-Content -LiteralPath '{log}' ('stop ' + $TaskName) }}; "
-            f"function Start-ScheduledTask {{ [CmdletBinding()] param([string] $TaskName) Add-Content -LiteralPath '{log}' ('start ' + $TaskName); {start} }}; "
-        )
-        return _run(["-Command", stubs + f"& '{self.root / 'scripts' / name}' {quoted}; exit $LASTEXITCODE"], timeout=120)
+        ordinary = "function Assumed { $false }; Set-Alias Test-Administrator Assumed -Scope Global; "
+        return _run(["-Command", ordinary + self.scheduler(tasks, start) + f"& '{self.root / 'scripts' / name}' {quoted}; exit $LASTEXITCODE"], timeout=120)
+
+    def scheduler(self, tasks: str = "", start: str = "") -> str:
+        """Task Scheduler's commands, all of them, as functions that only write down their names. No script here may reach the real ones."""
+        note = f"Add-Content -LiteralPath '{self.root / 'scheduler.log'}'"
+        return "; ".join([
+            "function Get-ScheduledTask { [CmdletBinding()] param([string] $TaskName) " + (tasks or "return") + " }",
+            f"function Stop-ScheduledTask {{ [CmdletBinding()] param([string] $TaskName) {note} ('stop ' + $TaskName) }}",
+            f"function Start-ScheduledTask {{ [CmdletBinding()] param([string] $TaskName) {note} ('start ' + $TaskName); {start} }}",
+            f"function Unregister-ScheduledTask {{ [CmdletBinding(SupportsShouldProcess)] param([string] $TaskName) {note} ('remove ' + $TaskName) }}",
+            "function Register-ScheduledTask { [CmdletBinding()] param([string] $TaskName, $Action, $Trigger, $Principal, $Settings, [string] $Description, [switch] $Force) "
+            f"$global:Program = $Action; {note} (@(\"register $TaskName\", $Principal, (Split-Path -Leaf $Action.Execute)) + @($Trigger | Where-Object {{ $_ }}) -join ', ') }}",
+            "function New-ScheduledTaskAction { [CmdletBinding()] param($Execute, $Argument, $WorkingDirectory) @{ Execute = $Execute; Argument = $Argument } }",
+            "function New-ScheduledTaskTrigger { [CmdletBinding()] param([switch] $AtStartup, [switch] $AtLogOn, [switch] $Daily, $At, $RandomDelay) @($PSBoundParameters.Keys)[0] }",
+            "function New-ScheduledTaskPrincipal { [CmdletBinding()] param($UserId, $LogonType, $RunLevel) \"$LogonType $RunLevel\" }",
+            "function New-ScheduledTaskSettingsSet { }", "",
+        ])
 
     def scheduled(self) -> list[str]:
         log = self.root / "scheduler.log"
@@ -162,9 +173,17 @@ def test_the_scripts_answer_in_the_language_of_the_wizard(server: Server, monkey
     assert "jest zatrzymana" in _text(server.script("stop-stage-windows.ps1", "-TaskName", "Test service"))
     monkeypatch.setenv("MEDIA_SERVER_LANGUAGE", "en")
     assert "is stopped" in _text(server.script("stop-stage-windows.ps1", "-TaskName", "Test service"))
-    for kind in ("start-stage", "stop-stage", "register-stage-task", "register-maintenance-task", "unregister-stage-task", "unregister-maintenance-task"):
-        loose = re.findall(r"^\s*(?:throw|Write-Output) (?!\(Say \").*", (SCRIPTS / f"{kind}-windows.ps1").read_text(encoding="ascii"), re.M)
-        assert loose == [], kind
+    for script in sorted(SCRIPTS.glob("*-windows.ps1")):
+        loose = re.findall(r"^.*\b(?:throw|Write-Output|Write-Host|Write-Log) (?!\(Say ).*", script.read_text(encoding="ascii"), re.M)
+        # What the program itself has printed, and an error handed on as it came.
+        assert [line for line in loose if not re.search(r'^function |Write-Log " +\$Line"|\{ throw \}|throw new ', line)] == [], script.name
+
+
+@pytest.mark.parametrize(("windows", "said"), [("pl-PL", "po polsku"), ("en-US", "in English"), ("de-DE", "in English")])
+def test_a_script_started_by_hand_speaks_the_language_of_windows(monkeypatch, windows: str, said: str) -> None:
+    monkeypatch.delenv("MEDIA_SERVER_LANGUAGE")
+    result = _run(["-Command", f"function Get-UICulture {{ [Globalization.CultureInfo] '{windows}' }}; . scripts/say-windows.ps1; Say 'po polsku' 'in English'"])
+    assert _text(result).strip() == said
 
 
 def test_the_task_of_another_installation_is_left_running(server: Server, tmp_path: Path) -> None:
@@ -223,6 +242,34 @@ def test_the_service_starts_without_a_usable_task(server: Server, tmp_path: Path
 
     assert server.script("stop-stage-windows.ps1", "-TaskName", "Test service").returncode == 0
     assert not _listens(server.port)
+
+
+@pytest.mark.parametrize(("administrator", "signed_in"), [(True, True), (True, False), (False, True)])
+def test_a_start_the_scheduler_accepts_and_drops_is_made_without_it(server: Server, administrator: bool, signed_in: bool) -> None:
+    """For minutes after a task is registered Windows may take the order, show the task running for a moment and do nothing."""
+    dropped = "if ($TaskName -like '*(once)') { return }; " + _task(server.root).replace("$state = 'Running'; if ($script:asked -gt 1) { $state = 'Ready' }",
+                                                                                      "$state = if ($script:asked -eq 2) { 'Running' } else { 'Ready' }")
+    # Whatever the account of the test may do, an alias wins over the function of the script.
+    rights = f"function Assumed {{ ${str(administrator).lower()} }}; Set-Alias Test-Administrator Assumed -Scope Global; "
+    once = "if ($TaskName -like '*(once)') { Start-Process -FilePath $global:Program.Execute -ArgumentList $global:Program.Argument }" if signed_in else ""
+    result = _run(["-Command", rights + server.scheduler(dropped, once)
+                   + f"& '{server.root / 'scripts' / 'start-stage-windows.ps1'}' -TaskName 'Test service'; exit $LASTEXITCODE"], timeout=120)
+    assert result.returncode == 0 and "ale go nie uruchomil" in _text(result) and _listens(server.port), _text(result)
+    # Without a window: a console opened by the scheduler would stay on the taskbar.
+    itself = ["register Test service (once), Interactive Limited, pythonw.exe", "start Test service (once)", "remove Test service (once)"]
+    assert server.scheduled() == ["start Test service", *(itself if administrator else [])]
+    assert ("z prawami administratora" in _text(result)) is (administrator and not signed_in), _text(result)
+
+
+def test_a_second_supervisor_waits_and_takes_over(server: Server) -> None:
+    first = server.supervise()
+    assert _wait(lambda: _listens(server.port))
+    server.supervise()
+    assert _wait(lambda: "Ten poczeka" in server.supervisor_log.read_text(encoding="utf-8"))
+    time.sleep(3)
+    assert server.commands() == ["serve"] and first.poll() is None
+    first.kill()
+    assert _wait(lambda: server.commands() == ["serve", "serve"] and _listens(server.port))
 
 
 def test_a_service_that_does_not_come_up_leaves_the_reason(server: Server) -> None:
@@ -291,33 +338,22 @@ def test_a_php_that_is_gone_is_an_error_and_the_newest_one_takes_over(server: Se
     assert "przeglad nowosci - kod" in log
 
 
-@pytest.mark.parametrize("name", ["register-stage-task-windows.ps1", "register-maintenance-task-windows.ps1"])
-def test_a_task_registered_again_is_stopped_before_it_is_removed(server: Server, name: str) -> None:
-    calls = server.root / "calls.log"
-    write = f"Add-Content -LiteralPath '{calls}'"
-    stubs = "; ".join([
-        "function Get-ScheduledTask { @{ State = 'Running' } }",
-        f"function Stop-ScheduledTask {{ {write} 'stop' }}",
-        f"function Unregister-ScheduledTask {{ [CmdletBinding(SupportsShouldProcess)] param([string] $TaskName) {write} 'remove' }}",
-        f"function Register-ScheduledTask {{ {write} 'register' }}",
-        *(f"function {cmdlet} {{ }}" for cmdlet in ("New-ScheduledTaskAction", "New-ScheduledTaskTrigger", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet")),
-    ])
-    result = _run(["-Command", f"{stubs}; & '{server.root / 'scripts' / name}' -TaskName 'Test service' -Replace"], timeout=120)
-    assert calls.is_file(), _text(result)
-    assert calls.read_text(encoding="utf-8-sig").split() == ["stop", "remove", "register"]
+def test_a_task_registered_again_is_stopped_before_it_is_removed(server: Server) -> None:
+    # "(once)" is left only by a start that was interrupted.
+    left = [f"{word} {name}" for name in ("Test service", "Test service (once)") for word in ("stop", "remove")]
+    result = server.script("register-stage-task-windows.ps1", "-TaskName", "Test service", "-Replace", tasks="@{ State = 'Running' }")
+    assert server.scheduled() == [*left, "register Test service, S4U Limited, powershell.exe, AtStartup, AtLogOn"], _text(result)
+    result = server.script("unregister-stage-task-windows.ps1", "-TaskName", "Test service", tasks="@{ State = 'Running' }")
+    assert server.scheduled()[5:] == left, _text(result)
+
+    again = server.script("register-maintenance-task-windows.ps1", "-TaskName", "Test run", "-Replace", tasks="@{ State = 'Running' }")
+    assert server.scheduled()[9:] == ["stop Test run", "remove Test run", "register Test run, S4U Limited, powershell.exe, Daily"], _text(again)
 
 
 def test_the_periodic_task_is_told_where_php_is(server: Server, tmp_path: Path) -> None:
     php = tmp_path / "php.exe"
     php.write_bytes(b"")
-    calls = server.root / "calls.log"
-    stubs = "; ".join([
-        "function Get-ScheduledTask { }",
-        f"function New-ScheduledTaskAction {{ [CmdletBinding()] param($Execute, $Argument, $WorkingDirectory) Add-Content -LiteralPath '{calls}' $Argument }}",
-        *(f"function {cmdlet} {{ }}" for cmdlet in ("New-ScheduledTaskTrigger", "New-ScheduledTaskPrincipal", "New-ScheduledTaskSettingsSet", "Register-ScheduledTask")),
-    ])
     script = server.root / "scripts" / "register-maintenance-task-windows.ps1"
-    result = _run(["-Command", f"{stubs}; & '{script}' -TaskName 'Test run' -PhpPath '{php}' -MetadataLimit 5000"], timeout=120)
-    assert calls.is_file(), _text(result)
-    arguments = calls.read_text(encoding="utf-8-sig")
+    result = _run(["-Command", server.scheduler() + f"& '{script}' -TaskName 'Test run' -PhpPath '{php}' -MetadataLimit 5000; $Program.Argument"], timeout=120)
+    arguments = _text(result)
     assert f'-PhpPath "{php}"' in arguments and "-MetadataLimit 5000" in arguments and f'-ConfigPath "{server.config}"' in arguments

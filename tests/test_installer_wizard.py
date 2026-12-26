@@ -1,4 +1,4 @@
-"""The Windows wizard (``Zainstaluj.cmd``, ``installer/Setup.ps1``): the bytes of its files, its texts in both languages and, on Windows,
+"""The Windows wizard (``Install.cmd``, ``installer/Setup.ps1``): the bytes of its files, its texts in both languages and, on Windows,
 
 its own self-tests on an imitation of WampServer.
 """
@@ -35,7 +35,7 @@ def _powershell() -> str:
 
 
 def _run(arguments: list[str], timeout: int = 300) -> subprocess.CompletedProcess[bytes]:
-    # Without PSModulePath, as Zainstaluj.cmd starts it: inherited from PowerShell 7 it would make 5.1 load modules it cannot.
+    # Without PSModulePath, as Install.cmd starts it: inherited from PowerShell 7 it would make 5.1 load modules it cannot.
     environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
     return subprocess.run(
         [_powershell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", *arguments],
@@ -92,7 +92,7 @@ def test_the_scheduled_task_scripts_stay_ascii(path: Path) -> None:
 
 
 def test_the_entry_point_is_plain_ascii_and_never_touches_the_execution_policy_for_good() -> None:
-    raw = (PROJECT_ROOT / "Zainstaluj.cmd").read_bytes()
+    raw = (PROJECT_ROOT / "Install.cmd").read_bytes()
     assert raw.isascii(), "cmd.exe czyta plik w stronie kodowej konsoli — polskie znaki by się rozsypały"
     text = raw.decode("ascii")
     assert "-ExecutionPolicy Bypass" in text and "-STA" in text and 'installer\\Setup.ps1' in text

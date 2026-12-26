@@ -49,6 +49,7 @@ function Start-ScheduledTask {
     [CmdletBinding()] param([string] $TaskName)
     $task = $script:Machine.Tasks[$TaskName]
     if ($task.Action) { Start-Process -FilePath $task.Action.Execute -ArgumentList $task.Action.Argument -WindowStyle Hidden -Wait; return }
+    if ($script:Machine.Drops) { return }
     Add-Call "start $TaskName"; $task.State = 'Running'; $task.Started = Get-Date
 }
 function Stop-ScheduledTask { [CmdletBinding()] param([string] $TaskName) Add-Call "stop $TaskName"; $script:Machine.Tasks[$TaskName].State = 'Ready' }
@@ -319,8 +320,15 @@ Set-Failing 'apache-does-not-start' $false
 # -- 3. what was switched off is remembered ---------------------------------------------------------------
 $state = New-Installed 'record' 'lan'
 $root = $state.TargetRoot; $stateFile = Join-Path $root 'config\installer.local.json'
+# What started the installers of an older version, a file of the owner's that looks alike, and the folder a clone leaves.
+& $write (Join-Path $root 'Former.cmd') @('@echo off', 'rem TryHackX Media Server - the wizard', 'set "SETUP=%~dp0installer\Setup.ps1"')
+& $write (Join-Path $root 'former-debian.sh') @('#!/usr/bin/env bash', '# TryHackX Media Server: the installer', 'source installer/debian/lib/common.sh')
+& $write (Join-Path $root 'mine.cmd') @('@echo off', 'rem my own shortcut', 'call "%~dp0installer\Setup.ps1"')
+New-Item -ItemType Directory -Path (Join-Path $root '.git') | Out-Null
 $run = Invoke-Action $state 'update'
 Check 'update: finishes' ([bool] $run.Result.Ok) ([string] $run.Result.Error)
+Check 'update: the installers under their former names are gone, somebody''s own file is not' ((@(Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Extension -in '.cmd', '.sh' } | ForEach-Object { $_.Name }) -join ',') -eq 'mine.cmd')
+Remove-Item -LiteralPath (Join-Path $root '.git') -Recurse
 $record = Read-Json $stateFile
 Check 'update keeps the list of rules that were switched off' ((@($record.firewall.disabled_rules) -join ',') -eq '{RULE-A},{RULE-B}') (ConvertTo-Json $record.firewall -Compress)
 Check 'update: no list has an empty entry' (-not ([System.IO.File]::ReadAllText($stateFile) -match '\[\s*null')) ([System.IO.File]::ReadAllText($stateFile))
@@ -591,8 +599,12 @@ Check 'folders: a refused list leaves the configuration as it was' (-not $run.Re
 Set-Failing 'roots-fails' $false
 $script:Calls.Clear()
 $run = Invoke-Action $state 'folders' -Again
-Check 'folders: the running scan is replaced by one that knows the new folder' ($run.Result.Ok -and (@($script:Calls) -join ',') -eq "stop $($state.Names.MaintenanceTask),start $($state.Names.MaintenanceTask)") (@($script:Calls) -join ',')
+Check 'folders: the running scan is replaced by one that knows the new folder' ($run.Result.Ok -and $state.Results.ScanStarted -and (@($script:Calls) -join ',') -eq "stop $($state.Names.MaintenanceTask),start $($state.Names.MaintenanceTask)") (@($script:Calls) -join ',')
 Check 'check at the end: nothing to report' (@($state.Results.Warnings).Count -eq 0 -and @($state.Results.Errors).Count -eq 0) (@($state.Results.Warnings) -join ' ')
+$script:Machine.Drops = $true
+$run = Invoke-Action $state 'folders' -Again
+$script:Machine.Drops = $false
+Check 'folders: nobody says that a scan runs when Task Scheduler accepted it and did nothing' ($run.Result.Ok -and -not $state.Results.ScanStarted -and @($state.Results.Warnings).Count -eq 1) (@($state.Results.Warnings) -join ' ')
 $script:Machine.Internal = 200
 $run = Invoke-Action $state 'folders' -Again
 Check 'check at the end: open internal routes are an error, not a note' (@($state.Results.Errors).Count -eq 1 -and @($state.Results.Warnings).Count -eq 0)

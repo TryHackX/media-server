@@ -281,6 +281,16 @@ def test_release_copies_the_code_and_leaves_the_private_files_behind(deploy) -> 
 
 
 @posix_only
+def test_an_installer_under_its_former_name_stays_behind(deploy, fake_source: Path) -> None:
+    for name in ("former-debian.sh", "install-debian.sh"):
+        (fake_source / name).write_text("#!/usr/bin/env bash\nsource installer/debian/lib/common.sh\n", encoding="utf-8")
+    (fake_source / "mine.sh").write_text("#!/usr/bin/env bash\necho mine\n", encoding="utf-8")
+    result = deploy("--no-health")
+    assert result.returncode == 0, result.stderr
+    assert sorted(path.name for path in (deploy.prefix / "current").resolve().glob("*.sh")) == ["install-debian.sh", "mine.sh"]
+
+
+@posix_only
 def test_state_and_logs_live_outside_the_release(deploy) -> None:
     assert deploy("--no-health").returncode == 0
     release = Path(os.readlink(deploy.prefix / "current"))

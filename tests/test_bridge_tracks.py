@@ -103,3 +103,25 @@ def test_the_account_says_how_it_wants_its_films(bridge_php, bridge_db) -> None:
         {"still_watching": True, "tracks": {"audio": "", "subtitles": ""}},
         {"still_watching": False, "tracks": {"audio": "pol", "subtitles": ""}},
     ]
+
+
+def test_the_shift_of_the_subtitles_is_kept_for_the_film_the_track_and_the_account(bridge_db, bridge_http, viewer) -> None:
+    bridge_db.user("inny")
+    other = bridge_http.client()
+    assert other.sign_in("inny").status == 200
+    film, episode = bridge_db.item_id(FILMS[4]), bridge_db.item_id(FILMS[0])
+
+    def shifts(client, item: int = film) -> list:
+        return client.post("stereo", {"media_item_id": item}).json["shifts"]
+
+    def shift(track: object, by: object) -> int:
+        return viewer.post("subtitle_shift", {"media_item_id": film, "track": track, "shift_ms": by}).status
+
+    assert shifts(viewer) == []
+    assert (shift(POLISH, 1500), shift(POLISH, 2000), shift(LEKTOR, -500)) == (200, 200, 200)
+    assert sorted(shifts(viewer), key=lambda one: one["shift_ms"]) == [LEKTOR | {"shift_ms": -500}, POLISH | {"shift_ms": 2000}]
+    assert (shifts(other), shifts(viewer, episode)) == ([], [])
+    assert shift(POLISH, 0) == 200 and shifts(viewer) == [LEKTOR | {"shift_ms": -500}]
+    assert [shift(*wrong) for wrong in ((POLISH, 600001), (POLISH, "500"), ({"off": True}, 500), (None, 500))] == [422] * 4
+    bridge_db.execute("DELETE FROM users WHERE username = 'widz'")
+    assert bridge_db.value("SELECT COUNT(*) FROM user_subtitle_shifts") == 0

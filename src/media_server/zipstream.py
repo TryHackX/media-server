@@ -72,7 +72,7 @@ _ZIP_EPOCH_SECONDS = 315_619_200
 
 
 # What an archive says about the files it could not include (see missing_note).
-MISSING_NOTE_NAME = "_BRAKUJACE-PLIKI.txt"
+MISSING_NOTE_NAME = "_MISSING-FILES.txt"
 _MISSING_NOTE_NAMES = 500
 
 
@@ -82,10 +82,10 @@ def missing_note(names: list[str]) -> str:
     if len(names) > _MISSING_NOTE_NAMES:
         listed.append(f"… (+{len(names) - _MISSING_NOTE_NAMES})")
     return "\r\n".join([
-        f"Brakujące pliki: {len(names)}",
+        f"Missing files / brakujące pliki: {len(names)}",
         "",
+        "These files were not on the disk when the archive was made, so it does not hold them.",
         "Tych plików nie było na dysku w chwili pobierania, więc archiwum ich nie zawiera.",
-        "(These files were not on the disk when the archive was made, so it does not hold them.)",
         "",
         *listed,
         "",

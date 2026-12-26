@@ -5,7 +5,7 @@ import asyncio
 import dataclasses
 import itertools
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Executor
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -26,7 +26,7 @@ from .ranges import ByteRangeError, if_range_matches, make_etag, parse_single_ra
 from .security import MAX_TOKEN_BYTES, TokenError, TransferGrant, manifest_items
 from .slots import TransferLease, download_slot, inline_slot, subject_ceiling, take_lease
 from .streaming import content_disposition, file_chunks, last_modified
-from .thumbnails import SMALL_IMAGE_BYTES, cached_thumbnail, generate_thumbnail, is_image
+from .thumbnails import SMALL_IMAGE_BYTES, cached_thumbnail, generate_thumbnail, is_image, small_thumbnail
 from .zipstream import async_zip_chunks
 
 LOGGER = logging.getLogger("media_server.transfer")
@@ -34,22 +34,28 @@ LOGGER = logging.getLogger("media_server.transfer")
 
 async def leased_file_body(
     item: ResolvedItem, start: int, end: int, chunk_size: int, lease: TransferLease, metrics: RuntimeMetrics, thumbnail: bool = False,
+    pace: Callable[[int], Awaitable[None]] | None = None,
 ):
     try:
         with accounted("file", metrics, thumbnail=thumbnail) as add:
             async for chunk in file_chunks(item.path, start=start, end=end, chunk_size=chunk_size, disk=item.disk):
                 add(len(chunk))
                 yield chunk
+                if pace is not None:
+                    await pace(len(chunk))
     finally:
         await lease.release()
 
 
-async def _leased_zip_body(entries: tuple[ResolvedItem, ...], lease: TransferLease, metrics: RuntimeMetrics, missing: tuple[str, ...]):
+async def _leased_zip_body(entries: tuple[ResolvedItem, ...], lease: TransferLease, metrics: RuntimeMetrics, missing: tuple[str, ...],
+                           pace: Callable[[int], Awaitable[None]] | None):
     try:
         with accounted("archive", metrics) as add:
             async for chunk in async_zip_chunks(entries, missing):
                 add(len(chunk))
                 yield chunk
+                if pace is not None:
+                    await pace(len(chunk))
     finally:
         await lease.release()
 
@@ -181,6 +187,7 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
             leased_file_body(
                 item, start, end, config.transfer.chunk_size, lease, app.state.metrics,
                 thumbnail=semaphore is app.state.thumbnail_transfer_semaphore,
+                pace=app.state.line.pace(grant.rate) if saved and grant is not None else None,
             ),
             status_code=status,
             headers=headers,
@@ -211,14 +218,17 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         return await file_response(item, request, disposition="inline", download_name=f"{Path(grant.download_name).stem}.m4a", grant=grant)
 
     @router.api_route("/v1/thumbnails/{token}", methods=["GET", "HEAD"])
-    async def download_thumbnail(token: str, request: Request) -> Response:
+    async def download_thumbnail(token: str, request: Request, size: str = "") -> Response:
         grant = open_token(token, config)
         require_use(grant, "file", "thumb")
         source = await granted_file(grant, config, app.state.disks)
-        small = is_image(source) and source.size <= SMALL_IMAGE_BYTES
-        target = source if small else await on_disk(source.disk, cached_thumbnail, source, config.thumbnails)
+        make = small_thumbnail if size == "small" else generate_thumbnail
+        target = None
+        if make is generate_thumbnail or request.method == "HEAD":
+            itself = is_image(source) and source.size <= SMALL_IMAGE_BYTES
+            target = source if itself else await on_disk(source.disk, cached_thumbnail, source, config.thumbnails)
         if target is None and request.method != "HEAD":
-            target = await generate_thumbnail(source, config.thumbnails, config.stereo.ffmpeg_path, app.state.thumbnail_semaphore)
+            target = await make(source, config.thumbnails, config.stereo.ffmpeg_path, app.state.thumbnail_semaphore)
         if target is None and is_image(source):
             target = source
         if target is None:
@@ -228,7 +238,8 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
             request,
             disposition="inline",
             download_name=target.path.name,
-            cache_control="private, max-age=3600, must-revalidate",
+            # The bridge gives a picture the same address all day (TransferToken::file).
+            cache_control="private, max-age=86400",
             semaphore=app.state.thumbnail_transfer_semaphore,
         )
 
@@ -247,7 +258,7 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
             return Response(status_code=200, headers=headers, media_type="application/zip")
         lease = await download_lease(grant)
         return StreamingResponse(
-            _leased_zip_body(entries, lease, app.state.metrics, missing),
+            _leased_zip_body(entries, lease, app.state.metrics, missing, app.state.line.pace(grant.rate)),
             headers=headers,
             media_type="application/zip",
             background=BackgroundTask(lease.release),

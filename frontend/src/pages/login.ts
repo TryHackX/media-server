@@ -4,8 +4,10 @@ import {
   ApiError,
   activateAccount,
   confirmEmailChange,
+  forgottenPassword,
   getAuthState,
   getSession,
+  passwordByLink,
   resendActivation,
   signIn,
   signInSecondFactor,
@@ -18,6 +20,7 @@ import type { SignInStep } from "../shared/types";
 import { appBase, appUrl } from "../shared/config";
 import { safeLanding } from "../shared/landing";
 import { el, requireRoot } from "../shared/dom";
+import { passwordPair } from "../shared/fields";
 import { loadLanguage, t, visitorLanguage } from "../shared/i18n";
 import { icon, primeIconFont } from "../shared/icons";
 import { StreamRecovery } from "../shared/stream-recovery";
@@ -163,8 +166,8 @@ function render(mode: Mode): void {
   if (!registering) {
     const byPhone = el("button", { className: "link-button", attrs: { type: "button" } }, t("Zaloguj telefonem"));
     byPhone.addEventListener("click", renderPhone);
+    footer.append(passwordForgotten(), byPhone);
     if (authState?.sends_mail) footer.append(activationResend());
-    footer.append(byPhone);
   }
 
   card.replaceChildren(
@@ -319,41 +322,94 @@ function renderSecondFactor(step: SignInStep): void {
   });
 }
 
-/** "The activation link never arrived": opens a field for the address right where it stands. */
-function activationResend(): HTMLElement {
-  const host = el("div", { className: "login-resend" });
-  const open = el("button", { className: "link-button", attrs: { type: "button", "aria-expanded": "false" } },
-    t("Nie dotarł link aktywacyjny?"));
-  const address = el("input", {
-    className: "input",
-    attrs: { type: "email", name: "resend-email", autocomplete: "email", required: true, maxlength: 254, "aria-label": t("Adres e-mail użyty przy rejestracji"), placeholder: t("Adres e-mail użyty przy rejestracji") }
-  }) as HTMLInputElement;
-  const send = el("button", { className: "button button--secondary", attrs: { type: "submit" } }, t("Wyślij link ponownie")) as HTMLButtonElement;
-  const form = el("form", { className: "login-resend__form hidden", attrs: { novalidate: true } }, address, send);
+/**
+ * A line that opens a field for an address where it stands, and asks for a letter to it. The answer is the same either
+ * way: whether an address has an account is not something this page should reveal.
+ */
+function askForLetter({ name, ask, address, button, done, send }: { name: string; ask: string; address: string; button: string; done: string; send: (email: string) => Promise<unknown> }): { element: HTMLElement; show(): void } {
+  const open = el("button", { className: "link-button", attrs: { type: "button", "aria-expanded": "false" } }, ask);
+  const email = el("input", { className: "input", attrs: { type: "email", name, autocomplete: "email", required: true, maxlength: 254, "aria-label": address, placeholder: address } });
+  const submit = el("button", { className: "button button--secondary", attrs: { type: "submit" } }, button);
+  const form = el("form", { className: "login-resend__form hidden", attrs: { novalidate: true } }, email, submit);
   const show = (visible: boolean): void => {
     form.classList.toggle("hidden", !visible);
     open.setAttribute("aria-expanded", String(visible));
-    if (visible) address.focus();
+    if (visible) email.focus();
   };
   open.addEventListener("click", () => show(form.classList.contains("hidden")));
-  openResend = () => show(true);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!form.reportValidity()) return;
-    send.disabled = true;
-    void resendActivation(address.value.trim())
-      .then(() => {
-        show(false);
-        address.value = "";
-        // Deliberately the same answer either way: whether an address is registered
-        // is not something this form should reveal.
-        say(t("Jeżeli konto czeka na potwierdzenie, link został wysłany ponownie."), "success");
-      })
-      .catch((error: unknown) => say(explain(error, t("Nie udało się wysłać linku."))))
-      .finally(() => { send.disabled = false; });
+    submit.disabled = true;
+    void send(email.value.trim()).then(() => {
+      show(false);
+      email.value = "";
+      say(done, "success");
+    }, (error: unknown) => say(explain(error, t("Nie udało się wysłać linku.")))).finally(() => { submit.disabled = false; });
   });
-  host.append(open, form);
-  return host;
+  return { element: el("div", { className: "login-resend" }, open, form), show: () => show(true) };
+}
+
+function activationResend(): HTMLElement {
+  const resend = askForLetter({
+    name: "resend-email", ask: t("Nie dotarł link aktywacyjny?"), address: t("Adres e-mail użyty przy rejestracji"), button: t("Wyślij link ponownie"),
+    done: t("Jeżeli konto czeka na potwierdzenie, link został wysłany ponownie."), send: resendActivation
+  });
+  openResend = resend.show;
+  return resend.element;
+}
+
+function passwordForgotten(): HTMLElement {
+  if (authState?.sends_mail) {
+    return askForLetter({
+      name: "forgotten-email", ask: t("Nie pamiętam hasła"), address: t("Adres e-mail konta"), button: t("Wyślij link"),
+      done: t("Jeżeli to adres konta, przyjdzie na niego link do nowego hasła. Działa 30 minut."), send: forgottenPassword
+    }).element;
+  }
+  const ask = el("button", { className: "link-button", attrs: { type: "button" } }, t("Nie pamiętam hasła"));
+  ask.addEventListener("click", () => say(t("Ten serwer nie wysyła poczty. Poproś administratora o link do nowego hasła."), "info"));
+  return ask;
+}
+
+/** Whoever came with a link from an invitation, or for a new password, sets it here and signs in with it. */
+async function renderNewPassword(token: string): Promise<void> {
+  let username: string;
+  try {
+    username = await passwordByLink(token);
+  } catch (error) {
+    say(explain(error, t("Ten link jest nieprawidłowy, wygasł lub został już użyty.")));
+    return;
+  }
+  clearNotice();
+  const password = field("new-password", t("Hasło (min. 12 znaków)"), { type: "password", autocomplete: "new-password", required: true, minlength: 12 });
+  const again = field("again", t("Powtórz hasło"), { type: "password", autocomplete: "new-password", required: true });
+  passwordPair(password.input, again.input);
+  const submit = el("button", { className: "button button--primary", attrs: { type: "submit" } }, t("Zapisz hasło"));
+  const form = el("form", { className: "login-form", attrs: { novalidate: true } },
+    // Read by a browser that keeps passwords: whose this one is.
+    el("input", { attrs: { type: "text", name: "username", autocomplete: "username", value: username, hidden: true } }),
+    password.wrap, again.wrap, notice, submit);
+  card.replaceChildren(
+    el("div", { className: "stack" },
+      el("h2", { text: t("Ustaw hasło"), attrs: { id: "login-title" } }),
+      el("p", { className: "muted", text: t("Konto: {username}", { username }) })),
+    form);
+  password.input.focus();
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    submit.disabled = true;
+    clearNotice();
+    void passwordByLink(token, password.input.value, again.input.value).then(() => {
+      render("login");
+      card.querySelector<HTMLInputElement>("#username")!.value = username;
+      card.querySelector<HTMLInputElement>("#password")!.focus();
+      say(t("Hasło ustawione. Możesz się zalogować."), "success");
+    }, (error: unknown) => {
+      say(explain(error, t("Ten link jest nieprawidłowy, wygasł lub został już użyty.")));
+      submit.disabled = false;
+    });
+  });
 }
 
 /** Consume an activation link before drawing the form, so the result is visible. */
@@ -402,11 +458,17 @@ root.replaceChildren(
   )
 );
 
+// Another such link opened where this page is already open changes only what stands behind the "#".
+window.addEventListener("hashchange", () => window.location.reload());
+
 void (async () => {
   // A mailed link must be consumed even when a session is already open, so the
   // signed-in redirect waits until we know no token is in the address bar.
   const params = new URLSearchParams(window.location.search);
-  const hasMailToken = params.has("activate") || params.has("email_change");
+  // Behind the "#" it is sent to nobody; out of the address bar it is kept in no history either.
+  const newPassword = new URLSearchParams(window.location.hash.slice(1)).get("password");
+  if (newPassword !== null) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  const hasMailToken = params.has("activate") || params.has("email_change") || newPassword !== null;
   const byPhone = isTelevision() && !hasMailToken;
   // The form first. It needs nothing from the server to be drawn; what the server adds — the anti-bot widget, the
   // link to registration — is laid in when the answer comes.
@@ -418,6 +480,12 @@ void (async () => {
   const state = await askUntilAnswered();
   if (state.authenticated && !hasMailToken) {
     window.location.replace(landingUrl());
+    return;
+  }
+  if (newPassword !== null) {
+    authState = state;
+    redrawKeepingInput();
+    await renderNewPassword(newPassword);
     return;
   }
   if (state.authenticated) {

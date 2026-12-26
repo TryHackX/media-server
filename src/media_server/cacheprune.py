@@ -29,10 +29,10 @@ class PruneError(RuntimeError):
     pass
 
 
-_THUMBNAIL = re.compile(r"thumb_[0-9a-f]{40}\.(?:jpg|missing)")
+_THUMBNAIL = re.compile(r"thumb_[0-9a-f]{40}\.(?:(?:small\.)?jpg|missing)")
 # Named by the bare file name, before 2026: no reader is left (thumbnails.py).
 _THUMBNAIL_BY_NAME = re.compile(r"thumb_simple_[0-9a-f]{32}_\d+\.jpg")
-_THUMBNAIL_TEMPORARY = re.compile(r"\.thumb_[0-9a-f]{40}\.jpg\.[0-9a-f]{32}\.tmp\.jpg")
+_THUMBNAIL_TEMPORARY = re.compile(r"\.thumb_[0-9a-f]{40}\.(?:small\.)?jpg\.[0-9a-f]{32}\.tmp\.jpg")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _PICTURE_STAGING = re.compile(r"[0-9a-f]{64}\.partial")
 _WEBVTT = re.compile(r"[0-9a-f]{64}\.vtt")
@@ -92,7 +92,8 @@ def _wanted(config: AppConfig, rows: list[tuple[str, str, str]]) -> _Wanted:
             wanted.unavailable += 1
             continue
         try:
-            wanted.thumbnails.update(thumbnails._cache_names(item, config.thumbnails))
+            names = thumbnails._cache_names(item, config.thumbnails)
+            wanted.thumbnails.update((*names, thumbnails.small_name(names[0])))
         except OSError:
             wanted.unavailable += 1
             continue

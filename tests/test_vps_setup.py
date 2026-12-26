@@ -17,7 +17,7 @@ def test_the_vps_script_parses_and_explains_itself(tmp_path: Path, origin_certif
     script = _setup_script(machine, origin_certificate)
     subprocess.run([machine.bash, "-n", script.as_posix()], check=True, capture_output=True)
     shown = machine.script(script, "--help")
-    assert shown.returncode == 0 and "--odnow-start" in shown.stdout and "--dry-run" in shown.stdout
+    assert shown.returncode == 0 and "--rotate-start" in shown.stdout and "--dry-run" in shown.stdout and "--odnow" not in shown.stdout
     assert vpsbundle.SCRIPT_MARKER not in shown.stdout
     assert machine.script(script, "--no-such-option").returncode == 2
     assert machine.commands == [], "pomoc niczego nie uruchamia"
@@ -93,7 +93,7 @@ def test_a_home_with_a_dynamic_name_is_looked_up_again(tmp_path: Path) -> None:
     assert not timer.exists() and "addressttl" not in machine.read("/etc/apache2/sites-available/tryhackx-media-ssl.conf")
     named = _setup_script(machine, certificate, home_address="dom.example.org")
     assert machine.script(named, env={"THX_STUB_OLD_APACHE": "1"}).returncode == 0 and timer.exists()
-    assert machine.script(named, "--usun").returncode == 0 and not timer.exists()
+    assert machine.script(named, "--remove").returncode == 0 and not timer.exists()
 
 
 def test_a_silent_home_is_reported_and_the_vps_stays_configured(tmp_path: Path) -> None:
@@ -139,25 +139,25 @@ def test_the_home_certificate_is_rotated_on_the_vps_in_two_steps(tmp_path: Path)
 
     script = _setup_script(machine, new)
     machine.forget_commands()
-    started = machine.script(script, "--odnow-start")
+    started = machine.script(script, "--rotate-start")
     assert started.returncode == 0, started.stdout + started.stderr
     both = machine.read(pin)
     assert both.count("BEGIN CERTIFICATE") == 2 and old.strip() in both and new.strip() in both
     assert machine.position("apache2ctl configtest") < machine.position("systemctl reload apache2")
     # Asked twice, it does not pile the certificate up.
-    assert machine.script(script, "--odnow-start").returncode == 0 and machine.read(pin) == both
+    assert machine.script(script, "--rotate-start").returncode == 0 and machine.read(pin) == both
 
-    finished = machine.script(script, "--odnow-koniec")
+    finished = machine.script(script, "--rotate-finish")
     assert finished.returncode == 0, finished.stdout + finished.stderr
     assert machine.read(pin) == new.strip() + "\n"
     # The home server still presents the other certificate, so finishing is undone.
     back = _setup_script(machine, old)
-    assert machine.script(back, "--odnow-start").returncode == 0
+    assert machine.script(back, "--rotate-start").returncode == 0
     two = machine.read(pin)
     assert two.count("BEGIN CERTIFICATE") == 2
     answers_of_the_site = machine.base / "http-queue.txt"
     answers_of_the_site.write_text("200\n503\n", encoding="ascii", newline="\n")
-    failed = machine.script(back, "--odnow-koniec", env={"THX_STUB_HTTP_QUEUE": answers_of_the_site.as_posix()})
+    failed = machine.script(back, "--rotate-finish", env={"THX_STUB_HTTP_QUEUE": answers_of_the_site.as_posix()})
     assert failed.returncode == 1 and machine.read(pin) == two
 
 
@@ -170,7 +170,7 @@ def test_two_certificates_that_cannot_be_trusted_together_change_nothing(tmp_pat
     assert machine.script(_setup_script(machine, old)).returncode == 0
     pin = "/etc/apache2/tryhackx-media/origin.crt"
     before = machine.read(pin)
-    refused = machine.script(_setup_script(machine, new), "--odnow-start")
+    refused = machine.script(_setup_script(machine, new), "--rotate-start")
     assert refused.returncode == 1 and "niczego nie zmieniono" in refused.stdout + refused.stderr
     assert machine.read(pin) == before
 
@@ -181,7 +181,7 @@ def test_the_vps_script_removes_only_what_it_wrote(tmp_path: Path) -> None:
     assert machine.script(script).returncode == 0
     by_hand = machine.path("/etc/apache2/sites-available/tryhackx-media.conf")
     by_hand.write_text("<VirtualHost *:80>\n    ServerName media.example.org\n</VirtualHost>\n", encoding="utf-8")
-    removed = machine.script(script, "--usun")
+    removed = machine.script(script, "--remove")
     assert removed.returncode == 0, removed.stdout + removed.stderr
     assert by_hand.exists() and "nie ma znacznika" in removed.stdout
     assert not machine.path("/etc/apache2/sites-available/tryhackx-media-ssl.conf").exists()

@@ -34,6 +34,15 @@ Without `--apply` the JSON only says how many files are new, changed, unchanged,
   (`metadata_json.audio.schema`, `metadata_json.video.schema`), so the next scan with `--metadata` queues the files although they did not
   change.
 
+- **New files come in by themselves** (`library_watch.py`, in the service): the system tells of every change in the folders of a source
+  (`watchfiles`), and what has been left alone for three minutes is scanned, that part of the source only, and read at once. A folder waits for
+  everything being copied into it, and a file for whoever writes it. A source on another computer is compared with what it held, every quarter
+  of an hour; so is one the system has no room to watch (`fs.inotify.max_user_watches`). `/health/status` says which sources are listened to.
+  Switching it off in the panel closes the folders within half a minute, so a USB disk can be taken out.
+- **A part of a source** can be scanned by itself (`Part` in `catalog.py`): the menu of a folder on the page does it. Only that part is read, and
+  only in it a file can be found missing; the rest is taken from the catalogue, so the counts of the folders above stay right. The row of such a
+  scan names its folders in `catalog_scans.part`.
+
 ## What a scan never does
 
 - It does not follow links, junctions or other reparse points inside a source.
@@ -97,13 +106,17 @@ it works gets `409`, because one worker works at a time. Reading a film takes ab
 ## The nightly run
 
 One command does it all: `media-server maintenance`. It scans every configured source, reads the queue, looks up a portion of film genres,
-measures how loud tracks are and forgets old traces of sign-ins, in this order.
+makes the thumbnails that are missing, measures how loud tracks are and forgets old traces of sign-ins, in this order.
 
 - Reading ends with the queue or after two hours (`--metadata-minutes`), and the rest waits for the next night; `--metadata-limit` sets a
   smaller portion.
 - An error of one step does not stop the others: a failure of Filmweb must not hold up the reading of files.
 - The kind of a source comes from `media_roots`, so a source nobody has scanned yet is **skipped with a reason** and not guessed from its name.
 - The exit code is not zero when any step failed.
+
+**Thumbnails** (`make_thumbnails()` in `thumbnails.py`): the newest files first, one at a time, for half an hour a night at most
+(`--thumbnail-minutes`, zero switches it off), so a folder opened for the first time has its pictures. Each picture has a copy 480 pixels
+wide beside it, for cards. What is made already is told from the catalogue and the folder of thumbnails, so the disks with the films rest.
 
 **Loudness** (`loudness.py`): a track whose tags say it (ReplayGain, R128) is not opened. FFmpeg listens to the others whole, one at a time and at
 low priority, beginning with the most played, for an hour a night at most (`--loudness-minutes`, zero switches it off). `media_items` keeps

@@ -207,7 +207,7 @@ def test_only_pictures_may_be_kept_by_the_browser(bridge_http, bridge_db, bridge
     redirect = client.get("preview", media_item_id=item)
     assert redirect.status == 302
     assert redirect.header_values("Location")[0].startswith("/media-transfer/v1/thumbnails/v1.")
-    assert redirect.header_values("Cache-Control") == ["private, max-age=780"]
+    assert redirect.header_values("Cache-Control") == ["private, max-age=3600"]
     assert redirect.header_values("Pragma") == []
 
 

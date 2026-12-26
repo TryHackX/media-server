@@ -109,8 +109,8 @@ def _header(conf: SiteConf, what: str) -> list[str]:
     lines = [
         MARKER_LINE,
         f"# TryHackX Media Server — {what}.",
-        "# Plik wygenerowany przez instalator (zainstaluj-debian.sh). Nie edytuj go ręcznie:",
-        "# każda zmiana sposobu dostępu zapisuje go od nowa (sudo bash zainstaluj-debian.sh --zmien dostep).",
+        "# Plik wygenerowany przez instalator (install-debian.sh). Nie edytuj go ręcznie:",
+        "# każda zmiana sposobu dostępu zapisuje go od nowa (sudo bash install-debian.sh --reconfigure access).",
         f"# Tryb dostępu: {_DESCRIBED[conf.mode]}. Opis: docs/INSTALL-DEBIAN.md.",
     ]
     if conf.generated:

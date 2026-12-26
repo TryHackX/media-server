@@ -143,7 +143,7 @@ def test_files_of_the_same_name_from_different_folders_are_all_kept(tmp_path: Pa
     outside = {path.relative_to(restored / "external").as_posix(): path.read_text(encoding="utf-8")
                for path in (restored / "external").rglob("*.pem")}
     assert outside == {"apache/key.pem": "key 0", "vps/key.pem": "key 1", "vps-2/key.pem": "key 2", "deeper/key.pem": "key 3"}
-    listed = (restored / "external" / "spis.txt").read_text(encoding="utf-8").splitlines()
+    listed = (restored / "external" / "list.txt").read_text(encoding="utf-8").splitlines()
     assert f"external/vps-2/key.pem  <-  {keys[2].resolve()}" in listed and len(listed) == 4
 
 

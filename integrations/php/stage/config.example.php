@@ -45,5 +45,5 @@ return [
     // Publiczny adres aplikacji. Domyślnie '/', czyli katalog główny serwera.
     // Przy wystawieniu publicznym **musi** to być pełny adres — link aktywacyjny
     // idzie e-mailem, a w ścieżce względnej nikt nie kliknie.
-    // 'app' => ['base_url' => 'https://twoj.host/'],
+    // 'app' => ['base_url' => 'https://media.example.org/'],
 ];

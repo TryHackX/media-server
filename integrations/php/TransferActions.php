@@ -23,7 +23,16 @@ final class TransferActions
             // Playing is not downloading.
             $this->context->gate->admitAccount($identity, 'download');
         }
-        return ['transfer' => $this->transfers->file($identity, $itemId, $inline)];
+        $transfer = $this->transfers->file($identity, $itemId, $inline);
+        if (!$inline || $transfer['media_kind'] !== 'video') {
+            return ['transfer' => $transfer];
+        }
+        return [
+            'transfer' => $transfer,
+            'subtitles' => $this->transfers->subtitles($identity, $itemId),
+            'tracks' => (new TrackChoices($this->context->database))->forItem($identity, $itemId),
+            'shifts' => (new SubtitleShifts($this->context->database))->forItem($identity, $itemId),
+        ];
     }
 
     /** @return array<string, mixed> */
@@ -34,6 +43,7 @@ final class TransferActions
         return [
             'transfer' => $this->transfers->stereo($identity, $itemId),
             'tracks' => (new TrackChoices($this->context->database))->forItem($identity, $itemId),
+            'shifts' => (new SubtitleShifts($this->context->database))->forItem($identity, $itemId),
         ];
     }
 

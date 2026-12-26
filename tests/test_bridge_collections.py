@@ -1,4 +1,4 @@
-"""Playlists (CatalogActions) against MySQL: hand-made and rule-based lists, and who may read them.
+"""Playlists against MySQL: hand-made and rule-based lists, and who may read them.
 
 A rule-based list is one SQL filter read five ways — its page, its count, its
 statistics, its cover candidates and its archive — and all five must agree for

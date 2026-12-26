@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { startingTracks, wordsOf, type RememberedTracks } from "./track-choice.ts";
+import { shiftedStart } from "./addresses.ts";
+import { shiftOf, startingTracks, wordsOf, type RememberedTracks } from "./track-choice.ts";
 import type { CompatibleTrack } from "./tracks.ts";
 
 const tracks = (...given: (Partial<CompatibleTrack> | string)[]): CompatibleTrack[] => given.map((track, index) => ({
@@ -44,4 +45,18 @@ test("the account's language gives subtitles to a foreign film, and to its own o
 
 test("subtitles turned off in a series stay off, whatever the account's language", () => {
   assert.deepEqual(starts(tracks("eng"), tracks("pol"), { subtitles: { off: true } }, { audio: "", subtitles: "pol" }), [0, -1]);
+});
+
+test("subtitles moved in one film are found again by their words, and asked for from the right second", () => {
+  const track = { index: 3, language: "pol", codec: "subrip", title: "Forced", forced: true } as CompatibleTrack;
+  const shifts = [{ ...wordsOf(track), forced: false, shift_ms: 9000 }, { ...wordsOf(track), shift_ms: -1500 }];
+  assert.equal(shiftOf(shifts, track), -1.5);
+  assert.equal(shiftOf(shifts, { ...track, language: "eng" }), 0);
+  assert.equal(shiftOf(shifts, undefined), 0);
+  // A stream from the hundredth second: what is to come two seconds later is asked for from two seconds before.
+  assert.deepEqual(shiftedStart(100, 2), { start: 98, late: 0 });
+  assert.deepEqual(shiftedStart(100, -2), { start: 102, late: 0 });
+  assert.deepEqual(shiftedStart(0, 2), { start: 0, late: 2 });
+  assert.deepEqual(shiftedStart(1, 2.5), { start: 0, late: 1.5 });
+  assert.deepEqual(shiftedStart(0, -2), { start: 2, late: 0 });
 });

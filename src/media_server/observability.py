@@ -78,6 +78,11 @@ def default_log_dir(config_path: Path) -> Path:
     return (config_path.parent.parent / "logs").resolve()
 
 
+def _worth_writing(record: logging.LogRecord) -> bool:
+    """Everything but what asyncio says ninety times over whenever somebody jumps in a film and the stream they left is still being sent."""
+    return record.msg != "socket.send() raised exception."
+
+
 def configure_logging(
     log_dir: Path,
     *,
@@ -107,6 +112,7 @@ def configure_logging(
         logger = logging.getLogger(logger_name)
         logger.handlers.clear()
         logger.propagate = True
+    logging.getLogger("asyncio").addFilter(_worth_writing)
     return log_path
 
 

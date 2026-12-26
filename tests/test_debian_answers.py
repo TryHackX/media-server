@@ -33,7 +33,7 @@ def test_the_example_files_are_valid_and_carry_no_password(name: str, mode: str,
 
 
 @pytest.mark.parametrize(("name", "flow"), [
-    ("answers-foldery.toml", "folders"), ("answers-dostep.toml", "access"), ("answers-odinstaluj.toml", "uninstall"),
+    ("answers-folders.toml", "folders"), ("answers-access.toml", "access"), ("answers-uninstall.toml", "uninstall"),
 ])
 def test_an_example_for_a_change_needs_no_flow_line(name: str, flow: str) -> None:
     request = {"path": str(EXAMPLES / name), "flow": flow}
@@ -57,7 +57,7 @@ def test_answers_arrive_typed_or_as_text_and_mean_the_same() -> None:
         "flow": "install",
         "access": {"mode": "P", "host_name": "Media.Example.ORG.", "vps_addresses": ["203.0.113.10", "2001:db8::10"],
                    "home_address": "198.51.100.7", "allow_lan": True, "acme_agree_tos": True},
-        "folders": [{"path": "/srv/media/filmy/", "kind": "Movies"}],
+        "folders": [{"path": "/srv/media/films/", "kind": "Movies"}],
         "admin": {"username": "jan", "password_file": "/root/haslo"},
         "firewall": {"lan_subnets": ["192.168.1.20/24"], "extra_ports": ["8080/TCP"]},
         "vps": {"ssh_port": 2222},
@@ -67,7 +67,7 @@ def test_answers_arrive_typed_or_as_text_and_mean_the_same() -> None:
         "flow": "install",
         "access": {"mode": "vps", "host_name": "media.example.org", "vps_addresses": "203.0.113.10, 2001:db8::10",
                    "home_address": "198.51.100.7", "allow_lan": "1", "acme_agree_tos": "tak"},
-        "folders": [{"path": "/srv/media/filmy", "kind": "movies", "id": ""}],
+        "folders": [{"path": "/srv/media/films", "kind": "movies", "id": ""}],
         "admin": {"username": "jan", "password_file": "/root/haslo"},
         "firewall": {"lan_subnets": "192.168.1.0/24", "extra_ports": ["8080/tcp"]},
         "vps": {"ssh_port": "2222"},
@@ -75,7 +75,7 @@ def test_answers_arrive_typed_or_as_text_and_mean_the_same() -> None:
     assert problems == [] and typed == as_text
     assert typed["access"]["host_name"] == "media.example.org"
     assert typed["access"]["vps_addresses"] == ["203.0.113.10", "2001:db8::10"]
-    assert typed["folders"] == [{"path": "/srv/media/filmy", "kind": "movies", "id": ""}]
+    assert typed["folders"] == [{"path": "/srv/media/films", "kind": "movies", "id": ""}]
     assert typed["firewall"]["lan_subnets"] == ["192.168.1.0/24"] and typed["vps"]["ssh_port"] == 2222
     # What a shape has no use for is not carried along.
     assert typed["access"]["certificate"] == "origin" and typed["options"]["fail2ban"] is False
@@ -104,9 +104,9 @@ def test_answers_arrive_typed_or_as_text_and_mean_the_same() -> None:
         ({"access": {"mode": "local", "acme_email": "not an address"}}, "answers.acme_email"),
         ({"folders": []}, "answers.folders_required"),
         ({"folders": [{"path": "srv/media", "kind": "music"}]}, "folder.relative"),
-        ({"folders": [{"path": "/home/jan/muzyka", "kind": "music"}]}, "folder.home"),
-        ({"folders": [{"path": "/root/filmy", "kind": "movies"}]}, "folder.home"),
-        ({"folders": [{"path": "/tmp/filmy", "kind": "movies"}]}, "folder.tmp"),
+        ({"folders": [{"path": "/home/jan/music", "kind": "music"}]}, "folder.home"),
+        ({"folders": [{"path": "/root/films", "kind": "movies"}]}, "folder.home"),
+        ({"folders": [{"path": "/tmp/films", "kind": "movies"}]}, "folder.tmp"),
         ({"folders": [{"path": "/var/lib/tryhackx-media-server/x", "kind": "movies"}]}, "folder.own"),
         ({"folders": [{"path": "/etc", "kind": "mixed"}]}, "folder.system"),
         ({"folders": [{"path": "/", "kind": "mixed"}]}, "folder.system"),
@@ -138,7 +138,7 @@ def test_an_answers_file_that_cannot_work_says_why(change: dict, code: str) -> N
     raw: dict = {
         "flow": "install",
         "access": {"mode": "local"},
-        "folders": [{"path": "/srv/media/filmy", "kind": "movies"}],
+        "folders": [{"path": "/srv/media/films", "kind": "movies"}],
         "admin": {"username": "jan", "password_file": "/root/haslo"},
     }
     raw.update(change)

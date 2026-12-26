@@ -1,14 +1,14 @@
-# Plik odpowiedzi: „Sieć domowa” (D), zwykłe HTTP.
+# Answers: the home network (D), plain HTTP.
 #
-# Hasła i sesje lecą wtedy po sieci domowej tekstem. Wolno to zrobić w sieci,
-# którą się kontroluje; aplikacji nie da się wtedy zainstalować na telefonie.
+# Passwords and sessions then go over the home network as text. That is all right in a network you control; the application
+# cannot be installed on a phone then.
 #
-#   sudo bash zainstaluj-debian.sh --answers installer/debian/examples/answers-lan.toml
-#        bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-lan.toml
+#   sudo bash install-debian.sh --answers installer/debian/examples/answers-lan.toml
+#        bash install-debian.sh --dry-run --answers installer/debian/examples/answers-lan.toml
 #
-# Hasła administratora w tym pliku się nie podaje: admin.password_file (plik z chmod 600,
-# hasło w pierwszej linii) albo zmienna środowiskowa TRYHACKX_ADMIN_PASSWORD - wtedy
-# sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD bash zainstaluj-debian.sh ... (sudo czyści środowisko).
+# The administrator's password does not go into this file: use admin.password_file (a file with chmod 600, the password on its
+# first line) or the variable TRYHACKX_ADMIN_PASSWORD, and then
+# sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD bash install-debian.sh ... (sudo clears the environment).
 
 flow = "install"
 
@@ -16,12 +16,12 @@ flow = "install"
 mode = "lan"                          # D
 
 [[folders]]
-path = "/srv/media/filmy"
+path = "/srv/media/films"
 kind = "movies"
 
 [admin]
 username = "jan"
 
 [firewall]
-manage = true                         # ufw: serwer osiągalny tylko z sieci domowej
+manage = true                         # ufw: the server can be reached from the home network only
 # lan_subnets = ["192.168.1.0/24"]

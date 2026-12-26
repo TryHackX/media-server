@@ -46,7 +46,7 @@ def test_the_entry_point_follows_the_house_rules_for_scripts() -> None:
     lines = ENTRY.read_text(encoding="utf-8").splitlines()
     assert lines[0] == "#!/usr/bin/env bash" and "set -euo pipefail" in lines
     text = "\n".join(lines)
-    for option in ("--dry-run", "--answers", "--zmien", "--odnow", "--odinstaluj", "--status", "--lang", "--plain"):
+    for option in ("--dry-run", "--answers", "--reconfigure", "--rotate", "--uninstall", "--status", "--lang", "--plain"):
         assert option in text, option
     # Nothing may quietly depend on where the script was started from.
     assert 'THX_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"' in text
@@ -192,7 +192,7 @@ def test_a_value_with_a_line_break_cannot_be_smuggled_into_the_protocol() -> Non
 def test_the_helper_speaks_lines_to_the_shell_with_bare_line_feeds() -> None:
     request = "\n".join([
         "interactive=0", "answers.flow=install", "answers.access.mode=lan", "answers.folders.count=1",
-        "answers.folders.0.path=/srv/media/filmy", "answers.folders.0.kind=movies", "answers.admin.username=jan",
+        "answers.folders.0.path=/srv/media/films", "answers.folders.0.kind=movies", "answers.admin.username=jan",
         "answers.admin.password_file=/root/haslo", "env.lan_cidrs.count=1", "env.lan_cidrs.0=192.168.1.20/24",
         "env.has_build=1", "",
     ])
@@ -206,7 +206,7 @@ def test_the_helper_speaks_lines_to_the_shell_with_bare_line_feeds() -> None:
     assert answer["ok"] == "1" and answer["problems"] == []
     assert answer["plan"]["letter"] == "D" and answer["plan"]["disable_sites"] == ["000-default"]
     assert answer["plan"]["firewall"]["rules"] == ["allow from 192.168.1.0/24 comment tryhackx-media-reach"]
-    assert answer["answers"]["folders"] == [{"path": "/srv/media/filmy", "kind": "movies", "id": ""}]
+    assert answer["answers"]["folders"] == [{"path": "/srv/media/films", "kind": "movies", "id": ""}]
 
 
 # -- the layout: one set of paths, spelt in four places -----------------------------------------

@@ -27,8 +27,8 @@ package = script("package-release.py")
 @pytest.mark.parametrize(
     "path",
     [
-        "Zainstaluj.cmd", "installer/Setup.ps1", "installer/lang/pl.psd1", "installer/setup_helper/cli.py",
-        "installer/templates/vps/INSTRUKCJA-VPS.md.tmpl", "scripts/install.py", "scripts/secret-backup.py",
+        "Install.cmd", "installer/Setup.ps1", "installer/lang/pl.psd1", "installer/setup_helper/cli.py",
+        "installer/templates/vps/VPS-GUIDE.pl.md.tmpl", "scripts/install.py", "scripts/secret-backup.py",
         "scripts/run-maintenance-windows.ps1", "src/media_server/cli.py", "migrations/001_foundation.sql",
         "integrations/php/stage/bridge.php", "deploy/apache/media-next-stage-wamp.conf.example",
         "config/config.example.toml", "requirements.lock", "requirements.txt", "pyproject.toml", "README.md",
@@ -45,7 +45,7 @@ def test_what_a_running_installation_needs_goes_in(path: str) -> None:
     [
         "tests/test_app.py", "installer/tests/SelfTest.ps1", ".github/workflows/ci.yml", "frontend/src/main.ts",
         "frontend/package-lock.json", "scripts/check.py", "scripts/lock-deps.py", "scripts/package-release.py",
-        "scripts/release-debian.sh", "scripts/install-debian.sh", "deploy/systemd/tryhackx-media-transfer.service",
+        "scripts/release-debian.sh", "deploy/systemd/tryhackx-media-transfer.service",
         "deploy/fail2ban/jail.d/tryhackx-media.conf.example", "requirements-dev.lock", "requirements-dev.txt",
         "requirements-build.txt", ".gitignore", ".gitattributes", ".editorconfig",
     ],
@@ -90,7 +90,7 @@ def test_the_real_repository_selects_the_wizard_and_no_tooling() -> None:
         pytest.skip("potrzebne repozytorium git")
     tracked = package.git_visible_files(PROJECT_ROOT)
     included, excluded = package.select_files(tracked, [])
-    assert {"Zainstaluj.cmd", "installer/Setup.ps1", "installer/helper.py", "scripts/install.py", "requirements.lock"} <= set(included)
+    assert {"Install.cmd", "installer/Setup.ps1", "installer/helper.py", "scripts/install.py", "requirements.lock"} <= set(included)
     assert not [path for path in included if path.startswith(("tests/", "frontend/", ".github/", "installer/tests/"))]
     # Everything left out is left out for a stated reason, and nothing selected is private by name.
     assert all(reason for _path, reason in excluded)
@@ -109,7 +109,7 @@ def _tree(tmp_path: Path) -> Path:
         "README.md": "# x\n",
         "LICENSE": "MIT\n",
         "NOTICE.md": "# Licences\n",
-        "Zainstaluj.cmd": "@echo off\necho start\n",
+        "Install.cmd": "@echo off\necho start\n",
         "installer/Setup.ps1": "\ufeff$x = 1\n",
         "installer/helper.py": "print('x')\n",
         "installer/lang/pl.psd1": "\ufeff@{\n    'a' = 'Zażółć'\n}\n",
@@ -143,7 +143,7 @@ def _tree(tmp_path: Path) -> Path:
 
 
 GIT_FILES = [
-    "pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "Zainstaluj.cmd", "installer/Setup.ps1", "installer/helper.py",
+    "pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "Install.cmd", "installer/Setup.ps1", "installer/helper.py",
     "installer/lang/pl.psd1", "scripts/install.py", "scripts/start-windows.bat", "scripts/check.py", "requirements.lock",
     "src/media_server/__init__.py", "integrations/php/stage/bridge.php", "deploy/apache/media-next-stage-wamp.conf.example",
     "config/config.example.toml", "migrations/001_foundation.sql", "tests/test_x.py", "frontend/src/main.ts", "frontend/package.json",
@@ -152,12 +152,12 @@ GIT_FILES = [
 
 def test_windows_scripts_are_stored_with_windows_line_endings_whatever_git_did(tmp_path: Path) -> None:
     root = _tree(tmp_path)
-    assert package.archive_bytes(root, "Zainstaluj.cmd") == b"@echo off\r\necho start\r\n"
+    assert package.archive_bytes(root, "Install.cmd") == b"@echo off\r\necho start\r\n"
     assert package.archive_bytes(root, "scripts/start-windows.bat") == b"@echo off\r\n"
     assert package.archive_bytes(root, "installer/Setup.ps1") == b"\xef\xbb\xbf$x = 1\r\n"
     # Already CRLF: not doubled.
-    (root / "Zainstaluj.cmd").write_bytes(b"@echo off\r\necho start\r\n")
-    assert package.archive_bytes(root, "Zainstaluj.cmd") == b"@echo off\r\necho start\r\n"
+    (root / "Install.cmd").write_bytes(b"@echo off\r\necho start\r\n")
+    assert package.archive_bytes(root, "Install.cmd") == b"@echo off\r\necho start\r\n"
     # Every other text file has LF, on a checkout with core.autocrlf as well.
     (root / "scripts/install.py").write_bytes(b"print('install')\r\n")
     assert package.archive_bytes(root, "scripts/install.py") == b"print('install')\n"
@@ -180,9 +180,9 @@ def test_the_archive_is_one_folder_sorted_and_reproducible(tmp_path: Path) -> No
     with zipfile.ZipFile(tmp_path / "out" / "a.zip") as archive:
         names = archive.namelist()
         assert names == sorted(names) and all(name.startswith("X-1.2.3/") for name in names)
-        assert "X-1.2.3/public/assets/build/index.html" in names and "X-1.2.3/Zainstaluj.cmd" in names
+        assert "X-1.2.3/public/assets/build/index.html" in names and "X-1.2.3/Install.cmd" in names
         assert not [name for name in names if "/tests/" in name or "/frontend/" in name or name.endswith("check.py")]
-        assert archive.read("X-1.2.3/Zainstaluj.cmd") == b"@echo off\r\necho start\r\n"
+        assert archive.read("X-1.2.3/Install.cmd") == b"@echo off\r\necho start\r\n"
         assert {info.date_time for info in archive.infolist()} == {time.gmtime(1_780_000_000)[:6]}
         assert archive.testzip() is None
 
@@ -289,7 +289,7 @@ def test_the_command_builds_refuses_and_lists(tmp_path: Path, monkeypatch: pytes
 
     assert package.main(["--list"]) == 0
     listing = capsys.readouterr().out
-    assert "+ Zainstaluj.cmd" in listing and "+ public/assets/build/index.html" in listing
+    assert "+ Install.cmd" in listing and "+ public/assets/build/index.html" in listing
     assert "- tests/test_x.py" in listing and "- .gitignore" in listing and not (root / "dist").exists()
 
     assert package.main([]) == 0
@@ -325,10 +325,10 @@ def test_the_command_builds_refuses_and_lists(tmp_path: Path, monkeypatch: pytes
 @pytest.mark.parametrize(
     "path",
     [
-        "zainstaluj-debian.sh", "installer/helper.py", "installer/setup_helper/cli.py", "installer/setup_helper/debian/plan.py",
+        "install-debian.sh", "installer/helper.py", "installer/setup_helper/cli.py", "installer/setup_helper/debian/plan.py",
         "installer/debian/lib/steps-system.sh", "installer/debian/lang/en.sh", "installer/debian/examples/answers-lan.toml",
         "installer/templates/vps/vps-setup.sh.tmpl", "installer/templates/vps/site-https.conf.tmpl", "scripts/install.py",
-        "scripts/release-debian.sh", "scripts/install-debian.sh", "scripts/secret-backup.py",
+        "scripts/release-debian.sh", "scripts/secret-backup.py",
         "deploy/systemd/tryhackx-media-transfer.service", "deploy/systemd/tryhackx-media-maintenance.timer",
         "deploy/fail2ban/jail.d/tryhackx-media.conf.example", "deploy/apache/media-next.conf.example",
         "deploy/apache/media-transfer.conf.example", "deploy/apache/media-hardening.conf.example",
@@ -345,7 +345,7 @@ def test_what_a_debian_server_needs_goes_into_its_archive(path: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "Zainstaluj.cmd", "Install.cmd", "installer/Setup.ps1", "installer/lib/Plan.ps1", "installer/lang/pl.psd1",
+        "Install.cmd", "installer/Setup.ps1", "installer/lib/Plan.ps1", "installer/lang/pl.psd1",
         "installer/lang/en.psd1", "installer/examples/answers-vps.json", "installer/tests/SelfTest.ps1",
         "scripts/stop-stage-windows.ps1", "scripts/start-windows.bat", "scripts/run-maintenance-windows.ps1",
         "scripts/register-stage-task-windows.bat", "deploy/apache/media-next-stage-wamp.conf.example",
@@ -360,7 +360,7 @@ def test_the_windows_wizard_and_the_tooling_stay_out_of_the_debian_archive(path:
 
 @pytest.mark.parametrize(
     "path",
-    ["zainstaluj-debian.sh", "installer/debian/lib/common.sh", "installer/debian/lang/pl.sh", "installer/debian/examples/answers-lan.toml"],
+    ["install-debian.sh", "installer/debian/lib/common.sh", "installer/debian/lang/pl.sh", "installer/debian/examples/answers-lan.toml"],
 )
 def test_the_debian_installer_stays_out_of_the_windows_archive(path: str) -> None:
     assert package.exclusion_reason(path, "windows") and package.exclusion_reason(path)
@@ -371,7 +371,7 @@ def test_both_archives_carry_the_shared_helper_and_the_vps_templates() -> None:
     """One module writes the VPS bundle on both systems: it must be in both archives."""
     for path in (
         "installer/helper.py", "installer/setup_helper/vpsbundle.py", "installer/setup_helper/apacheconf.py",
-        "installer/templates/vps/INSTRUKCJA-VPS.md.tmpl", "installer/templates/vps/site-http.conf.tmpl", "scripts/install.py",
+        "installer/templates/vps/VPS-GUIDE.pl.md.tmpl", "installer/templates/vps/site-http.conf.tmpl", "scripts/install.py",
     ):
         for platform in package.PLATFORMS:
             assert package.exclusion_reason(path, platform) is None, (path, platform)
@@ -384,7 +384,7 @@ def test_the_real_repository_selects_the_debian_installer_and_nothing_of_windows
     included, excluded = package.select_files(tracked, [], "debian")
     chosen = set(included)
     assert {
-        "zainstaluj-debian.sh", "installer/helper.py", "installer/debian/lib/flow-install.sh", "installer/debian/lang/pl.sh",
+        "install-debian.sh", "installer/helper.py", "installer/debian/lib/flow-install.sh", "installer/debian/lang/pl.sh",
         "installer/debian/lang/en.sh", "installer/templates/vps/vps-setup.sh.tmpl", "scripts/release-debian.sh",
         "deploy/systemd/tryhackx-media-transfer.service", "deploy/fail2ban/filter.d/tryhackx-media-auth.conf.example",
     } <= chosen
@@ -400,7 +400,7 @@ def test_the_real_repository_selects_the_debian_installer_and_nothing_of_windows
 
 
 DEBIAN_FILES = {
-    "zainstaluj-debian.sh": "#!/usr/bin/env bash\necho start\n",
+    "install-debian.sh": "#!/usr/bin/env bash\necho start\n",
     "installer/setup_helper/cli.py": "print('helper')\n",
     "installer/debian/lib/common.sh": "# shellcheck shell=bash\nrun() { \"$@\"; }\n",
     "installer/debian/lang/pl.sh": "MSG=( [a.b]='Zażółć' )\n",
@@ -443,10 +443,10 @@ def _content(archive: Path, name: str) -> bytes:
 def test_debian_files_are_stored_with_unix_line_endings_whatever_git_did(tmp_path: Path) -> None:
     """bash and systemd read a CR as part of the value, so the archive must not carry one."""
     root = _debian_tree(tmp_path)
-    (root / "zainstaluj-debian.sh").write_bytes(b"#!/usr/bin/env bash\r\necho start\r\n")
+    (root / "install-debian.sh").write_bytes(b"#!/usr/bin/env bash\r\necho start\r\n")
     (root / "deploy/systemd/tryhackx-media-transfer.service").write_bytes(b"[Unit]\r\nDescription=x\r\n")
     (root / "config/config.example.toml").write_bytes(b"[server]\r\nport = 8765\r\n")
-    assert package.archive_bytes(root, "zainstaluj-debian.sh", "debian") == b"#!/usr/bin/env bash\necho start\n"
+    assert package.archive_bytes(root, "install-debian.sh", "debian") == b"#!/usr/bin/env bash\necho start\n"
     assert package.archive_bytes(root, "deploy/systemd/tryhackx-media-transfer.service", "debian") == b"[Unit]\nDescription=x\n"
     assert package.archive_bytes(root, "config/config.example.toml", "debian") == b"[server]\nport = 8765\n"
     # Already LF: untouched. Polish letters survive.
@@ -459,11 +459,11 @@ def test_debian_files_are_stored_with_unix_line_endings_whatever_git_did(tmp_pat
 
 def test_the_debian_archive_is_one_folder_sorted_executable_and_reproducible(tmp_path: Path) -> None:
     root = _debian_tree(tmp_path)
-    (root / "zainstaluj-debian.sh").write_bytes(b"#!/usr/bin/env bash\r\necho start\r\n")
+    (root / "install-debian.sh").write_bytes(b"#!/usr/bin/env bash\r\necho start\r\n")
     included, excluded = package.select_files(DEBIAN_GIT_FILES, package.build_files(root), "debian")
     assert package.required_files(included, "debian") == []
     left_out = dict(excluded)
-    assert left_out["Zainstaluj.cmd"] == left_out["installer/Setup.ps1"] == "kreator dla Windows"
+    assert left_out["Install.cmd"] == left_out["installer/Setup.ps1"] == "kreator dla Windows"
     assert left_out["scripts/start-windows.bat"] == "tylko Windows" and left_out["tests/test_x.py"] == "testy"
 
     first = package.write_tarball(root, included, tmp_path / "out" / "a.tar.gz", folder="X-1.2.3", timestamp=1_780_000_000)
@@ -476,16 +476,16 @@ def test_the_debian_archive_is_one_folder_sorted_executable_and_reproducible(tmp
     members = _members(tmp_path / "out" / "a.tar.gz")
     names = list(members)
     assert names == sorted(names) and all(name.startswith("X-1.2.3/") for name in names)
-    assert {"X-1.2.3/zainstaluj-debian.sh", "X-1.2.3/public/assets/build/index.html", "X-1.2.3/installer/helper.py"} <= set(names)
+    assert {"X-1.2.3/install-debian.sh", "X-1.2.3/public/assets/build/index.html", "X-1.2.3/installer/helper.py"} <= set(names)
     assert not [name for name in names if "/tests/" in name or "/frontend/" in name or name.endswith(("check.py", ".cmd", ".ps1", ".psd1", ".bat"))]
     for name, member in members.items():
         assert member.isfile(), name
         assert member.mode == (0o755 if name.endswith(".sh") else 0o644), name
         assert (member.uid, member.gid, member.uname, member.gname, member.mtime) == (0, 0, "root", "root", 1_780_000_000), name
-    # `sudo bash zainstaluj-debian.sh` or `sudo ./zainstaluj-debian.sh`: both must work straight after unpacking.
-    assert members["X-1.2.3/zainstaluj-debian.sh"].mode == 0o755 and members["X-1.2.3/scripts/release-debian.sh"].mode == 0o755
+    # `sudo bash install-debian.sh` or `sudo ./install-debian.sh`: both must work straight after unpacking.
+    assert members["X-1.2.3/install-debian.sh"].mode == 0o755 and members["X-1.2.3/scripts/release-debian.sh"].mode == 0o755
     assert members["X-1.2.3/installer/templates/vps/vps-setup.sh.tmpl"].mode == 0o644
-    assert _content(tmp_path / "out" / "a.tar.gz", "X-1.2.3/zainstaluj-debian.sh") == b"#!/usr/bin/env bash\necho start\n"
+    assert _content(tmp_path / "out" / "a.tar.gz", "X-1.2.3/install-debian.sh") == b"#!/usr/bin/env bash\necho start\n"
     assert _content(tmp_path / "out" / "a.tar.gz", "X-1.2.3/docs/logo.png") == PNG
 
     # Nothing of the builder in the gzip header either: no file name, no time.
@@ -502,9 +502,9 @@ def test_the_debian_archive_is_one_folder_sorted_executable_and_reproducible(tmp
 
 def test_a_debian_selection_without_its_installer_is_not_a_release(tmp_path: Path) -> None:
     root = _debian_tree(tmp_path)
-    without = [path for path in DEBIAN_GIT_FILES if path not in {"zainstaluj-debian.sh", "scripts/release-debian.sh"}]
+    without = [path for path in DEBIAN_GIT_FILES if path not in {"install-debian.sh", "scripts/release-debian.sh"}]
     included, _excluded = package.select_files(without, package.build_files(root), "debian")
-    assert package.required_files(included, "debian") == ["zainstaluj-debian.sh", "scripts/release-debian.sh"]
+    assert package.required_files(included, "debian") == ["install-debian.sh", "scripts/release-debian.sh"]
     # The Windows selection from the very same files misses nothing: each system is judged by its own list.
     windows, _left_out = package.select_files(without, package.build_files(root), "windows")
     assert package.required_files(windows, "windows") == []
@@ -526,8 +526,8 @@ def test_the_command_builds_the_debian_archive_and_both_at_once(
     listing = capsys.readouterr().out
     windows_part, debian_part = listing.split("== debian")
     assert windows_part.startswith("== windows")
-    assert "+ Zainstaluj.cmd" in windows_part and "- zainstaluj-debian.sh    (instalator dla Debiana)" in windows_part
-    assert "+ zainstaluj-debian.sh" in debian_part and "- Zainstaluj.cmd    (kreator dla Windows)" in debian_part
+    assert "+ Install.cmd" in windows_part and "- install-debian.sh    (instalator dla Debiana)" in windows_part
+    assert "+ install-debian.sh" in debian_part and "- Install.cmd    (kreator dla Windows)" in debian_part
     assert "+ public/assets/build/index.html" in debian_part and not (root / "dist").exists()
 
     assert package.main(["--platform", "debian"]) == 0
@@ -538,8 +538,8 @@ def test_the_command_builds_the_debian_archive_and_both_at_once(
     assert hashlib.sha256(tarball.read_bytes()).hexdigest() in out
     members = _members(tarball)
     # The same top folder as in the ZIP: the documentation names one path for both systems.
-    assert "TryHackX-Media-Server-1.2.3/zainstaluj-debian.sh" in members
-    assert not [name for name in members if name.endswith(("Zainstaluj.cmd", "Setup.ps1", "config.local.toml"))]
+    assert "TryHackX-Media-Server-1.2.3/install-debian.sh" in members
+    assert not [name for name in members if name.endswith(("Install.cmd", "Setup.ps1", "config.local.toml"))]
     alone = tarball.read_bytes()
 
     assert package.main(["--platform", "all"]) == 0

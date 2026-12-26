@@ -25,6 +25,9 @@ final class AccountGateway
     private const REGISTER_ATTEMPT_LIMIT = 5;
     private const REGISTER_WINDOW_SECONDS = 86400;
     private const ACTIVATION_TTL_SECONDS = 86400;
+    /** A link that sets a password: one asked for on the sign-in page, and one handed over by an administrator. */
+    private const FORGOTTEN_TTL_SECONDS = 1800;
+    private const INVITATION_TTL_SECONDS = 604800;
     /** Of `users u`: signed up, and never confirmed, opened by an operator, signed in to or switched off. */
     private const NEVER_OPENED = 'u.email_verified_at IS NULL AND u.disabled_at IS NULL AND u.last_login_at IS NULL';
     /** One password and username policy for every path that sets them (sign-up, self-service, admin panel). */
@@ -294,35 +297,103 @@ final class AccountGateway
         }
     }
 
-    /** Consume an activation token and open the account. */
-    public function activate(string $token): string
+    /**
+     * A link of one purpose with its account, unused and in time.
+     *
+     * @return array<string, mixed>
+     */
+    private function linkRow(string $token, string $purpose): array
     {
-        if (preg_match('/\A[A-Za-z0-9_-]{43}\z/D', $token) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowy link aktywacyjny.');
-        }
         // Expiry is decided by the database clock, the one that wrote it.
         $statement = $this->database->prepare(
-            'SELECT t.id, t.user_id, t.consumed_at, t.expires_at > CURRENT_TIMESTAMP(6) AS is_current,
-                    u.username, u.disabled_at
+            'SELECT t.id, t.user_id, t.payload, t.consumed_at, t.expires_at > CURRENT_TIMESTAMP(6) AS is_current, u.username, u.is_active, u.disabled_at
              FROM user_activation_tokens t
              INNER JOIN users u ON u.id = t.user_id
              WHERE t.token_hash = :hash AND t.purpose = :purpose
              LIMIT 1'
         );
-        $statement->execute(['hash' => hash('sha256', $token), 'purpose' => 'activation']);
+        $statement->execute(['hash' => hash('sha256', $token), 'purpose' => $purpose]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
-        // A disabled account answers like an unknown link: switching an account
-        // off is the operator's call, and a link from its mailbox does not undo it.
+        // A disabled account answers like an unknown link: switching an account off is the operator's call, and a link
+        // does not undo it.
         if (!is_array($row) || $row['disabled_at'] !== null) {
-            throw new CatalogItemNotFoundException('Link aktywacyjny jest nieprawidłowy.');
+            throw new CatalogItemNotFoundException('Ten link jest nieprawidłowy.');
         }
         if ($row['consumed_at'] !== null) {
             throw new BridgeRequestException('Ten link został już wykorzystany.');
         }
         if ((int) $row['is_current'] !== 1) {
-            throw new BridgeRequestException('Link aktywacyjny wygasł. Poproś o nowy.');
+            throw new BridgeRequestException('Ten link wygasł. Poproś o nowy.');
         }
+        return $row;
+    }
 
+    /** The address where whoever opens it sets the password of an account, once. The one made before it stops working. */
+    public function passwordLink(int $userId, int $seconds = self::INVITATION_TTL_SECONDS): string
+    {
+        $this->database->prepare(
+            "UPDATE user_activation_tokens SET consumed_at = CURRENT_TIMESTAMP(6) WHERE user_id = :id AND purpose = 'password' AND consumed_at IS NULL"
+        )->execute(['id' => $userId]);
+        // Behind the "#", like the key of a guest link, it stands in no web server's log.
+        return $this->address('/login/#password=' . $this->issueToken($userId, 'password', seconds: $seconds));
+    }
+
+    /** Mails a link for a new password to whoever has this address, without revealing whether anybody has. */
+    public function forgottenPassword(string $email, string $clientAddress): void
+    {
+        $this->enterGuess('resend', $this->clientDigest($clientAddress), $email, 'Zbyt wiele próśb o link z tego adresu.', perClient: self::REGISTER_ATTEMPT_LIMIT);
+        $this->takingAsLong(function () use ($email): void {
+            $statement = $this->database->prepare(
+                'SELECT id, username, email, preferences_json FROM users
+                 WHERE email = :email AND email_verified_at IS NOT NULL AND is_active = 1 AND is_guest = 0 AND disabled_at IS NULL LIMIT 1'
+            );
+            $statement->execute(['email' => trim($email)]);
+            $row = $statement->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row)) {
+                return;
+            }
+            $link = $this->passwordLink((int) $row['id'], self::FORGOTTEN_TTL_SECONDS);
+            $this->deliver(fn () => $this->mailer->send((string) $row['email'], ...AccountMail::letter(
+                'password',
+                AccountMail::languageOf($row['preferences_json']),
+                ['name' => (string) $row['username'], 'link' => $link, 'minutes' => intdiv(self::FORGOTTEN_TTL_SECONDS, 60)]
+            )));
+        });
+    }
+
+    /**
+     * Whose password a link sets, and with `$password` sets it too: the account opens, everybody signed in to it is signed
+     * out, and the second step of signing in stays as it was.
+     */
+    public function passwordByLink(string $token, ?string $password): string
+    {
+        $row = $this->linkRow($token, 'password');
+        if ($password === null) {
+            return (string) $row['username'];
+        }
+        self::assertPassword($password);
+        $userId = (int) $row['user_id'];
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        $this->database->beginTransaction();
+        try {
+            $this->database->prepare(
+                'UPDATE users SET password_hash = :hash, is_active = 1, email_verified_at = COALESCE(email_verified_at, CURRENT_TIMESTAMP(6))
+                  WHERE id = :id AND disabled_at IS NULL'
+            )->execute(['hash' => $hash, 'id' => $userId]);
+            self::voidMailedLinks($this->database, $userId);
+            (new SessionBridge($this->database))->revokeOtherSessions('', $userId, $userId);
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
+        }
+        return (string) $row['username'];
+    }
+
+    /** Consume an activation token and open the account. */
+    public function activate(string $token): string
+    {
+        $row = $this->linkRow($token, 'activation');
         $this->database->beginTransaction();
         try {
             $this->database->prepare(
@@ -475,32 +546,21 @@ final class AccountGateway
         }
     }
 
+    /** Whose account a link of this purpose is about, whatever has become of the link; null for one never made. */
+    public function ownerOfLink(string $token, string $purpose): ?int
+    {
+        $statement = $this->database->prepare('SELECT user_id FROM user_activation_tokens WHERE token_hash = :hash AND purpose = :purpose LIMIT 1');
+        $statement->execute(['hash' => hash('sha256', $token), 'purpose' => $purpose]);
+        $owner = $statement->fetchColumn();
+        return $owner === false ? null : (int) $owner;
+    }
+
     /** Consume an e-mail-change token and apply the new address. */
     public function confirmEmailChange(string $token): string
     {
-        if (preg_match('/\A[A-Za-z0-9_-]{43}\z/D', $token) !== 1) {
-            throw new BridgeRequestException('Nieprawidłowy link potwierdzający.');
-        }
-        $statement = $this->database->prepare(
-            'SELECT t.id, t.user_id, t.payload, t.consumed_at, t.expires_at > CURRENT_TIMESTAMP(6) AS is_current,
-                    u.username, u.disabled_at, u.is_active
-             FROM user_activation_tokens t
-             INNER JOIN users u ON u.id = t.user_id
-             WHERE t.token_hash = :hash AND t.purpose = :purpose
-             LIMIT 1'
-        );
-        $statement->execute(['hash' => hash('sha256', $token), 'purpose' => 'email_change']);
-        $row = $statement->fetch(PDO::FETCH_ASSOC);
-        // An account that is switched off answers like an unknown link, as activate() does.
-        if (!is_array($row) || !is_string($row['payload']) || $row['payload'] === ''
-            || $row['disabled_at'] !== null || (int) $row['is_active'] !== 1) {
-            throw new CatalogItemNotFoundException('Link potwierdzający jest nieprawidłowy.');
-        }
-        if ($row['consumed_at'] !== null) {
-            throw new BridgeRequestException('Ten link został już wykorzystany.');
-        }
-        if ((int) $row['is_current'] !== 1) {
-            throw new BridgeRequestException('Link potwierdzający wygasł. Poproś o nowy.');
+        $row = $this->linkRow($token, 'email_change');
+        if ((string) $row['payload'] === '' || (int) $row['is_active'] !== 1) {
+            throw new CatalogItemNotFoundException('Ten link jest nieprawidłowy.');
         }
         $taken = $this->database->prepare(
             'SELECT 1 FROM users WHERE email = :email AND id <> :id LIMIT 1'
@@ -589,7 +649,7 @@ final class AccountGateway
         return $this->settingValue('registration_requires_activation', '1') === '1';
     }
 
-    private function issueToken(int $userId, string $purpose, ?string $payload = null): string
+    private function issueToken(int $userId, string $purpose, ?string $payload = null, int $seconds = self::ACTIVATION_TTL_SECONDS): string
     {
         $token = Encoding::base64Url(random_bytes(32));
         // Dated by the database, which is also the clock activate() reads it
@@ -602,7 +662,7 @@ final class AccountGateway
             'purpose' => $purpose,
             'hash' => hash('sha256', $token),
             'payload' => $payload,
-            'ttl' => self::ACTIVATION_TTL_SECONDS,
+            'ttl' => $seconds,
         ]);
         return $token;
     }

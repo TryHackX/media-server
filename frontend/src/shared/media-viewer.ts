@@ -1,5 +1,5 @@
 import { PlayCounter } from "./play-counter";
-import { ApiError, createFileTransfer, createStereoTransfer, failureText, getUpNext, previewUrl, recordPlayback, rememberTracks } from "./api";
+import { ApiError, createFileTransfer, createOriginalFilm, createStereoTransfer, failureText, getUpNext, previewUrl, recordPlayback, rememberShift, rememberTracks } from "./api";
 import { isTelevision } from "./device-label";
 import { el } from "./dom";
 import { saveFile } from "./download";
@@ -28,8 +28,9 @@ import { PlaybackState } from "./viewer/playback-state";
 import { ratingRow } from "./viewer/rating-row";
 import { FilmSubtitles } from "./viewer/subtitles";
 import { technicalDetails } from "./viewer/technical-details";
-import { anythingToChoose, startingTracks, wordsOf, type RememberedTracks } from "./viewer/track-choice";
-import type { CompatibleInfo } from "./viewer/tracks";
+import { addSubtitlesBeside, type OriginalFilm } from "./viewer/beside";
+import { anythingToChoose, shiftOf, startingTracks, wordsOf, type RememberedTracks, type SubtitleShift } from "./viewer/track-choice";
+import type { CompatibleInfo, CompatibleTrack } from "./viewer/tracks";
 import { UpNext } from "./viewer/up-next";
 
 const textExtensions = new Set(["ass", "cue", "nfo", "srt", "txt", "vtt"]);
@@ -132,6 +133,13 @@ export class MediaViewer {
   private desiredVideoPlaying = false;
   private pendingRestart: RestartRequest | null = null;
   private suppressVideoErrors = false;
+  private original: OriginalFilm = {};
+  /** How many subtitle files lie beside the film that is played as it is. */
+  private besides = 0;
+  /** How this account moved the subtitles of the film `shiftsOf`, as the server said and as it did since. */
+  private shifts: SubtitleShift[] = [];
+  private shiftsOf = 0;
+  private shiftSaving = 0;
   private readonly subtitles = new FilmSubtitles({
     frame: () => this.activeFrame,
     track: (index) => this.compatibleInfo?.subtitle_tracks.find((track) => track.index === index),
@@ -398,6 +406,13 @@ export class MediaViewer {
         resumed: () => this.clearStopNote()
       });
       this.originalSource.start(source, startSeconds);
+      const waits = this.rememberedFor(item, this.original.tracks ?? { audio: null, subtitles: null });
+      void addSubtitlesBeside(video, this.original, waits, this.languages(), (track) => this.remember(item, { subtitles: track ? wordsOf(track) : { off: true } }), this.leaving(video))
+        .then((count) => {
+          this.besides = count;
+          if (count > 0 && this.activeVideo === video && !this.compatDeniedNote) this.describeMode();
+        })
+        .catch(() => undefined);
     }
     video.preload = mode === "compatible" ? "auto" : "metadata";
     let storedVolume: string | null = null;
@@ -579,13 +594,20 @@ export class MediaViewer {
   private async prepare(item: MediaItem, mode: VideoMode, seconds: number): Promise<{ url: string; seek: number; start: number } | null> {
     const revision = this.videoRevision;
     if (mode === "original") {
-      const { url } = await createFileTransfer(item.id, true);
-      return revision === this.videoRevision ? { url, seek: seconds, start: seconds } : null;
+      const film = await createOriginalFilm(item.id);
+      if (revision !== this.videoRevision) return null;
+      this.original = film;
+      this.besides = 0;
+      return { url: film.transfer.url, seek: seconds, start: seconds };
     }
-    const { transfer: { url }, tracks } = await createStereoTransfer(item.id);
+    const { transfer: { url }, tracks, shifts = [] } = await createStereoTransfer(item.id);
     if (revision !== this.videoRevision) return null;
-    const remembered = this.remembered?.folder === folderOf(item) ? { ...tracks, ...this.remembered.tracks } : tracks;
-    const languages = this.session.preferences?.tracks ?? { audio: "", subtitles: "" };
+    if (this.shiftsOf !== item.id) {
+      this.shiftsOf = item.id;
+      this.shifts = shifts;
+    }
+    const remembered = this.rememberedFor(item, tracks);
+    const languages = this.languages();
     // Known before the film starts, so it starts with the right sound instead of starting twice.
     const [plan, info] = await Promise.all([
       this.resolveCompatiblePlan(url, seconds),
@@ -595,6 +617,7 @@ export class MediaViewer {
     if (info) {
       this.compatibleInfo = info;
       ({ audio: this.audioTrack, subtitles: this.subtitles.chosen } = startingTracks(info, remembered, languages));
+      this.subtitles.shift = shiftOf(this.shifts, this.subtitleTrack());
     }
     return { url, ...plan };
   }
@@ -613,6 +636,26 @@ export class MediaViewer {
     const folder = folderOf(item);
     this.remembered = { folder, tracks: { ...(this.remembered?.folder === folder ? this.remembered.tracks : {}), ...chosen } };
     void rememberTracks(item.id, chosen).catch(() => undefined);
+  }
+
+  /** What this page remembers of the folder is newer than what the server said. */
+  private rememberedFor(item: MediaItem, tracks: RememberedTracks): RememberedTracks {
+    return this.remembered?.folder === folderOf(item) ? { ...tracks, ...this.remembered.tracks } : tracks;
+  }
+
+  private languages(): { audio: string; subtitles: string } {
+    return this.session.preferences?.tracks ?? { audio: "", subtitles: "" };
+  }
+
+  /** Over when the element is emptied for another film or another mode. */
+  private leaving(video: HTMLVideoElement): AbortSignal {
+    const over = new AbortController();
+    video.addEventListener("emptied", () => { if (!video.isConnected) over.abort(); });
+    return over.signal;
+  }
+
+  private subtitleTrack(): CompatibleTrack | undefined {
+    return this.compatibleInfo?.subtitle_tracks.find(({ index }) => index === this.subtitles.chosen);
   }
 
   private steered(item: MediaItem, video: HTMLVideoElement): SteeredFilm {
@@ -638,8 +681,19 @@ export class MediaViewer {
         if (chosen) this.remember(item, { audio: wordsOf(chosen) });
       },
       subtitles: () => this.subtitles.chosen,
+      shift: () => this.subtitles.shift,
+      shiftSubtitles: (seconds) => {
+        const track = this.subtitleTrack();
+        if (!track) return;
+        const moved = { ...wordsOf(track), shift_ms: Math.round(seconds * 1000) };
+        this.shifts = [...this.shifts.filter((one) => shiftOf([{ ...one, shift_ms: 1000 }], track) === 0), moved];
+        this.subtitles.move(video, seconds);
+        window.clearTimeout(this.shiftSaving);
+        this.shiftSaving = window.setTimeout(() => void rememberShift(item.id, wordsOf(track), moved.shift_ms).catch(() => undefined), 800);
+      },
       chooseSubtitles: (track) => {
         this.subtitles.chosen = track;
+        this.subtitles.shift = shiftOf(this.shifts, this.subtitleTrack());
         void this.subtitles.show(video);
         const chosen = this.compatibleInfo?.subtitle_tracks.find(({ index }) => index === track);
         this.remember(item, { subtitles: chosen ? wordsOf(chosen) : { off: true } });
@@ -1040,7 +1094,7 @@ export class MediaViewer {
   }
 
   private describeMode(): void {
-    this.setCompatibilityStatus("ready", this.modeDescription("compatible", this.compatibleInfo));
+    this.setCompatibilityStatus("ready", this.modeDescription(this.videoMode, this.compatibleInfo));
   }
 
   private countPlay(video: HTMLVideoElement, item: MediaItem): void {
@@ -1111,7 +1165,9 @@ export class MediaViewer {
 
   private modeDescription(mode: VideoMode, info: CompatibleInfo | null = null): string {
     if (mode === "original") {
-      return t("Odtwarzany jest oryginalny plik. Jeżeli film ma obraz, ale nie ma dźwięku, przełącz na tryb zgodny.");
+      return this.besides > 0
+        ? t("Odtwarzany jest oryginalny plik. Napisy z pliku obok filmu włączysz w menu odtwarzacza.")
+        : t("Odtwarzany jest oryginalny plik. Jeżeli film ma obraz, ale nie ma dźwięku, przełącz na tryb zgodny.");
     }
     const videoCopy = this.activeVideoProfile() === "native_copy" && ["hevc", "h265", "h264", "avc1", "av1", "av01", "vp9", "vp09"].includes(info?.video_codec ?? "")
       ? t("Obraz jest przesyłany bez ponownego kodowania.")

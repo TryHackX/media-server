@@ -41,8 +41,11 @@ export function securitySection(panel: Panel, data: AdminData): Section {
   const protectRegister = checkbox(settings.captcha_protect_registration);
   const downloadLimit = numberInput(settings.download_rate_limit, 0, 10000);
   const downloadWindow = numberInput(settings.download_rate_window_minutes, 1, 10080);
+  const speedOne = numberInput(settings.download_speed_one ?? 0, 0, 100000);
+  const speedAll = numberInput(settings.download_speed_all ?? 0, 0, 100000);
   const guestLinks = checkbox(settings.guest_links_enabled === true);
   const requireTwoFactor = checkbox(settings.twofa_require_admins === true);
+  const alerts = checkbox(settings.account_alerts !== false);
   const idleDays = numberInput(settings.session_idle_days ?? 14, 1, 90);
   const abuse = abuseSettings(settings);
   const limited = limitedList();
@@ -101,14 +104,18 @@ export function securitySection(panel: Panel, data: AdminData): Section {
       grid(field(t("Pytanie przy logowaniu"), loginMode), field(t("Po ilu nieudanych próbach"), loginAfter), toggle(protectRegister, t("Chroń rejestrację"))),
       hint),
     group("twofa", t("Logowanie"), t("Weryfikację dwuetapową każde konto może włączyć w „Moje konto”. Gdy jest wymagana od administratorów, administrator bez niej ustawi ją przy następnym logowaniu."),
-      grid(field(t("Po ilu dniach bez używania wylogować"), idleDays), toggle(requireTwoFactor, t("Weryfikacja dwuetapowa administratorów")))),
+      grid(field(t("Po ilu dniach bez używania wylogować"), idleDays), toggle(requireTwoFactor, t("Weryfikacja dwuetapowa administratorów")),
+        el("div", { className: "admin-settings__explained" }, toggle(alerts, t("List po ważnej zmianie na koncie")),
+          el("p", { className: "admin-settings__note", text: t("Po zmianie hasła, adresu, weryfikacji dwuetapowej albo praw administratora. Bez ustawionej poczty nic nie wychodzi.") })))),
     group("registration", t("Rejestracja"), "", grid(
       toggle(registration, t("Rejestracja otwarta")),
       toggle(activation, t("Wymagaj potwierdzenia adresu e-mail")), waiting), byHand),
     group("limits", t("Limity pobierania"), t("Ile plików i archiwów zwykłe konto może pobrać w podanym czasie. Grupa może mieć jeszcze własny limit. Administratorów limity nie obejmują."), grid(
       field(t("Pobrań w oknie (0 = bez limitu)"), downloadLimit),
-      field(t("Okno czasu (minuty)"), downloadWindow))),
-    group("sharing", t("Udostępnianie na zewnątrz"), t("Link gościnny otwiera jeden folder albo jedną playlistę osobie bez konta. Po wyłączeniu przestają działać także linki już wydane."),
+      field(t("Okno czasu (minuty)"), downloadWindow)),
+      grid(field(t("Prędkość jednego pobrania (Mb/s, 0 = bez limitu)"), speedOne), field(t("Prędkość wszystkich pobrań razem (Mb/s, 0 = bez limitu)"), speedAll)),
+      el("p", { className: "admin-settings__note", text: t("Ustaw prędkość, gdy film oglądany spoza domu zacina się, kiedy ktoś inny pobiera: wpisz mniej, niż wynosi prędkość wysyłania Twojego łącza. Gdy ktoś ogląda albo słucha, pobrania zwalniają jeszcze o połowę. W sieci domowej limitu nie ma.") })),
+    group("sharing", t("Udostępnianie na zewnątrz"), t("Link gościnny otwiera osobie bez konta jeden folder, playlistę, film albo utwór. Po wyłączeniu przestają działać także linki już wydane."),
       grid(toggle(guestLinks, t("Zezwól na linki gościnne")))),
     abuse.element,
     el("div", { className: "admin-settings__actions" }, submit, outcome.element));
@@ -136,8 +143,11 @@ export function securitySection(panel: Panel, data: AdminData): Section {
         captcha_protect_registration: protectRegister.checked,
         download_rate_limit: numberValue(downloadLimit, 0),
         download_rate_window_minutes: numberValue(downloadWindow, 60),
+        download_speed_one: numberValue(speedOne, 0),
+        download_speed_all: numberValue(speedAll, 0),
         guest_links_enabled: guestLinks.checked,
         twofa_require_admins: requireTwoFactor.checked,
+        account_alerts: alerts.checked,
         session_idle_days: numberValue(idleDays, 14),
         ...abuse.read(),
         ...keyPatch

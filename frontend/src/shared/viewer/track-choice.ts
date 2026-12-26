@@ -16,6 +16,16 @@ export interface RememberedTracks {
   subtitles: TrackWords | { off: true } | null;
 }
 
+/** By how much this account moves a track of subtitles in one film: later above zero, earlier below. */
+export type SubtitleShift = TrackWords & { shift_ms: number };
+
+export function shiftOf(shifts: readonly SubtitleShift[], track: CompatibleTrack | undefined): number {
+  if (!track) return 0;
+  const words = wordsOf(track);
+  const keys = Object.keys(words) as (keyof TrackWords)[];
+  return (shifts.find((one) => keys.every((key) => one[key] === words[key]))?.shift_ms ?? 0) / 1000;
+}
+
 export function wordsOf(track: CompatibleTrack): TrackWords {
   return {
     language: track.language, title: track.title ?? "", layout: track.channel_layout ?? "",

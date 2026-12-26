@@ -3,7 +3,7 @@
     TryHackX Media Server - installer and configurator for Windows (WampServer).
 
 .DESCRIPTION
-    Started by Zainstaluj.cmd in the root of the project. Three ways to run it:
+    Started by Install.cmd in the root of the project, in the language of Windows. Three ways to run it:
 
       (no switches)   The wizard. Asks for administrator rights (UAC), looks at the
                       machine, and either installs or - when an installation is
@@ -22,10 +22,10 @@
     translated text lives in installer\lang\*.psd1.
 
 .EXAMPLE
-    Zainstaluj.cmd -Preview -ScreenshotDir C:\Temp\shots -Language en
+    Install.cmd -Preview -ScreenshotDir C:\Temp\shots -Language en
 
 .EXAMPLE
-    Zainstaluj.cmd -DryRun -AnswerFile installer\examples\answers-vps.json
+    Install.cmd -DryRun -AnswerFile installer\examples\answers-vps.json
 #>
 [CmdletBinding()]
 param(
@@ -70,9 +70,9 @@ trap {
 $Only = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $InstallerDir = $PSScriptRoot
 $SourceRoot = Split-Path -Parent $InstallerDir
-if (-not $Language) { $Language = 'pl' }
 
 . (Join-Path $InstallerDir 'lib\Load.ps1') -Part 'steps', 'state'
+if (-not $Language) { $Language = Get-SetupSystemLanguage }
 
 if ($AnswerFile -and -not $DryRun) {
     [Console]::Error.WriteLine('An answer file is accepted only together with -DryRun: it shows what the wizard would do, it does not install.')

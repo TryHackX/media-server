@@ -92,3 +92,15 @@ def test_passwords_groups_and_guest_links_leave_a_line_and_no_secret(bridge_db, 
     for _ in range(2):
         guest.post("register", {"username": "nowa", "email": "nowa@example.test", "password": "dlugie haslo 1"})
     assert [(row["action"], row["author"]) for row in _trail(bridge_db)[7:]] == [("user.register", "nowa")]
+
+
+def test_the_watch_over_new_files_is_switched_and_timed_in_the_panel(bridge_http, bridge_db) -> None:
+    bridge_db.user("owner", role="super_admin")
+    client = bridge_http.client()
+    assert client.sign_in("owner").status == 200
+    settings = client.get("admin").json["admin"]["settings"]
+    assert (settings["library_watch"], settings["library_watch_minutes"]) == (True, 3)
+    assert client.post("admin_settings", {"library_watch": False, "library_watch_minutes": 10}).status == 200
+    settings = client.get("admin").json["admin"]["settings"]
+    assert (settings["library_watch"], settings["library_watch_minutes"]) == (False, 10)
+    assert [client.post("admin_settings", {"library_watch_minutes": wrong}).status for wrong in (0, 61, "x")] == [422, 422, 422]

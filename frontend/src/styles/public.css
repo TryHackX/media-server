@@ -12,6 +12,23 @@
     font-size: 1.6rem;
   }
 
+  .guest-password {
+    display: grid;
+    gap: var(--space-3);
+    max-width: 26rem;
+  }
+
+  .guest-password > h1 {
+    margin: 0;
+    font-size: 1.4rem;
+  }
+
+  .guest-password__row {
+    display: grid;
+    gap: var(--space-2);
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
   .guest-player:empty {
     display: none;
   }
@@ -76,6 +93,11 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
+  }
+
+  .guest-header > .guest-item__actions {
+    justify-content: flex-start;
+    margin-top: var(--space-4);
   }
 
   .guest-item[aria-current="true"] {
@@ -257,28 +279,28 @@
     color: var(--color-danger);
   }
 
-  /* Two-factor setup (shared/two-factor-ui.ts): the QR code stays dark on white, which is what scanners read
-     best, with the secret and the app link beside it. */
-  .twofa-setup {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-4);
-    align-items: flex-start;
-  }
-
-  .twofa-setup__qr {
-    flex: 0 0 12rem;
-    max-width: 100%;
-  }
-
-  .twofa-setup__qr svg {
+  /* A QR code (shared/qr.ts) stays dark on white, which is what scanners read best. */
+  .qr-code {
     display: block;
     width: 100%;
     height: auto;
     border-radius: var(--radius-sm);
   }
 
-  .twofa-setup__text {
+  /* The code with what it says beside it: setting up two steps, a link for a guest. */
+  .qr-beside {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    align-items: flex-start;
+  }
+
+  .qr-beside__code {
+    flex: 0 0 12rem;
+    max-width: 100%;
+  }
+
+  .qr-beside__text {
     display: grid;
     flex: 1 1 14rem;
     gap: var(--space-3);
@@ -317,13 +339,6 @@
 
   .device-code__qr {
     width: min(100%, 15rem);
-  }
-
-  .device-code__qr svg {
-    display: block;
-    width: 100%;
-    height: auto;
-    border-radius: var(--radius-sm);
   }
 
   .device-code__letters {

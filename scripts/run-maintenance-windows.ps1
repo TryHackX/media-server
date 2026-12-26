@@ -21,6 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'say-windows.ps1')
 # Python would write in the console's code page and PHP in UTF-8; this makes the two agree.
 $env:PYTHONIOENCODING = 'utf-8'
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -31,8 +32,8 @@ $LogPath = Join-Path $LogDirectory 'maintenance.log'
 $MaxLogBytes = 1MB
 $KeepLines = 400
 
-if (-not (Test-Path -LiteralPath $Python)) { throw "Brak srodowiska Pythona ($Python). Uruchom Zainstaluj.cmd i wybierz Napraw." }
-if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Brak prywatnej konfiguracji: $ConfigPath" }
+if (-not (Test-Path -LiteralPath $Python)) { throw (Say "Brak srodowiska Pythona ($Python). Uruchom Install.cmd i wybierz Napraw." "There is no Python environment ($Python). Run Install.cmd and choose Repair.") }
+if (-not (Test-Path -LiteralPath $ConfigPath)) { throw (Say "Brak prywatnej konfiguracji: $ConfigPath" "The private configuration is missing: $ConfigPath") }
 if (-not (Test-Path -LiteralPath $LogDirectory)) { New-Item -ItemType Directory -Path $LogDirectory | Out-Null }
 
 # Add-Content -Encoding utf8 would put a BOM into the middle of the log on 5.1.
@@ -60,7 +61,7 @@ function Invoke-Step {
         $process = Start-Process -FilePath $Exe -ArgumentList $quoted -WorkingDirectory $ProjectRoot `
             -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $code = $process.ExitCode
-        Write-Log "$Label - kod $code"
+        Write-Log (Say "$Label - kod $code" "$Label - code $code")
         foreach ($file in @($stdout, $stderr)) {
             $text = (Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
             if ($text) { Add-Log $text.TrimEnd() }
@@ -95,9 +96,9 @@ function Test-Port {
     try { return ($client.ConnectAsync($Address, $Port).Wait(3000) -and $client.Connected) } catch { return $false } finally { $client.Dispose() }
 }
 
-Write-Log '--- przebieg rozpoczety ---'
+Write-Log (Say '--- przebieg rozpoczety ---' '--- the run has begun ---')
 if (Test-UpdateInProgress) {
-    Write-Log '--- pominiety: trwa aktualizacja serwera ---'
+    Write-Log (Say '--- pominiety: trwa aktualizacja serwera ---' '--- skipped: the server is being updated ---')
     exit 0
 }
 
@@ -106,21 +107,21 @@ $database = Get-DatabaseAddress
 $deadline = [DateTime]::UtcNow.AddSeconds($DatabaseWaitSeconds)
 while (-not (Test-Port $database.Host $database.Port)) {
     if ([DateTime]::UtcNow -ge $deadline) {
-        Write-Log "--- przerwany: baza nie odpowiada na $($database.Host):$($database.Port), czekano $DatabaseWaitSeconds s. Uruchom WampServer ---"
+        Write-Log (Say "--- przerwany: baza nie odpowiada na $($database.Host):$($database.Port), czekano $DatabaseWaitSeconds s. Uruchom WampServer ---" "--- stopped: the database does not answer on $($database.Host):$($database.Port), waited $DatabaseWaitSeconds s. Start WampServer ---")
         exit 1
     }
     Start-Sleep -Seconds ([Math]::Min(10, [Math]::Max(1, $DatabaseWaitSeconds)))
 }
 
 $failures = 0
-$maintenanceCode = Invoke-Step -Label 'biblioteka' -Exe $Python -Arguments @(
+$maintenanceCode = Invoke-Step -Label (Say 'biblioteka' 'library') -Exe $Python -Arguments @(
     '-m', 'media_server', '--config', $ConfigPath, 'maintenance',
     '--metadata-limit', "$MetadataLimit", '--titles-limit', "$TitlesLimit"
 )
 if ($maintenanceCode -ne 0) { $failures++ }
 
 if ($SkipDigest) {
-    Write-Log 'przeglad nowosci - pominiety (-SkipDigest)'
+    Write-Log (Say 'przeglad nowosci - pominiety (-SkipDigest)' 'digest - skipped (-SkipDigest)')
 } else {
     $phpExe = $null
     if (-not $PhpPath) {
@@ -134,15 +135,16 @@ if ($SkipDigest) {
         $versions = Split-Path -Parent (Split-Path -Parent $PhpPath)
         $phpExe = @(Get-ChildItem -Path (Join-Path $versions 'php8.*\php.exe') -ErrorAction SilentlyContinue |
             Sort-Object { [version] ($_.Directory.Name -replace '[^0-9.]', '') } | ForEach-Object { $_.FullName }) | Select-Object -Last 1
-        Write-Log ("przeglad nowosci - BLAD: nie ma $PhpPath. " + $(if ($phpExe) { "Tym razem uzyto $phpExe. " } else { '' }) + 'Uruchom Zainstaluj.cmd i wybierz Napraw.')
+        $instead = if ($phpExe) { Say "Tym razem uzyto $phpExe. " "This time $phpExe was used. " } else { '' }
+        Write-Log (Say "przeglad nowosci - BLAD: nie ma $PhpPath. ${instead}Uruchom Install.cmd i wybierz Napraw." "digest - ERROR: $PhpPath is gone. ${instead}Run Install.cmd and choose Repair.")
     }
     if ($null -eq $phpExe) {
-        if (-not $PhpPath) { Write-Log 'przeglad nowosci - POMINIETY: nie znaleziono PHP (zarejestruj zadanie z opcja -PhpPath)' }
+        if (-not $PhpPath) { Write-Log (Say 'przeglad nowosci - POMINIETY: nie znaleziono PHP (zarejestruj zadanie z opcja -PhpPath)' 'digest - SKIPPED: PHP was not found (register the task with -PhpPath)') }
     } else {
         $previous = $env:TRYHACKX_BRIDGE_CONFIG
         $env:TRYHACKX_BRIDGE_CONFIG = $ConfigPath
         try {
-            $digestCode = Invoke-Step -Label 'przeglad nowosci' -Exe $phpExe -Arguments @(
+            $digestCode = Invoke-Step -Label (Say 'przeglad nowosci' 'digest') -Exe $phpExe -Arguments @(
                 (Join-Path $ProjectRoot 'integrations\php\stage\digest.php')
             )
             if ($digestCode -ne 0) { $failures++ }
@@ -152,7 +154,7 @@ if ($SkipDigest) {
     }
 }
 
-Write-Log "--- przebieg zakonczony, nieudane czesci: $failures ---"
+Write-Log (Say "--- przebieg zakonczony, nieudane czesci: $failures ---" "--- the run has ended, parts that failed: $failures ---")
 
 if ((Get-Item -LiteralPath $LogPath).Length -gt $MaxLogBytes) {
     $tail = Get-Content -LiteralPath $LogPath -Tail $KeepLines -Encoding UTF8

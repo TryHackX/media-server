@@ -37,11 +37,33 @@ the folder `backups`, on Debian to `/var/backups/tryhackx-media-server/`. **Move
 Useful additions:
 
 - `--include PATH` adds a file or a folder, for example a certificate that lies elsewhere. In the copy it stands in `external/<folder>/`, and
-  `external/spis.txt` says where it came from.
+  `external/list.txt` says where it came from.
 - `--no-database` copies only the settings and the keys.
 - `--config FILE` names settings that are not in the usual place.
 - `--mysqldump FILE` names the program that copies the database. Usually not needed: the script finds out by itself whether it is MySQL or MariaDB.
 - `database` instead of `encrypt` saves the database alone, not encrypted, as `.sql.gz`, and keeps the five newest.
+
+## From the panel
+
+“Make a copy now”, in the panel under “State of the server”, makes the same encrypted copy. Where it goes and what locks it is written in the
+settings file and not in the panel, so whoever took over an administrator's account cannot write over the disk of the server:
+
+```toml
+[backup]
+folder = "D:/Backups"                              # best on another disk
+passphrase_file = "C:/Keys/media-server-backup.txt" # its first line is the password, 12 characters or more
+```
+
+Restart the service afterwards. The new copy (`panel-<date>.thxbak`) takes the place of the one before, but only after it was opened with the
+password and found to hold the database; copies made by hand are left alone. Nothing is copied by itself. **Keep the password somewhere else as
+well:** it lies on the same computer as the copy, so the copy helps when a disk dies, and without the password nobody opens it.
+
+On Debian the service may write only where its unit lets it. Give it the folder with `sudo systemctl edit tryhackx-media-transfer`:
+
+```ini
+[Service]
+ReadWritePaths=/srv/backups
+```
 
 ## Check the copy
 
@@ -122,7 +144,7 @@ Then go back to the previous version of the program (this starts the service too
 sudo bash /opt/tryhackx-media-server/current/scripts/release-debian.sh --rollback
 ```
 
-or finish the update: `sudo bash zainstaluj-debian.sh --reconfigure migrate --lang en`, and after it `sudo systemctl start tryhackx-media-transfer`.
+or finish the update: `sudo bash install-debian.sh --reconfigure migrate`, and after it `sudo systemctl start tryhackx-media-transfer`.
 
 ## Restore the whole server
 
@@ -155,7 +177,7 @@ lets in nobody who uses them.
    Copy-Item C:\restored\config\* config\ -Recurse
    ```
 
-   `integrations\php\stage\config.local.php` and the files from `external\` go back to their places, if they were in the copy (`external\spis.txt` gives
+   `integrations\php\stage\config.local.php` and the files from `external\` go back to their places, if they were in the copy (`external\list.txt` gives
    their old paths). The house's own certificate has to come back, because the VPS trusts only that one.
 
 5. Create the database and its account. Take the name, the account and the password from the `[database]` section of `config\config.local.toml`. In the
@@ -212,11 +234,11 @@ lets in nobody who uses them.
    ```bash
    sudo mariadb -e "DROP DATABASE media_server; CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
    sudo sh -c 'mariadb media_server < /root/restored/database/dump.sql'
-   sudo bash zainstaluj-debian.sh --reconfigure migrate --lang en
+   sudo bash install-debian.sh --reconfigure migrate
    sudo systemctl start tryhackx-media-transfer
    ```
 
-6. If the folders or the address changed: `sudo bash zainstaluj-debian.sh --reconfigure folders --lang en` and `--reconfigure access`.
+6. If the folders or the address changed: `sudo bash install-debian.sh --reconfigure folders` and `--reconfigure access`.
 7. Delete the opened copy: `sudo rm -r /root/restored`.
 
 ## What is in the file

@@ -51,7 +51,7 @@ def test_an_account_of_the_database_server_is_never_changed_or_dropped() -> None
     dropped = debian.drop_sql(name="m", user="root", ddl_user="root_ddl")
     assert "'root'@" not in dropped and dropped.count("DROP USER") == 2
     assert "'u'@" not in debian.drop_sql(name="m", user="u", ddl_user="u_ddl", keep_user=True)
-    base = {"access": {"mode": "local"}, "folders": [{"path": "/srv/media/muzyka", "kind": "music"}], "admin": {"username": "jan"}}
+    base = {"access": {"mode": "local"}, "folders": [{"path": "/srv/media/music", "kind": "music"}], "admin": {"username": "jan"}}
     for database, code in (({"user": "Root"}, "answers.db_account"), ({"name": "mysql"}, "answers.db_system"), ({"name": "phpmyadmin"}, "answers.db_system")):
         assert _normalise({**base, "database": database}, password_in_environment=True)[1] == [code]
         # What runs under such a name already can still be changed.
@@ -79,7 +79,7 @@ def _generated_config(tmp_path: Path, **overrides: object) -> str:
                               db_user="media_server", ffmpeg_path="ffmpeg", base_url=None, proxy_trusted=None, no_title_lookup=False)
     for key, value in overrides.items():
         setattr(args, key, value)
-    return install._build_config(args, {"muzyka": tmp_path / "muzyka"}, "application-secret-value",
+    return install._build_config(args, {"music": tmp_path / "music"}, "application-secret-value",
                                  tmp_path / "runtime" / "thumbnails", tmp_path / "runtime" / "subtitles")
 
 
@@ -107,7 +107,7 @@ def test_the_migration_configuration_is_the_services_own_with_one_account_swappe
 def tomledit_roots(config: str) -> str:
     from installer.setup_helper import tomledit
 
-    return tomledit.replace_roots(config, [("filmy", "/srv/media/filmy")])
+    return tomledit.replace_roots(config, [("films", "/srv/media/films")])
 
 
 def test_no_password_passes_through_the_shell_on_its_way_to_the_database(tmp_path: Path) -> None:

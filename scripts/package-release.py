@@ -62,13 +62,11 @@ PLATFORM_EXCLUDED: dict[str, tuple[tuple[str, str], ...]] = {
         ("deploy/systemd/", "tylko Debian"),
         ("deploy/debian/", "tylko Debian"),
         ("deploy/fail2ban/", "tylko Debian"),
-        ("scripts/install-debian.sh", "tylko Debian"),
         ("scripts/release-debian.sh", "tylko Debian"),
-        ("zainstaluj-debian.sh", "instalator dla Debiana"),
+        ("install-debian.sh", "instalator dla Debiana"),
         ("installer/debian/", "instalator dla Debiana"),
     ),
     "debian": (
-        ("Zainstaluj.cmd", "kreator dla Windows"),
         ("Install.cmd", "kreator dla Windows"),
         ("installer/Setup.ps1", "kreator dla Windows"),
         ("installer/lib/", "kreator dla Windows"),
@@ -337,13 +335,13 @@ def write_tarball(root: Path, files: Sequence[str], target: Path, *, folder: str
 
 REQUIRED: dict[str, tuple[str, ...]] = {
     "windows": (
-        "Zainstaluj.cmd", "installer/Setup.ps1", "installer/helper.py", "installer/lang/pl.psd1", "scripts/install.py",
+        "Install.cmd", "installer/Setup.ps1", "installer/helper.py", "installer/lang/pl.psd1", "scripts/install.py",
         "requirements.lock", "pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "src/media_server/__init__.py",
         "integrations/php/stage/bridge.php", "deploy/apache/media-next-stage-wamp.conf.example",
         "config/config.example.toml", f"{BUILD_DIR}/index.html", "migrations/001_foundation.sql",
     ),
     "debian": (
-        "zainstaluj-debian.sh", "installer/helper.py", "installer/setup_helper/cli.py", "installer/debian/lib/common.sh",
+        "install-debian.sh", "installer/helper.py", "installer/setup_helper/cli.py", "installer/debian/lib/common.sh",
         "installer/debian/lang/pl.sh", "installer/templates/vps/vps-setup.sh.tmpl", "scripts/install.py",
         "scripts/release-debian.sh", "deploy/systemd/tryhackx-media-transfer.service",
         "deploy/apache/media-next.conf.example", "deploy/apache/media-transfer.conf.example",

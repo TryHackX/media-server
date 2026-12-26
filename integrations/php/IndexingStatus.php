@@ -47,7 +47,7 @@ final class IndexingStatus
      *
      * @return array{database: int, program: int|null}
      */
-    private function schemaVersions(): array
+    public function schemaVersions(): array
     {
         $program = null;
         foreach (@scandir(dirname(__DIR__, 2) . '/migrations') ?: [] as $file) {
@@ -80,7 +80,7 @@ final class IndexingStatus
              GROUP BY mr.id ORDER BY mr.id"
         )->fetchAll(PDO::FETCH_ASSOC);
         $scans = $this->database->query(
-            'SELECT cs.id, mr.slug, cs.status, cs.discovered_count, cs.new_count, cs.missing_count, cs.error_count,
+            'SELECT cs.id, mr.slug, cs.part, cs.status, cs.discovered_count, cs.new_count, cs.missing_count, cs.error_count,
                     cs.error_text, cs.started_at, cs.finished_at
              FROM catalog_scans cs INNER JOIN media_roots mr ON mr.id = cs.root_id
              ORDER BY cs.id DESC LIMIT 12'
@@ -206,5 +206,50 @@ final class IndexingStatus
                 $itemId === null ? null : (string) $itemId, ['jobs' => $requeued]);
         }
         return $requeued;
+    }
+
+    /**
+     * Files that lie in the library more than once, those that take the most room first. Their mark is made of a part of
+     * the file (fingerprint.py): the same mark and the same size are almost certainly the same file, and not certainly.
+     *
+     * @return array{groups:list<array{size_bytes:int,files:list<array{id:int,root:string,path:string}>}>,total:int,spare_bytes:int,page:int,has_more:bool}
+     */
+    public function duplicates(Identity $identity, int $page, int $limit): array
+    {
+        Access::assertAdmin($identity);
+        $playable = "FROM media_items mi
+                     INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
+                     WHERE mi.deleted_at IS NULL AND mi.catalog_status = 'ready' AND mi.media_kind IN ('audio', 'video')";
+        $twice = "SELECT mi.content_fingerprint, mi.size_bytes, (COUNT(*) - 1) * mi.size_bytes AS spare {$playable}
+                     AND mi.content_fingerprint IS NOT NULL
+                     GROUP BY mi.content_fingerprint, mi.size_bytes HAVING COUNT(*) > 1";
+        $all = $this->database->query("SELECT COUNT(*) AS total, COALESCE(SUM(spare), 0) AS spare FROM ({$twice}) twice")->fetch(PDO::FETCH_ASSOC);
+        $statement = $this->database->prepare("{$twice} ORDER BY spare DESC, mi.content_fingerprint, mi.size_bytes LIMIT :row_limit OFFSET :row_offset");
+        $statement->bindValue(':row_limit', $limit, PDO::PARAM_INT);
+        $statement->bindValue(':row_offset', ($page - 1) * $limit, PDO::PARAM_INT);
+        $statement->execute();
+        $groups = [];
+        foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $groups[$row['content_fingerprint'] . '|' . $row['size_bytes']] = ['size_bytes' => (int) $row['size_bytes'], 'files' => []];
+        }
+        if ($groups !== []) {
+            $marks = array_map(static fn (string $key): string => explode('|', $key)[0], array_keys($groups));
+            $files = $this->database->prepare("SELECT mi.id, mi.content_fingerprint, mi.size_bytes, mr.display_name, mi.relative_path {$playable}
+                     AND mi.content_fingerprint IN (" . implode(', ', array_fill(0, count($marks), '?')) . ') ORDER BY mr.display_name, mi.relative_path');
+            $files->execute($marks);
+            foreach ($files->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $key = $row['content_fingerprint'] . '|' . $row['size_bytes'];
+                if (isset($groups[$key])) {
+                    $groups[$key]['files'][] = ['id' => (int) $row['id'], 'root' => (string) $row['display_name'], 'path' => (string) $row['relative_path']];
+                }
+            }
+        }
+        return [
+            'groups' => array_values($groups),
+            'total' => (int) $all['total'],
+            'spare_bytes' => (int) $all['spare'],
+            'page' => $page,
+            'has_more' => (int) $all['total'] > $page * $limit,
+        ];
     }
 }

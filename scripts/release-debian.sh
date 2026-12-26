@@ -470,6 +470,10 @@ else
     tar -c -C "$SOURCE" "${copy_excludes[@]}" \
         . | tar -x --no-overwrite-dir -C "$release"
         # --no-overwrite-dir: the archive's `./` would bring the mode and the owner of the source folder.
+    # The installer of an older version had another name; it stays where this version was unpacked over it.
+    for former in "$release"/*.sh; do
+        if [[ "${former##*/}" != "install-debian.sh" ]] && grep -qs 'installer/debian/lib' -- "$former"; then rm -f -- "$former"; fi
+    done
     : > "$release/$UNPROVEN"
 fi
 

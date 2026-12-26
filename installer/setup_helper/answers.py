@@ -16,6 +16,7 @@ from typing import Any
 
 from . import naming
 from .apacheconf import MODES, ApacheConfError, normalise_addresses, normalise_host_name
+from .texts import language as said_in
 from .texts import say
 from .vpsbundle import BundleError, home_target
 
@@ -474,10 +475,10 @@ def normalise(
     if flow not in FLOWS:
         problems.append(problem("answers.flow", flow))
         flow = "install"
-    language = top.text("language", "pl").lower()
+    language = top.text("language", said_in()).lower()
     if language not in LANGUAGES:
         problems.append(problem("answers.language", language))
-        language = "pl"
+        language = said_in()
 
     access = _access(top.raw("access"), flow, interactive, problems)
     answers = {

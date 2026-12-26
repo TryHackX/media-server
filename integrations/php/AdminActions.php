@@ -42,6 +42,33 @@ final class AdminActions
     }
 
     /** @return array<string, mixed> */
+    public function health(Request $request, Identity $identity): array
+    {
+        $context = $this->context;
+        $health = new ServerHealth($context->database, $context->service(), $context->mailer(), $context->config);
+        return ['health' => ['rows' => $health->rows((new Preferences($context->database))->preferences($identity)['language'] === 'en' ? 'en' : 'pl')]];
+    }
+
+    /**
+     * How the copy of the settings, the keys and the database goes; with `operation` "start", make one.
+     *
+     * @return array<string, mixed>
+     */
+    public function backup(Request $request, Identity $identity): array
+    {
+        $start = $request->text('operation', 'status') === 'start';
+        if ($start) {
+            $this->context->requireConfirmed($identity);
+        }
+        $said = $this->context->service()->post('/v1/stats/backup', ['operation' => $start ? 'start' : 'status']);
+        if ($start && $said['ready'] === true) {
+            (new AuditLog($this->context->database))->audit($identity->userId, 'backup.start', 'settings', null);
+        }
+        return ['backup' => ['ready' => $said['ready'] === true, 'state' => (string) $said['state'],
+            'reason' => is_string($said['reason'] ?? null) ? IndexingStatus::toldNote($said['reason']) : null]];
+    }
+
+    /** @return array<string, mixed> */
     public function activity(Request $request, Identity $identity): array
     {
         return ['activity' => (new AuditLog($this->context->database))->activityLog(
@@ -57,6 +84,12 @@ final class AdminActions
     public function indexingStatus(Request $request, Identity $identity): array
     {
         return ['indexing' => $this->indexing()->indexingStatus($identity)];
+    }
+
+    /** @return array<string, mixed> */
+    public function duplicates(Request $request, Identity $identity): array
+    {
+        return ['duplicates' => $this->indexing()->duplicates($identity, $request->number('page', 1, 1, 10000), $request->number('limit', 50, 1, 100))];
     }
 
     /** @return array<string, mixed> */
@@ -106,13 +139,29 @@ final class AdminActions
         if (($request->fields['role'] ?? 'user') !== 'user') {
             $this->context->requireConfirmed($identity);
         }
-        Response::json(201, $this->users->createUser($identity, $request->fields));
+        $created = $this->users->createUser($identity, $request->fields);
+        Response::json(201, $created + ($request->flag('invite') ? ['link' => $this->context->accounts->passwordLink($created['id'])] : []));
+    }
+
+    /**
+     * A link through which somebody sets the password of their account themselves.
+     *
+     * @return array<string, mixed>
+     */
+    public function passwordLink(Request $request, Identity $identity): array
+    {
+        $userId = $request->id('user_id');
+        $this->users->assertManageableUser($identity, $userId);
+        $this->context->requireConfirmed($identity);
+        (new AuditLog($this->context->database))->audit($identity->userId, 'user.password_link', 'user', (string) $userId);
+        return ['link' => $this->context->accounts->passwordLink($userId)];
     }
 
     /** @return array<string, mixed> */
     public function updateUser(Request $request, Identity $identity): array
     {
-        return $this->users->updateUser($identity, $request->fields, $this->confirmed($identity));
+        $userId = is_int($request->fields['user_id'] ?? null) ? $request->fields['user_id'] : 0;
+        return $this->context->alerts()->watch($userId, $identity->userId, fn (): array => $this->users->updateUser($identity, $request->fields, $this->confirmed($identity)));
     }
 
     /** @return array<string, mixed> */
@@ -142,7 +191,7 @@ final class AdminActions
         $userId = $request->id('user_id');
         $this->users->assertManageableUser($identity, $userId);
         $this->context->requireConfirmed($identity);
-        $removed = $this->context->twoFactor->disable($userId);
+        $removed = $this->context->alerts()->watch($userId, $identity->userId, fn (): bool => $this->context->twoFactor->disable($userId));
         (new AuditLog($this->context->database))->audit($identity->userId, 'user.twofa_reset', 'user', (string) $userId, ['had_two_factor' => $removed]);
         return ['success' => true, 'removed' => $removed];
     }
@@ -178,8 +227,15 @@ final class AdminActions
             ->run(true, null, self::LETTER_SECONDS) + ['success' => true];
     }
 
+    /** A whole source by its name, or one folder of a library by its number. */
     public function scan(Request $request, Identity $identity): never
     {
+        $directory = $request->optionalId('directory_id');
+        if ($directory !== null) {
+            $place = (new LibraryFolders($this->context->database))->directory($request->text('kind'), $directory);
+            Response::json(202, ['scan' => $this->context->service()->post('/v1/catalog-scan', ['root' => $place['root_slug'], 'kind' => $place['root_kind']]
+                + ($place['relative_path'] === '' ? [] : ['folder' => $place['relative_path']]))]);
+        }
         $kind = $request->text('kind');
         if (!in_array($kind, ['music', 'movies', 'mixed'], true)) {
             throw new BridgeRequestException();

@@ -1,8 +1,9 @@
-import { failureText, getActiveSessions, getActivity, getDigest, revokeSession, sendDigestNow } from "../../shared/api";
+import { closeHouseLink, failureText, getActiveSessions, getActivity, getDigest, getHouseLinks, revokeSession, sendDigestNow } from "../../shared/api";
+import { isPast } from "../../shared/datetime";
 import { deviceName } from "../../shared/device-label";
 import { el } from "../../shared/dom";
-import { field } from "../../shared/fields";
-import { formatCount, formatDateTime } from "../../shared/format";
+import { choice, field } from "../../shared/fields";
+import { downloadsText, formatCount, formatDateTime } from "../../shared/format";
 import { t, tn } from "../../shared/i18n";
 import { icon } from "../../shared/icons";
 import type { AdminData } from "../../shared/types";
@@ -46,6 +47,60 @@ function sessionsCard(): { element: HTMLElement; load(): Promise<void> } {
       outcome.element,
       table([t("Konto"), t("Urządzenie"), t("Zalogowano"), t("Ostatnia aktywność"), t("Akcja")], rows)),
     load
+  };
+}
+
+/** What people without an account can open, whoever let them, and the way to close it. */
+function linksCard(): { element: HTMLElement; load(): Promise<void> } {
+  const which = choice([["open", t("Czynne")], ["all", t("Wszystkie")]], "open", t("Które linki"));
+  const rows = el("tbody");
+  const outcome = outcomeLine();
+  const more = el("button", { className: "button button--secondary hidden", attrs: { type: "button" } }, t("Pokaż starsze"));
+  let page = 1;
+  let asked = 0;
+  const load = async (wanted = 1): Promise<void> => {
+    const request = ++asked;
+    more.disabled = true;
+    try {
+      const { links, total } = await getHouseLinks(which.value === "open", wanted);
+      if (request !== asked) return;
+      page = wanted;
+      if (page === 1) rows.replaceChildren();
+      for (const link of links) {
+        const over = link.revoked_at ? t("wycofany") : isPast(link.expires_at) ? t("wygasł") : null;
+        const close = el("button", { className: "button button--danger", attrs: { type: "button" } }, t("Wycofaj"));
+        close.addEventListener("click", () => {
+          close.disabled = true;
+          closeHouseLink(link.id).then(() => load(), (error: unknown) => {
+            outcome.say(failureText(error, t("Nie udało się wycofać linku.")), "error");
+            close.disabled = false;
+          });
+        });
+        rows.append(el("tr", {},
+          el("td", { text: link.username }),
+          el("td", { text: link.label + (link.has_password ? ` (${t("z hasłem")})` : "") }),
+          el("td", { text: formatDateTime(link.expires_at) }),
+          el("td", { text: downloadsText(link.downloads_used, link.max_downloads) }),
+          el("td", { text: link.last_used_at ? formatDateTime(link.last_used_at) : "—" }),
+          el("td", {}, over ? el("span", { className: "status-pill", text: over }) : close)));
+      }
+      if (rows.childElementCount === 0) rows.append(el("tr", {}, el("td", { attrs: { colspan: 6 }, text: t("Nikt niczego nie udostępnia.") })));
+      outcome.say(tn(total, { one: "{count} link", few: "{count} linki", many: "{count} linków" }));
+      more.classList.toggle("hidden", rows.childElementCount >= total);
+    } catch (error) {
+      if (request === asked) outcome.say(failureText(error, t("Nie udało się pobrać linków.")), "error");
+    } finally {
+      if (request === asked) more.disabled = false;
+    }
+  };
+  which.addEventListener("change", () => void load());
+  more.addEventListener("click", () => void load(page + 1));
+  return {
+    element: card(
+      sectionHeading(t("Goście"), t("Co otwierają osoby bez konta"), t("Linki, które rozdali domownicy. Wycofany przestaje działać od razu."), "h3"),
+      el("div", { className: "admin-activity__filters" }, field(t("Linki"), which), outcome.element),
+      table([t("Od kogo"), t("Co"), t("Ważny do"), t("Pobrania"), t("Ostatnio użyty"), t("Akcja")], rows), more),
+    load: () => load()
   };
 }
 
@@ -172,6 +227,7 @@ function trailCard(): { element: HTMLElement; load(): Promise<void>; know(data: 
 
 export function activitySection(data: AdminData): Section {
   const sessions = sessionsCard();
+  const links = linksCard();
   const digest = digestCard();
   const signIns = lastSignIns();
   const trail = trailCard();
@@ -184,9 +240,10 @@ export function activitySection(data: AdminData): Section {
     element: sectionPanel(
       sectionHeading(t("Aktywność"), t("Dziennik i logowania"), t("Kto jest tu teraz, kto był ostatnio i co się zmieniło.")),
       el("div", { className: "admin-activity" }, sessions.element, digest.element, signIns.element),
+      links.element,
       trail.element),
     update,
     // What happened on the other tabs is in the log already.
-    opened: () => { for (const part of [sessions, digest, trail]) void part.load(); }
+    opened: () => { for (const part of [sessions, links, digest, trail]) void part.load(); }
   };
 }

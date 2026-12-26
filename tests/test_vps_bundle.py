@@ -22,17 +22,17 @@ def test_both_home_systems_get_the_same_bundle_with_the_script(origin_certificat
         assert rules_of(debian_files[site]) == rules_of(windows_files[site]), site
     for name, text in debian_files.items():
         assert not re.search(r"\{\{[A-Z0-9_]+\}\}", text), name
-    for guide, access, rotate in (("INSTRUKCJA-VPS.md", "--zmien dostep", "--odnow"), ("VPS-GUIDE.md", "--reconfigure access", "--rotate")):
+    for guide, access, rotate in (("VPS-GUIDE.pl.md", "--reconfigure access", "--rotate"), ("VPS-GUIDE.md", "--reconfigure access", "--rotate")):
         text = debian_files[guide]
-        for foreign in ("Zainstaluj.cmd", "PowerShell", "powershell", "WampServer", "Windows", "config\\origin"):
+        for foreign in ("Install.cmd", "PowerShell", "powershell", "WampServer", "Windows", "config\\origin"):
             assert foreign not in text, (guide, foreign)
-        for expected in ("vps-setup.sh", f"zainstaluj-debian.sh {access}", rotate, "/etc/tryhackx-media-server/origin/",
+        for expected in ("vps-setup.sh", f"install-debian.sh {access}", rotate, "/etc/tryhackx-media-server/origin/",
                          f"scp -r {debian.BUNDLE_DIR} root@203.0.113.10:/root/tryhackx-bundle", "ufw",
                          "a2enmod proxy proxy_http ssl headers", vpsbundle.certificate_fingerprint(origin_certificate)):
             assert expected in text, (guide, expected)
-        assert "zainstaluj-debian" not in windows_files[guide] and "bash /root/tryhackx-bundle/vps-setup.sh" in windows_files[guide]
+        assert "install-debian" not in windows_files[guide] and "bash /root/tryhackx-bundle/vps-setup.sh" in windows_files[guide]
     # The script itself says nothing about the home system: the same words, only the guide's texts differ.
-    assert "zainstaluj-debian" not in windows_files["vps-setup.sh"] and "Zainstaluj.cmd" not in windows_files["vps-setup.sh"]
+    assert "install-debian" not in windows_files["vps-setup.sh"] and "Install.cmd" not in windows_files["vps-setup.sh"]
 
 
 def test_the_script_carries_the_bundles_own_files_and_nothing_it_could_say_differently(origin_certificate: str) -> None:
@@ -78,14 +78,14 @@ def test_a_bundle_whose_script_could_not_be_trusted_is_refused(origin_certificat
 
 
 def test_the_guide_does_not_claim_a_firewall_nobody_set(origin_certificate: str) -> None:
-    managed = _bundle(origin_certificate)["INSTRUKCJA-VPS.md"]
+    managed = _bundle(origin_certificate)["VPS-GUIDE.pl.md"]
     assert "Zaporę (`ufw`) instalator już ustawił" in managed
     unmanaged = _bundle(origin_certificate, firewall_managed=False)
-    assert "**nie wpuszcza tylko VPS-a**" in unmanaged["INSTRUKCJA-VPS.md"] and "już ustawił" not in unmanaged["INSTRUKCJA-VPS.md"]
+    assert "**nie wpuszcza tylko VPS-a**" in unmanaged["VPS-GUIDE.pl.md"] and "już ustawił" not in unmanaged["VPS-GUIDE.pl.md"]
     assert "does **not** admit the VPS only" in unmanaged["VPS-GUIDE.md"]
     # With a dynamic name nothing has to be redone when the home address changes.
-    assert "--zmien dostep` z nowym adresem" in managed
-    assert "z nowym adresem" not in _bundle(origin_certificate, home_address="dom.example.org")["INSTRUKCJA-VPS.md"]
+    assert "--reconfigure access` z nowym adresem" in managed
+    assert "z nowym adresem" not in _bundle(origin_certificate, home_address="dom.example.org")["VPS-GUIDE.pl.md"]
 
 
 def test_the_bundle_reaches_the_disk_through_the_helper_for_either_platform(tmp_path: Path, origin_certificate: str, monkeypatch) -> None:
@@ -95,8 +95,12 @@ def test_the_bundle_reaches_the_disk_through_the_helper_for_either_platform(tmp_
     request = {"template_dir": str(VPS_TEMPLATES), "output_dir": str(tmp_path / "bundle"), "bundle_dir": debian.BUNDLE_DIR,
                "host_name": "media.example.org", "home_address": "198.51.100.7", "vps_addresses": ["203.0.113.10"],
                "certificate": str(certificate), "platform": "debian", "acme_agree": "1", "firewall_managed": "1"}
+    (tmp_path / "bundle").mkdir()
+    for former in ("INSTRUKCJA-VPS.md", "INSTRUKCJA-VPS.txt", "notes.txt"):
+        (tmp_path / "bundle" / former).write_text("old", encoding="utf-8")
     answer = helper_cli.run("vps-bundle", request)
     assert answer["ok"] and "vps-setup.sh" in answer["files"] and len(answer["written"]) == 7
+    assert sorted(path.name for path in (tmp_path / "bundle").glob("*.txt")) == ["notes.txt"] and not (tmp_path / "bundle" / "INSTRUKCJA-VPS.md").exists()
     script = (tmp_path / "bundle" / "vps-setup.sh").read_bytes()
     assert b"\r" not in script and b"LANGUAGE='en'" in script
     assert debian.BUNDLE_DIR in (tmp_path / "bundle" / "VPS-GUIDE.md").read_text(encoding="utf-8")
@@ -124,11 +128,11 @@ def _windows_bundle(origin_certificate: str, **overrides: object) -> dict[str, s
 
 def test_the_bundle_is_complete_and_has_no_blank_to_fill_in(origin_certificate: str) -> None:
     files = _windows_bundle(origin_certificate)
-    assert sorted(files) == ["INSTRUKCJA-VPS.md", "VPS-GUIDE.md", "maintenance.html", "origin.crt",
+    assert sorted(files) == ["VPS-GUIDE.md", "VPS-GUIDE.pl.md", "maintenance.html", "origin.crt",
                              "tryhackx-media-ssl.conf", "tryhackx-media.conf", "vps-setup.sh"]
     for name, text in files.items():
         assert "{{" not in text and "}}" not in text, name
-    for guide in ("INSTRUKCJA-VPS.md", "VPS-GUIDE.md"):
+    for guide in ("VPS-GUIDE.pl.md", "VPS-GUIDE.md"):
         text = files[guide]
         for expected in ("media.example.org", "203.0.113.10", "192.168.1.20", "198.51.100.7", "2036-11-10",
                          "a2enmod proxy proxy_http ssl headers", "certbot certonly --webroot",
@@ -207,7 +211,7 @@ def test_the_home_address_is_written_the_way_a_url_needs_it(address: str, target
 def test_a_dynamic_name_changes_the_advice_not_the_files(origin_certificate: str) -> None:
     files = _windows_bundle(origin_certificate, home_address="dom.example.org", vps_addresses=["203.0.113.10", "2001:db8::10"])
     assert "ProxyPass / https://dom.example.org/ " in files["tryhackx-media-ssl.conf"]
-    assert "systemctl reload apache2" in files["INSTRUKCJA-VPS.md"] and "dynamic DNS" in files["VPS-GUIDE.md"]
+    assert "systemctl reload apache2" in files["VPS-GUIDE.pl.md"] and "dynamic DNS" in files["VPS-GUIDE.md"]
     assert "| `AAAA` | `media.example.org` | `2001:db8::10` |" in files["VPS-GUIDE.md"]
 
 

@@ -17,13 +17,14 @@ _AAD = b"tryhackx-media-transfer:v1"
 _TOKEN_PREFIX = "v1."
 
 # What a grant was issued for.
-MAX_TTL_SECONDS = {"download": 900, "play": 21600, "thumb": 900, "compat": 21600}
+MAX_TTL_SECONDS = {"download": 900, "play": 21600, "thumb": 172800, "compat": 21600, "subs": 21600}
 # How long after its grant ran out a download that had begun may be taken up again where it broke.
 RESUME_SECONDS = 12 * 3600
 PURPOSES = frozenset(MAX_TTL_SECONDS)
 # What the bridge ever issues; anything bigger was not sealed by it.
 MAX_TOKEN_BYTES = 65536
 MAX_ARCHIVE_ENTRIES = 1000
+MAX_RATE = 10**12
 
 
 class TokenError(ValueError):
@@ -63,6 +64,8 @@ class TransferGrant:
     max_streams: int = 0
     # Per-subject cap on simultaneous downloads (attachment files, archives); 0 = unlimited.
     max_downloads: int = 0
+    # Bytes a second a download may take: by itself, and with all the others that have a limit. Zero is no limit.
+    rate: tuple[int, int] = (0, 0)
     # Out of time, and opened only for a download that goes on (``open_grant``, ``resuming``).
     expired: bool = False
     # Set for an archive whose list is stored server-side; ``items`` is then
@@ -121,6 +124,7 @@ def seal_grant(
     subject: str | None = None,
     max_streams: int = 0,
     max_downloads: int = 0,
+    rate: tuple[int, int] = (0, 0),
     purpose: str | None = None,
     now: int | None = None,
     manifest: ManifestRef | None = None,
@@ -131,8 +135,8 @@ def seal_grant(
         raise ValueError("Nieznany rodzaj transferu")
     if disposition not in {"attachment", "inline"}:
         raise ValueError("Niepoprawny Content-Disposition")
-    if not 1 <= ttl_seconds <= 86400:
-        raise ValueError("TTL musi mieścić się w zakresie 1..86400")
+    if not 1 <= ttl_seconds <= 604800:
+        raise ValueError("TTL musi mieścić się w zakresie 1..604800")
     purpose = default_purpose(kind, disposition) if purpose is None else purpose
     if purpose not in PURPOSES or not _purpose_fits(purpose, kind, disposition):
         raise ValueError("Cel transferu nie pasuje do jego rodzaju")
@@ -178,6 +182,8 @@ def seal_grant(
         raise ValueError("Limit równoczesnych pobrań musi mieścić się w zakresie 0..10000")
     if max_downloads > 0 and disposition == "attachment":
         payload["max_downloads"] = max_downloads
+    if any(rate) and disposition == "attachment":
+        payload["rate"] = list(rate)
 
     plaintext = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     nonce = secrets.token_bytes(12)
@@ -246,6 +252,10 @@ def open_grant(
     ):
         raise TokenError("Niepoprawny token")
 
+    rate_raw = raw.get("rate", [0, 0])
+    if not isinstance(rate_raw, list) or len(rate_raw) != 2 or not all(type(each) is int and 0 <= each <= MAX_RATE for each in rate_raw):
+        raise TokenError("Niepoprawny token")
+
     manifest_raw = raw.get("manifest")
     item_rows = raw.get("items")
     manifest: ManifestRef | None = None
@@ -271,6 +281,7 @@ def open_grant(
         subject=subject,
         max_streams=max_streams_raw,
         max_downloads=max_downloads_raw,
+        rate=(rate_raw[0], rate_raw[1]),
         expired=late > 0,
         manifest=manifest,
     )

@@ -120,7 +120,7 @@ final class SignInActions
                 if (!$setup) {
                     return $context->twoFactor->verify($userId, $code);
                 }
-                $recoveryCodes = $context->twoFactor->confirmSetup($userId, $code);
+                $recoveryCodes = $context->alerts()->watch($userId, $userId, static fn (): array => $context->twoFactor->confirmSetup($userId, $code));
                 return $recoveryCodes === [] ? null : 'totp';
             });
         } catch (BridgeRateLimitException $limited) {
@@ -211,7 +211,10 @@ final class SignInActions
      */
     public function confirmEmail(Request $request): array
     {
-        $username = $this->context->accounts->confirmEmailChange($request->text('token', ''));
+        $token = $request->text('token', '');
+        $accounts = $this->context->accounts;
+        $owner = $accounts->ownerOfLink($token, 'email_change') ?? 0;
+        $username = $this->context->alerts()->watch($owner, $owner, static fn (): string => $accounts->confirmEmailChange($token));
         $this->logOwnStep($username, 'user.email_change');
         return ['success' => true, 'username' => $username];
     }
@@ -226,6 +229,39 @@ final class SignInActions
         $this->context->gate->admitForm('resend', false, $request->text('captcha_token', ''));
         $this->context->accounts->resendActivation($request->text('email', ''), $this->context->clientAddress);
         return ['success' => true];
+    }
+
+    /**
+     * Always reports success, as the one above does.
+     *
+     * @return array<string, mixed>
+     */
+    public function forgottenPassword(Request $request): array
+    {
+        $this->context->gate->admitForm('resend', false, $request->text('captcha_token', ''));
+        $this->context->accounts->forgottenPassword($request->text('email', ''), $this->context->clientAddress);
+        return ['success' => true];
+    }
+
+    /**
+     * Whose password a link sets; with a password in the request it is set.
+     *
+     * @return array<string, mixed>
+     */
+    public function passwordByLink(Request $request): array
+    {
+        $password = $request->optionalText('password');
+        if ($password !== null && !hash_equals($password, $request->text('password_confirm', ''))) {
+            throw new BridgeRequestException('Hasła nie są identyczne.');
+        }
+        $token = $request->text('token', '');
+        $accounts = $this->context->accounts;
+        $owner = $accounts->ownerOfLink($token, 'password') ?? 0;
+        $username = $this->context->alerts()->watch($owner, $owner, static fn (): string => $accounts->passwordByLink($token, $password));
+        if ($password !== null) {
+            $this->logOwnStep($username, 'user.password_by_link');
+        }
+        return ['success' => true, 'username' => $username];
     }
 
     /**

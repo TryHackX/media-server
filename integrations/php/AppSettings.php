@@ -9,6 +9,7 @@ use PDO;
 /** The settings of the whole installation. */
 final class AppSettings
 {
+    public const DOWNLOAD_SPEEDS = ['download_speed_one', 'download_speed_all'];
     /** Icon styles of Font Awesome Pro the panel may choose — four families in four weights. */
     private const ICON_PACKS = ['free', 'pro'];
     private const ICON_STYLES = ['classic-solid', 'classic-regular', 'classic-light', 'classic-thin', 'duotone-solid', 'duotone-regular', 'duotone-light', 'duotone-thin', 'sharp-solid', 'sharp-regular', 'sharp-light', 'sharp-thin', 'sharp-duotone-solid', 'sharp-duotone-regular', 'sharp-duotone-light', 'sharp-duotone-thin'];
@@ -55,7 +56,15 @@ final class AppSettings
             // leaves it to the browser (a few seconds) as before.
             $libraryUpdates['video_buffer_seconds'] = (string) Input::boundedNumber($payload['video_buffer_seconds'], 0, 600, true);
         }
-        foreach (['title_lookup_enabled', 'cache_cleaning'] as $key) {
+        foreach (self::DOWNLOAD_SPEEDS as $key) {
+            if (array_key_exists($key, $payload)) {
+                $libraryUpdates[$key] = (string) Input::boundedNumber($payload[$key], 0, 100000, true);
+            }
+        }
+        if (array_key_exists('library_watch_minutes', $payload)) {
+            $libraryUpdates['library_watch_minutes'] = (string) Input::boundedNumber($payload['library_watch_minutes'], 1, 60, true);
+        }
+        foreach (['title_lookup_enabled', 'cache_cleaning', 'library_watch', ServerHealth::LETTERS_SETTING] as $key) {
             if (array_key_exists($key, $payload)) {
                 if (!is_bool($payload[$key])) {
                     throw new BridgeRequestException();
@@ -164,7 +173,7 @@ final class AppSettings
             );
         }
         // The step-up ladder (StepUpGuard): two switches, the pass and the block, and three numbers per context.
-        foreach (['stepup_enabled', 'stepup_staff_exempt', 'twofa_require_admins'] as $key) {
+        foreach (['stepup_enabled', 'stepup_staff_exempt', 'twofa_require_admins', AccountAlerts::SETTING] as $key) {
             if (array_key_exists($key, $payload)) {
                 if (!is_bool($payload[$key])) {
                     throw new BridgeRequestException();
@@ -292,7 +301,11 @@ final class AppSettings
             'guest_links_enabled' => false,
             // Genres and years come from there, so it is on until somebody minds.
             'title_lookup_enabled' => true,
-            'cache_cleaning' => true,
+            'cache_cleaning' => true, ServerHealth::LETTERS_SETTING => true,
+            // New files are scanned after they were left alone for so many minutes (src/media_server/library_watch.py).
+            'library_watch' => true, 'library_watch_minutes' => 3,
+            // Megabits a second for one download from outside the house and for all of them; 0 is no limit.
+            'download_speed_one' => 0, 'download_speed_all' => 0,
             // An account whose address nobody confirmed (housekeeping.py removes it at night); 0 keeps them.
             'unconfirmed_account_days' => 14,
             // Room for music turned into what browsers play (src/media_server/audio.py); 0 turns nothing.
@@ -323,6 +336,10 @@ final class AppSettings
                 $settings[$key] = max(0, min(600, (int) $row['setting_value']));
             } elseif ($key === 'audio_cache_gb') {
                 $settings[$key] = max(0, min(1000, (int) $row['setting_value']));
+            } elseif (in_array($key, self::DOWNLOAD_SPEEDS, true)) {
+                $settings[$key] = max(0, min(100000, (int) $row['setting_value']));
+            } elseif ($key === 'library_watch_minutes') {
+                $settings[$key] = max(1, min(60, (int) $row['setting_value']));
             } elseif ($key === 'unconfirmed_account_days') {
                 $settings[$key] = max(0, min(365, (int) $row['setting_value']));
             } elseif ($key === 'compatibility_audio_profile') {
@@ -350,7 +367,7 @@ final class AppSettings
                 $storedEnabled = true;
             } elseif (in_array($key, ['registration_enabled', 'registration_requires_activation',
                 'captcha_protect_registration', 'dock_collapse_desktop',
-                'guest_links_enabled', 'title_lookup_enabled', 'cache_cleaning'], true)) {
+                'guest_links_enabled', 'title_lookup_enabled', 'cache_cleaning', 'library_watch', ServerHealth::LETTERS_SETTING], true)) {
                 $settings[$key] = (string) $row['setting_value'] === '1';
             } elseif ($key === 'download_rate_limit') {
                 $settings[$key] = max(0, min(10000, (int) $row['setting_value']));
@@ -401,6 +418,7 @@ final class AppSettings
                 $settings['stepup_thresholds'][$context] = $ladder->thresholds($context);
             }
             $settings['twofa_require_admins'] = ($securityRows['twofa_require_admins'] ?? '0') === '1';
+            $settings[AccountAlerts::SETTING] = $this->storedSetting(AccountAlerts::SETTING, '1') !== '0';
         }
         // A plugin no saved order has ever listed is new to this install, not switched off by anybody: it arrives
         // enabled, the same rule the save path applies to plugins an older panel did not know.

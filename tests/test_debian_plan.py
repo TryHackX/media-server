@@ -122,17 +122,17 @@ def test_the_home_network_is_read_from_the_machines_own_addresses() -> None:
 
 
 def test_a_media_folder_is_checked_the_way_the_service_will_meet_it() -> None:
-    there = {"/srv/media/filmy", "/srv/media/filmy/2024", "/mnt/dysk/Muzyka"}
+    there = {"/srv/media/films", "/srv/media/films/2024", "/mnt/dysk/Muzyka"}
 
     def exists(path: str) -> bool:
         return path in there
 
-    assert debian.folder_problems("/srv/media/filmy/", exists=exists) == ("/srv/media/filmy", [])
+    assert debian.folder_problems("/srv/media/films/", exists=exists) == ("/srv/media/films", [])
     assert debian.folder_problems("/srv/media/brak", exists=exists)[1][0]["code"] == "folder.missing"
     assert debian.folder_problems("/home/jan/Muzyka", exists=lambda _p: True)[1][0] == {
         "code": "folder.home", "args": ["/home/jan/Muzyka", "/home"]}
-    nested = debian.folder_problems("/srv/media/filmy/2024", ["/srv/media/filmy"], exists=exists)[1]
-    assert nested == [{"code": "folder.nested", "args": ["/srv/media/filmy/2024", "/srv/media/filmy"]}]
+    nested = debian.folder_problems("/srv/media/films/2024", ["/srv/media/films"], exists=exists)[1]
+    assert nested == [{"code": "folder.nested", "args": ["/srv/media/films/2024", "/srv/media/films"]}]
     assert debian.guess_kind("/mnt/dysk/Muzyka") == "music" and debian.guess_kind("/srv/Filmy i seriale") == "movies"
     assert debian.guess_kind("/srv/media/archiwum") == "mixed"
 
@@ -150,7 +150,7 @@ def test_nothing_an_uninstall_may_delete_can_be_given_as_a_media_folder() -> Non
     assert len(re.findall(r"^\s*remove_tree ", flows, re.MULTILINE)) == len(re.findall(r"^\s*remove_tree \"\$[A-Z_]+\"$", flows, re.MULTILINE))
     # DATABASE_COPIES is a folder of BACKUP_ROOT, whose other contents go too.
     for directory in [debian.BACKUP_ROOT, f"{debian.BACKUP_ROOT}/database", *(getattr(debian, name) for name in names if name != "DATABASE_COPIES")]:
-        for path in (directory, f"{directory}/filmy"):
+        for path in (directory, f"{directory}/films"):
             _clean, problems = debian.folder_problems(path, exists=lambda _p: True)
             assert problems and problems[0]["code"] in {"folder.own", "folder.system"}, path
 
@@ -158,11 +158,11 @@ def test_nothing_an_uninstall_may_delete_can_be_given_as_a_media_folder() -> Non
 def test_a_folder_keeps_its_identifier_and_linux_tells_upper_from_lower_case() -> None:
     answer = helper_cli.run("assign-ids", {
         "case_sensitive": "1",
-        "folders": [{"path": "/srv/media/Filmy", "kind": "movies", "id": ""}, {"path": "/srv/media/filmy", "kind": "movies", "id": ""},
+        "folders": [{"path": "/srv/media/Films", "kind": "movies", "id": ""}, {"path": "/srv/media/films", "kind": "movies", "id": ""},
                     {"path": "/srv/Zażółć gęślą", "kind": "music", "id": ""}],
-        "existing": [{"id": "kino", "path": "/srv/media/filmy"}],
+        "existing": [{"id": "kino", "path": "/srv/media/films"}],
     })
-    assert [root["id"] for root in answer["roots"]] == ["filmy", "kino", "zazolc_gesla"]
+    assert [root["id"] for root in answer["roots"]] == ["films", "kino", "zazolc_gesla"]
 
 
 def test_kinds_come_from_the_catalogue_when_it_answers_and_from_the_name_when_not(tmp_path: Path) -> None:
@@ -186,7 +186,7 @@ def test_whoever_does_not_want_filmweb_says_so_once(tmp_path: Path) -> None:
     asked = {}
     for kind in ("1", "2"):
         fresh = Machine(tmp_path / kind)
-        typed = "\n".join(["4", "1", "/srv/media/muzyka", kind, "", *(["n"] if kind == "2" else []), "jan", "", PASSWORD, PASSWORD, ""]) + "\n"
+        typed = "\n".join(["4", "1", "/srv/media/music", kind, "", *(["n"] if kind == "2" else []), "jan", "", PASSWORD, PASSWORD, ""]) + "\n"
         asked[kind] = _said(fresh.install("--dry-run", env={"TRYHACKX_UI": "plain"}, stdin=typed))
         assert "Tryb próbny zakończony" in asked[kind], asked[kind]
     assert "filmweb.pl" not in asked["1"] and "--no-title-lookup" not in asked["1"]
@@ -194,19 +194,19 @@ def test_whoever_does_not_want_filmweb_says_so_once(tmp_path: Path) -> None:
 
 
 def test_a_library_removed_earlier_keeps_its_identifier_out_of_reach(tmp_path: Path) -> None:
-    # "filmy" left the configuration a run ago; the catalogue still lists it (switched off).
+    # "films" left the configuration a run ago; the catalogue still lists it (switched off).
     report = tmp_path / "roots.json"
-    report.write_text(json.dumps({"status": "ok", "roots": [{"id": "muzyka", "kind": "music", "recorded_path": "/srv/media/muzyka"},
-                                                            {"id": "filmy", "kind": "movies", "recorded_path": "/srv/media/filmy"}]}), encoding="utf-8")
-    kinds = helper_cli.run("debian-kinds", {"roots": [{"id": "muzyka", "path": "/srv/media/muzyka"}],
+    report.write_text(json.dumps({"status": "ok", "roots": [{"id": "music", "kind": "music", "recorded_path": "/srv/media/music"},
+                                                            {"id": "films", "kind": "movies", "recorded_path": "/srv/media/films"}]}), encoding="utf-8")
+    kinds = helper_cli.run("debian-kinds", {"roots": [{"id": "music", "path": "/srv/media/music"}],
                                             "json_file": str(report)})
-    assert kinds["recorded"] == [{"id": "filmy", "path": "/srv/media/filmy"}, {"id": "muzyka", "path": "/srv/media/muzyka"}]
+    assert kinds["recorded"] == [{"id": "films", "path": "/srv/media/films"}, {"id": "music", "path": "/srv/media/music"}]
     # What the shell sends to assign-ids, through the flat protocol.
     request = [
         "case_sensitive=1", "folders.count=1", "folders.0.kind=movies", "folders.0.id=",
-        "existing.count=1", "existing.0.id=muzyka", "existing.0.path=/srv/media/muzyka", *flat.encode({"recorded": kinds["recorded"]}),
+        "existing.count=1", "existing.0.id=music", "existing.0.path=/srv/media/music", *flat.encode({"recorded": kinds["recorded"]}),
     ]
-    for path, identifier in (("/srv/nowe/Filmy", "filmy2"), ("/srv/media/filmy", "filmy")):
+    for path, identifier in (("/srv/nowe/Films", "films2"), ("/srv/media/films", "films")):
         assigned = helper_cli.run("assign-ids", flat.decode([*request, f"folders.0.path={path}"]))["roots"]
         assert [root["id"] for root in assigned] == [identifier]
 

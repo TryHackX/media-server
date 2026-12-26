@@ -358,6 +358,20 @@ class Site:
                 pass
         return len(broken)
 
+    def settle(self) -> None:
+        """Until what a closed page still had to say is answered: after the next test empties the database it would be that test's error."""
+        deadline = time.monotonic() + 10
+        quiet_since = time.monotonic()
+        while time.monotonic() < deadline and time.monotonic() - quiet_since < 0.2:
+            if self.open:
+                quiet_since = time.monotonic()
+            time.sleep(0.02)
+        # A browser that went away leaves PHP at work. Its server takes one request at a time, so an answer to this one means that it is done.
+        last = http.client.HTTPConnection("127.0.0.1", self.bridge.port, timeout=30)
+        last.request("GET", "/nothing")
+        last.getresponse().read()
+        last.close()
+
     def expire_tickets(self) -> None:
         """Every ticket handed out so far is past its time; what is already flowing flows on."""
         with self.lock:

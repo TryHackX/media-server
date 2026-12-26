@@ -78,6 +78,9 @@ Add-SetupSecret 'q7z'
 Check 'a short secret is hidden where it stands alone' ((Protect-SetupText 'user root, password q7z.') -eq 'user root, password ********.')
 Check 'a short secret inside a word stays readable' ((Protect-SetupText 'folder q7zip') -eq 'folder q7zip')
 Check 'a short password-looking value is hidden' ((Protect-SetupText 'pwd=ab1') -notmatch 'ab1')
+$spoken = @(foreach ($windows in 'pl-PL', 'en-US', 'de-DE') { function Get-UICulture { [System.Globalization.CultureInfo] $windows }; Get-SetupSystemLanguage }) -join ','
+Remove-Item function:Get-UICulture
+Check 'the wizard opens in the language of Windows, in English where it does not know it' ($spoken -eq 'pl,en,en' -and [System.IO.File]::ReadAllText((Join-Path $InstallerDir 'Setup.ps1')).Contains('if (-not $Language) { $Language = Get-SetupSystemLanguage }')) $spoken
 
 Check 'admin: good' (@(Test-SetupAdminAccount -Username 'jan.k' -Email 'jan@example.org' -Password 'twelve-chars-ok' -Repeat 'twelve-chars-ok').Count -eq 0)
 Check 'admin: short password' (@(Test-SetupAdminAccount -Username 'jan' -Email '' -Password 'short' -Repeat 'short').Count -eq 1)
@@ -387,7 +390,7 @@ foreach ($mode in @('local', 'lan', 'direct', 'vps')) {
             Check 'install/vps: no port 80 rule' (-not $text.Contains('-LocalPort 80 '))
             Check 'install/vps: proxy is trusted' ($text.Contains('[proxy] trusted = 203.0.113.10'))
             Check 'install/vps: Apache admits the VPS' ($text.Contains('Require ip 203.0.113.10'))
-            Check 'install/vps: bundle listed' ($ids -contains 'bundle' -and $text.Contains('INSTRUKCJA-VPS.md') -and $text.Contains('origin.crt'))
+            Check 'install/vps: bundle listed' ($ids -contains 'bundle' -and $text.Contains('VPS-GUIDE.pl.md') -and $text.Contains('origin.crt'))
             Check 'install/vps: general rule switched off' ($text.Contains('Disable-NetFirewallRule'))
         }
     }

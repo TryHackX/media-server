@@ -16,19 +16,21 @@ final class TransferToken
      * What a grant is for; the transfer service serves each route only for its own purpose
      * (src/media_server/security.py, PURPOSES): `download` — an attachment (files, archives); `play` — the file inline
      * for the player; `thumb` — a preview picture; `compat` — compatibility mode (transcoding, track probing,
-     * subtitles).
+     * subtitles); `subs` — the subtitle files beside a film that is played as it is.
      */
     public const PURPOSE_DOWNLOAD = 'download';
     public const PURPOSE_PLAY = 'play';
     public const PURPOSE_THUMB = 'thumb';
     public const PURPOSE_COMPAT = 'compat';
+    public const PURPOSE_SUBS = 'subs';
 
     /** How long a grant for each purpose may live, in seconds: the same numbers as MAX_TTL_SECONDS in src/media_server/security.py. */
     public const MAX_TTL_SECONDS = [
         self::PURPOSE_DOWNLOAD => 900,
         self::PURPOSE_PLAY => 21600,
-        self::PURPOSE_THUMB => 900,
+        self::PURPOSE_THUMB => 172800,
         self::PURPOSE_COMPAT => 21600,
+        self::PURPOSE_SUBS => 21600,
     ];
 
     /** @param array<int, array{root:string,path:string,archive_name?:string}> $items */
@@ -38,7 +40,8 @@ final class TransferToken
         string $downloadName = 'media.zip',
         int $ttlSeconds = 300,
         ?string $subject = null,
-        int $maxDownloads = 0
+        int $maxDownloads = 0,
+        array $rate = [0, 0]
     ): string {
         if ($items === []) {
             throw new InvalidArgumentException('Archiwum wymaga co najmniej jednego pliku.');
@@ -60,7 +63,7 @@ final class TransferToken
             'items' => array_values($items),
             'sub' => $subject,
         ];
-        self::applyDownloadCap($payload, $maxDownloads);
+        self::applyDownloadCap($payload, $maxDownloads, $rate);
 
         return self::seal($encodedKey, $payload);
     }
@@ -74,7 +77,8 @@ final class TransferToken
         string $downloadName = 'media.zip',
         int $ttlSeconds = 300,
         ?string $subject = null,
-        int $maxDownloads = 0
+        int $maxDownloads = 0,
+        array $rate = [0, 0]
     ): string {
         if (preg_match('/\A[0-9a-f]{64}\z/D', $manifestId) !== 1
             || preg_match('/\A[0-9a-f]{64}\z/D', $manifestSha256) !== 1
@@ -94,7 +98,7 @@ final class TransferToken
             'manifest' => ['id' => $manifestId, 'sha256' => $manifestSha256, 'count' => $count],
             'sub' => $subject,
         ];
-        self::applyDownloadCap($payload, $maxDownloads);
+        self::applyDownloadCap($payload, $maxDownloads, $rate);
 
         return self::seal($encodedKey, $payload);
     }
@@ -129,7 +133,8 @@ final class TransferToken
         ?string $subject = null,
         int $maxStreams = 0,
         int $maxDownloads = 0,
-        ?string $purpose = null
+        ?string $purpose = null,
+        array $rate = [0, 0]
     ): string {
         $item = ['root' => $root, 'path' => $relativePath];
         self::assertItem($item);
@@ -137,7 +142,7 @@ final class TransferToken
             throw new InvalidArgumentException('Limit strumieni musi mieścić się w zakresie 0..10000.');
         }
         $purpose ??= $inline ? self::PURPOSE_PLAY : self::PURPOSE_DOWNLOAD;
-        $inlinePurposes = [self::PURPOSE_PLAY, self::PURPOSE_THUMB, self::PURPOSE_COMPAT];
+        $inlinePurposes = [self::PURPOSE_PLAY, self::PURPOSE_THUMB, self::PURPOSE_COMPAT, self::PURPOSE_SUBS];
         if ($inline ? !in_array($purpose, $inlinePurposes, true) : $purpose !== self::PURPOSE_DOWNLOAD) {
             throw new InvalidArgumentException('Cel tokenu nie pasuje do sposobu wydania pliku.');
         }
@@ -147,13 +152,21 @@ final class TransferToken
             throw new InvalidArgumentException('Limit strumieni dotyczy wyłącznie trybu zgodnego.');
         }
         $now = time();
+        $life = self::ttl($ttlSeconds, $purpose);
+        // A picture has the same address all day, so a browser that has it does not fetch it again: the grant begins with
+        // the day, and lasts for its time after the end of it.
+        $isPicture = $purpose === self::PURPOSE_THUMB;
+        if ($isPicture) {
+            $now -= $now % 86400;
+            $life = min(86400 + $life, self::MAX_TTL_SECONDS[$purpose]);
+        }
 
         $payload = [
             'v' => 1,
             'aud' => 'transfer',
             'kind' => 'file',
             'iat' => $now,
-            'exp' => $now + self::ttl($ttlSeconds, $purpose),
+            'exp' => $now + $life,
             'name' => self::cleanText($downloadName, 512),
             'disposition' => $inline ? 'inline' : 'attachment',
             'purpose' => $purpose,
@@ -166,10 +179,10 @@ final class TransferToken
             $payload['max_streams'] = $maxStreams;
         }
         if (!$inline) {
-            self::applyDownloadCap($payload, $maxDownloads);
+            self::applyDownloadCap($payload, $maxDownloads, $rate);
         }
 
-        return self::seal($encodedKey, $payload);
+        return self::seal($encodedKey, $payload, $isPicture);
     }
 
     /**
@@ -177,8 +190,9 @@ final class TransferToken
      * grant.
      *
      * @param array<string, mixed> $payload
+     * @param array{0:int,1:int} $rate bytes a second for this download, and for all that have a limit together; zero is none
      */
-    private static function applyDownloadCap(array &$payload, int $maxDownloads): void
+    private static function applyDownloadCap(array &$payload, int $maxDownloads, array $rate): void
     {
         if ($maxDownloads < 0 || $maxDownloads > 10000) {
             throw new InvalidArgumentException('Limit równoczesnych pobrań musi mieścić się w zakresie 0..10000.');
@@ -186,10 +200,16 @@ final class TransferToken
         if ($maxDownloads > 0) {
             $payload['max_downloads'] = $maxDownloads;
         }
+        if ($rate !== [0, 0]) {
+            $payload['rate'] = $rate;
+        }
     }
 
-    /** @param array<string, mixed> $payload */
-    private static function seal(string $encodedKey, array $payload): string
+    /**
+     * @param array<string, mixed> $payload
+     * @param bool $steady the same token for the same contents: its nonce comes from them, so no two contents share one
+     */
+    private static function seal(string $encodedKey, array $payload, bool $steady = false): string
     {
         if ($payload['sub'] === null) {
             unset($payload['sub']);
@@ -204,7 +224,7 @@ final class TransferToken
             $payload,
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
         );
-        $nonce = random_bytes(12);
+        $nonce = $steady ? substr(hash_hmac('sha256', 'nonce|' . $plaintext, $key, true), 0, 12) : random_bytes(12);
         $tag = '';
         $ciphertext = openssl_encrypt(
             $plaintext,

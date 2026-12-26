@@ -55,7 +55,7 @@ step_rotate_trust_both() {
         vps_prepare
         vps_confirm_host_key
     fi
-    rotate_on_vps --odnow-start rotate.confirm.start || die_t error.rotate.start
+    rotate_on_vps --rotate-start rotate.confirm.start || die_t error.rotate.start
 }
 
 step_rotate_switch() {
@@ -94,7 +94,7 @@ step_rotate_switch() {
 
 step_rotate_trust_new() {
     step step.rotate.finish
-    if rotate_on_vps --odnow-koniec rotate.confirm.finish; then
+    if rotate_on_vps --rotate-finish rotate.confirm.finish; then
         if [[ "$DRY_RUN" -eq 0 ]]; then
             rm -f "$SYS$PREVIOUS_CERT" "$SYS$PREVIOUS_KEY" "$SYS$NEXT_CERT" "$SYS$NEXT_KEY"
         fi

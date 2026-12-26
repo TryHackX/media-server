@@ -1,4 +1,4 @@
-"""Accounts, limits and the step-up ladder against MySQL (AccountGateway, StepUpGuard, CatalogActions)."""
+"""Accounts, limits and the step-up ladder against MySQL."""
 from __future__ import annotations
 
 import base64
@@ -476,6 +476,53 @@ def test_a_mailed_link_works_once_in_its_time_and_not_for_an_account_switched_of
     assert client.post("activate", {"token": token}).status == 200
     assert client.post("activate", {"token": token}).status == 422
     assert client.sign_in("newcomer").status == 200
+
+
+def test_who_is_invited_sets_their_own_password_through_a_link(bridge_http, bridge_db) -> None:
+    bridge_db.user("operator", role="admin")
+    operator, person = bridge_http.client(), bridge_http.client()
+    assert operator.sign_in("operator").status == 200
+    made = operator.post("admin_user_create", {"username": "ola", "role": "user", "invite": True})
+    assert made.status == 201
+    token = made.json["link"].partition("/login/#password=")[2]
+    person.get("auth_state")
+    assert person.post("password_link", {"token": token}).json["username"] == "ola"
+
+    def choose(password: str, again: str) -> int:
+        return person.post("password_link", {"token": token, "password": password, "password_confirm": again}).status
+
+    assert [choose("za krótkie", "za krótkie"), choose("moje wlasne haslo", "inne wlasne haslo"), choose("moje wlasne haslo", "moje wlasne haslo")] == [422, 422, 200]
+    assert choose("cudze nowe haslo", "cudze nowe haslo") == 422
+    assert person.post("login", {"username": "ola", "password": "moje wlasne haslo"}).status == 200
+    # The operator's next link ends the one before, and the account signed in stays as it is until one is used.
+    assert operator.post("admin_user_password_link", {"user_id": made.json["id"]}).json["error"] == "confirm_password"
+    assert operator.post("confirm_password", {"password": TEST_PASSWORD}).status == 200
+    links = [operator.post("admin_user_password_link", {"user_id": made.json["id"]}).json["link"] for _ in range(2)]
+    stranger = bridge_http.client()
+    stranger.get("auth_state")
+    assert [stranger.post("password_link", {"token": link.partition("#password=")[2]}).status for link in links] == [422, 200]
+    assert person.get("session").status == 200
+
+
+def test_a_forgotten_password_is_replaced_by_mail_and_everybody_is_signed_out(bridge_http, bridge_db, bridge_php) -> None:
+    bridge_db.setting("stepup_enabled", "0")
+    ewa = bridge_db.user("ewa", email="ewa@example.test")
+    bridge_db.user("off", email="off@example.test")
+    bridge_db.execute("UPDATE users SET disabled_at = CURRENT_TIMESTAMP(6), is_active = 0 WHERE username = 'off'")
+    signed_in, person = bridge_http.client(), bridge_http.client()
+    assert signed_in.sign_in("ewa").status == 200
+    person.get("auth_state")
+    answers = [person.post("password_forgotten", {"email": address}) for address in ("nobody@example.test", "off@example.test", "ewa@example.test")]
+    assert [(answer.status, answer.json) for answer in answers] == [(200, {"success": True})] * 3
+    (letter,) = bridge_php.mail()
+    token = _token(letter, "password")
+    minutes = bridge_db.value("SELECT TIMESTAMPDIFF(MINUTE, CURRENT_TIMESTAMP(6), expires_at) FROM user_activation_tokens WHERE user_id = %s", (ewa,))
+    assert 28 <= minutes <= 30
+    bridge_db.insert("user_two_factor", user_id=ewa, secret_ciphertext="x", pending_since=1, enabled_at=1)
+    assert person.post("password_link", {"token": token, "password": "calkiem nowe haslo", "password_confirm": "calkiem nowe haslo"}).status == 200
+    assert signed_in.get("session").status == 401
+    assert person.post("login", {"username": "ewa", "password": TEST_PASSWORD}).status == 401
+    assert person.post("login", {"username": "ewa", "password": "calkiem nowe haslo"}).json["two_factor"]
 
 
 def test_the_operators_new_link_ends_the_one_before(bridge_http, bridge_db, bridge_php) -> None:

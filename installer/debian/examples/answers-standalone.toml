@@ -1,31 +1,31 @@
-# Plik odpowiedzi: „Własna domena” (S), ten komputer ma publiczny adres i własną nazwę.
+# Answers: your own domain (S), a computer with a public address and a name of its own.
 #
-#   sudo bash zainstaluj-debian.sh --answers installer/debian/examples/answers-standalone.toml
-#        bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-standalone.toml
+#   sudo bash install-debian.sh --answers installer/debian/examples/answers-standalone.toml
+#        bash install-debian.sh --dry-run --answers installer/debian/examples/answers-standalone.toml
 #
-# Hasła administratora w tym pliku się nie podaje: admin.password_file (plik z chmod 600,
-# hasło w pierwszej linii) albo zmienna środowiskowa TRYHACKX_ADMIN_PASSWORD - wtedy
-# sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD bash zainstaluj-debian.sh ... (sudo czyści środowisko).
+# The administrator's password does not go into this file: use admin.password_file (a file with chmod 600, the password on its
+# first line) or the variable TRYHACKX_ADMIN_PASSWORD, and then
+# sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD bash install-debian.sh ... (sudo clears the environment).
 
 flow = "install"
-language = "pl"
+# language = "en"                     # en or pl; without this line the language of the system
 
 [access]
 mode = "direct"                       # S
-host_name = "media.example.org"       # rekord DNS tej nazwy ma wskazywać na ten serwer
-certificate = "letsencrypt"           # letsencrypt | selfsigned (tymczasowy) | files (własne pliki)
+host_name = "media.example.org"       # the DNS record of this name has to point at this server
+certificate = "letsencrypt"           # letsencrypt | selfsigned (a temporary one) | files (your own)
 acme_email = "admin@example.org"
-acme_agree_tos = true                 # akceptacja regulaminu Let's Encrypt (https://letsencrypt.org/repository/)
+acme_agree_tos = true                 # consent to the terms of Let's Encrypt (https://letsencrypt.org/repository/)
 # certificate = "files"
 # certificate_file = "/etc/ssl/media/fullchain.pem"
 # key_file = "/etc/ssl/media/privkey.pem"
 
 [[folders]]
-path = "/srv/media/muzyka"
+path = "/srv/media/music"
 kind = "music"
 
 [[folders]]
-path = "/srv/media/filmy"
+path = "/srv/media/films"
 kind = "movies"
 
 [admin]
@@ -33,10 +33,10 @@ username = "jan"
 email = "jan@example.org"
 
 [firewall]
-manage = true                         # ufw: SSH, 80 i 443 otwarte, reszta zamknięta
-# extra_ports = ["8080/tcp"]          # inne usługi tego serwera, które mają zostać osiągalne
+manage = true                         # ufw: SSH, 80 and 443 open, the rest closed
+# extra_ports = ["8080/tcp"]          # other services of this server that should stay reachable
 
 [options]
-fail2ban = true                       # ban w zaporze po serii nieudanych logowań
+fail2ban = true                       # a ban in the firewall after a series of failed sign-ins
 start_scan = true
-title_lookup = true                   # pytaj filmweb.pl o gatunki i lata filmów: raz na dobę wysyła tytuły z nazw plików, nic o osobach
+title_lookup = true                   # ask filmweb.pl for genres and years of films: once a day it sends titles from file names, nothing about people

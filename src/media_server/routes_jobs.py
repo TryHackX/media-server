@@ -16,8 +16,10 @@ import pymysql
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
-from .catalog import scan_catalog
+from .backup import BackupError, make_backup, ready
+from .catalog import Part, scan_catalog
 from .config import PROJECT_ROOT, AppConfig
+from .health import service_health
 from .metadata_worker import run_metadata_worker
 from .probe import ffprobe_for
 from .stats import summarise, thinned
@@ -30,6 +32,16 @@ NO_SUBTITLE_JOB = {
     "state": "idle", "finished": True, "total_files": 0, "processed_files": 0, "generated_tracks": 0, "cached_tracks": 0,
     "skipped_files": 0, "errors": 0, "current_file": "", "picture_tracks": 0,
 }
+
+
+# The bridge gives a job eight seconds to answer (MediaService in PHP).
+_FOLDER_PATIENCE_SECONDS = 5.0
+_READ_AFTER_A_SCAN = 500
+
+
+def _is_a_folder(path: str) -> bool:
+    """A place inside a source, written the way the catalogue writes it."""
+    return 0 < len(path) <= 4096 and "\\" not in path and not {"", ".", ".."} & set(path.split("/"))
 
 
 def internal_api_key(config: AppConfig) -> str:
@@ -66,25 +78,18 @@ def job_routes(app: FastAPI, config: AppConfig) -> APIRouter:
     router = APIRouter()
 
     def start(name: str, work: Callable[[], Any], **told: Any) -> Response:
-        """Run a job in a thread of its own, unless one of that name is at it."""
-        jobs: dict[str, asyncio.Task] = app.state.jobs
-        if name in jobs and not jobs[name].done():
+        if app.state.jobs.start(name, work, **told) is None:
             return JSONResponse({"status": "already_running", **told}, status_code=409)
-
-        def finished(task: asyncio.Task) -> None:
-            if jobs.get(name) is task:
-                del jobs[name]
-            if not task.cancelled() and (error := task.exception()) is not None:
-                event = name.partition(":")[0].replace("-", "_")
-                LOGGER.error(f"{event.replace('_', ' ')} failed", extra={"event": f"{event}_failed", "error": str(error), **told})
-
-        jobs[name] = asyncio.create_task(asyncio.to_thread(work), name=name)
-        jobs[name].add_done_callback(finished)
         return JSONResponse({"status": "started", **told}, status_code=202)
+
+    def read_what_is_new() -> None:
+        start("metadata-worker", lambda: run_metadata_worker(
+            database=config.database, roots=config.roots, limit=_READ_AFTER_A_SCAN, timeout_seconds=30.0, ffprobe_path=ffprobe_for(config.stereo.ffmpeg_path)))
 
     @router.post("/v1/catalog-scan")
     async def start_catalog_scan(request: Request) -> Response:
-        payload = await job_payload(request, config)
+        """A whole source, in the background; or one ``folder`` of it, whose answer is waited for as long as the bridge has patience."""
+        payload = await job_payload(request, config, limit=16384)
         root_slug = payload.get("root")
         root_kind = payload.get("kind")
         if not isinstance(root_slug, str) or root_slug not in config.roots:
@@ -95,8 +100,12 @@ def job_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         metadata_enabled = payload.get("metadata", True)
         if not isinstance(metadata_enabled, bool):
             raise HTTPException(status_code=422, detail="Invalid metadata flag")
+        folder = payload.get("folder")
+        if folder is not None and (not isinstance(folder, str) or not _is_a_folder(folder)):
+            raise HTTPException(status_code=422, detail="Invalid folder")
+        name = f"catalog-scan:{root_slug}"
         # A scan that would hide most of a library is only ever allowed from the command line, by somebody who has read its report.
-        return start(f"catalog-scan:{root_slug}", lambda: scan_catalog(
+        answer = start(name, lambda: scan_catalog(
             database=config.database,
             root_slug=root_slug,
             root_path=config.roots[root_slug],
@@ -105,7 +114,43 @@ def job_routes(app: FastAPI, config: AppConfig) -> APIRouter:
             metadata_enabled=metadata_enabled,
             batch_size=batch_size,
             allow_mass_missing=False,
+            part=None if folder is None else Part(whole=frozenset({folder})),
         ), root=root_slug)
+        if folder is None or answer.status_code != 202:
+            return answer
+        job = app.state.jobs.running[name]
+        job.add_done_callback(lambda done: read_what_is_new() if not done.cancelled() and done.exception() is None and done.result()["metadata_jobs"] else None)
+        await asyncio.wait({job}, timeout=_FOLDER_PATIENCE_SECONDS)
+        if not job.done():
+            return answer
+        if job.exception() is not None:
+            return JSONResponse({"status": "failed", "root": root_slug})
+        return JSONResponse({"status": "completed", "root": root_slug, **{key: job.result()[key] for key in ("new", "updated", "moved", "missing")}})
+
+    @router.post("/v1/stats/backup")
+    async def backup(request: Request) -> Response:
+        """``start`` one, or say how it goes; the panel asks again until it is over."""
+        payload = await job_payload(request, config)
+        status: dict[str, Any] = app.state.backup_status
+        if payload.get("operation") == "start" and ready(config) and status["state"] != "running":
+            status.update(state="running", reason=None)
+
+            def work() -> None:
+                try:
+                    make_backup(config)
+                except Exception as error:
+                    status.update(state="failed", reason=error.note if isinstance(error, BackupError) else f"Kopia się nie udała\t{error}")
+                    raise
+                status.update(state="done")
+
+            app.state.jobs.start("backup", work)
+        return JSONResponse({"ready": ready(config), **status})
+
+    @router.post("/v1/stats/health")
+    async def health(request: Request) -> Response:
+        await job_payload(request, config)
+        # A disk that does not answer would hold the question; the bridge then says that the service is silent.
+        return JSONResponse(await asyncio.to_thread(service_health, config, dict(app.state.library_watch.states)))
 
     @router.post("/v1/metadata-worker")
     async def start_metadata_worker(request: Request) -> Response:

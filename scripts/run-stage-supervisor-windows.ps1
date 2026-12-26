@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'say-windows.ps1')
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $MediaPython = Join-Path $ProjectRoot '.venv\Scripts\python.exe'
 if (-not $ConfigPath) {
@@ -16,6 +17,7 @@ if (-not $ConfigPath) {
 $ConfigPath = [IO.Path]::GetFullPath($ConfigPath)
 
 $LogPath = Join-Path $ProjectRoot 'logs\supervisor.log'
+$LockPath = Join-Path $ProjectRoot 'logs\supervisor.lock'
 $UpdateMarker = Join-Path $ProjectRoot 'config\installer.update.json'
 $Utf8 = New-Object Text.UTF8Encoding $false
 
@@ -29,15 +31,33 @@ function Write-Log {
 }
 
 trap {
-    Write-Log "Nadzorca zakonczony bledem: $($_.Exception.Message)"
+    Write-Log (Say "Nadzorca zakonczony bledem: $($_.Exception.Message)" "The supervisor ended with an error: $($_.Exception.Message)")
     exit 1
 }
 
 if (-not (Test-Path -LiteralPath $MediaPython -PathType Leaf)) {
-    throw "Brak srodowiska Pythona ($MediaPython). Uruchom Zainstaluj.cmd i wybierz Napraw."
+    throw (Say "Brak srodowiska Pythona ($MediaPython). Uruchom Install.cmd i wybierz Napraw." "There is no Python environment ($MediaPython). Run Install.cmd and choose Repair.")
 }
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
-    throw "Brak prywatnej konfiguracji: $ConfigPath"
+    throw (Say "Brak prywatnej konfiguracji: $ConfigPath" "The private configuration is missing: $ConfigPath")
+}
+
+# Two supervisors would start two services on one port. The second one waits, and takes over when the first ends, with a signed-out session for example.
+New-Item -ItemType Directory -Path (Split-Path -Parent $LockPath) -Force | Out-Null
+$SharingViolation = 0x80070020
+$Lock = $null
+$Waiting = $false
+while (-not $Lock) {
+    try {
+        $Lock = [IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch {
+        if ($_.Exception.GetBaseException().HResult -ne $SharingViolation) { throw }
+        if (-not $Waiting) {
+            $Waiting = $true
+            Write-Log (Say 'Usluga ma juz nadzorce. Ten poczeka, az tamten skonczy.' 'The service has a supervisor already. This one waits until that one ends.')
+        }
+        Start-Sleep -Seconds 2
+    }
 }
 
 function Test-UpdateInProgress {
@@ -52,7 +72,7 @@ function Write-Check {
     try {
         $check = Start-Process -FilePath $MediaPython -ArgumentList ('-m media_server --config "' + $ConfigPath + '" check') -WorkingDirectory $ProjectRoot `
             -NoNewWindow -Wait -PassThru -RedirectStandardOutput $output -RedirectStandardError $errors
-        Write-Log "Sprawdzenie konfiguracji: kod $($check.ExitCode)"
+        Write-Log (Say "Sprawdzenie konfiguracji: kod $($check.ExitCode)" "The check of the configuration: code $($check.ExitCode)")
         foreach ($Line in @(Get-Content -LiteralPath $errors -Encoding UTF8) + @(Get-Content -LiteralPath $output -Encoding UTF8)) {
             if ($Line) { Write-Log "    $Line" }
         }
@@ -295,7 +315,7 @@ $Checked = $false
 
 while ($true) {
     if (Test-UpdateInProgress) {
-        Write-Log 'Trwa aktualizacja: usluga ruszy, gdy sie skonczy.'
+        Write-Log (Say 'Trwa aktualizacja: usluga ruszy, gdy sie skonczy.' 'An update is running: the service starts when it ends.')
         while (Test-UpdateInProgress) { Start-Sleep -Seconds 2 }
     }
     $StartedAt = Get-Date
@@ -303,10 +323,10 @@ while ($true) {
     $ServiceProcess = Get-Process -Id $ServiceProcessId -ErrorAction Stop
     # Without a handle taken now Windows does not give the exit code later.
     $null = $ServiceProcess.Handle
-    Write-Log "Usluga uruchomiona (PID $ServiceProcessId)"
+    Write-Log (Say "Usluga uruchomiona (PID $ServiceProcessId)" "The service has started (PID $ServiceProcessId)")
     $ServiceProcess.WaitForExit()
     $ServiceExitCode = $ServiceProcess.ExitCode
-    Write-Log "Usluga zakonczona, kod $ServiceExitCode"
+    Write-Log (Say "Usluga zakonczona, kod $ServiceExitCode" "The service has ended, code $ServiceExitCode")
     $StoppedAt = Get-Date
     $RuntimeSeconds = ($StoppedAt - $StartedAt).TotalSeconds
 
@@ -323,7 +343,7 @@ while ($true) {
     }
 
     if ($Failures.Count -ge $MaximumRapidFailures) {
-        Write-Log "Usluga zakonczyla sie $($Failures.Count) razy w ciagu $FailureWindowMinutes minut. Nadzorca konczy prace."
+        Write-Log (Say "Usluga zakonczyla sie $($Failures.Count) razy w ciagu $FailureWindowMinutes minut. Nadzorca konczy prace." "The service ended $($Failures.Count) times in $FailureWindowMinutes minutes. The supervisor stops trying.")
         exit 1
     }
 

@@ -18,6 +18,7 @@ from media_tools import ticket
 import media_server.app as app_module
 from media_server import disks, grants, paths, routes_compat, routes_files, routes_jobs, slots
 from media_server.app import create_app
+from media_server.catalog import Part
 from media_server.config import AppConfig, StereoConfig
 from media_server.ffmpeg_process import StereoTranscodeError
 from media_server.paths import ResolvedItem
@@ -449,11 +450,11 @@ def test_an_archive_goes_on_without_a_file_that_is_gone(app_config: AppConfig, m
         partial = client.get(f"/v1/archives/{archive('one.txt', 'deleted.txt', 'two.txt', 'now-a-folder.txt')}")
         assert partial.status_code == 200
         with zipfile.ZipFile(io.BytesIO(partial.content)) as packed:
-            assert packed.namelist() == ["album/one.txt", "album/two.txt", "_BRAKUJACE-PLIKI.txt"]
+            assert packed.namelist() == ["album/one.txt", "album/two.txt", "_MISSING-FILES.txt"]
             assert packed.read("album/two.txt") == b"two"
-            note = packed.read("_BRAKUJACE-PLIKI.txt").decode("utf-8")
+            note = packed.read("_MISSING-FILES.txt").decode("utf-8")
         # The person who opens the archive is told what it should have held, by the names they know.
-        assert "Brakujące pliki: 2" in note and "- album/deleted.txt" in note and "- album/now-a-folder.txt" in note
+        assert "brakujące pliki: 2" in note and "- album/deleted.txt" in note and "- album/now-a-folder.txt" in note
         assert str(media_root) not in note
 
         head = client.head(f"/v1/archives/{archive('one.txt', 'deleted.txt')}")
@@ -695,3 +696,28 @@ def test_a_disk_that_does_not_answer_holds_back_only_its_own_files(
             assert answers == [status] * 40
     finally:
         awake.set()
+
+
+@pytest.mark.parametrize("folder", ["", "/Album", "../obok", "Album//CD", "Album\\CD", "a/./b", 5, "x" * 4097])
+def test_a_folder_to_scan_is_a_place_inside_the_source(app_config: AppConfig, monkeypatch, folder: object) -> None:
+    monkeypatch.setattr(routes_jobs, "scan_catalog", lambda **_kwargs: pytest.fail("the scan began"))
+    with TestClient(create_app(app_config)) as client:
+        answer = client.post("/v1/catalog-scan", json={"root": "music", "kind": "music", "folder": folder}, headers={"X-Media-Internal-Key": routes_jobs.internal_api_key(app_config)})
+    assert answer.status_code == 422
+
+
+def test_what_a_folder_brought_is_read_at_once(app_config: AppConfig, monkeypatch) -> None:
+    read = threading.Event()
+    asked: list[object] = []
+
+    def scan(**options):
+        asked.append(options["part"])
+        return {"new": 1, "updated": 0, "moved": 0, "missing": 0, "metadata_jobs": 1}
+
+    monkeypatch.setattr(routes_jobs, "scan_catalog", scan)
+    monkeypatch.setattr(routes_jobs, "run_metadata_worker", lambda **_kwargs: read.set())
+    with TestClient(create_app(app_config)) as client:
+        answer = client.post("/v1/catalog-scan", json={"root": "music", "kind": "music", "folder": "Album/CD 2"}, headers={"X-Media-Internal-Key": routes_jobs.internal_api_key(app_config)})
+        assert (answer.status_code, answer.json()["status"], answer.json()["new"]) == (200, "completed", 1)
+        assert read.wait(10), "nowy plik czeka z opisem do nocy"
+    assert asked == [Part(whole=frozenset({"Album/CD 2"}))]

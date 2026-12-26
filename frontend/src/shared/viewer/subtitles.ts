@@ -1,6 +1,6 @@
 import { el } from "../dom";
 import { t } from "../i18n";
-import { subtitlePicturesUrl, subtitlePictureUrl, subtitleUrl } from "./addresses";
+import { shiftedStart, subtitlePicturesUrl, subtitlePictureUrl, subtitleUrl } from "./addresses";
 import { compatibleTrackLabel, type CompatibleTrack } from "./tracks";
 
 /** A picture that fails this soon after a new ticket is not there at all. */
@@ -46,6 +46,9 @@ interface SubtitledFilm {
 export class FilmSubtitles {
   /** The track the viewer chose; none below zero. */
   public chosen = -1;
+  /** By how many seconds they come later than the file says, or earlier below zero. */
+  public shift = 0;
+  private moving = 0;
   /** Bumped by every change: what was asked for before it is not shown any more. */
   private revision = 0;
   private abort: AbortController | null = null;
@@ -58,6 +61,14 @@ export class FilmSubtitles {
   private askAgain = 0;
 
   public constructor(private readonly film: SubtitledFilm) {}
+
+  /** Moves what is on screen. Text is read again once the presses are over; a picture has only its clock to follow. */
+  public move(video: HTMLVideoElement, shift: number): void {
+    this.shift = shift;
+    window.clearTimeout(this.moving);
+    if (this.cues) this.cueIndex = -2;
+    else this.moving = window.setTimeout(() => void this.show(video), 300);
+  }
 
   /** Shows the chosen track over this video, or nothing when none is chosen. */
   public async show(video: HTMLVideoElement): Promise<void> {
@@ -78,8 +89,8 @@ export class FilmSubtitles {
     this.film.say("working", t("Przygotowywanie napisów… Film odtwarza się dalej."));
     try {
       const chosen = this.chosen;
-      const offset = this.film.offset();
-      const response = await this.film.ask((source) => subtitleUrl(source, chosen, offset), abortController.signal);
+      const { start, late } = shiftedStart(this.film.offset(), this.shift);
+      const response = await this.film.ask((source) => subtitleUrl(source, chosen, start), abortController.signal);
       if (!response.ok) throw new Error(`subtitle ${response.status}`);
       const content = await response.text();
       if (!content.trimStart().startsWith("WEBVTT")) throw new Error("invalid WebVTT");
@@ -93,6 +104,11 @@ export class FilmSubtitles {
       element.default = true;
       element.src = objectUrl;
       element.addEventListener("load", () => {
+        for (const cue of late > 0 ? Array.from(element.track.cues ?? []) : []) {
+          // The end first: a line may not end before it begins.
+          cue.endTime += late;
+          cue.startTime += late;
+        }
         element.track.mode = "showing";
         this.film.ready();
       }, { once: true });
@@ -110,6 +126,7 @@ export class FilmSubtitles {
   /** Takes them down, and gives up whatever was on its way. */
   public clear(video: HTMLVideoElement): void {
     this.revision += 1;
+    window.clearTimeout(this.moving);
     this.abort?.abort();
     this.abort = null;
     for (const textTrack of Array.from(video.textTracks)) {
@@ -178,7 +195,7 @@ export class FilmSubtitles {
     const overlay = this.overlay;
     if (!cues || !overlay) return;
     const source = this.film.source();
-    const index = cueAt(cues, this.film.position());
+    const index = cueAt(cues, this.film.position() - this.shift);
     if (index === this.cueIndex) return;
     this.cueIndex = index;
     if (index < 0) {

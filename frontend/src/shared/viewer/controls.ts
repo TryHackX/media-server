@@ -36,6 +36,9 @@ export interface SteeredFilm {
   /** The subtitles' track; none below zero. */
   subtitles(): number;
   chooseSubtitles(track: number): void;
+  /** By how many seconds the subtitles are moved: later above zero. */
+  shift(): number;
+  shiftSubtitles(seconds: number): void;
   setVolume(level: number): void;
   info(): CompatibleInfo | null;
   learn(info: CompatibleInfo): void;
@@ -381,6 +384,32 @@ export function filmControls(film: SteeredFilm, item: MediaItem, video: HTMLVide
   return el("div", { className: "viewer-controls" }, primary, tracks);
 }
 
+const MOST_SHIFT = 600;
+
+/** "Earlier" and "later" for subtitles made for another release of the film; the number between them puts them back. */
+function subtitleMover(film: SteeredFilm): { element: HTMLElement; sync(): void } {
+  const step = (seconds: number, label: string, text: string): HTMLElement => {
+    const button = el("button", { className: "player-control viewer-tracks__step", attrs: { type: "button", "aria-label": label, title: label }, text });
+    button.addEventListener("click", () => set(film.shift() + seconds));
+    return button;
+  };
+  const back = el("button", { className: "viewer-tracks__shift", attrs: { type: "button", title: t("Przywróć czas z pliku") } });
+  back.addEventListener("click", () => set(0));
+  const element = el("div", { className: "viewer-tracks__mover", attrs: { role: "group", "aria-label": t("Przesunięcie napisów") } },
+    step(-0.5, t("Napisy wcześniej o pół sekundy"), "−"), back, step(0.5, t("Napisy później o pół sekundy"), "+"));
+  const sync = (): void => {
+    const shift = film.shift();
+    element.classList.toggle("hidden", film.subtitles() < 0);
+    back.textContent = t("{seconds} s", { seconds: `${shift > 0 ? "+" : shift < 0 ? "−" : ""}${Math.abs(shift).toLocaleString(document.documentElement.lang || "pl", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}` });
+  };
+  const set = (shift: number): void => {
+    film.shiftSubtitles(Math.max(-MOST_SHIFT, Math.min(MOST_SHIFT, Math.round(shift * 2) / 2)));
+    sync();
+  };
+  sync();
+  return { element, sync };
+}
+
 /** The two lists under the bar: the sound and the subtitles. */
 function trackSelectors(film: SteeredFilm, info: CompatibleInfo): HTMLElement[] {
   const audio = el("select", { className: "input input--compact", attrs: { "aria-label": t("Ścieżka dźwiękowa") } });
@@ -411,12 +440,15 @@ function trackSelectors(film: SteeredFilm, info: CompatibleInfo): HTMLElement[] 
     subtitles.append(option);
   }
   subtitles.disabled = subtitles.options.length <= 1;
+  const moved = subtitleMover(film);
   subtitles.addEventListener("change", () => {
     film.chooseSubtitles(Number(subtitles.value));
+    moved.sync();
   });
   return [
     el("label", {}, icon("volume"), audio),
     el("label", {}, icon("file"), subtitles),
+    moved.element,
     el("p", { className: "viewer-tracks__note", text: subtitleNote(info.subtitle_tracks) })
   ];
 }

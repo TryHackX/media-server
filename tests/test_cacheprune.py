@@ -75,6 +75,8 @@ def _fill(config: AppConfig) -> dict[str, Path]:
     return {
         # thumbnails
         "thumb_current": _aged(thumbs / current, OLD),
+        "thumb_current_small": _aged(thumbs / thumbnails.small_name(current), OLD),
+        "thumb_stale_small": _aged(thumbs / ("thumb_" + "a" * 40 + ".small.jpg"), OLD),
         "thumb_former": _aged(thumbs / film_former, OLD),
         "thumb_second": _aged(thumbs / film_second, OLD),
         "thumb_no_picture": _aged(thumbs / missing, OLD),
@@ -113,7 +115,7 @@ def _fill(config: AppConfig) -> dict[str, Path]:
     }
 
 
-STALE = {"thumb_stale", "thumb_stale_marker", "thumb_by_name", "thumb_half_written", "pictures_stale",
+STALE = {"thumb_stale", "thumb_stale_small", "thumb_stale_marker", "thumb_by_name", "thumb_half_written", "pictures_stale",
          "pictures_killed_render", "vtt_stale", "vtt_half_written", "audio_stale", "audio_half_written", "filmweb_old"}
 
 
@@ -123,13 +125,13 @@ def test_a_report_names_what_is_stale_and_deletes_nothing(library: AppConfig) ->
     assert report["mode"] == "dry-run" and report["status"] == "ok"
     assert report["catalogue_files"] == 4 and report["not_on_disk"] == 0
     caches = report["caches"]
-    assert (caches["thumbnails"]["entries"], caches["thumbnails"]["stale"], caches["thumbnails"]["kept_as_recent"]) == (8, 4, 1)
+    assert (caches["thumbnails"]["entries"], caches["thumbnails"]["stale"], caches["thumbnails"]["kept_as_recent"]) == (10, 5, 1)
     assert (caches["pictures"]["entries"], caches["pictures"]["stale"], caches["pictures"]["kept_as_recent"]) == (4, 2, 1)
     assert (caches["subtitles"]["entries"], caches["subtitles"]["stale"], caches["subtitles"]["kept_as_recent"]) == (4, 2, 1)
     assert (caches["audio"]["entries"], caches["audio"]["stale"], caches["audio"]["kept_as_recent"]) == (3, 2, 1)
     assert (caches["filmweb"]["entries"], caches["filmweb"]["stale"]) == (2, 1)
     assert all(cache["removed"] == 0 for cache in caches.values())
-    assert caches["pictures"]["stale_bytes"] == 6 and caches["thumbnails"]["stale_bytes"] == 4
+    assert caches["pictures"]["stale_bytes"] == 6 and caches["thumbnails"]["stale_bytes"] == 5
     assert placed["thumb_stale"].name in caches["thumbnails"]["examples"]
     assert all(path.exists() for name, path in placed.items() if name != "thumb_film_current_absent")
 
@@ -139,7 +141,7 @@ def test_applied_it_removes_exactly_the_stale_entries(library: AppConfig) -> Non
     report = prune_caches(config=library, apply=True)
     assert report["mode"] == "apply" and report["status"] == "ok"
     assert {name: cache["removed"] for name, cache in report["caches"].items()} == {
-        "thumbnails": 4, "pictures": 2, "subtitles": 2, "audio": 2, "filmweb": 1,
+        "thumbnails": 5, "pictures": 2, "subtitles": 2, "audio": 2, "filmweb": 1,
     }
     gone = {name for name, path in placed.items() if not path.exists()} - {"thumb_film_current_absent"}
     assert gone == STALE

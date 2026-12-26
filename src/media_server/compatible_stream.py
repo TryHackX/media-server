@@ -38,6 +38,10 @@ class CompatibleProcessRegistry:
         self._processes: dict[str, tuple[int, asyncio.subprocess.Process]] = {}
         self._leases: dict[str, tuple[int, Any]] = {}
 
+    def __bool__(self) -> bool:
+        """Whether a film is being converted for somebody right now."""
+        return bool(self._processes)
+
     async def begin(self, stream_id: str) -> int:
         previous: asyncio.subprocess.Process | None = None
         previous_lease: Any | None = None

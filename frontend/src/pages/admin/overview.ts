@@ -4,6 +4,7 @@ import { t, tn } from "../../shared/i18n";
 import { icon, type IconName } from "../../shared/icons";
 import type { AdminData } from "../../shared/types";
 import { isPending } from "./accounts";
+import { healthPanel } from "./health";
 import { metric, sectionHeading, sectionPanel, type Section } from "./parts";
 
 type CatalogRow = AdminData["catalog"][number];
@@ -50,6 +51,7 @@ function schemaNotice(schema: AdminData["schema"]): HTMLElement | null {
 
 export function overviewSection(data: AdminData): Section {
   const element = el("div", { className: "stack" });
+  const health = healthPanel(data);
   const update = ({ users, catalog, schema, notices = [] }: AdminData): void => {
     const active = users.filter((user) => Boolean(Number(user.is_active))).length;
     const pending = users.filter(isPending).length;
@@ -64,6 +66,7 @@ export function overviewSection(data: AdminData): Section {
         metric("check", active, tn(active, { one: "aktywne", few: "aktywne", many: "aktywnych" })),
         metric("history", pending, tn(pending, { one: "oczekujące", few: "oczekujące", many: "oczekujących" })),
         metric("admin", admins, tn(admins, { one: "administrator", few: "administratorzy", many: "administratorów" }))),
+      health,
       sectionPanel(
         sectionHeading(t("Biblioteka"), t("Stan katalogu"), tn(items, {
           one: "{count} pozycja po ostatnim zakończonym skanie.",

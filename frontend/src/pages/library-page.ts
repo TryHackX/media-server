@@ -1,5 +1,6 @@
 import {
   ApiError,
+  checkFolder,
   createArchiveTransfer,
   createCollectionArchive,
   createDirectoryArchive,
@@ -7,6 +8,7 @@ import {
   failureText,
   getCollections,
   getLibraryItem,
+  getQueuePage,
   moveCollectionItem,
   setCollectionItems
 } from "../shared/api";
@@ -17,11 +19,12 @@ import { formatCount } from "../shared/format";
 import { icon } from "../shared/icons";
 import { t, tn } from "../shared/i18n";
 import { MediaViewer } from "../shared/media-viewer";
-import { can, canAccessLibrary, canEditMetadata } from "../shared/permissions";
+import { can, canAccessLibrary, canEditMetadata, isAdministrator } from "../shared/permissions";
 import { renamePlace } from "../shared/places";
 import { sameListing } from "../shared/player-state";
 import { playSource } from "../shared/queue-loaders";
 import { mountShell, openMetadataEditor } from "../shared/shell";
+import { editAlbum } from "../shared/album-editor";
 import { showToast } from "../shared/toast";
 import type { ArchiveTransfer, CollectionPage, EmptyLibrary, ItemEdited, LibraryDirectory, LibraryKind, LibraryPage, MediaItem, QueueSourceState as QueueSource, UserCollection } from "../shared/types";
 import { editedCard, folderCard, itemCard, morePlaylistsCard, playlistCard, type CardContext } from "./library/cards";
@@ -76,6 +79,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     rate: can(session, "can_rate"),
     favorite: can(session, "can_favorite"),
     collections: can(session, "can_create_collections"),
+    scan: isAdministrator(session),
     share: can(session, "can_share"),
     editTags: canEditMetadata(session),
     guestLinks: session.settings.guest_links_enabled === true,
@@ -409,6 +413,45 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     }
   };
 
+  const correctFolder = async (folder: LibraryDirectory): Promise<void> => {
+    try {
+      const tracks: MediaItem[] = [];
+      for (let more = true; more && tracks.length < 1000;) {
+        const page = await getQueuePage(folder.id, { offset: tracks.length });
+        tracks.push(...page.items);
+        more = page.items.length > 0 && tracks.length < page.total;
+      }
+      if (tracks.length === 0) showToast(t("Ten folder nie zawiera utworów."), "error");
+      else if (tracks.length >= 1000) showToast(t("Ten folder ma ponad 1000 utworów. Popraw opisy w folderach pod nim."), "error");
+      else editAlbum(folder.name, tracks, () => void load(false));
+    } catch (error) {
+      showToast(failureText(error, t("Nie udało się wczytać utworów folderu.")), "error");
+    }
+  };
+
+  const lookAtFolder = async (folder: LibraryDirectory): Promise<void> => {
+    showToast(t("Sprawdzam folder „{name}”…", { name: folder.name }));
+    try {
+      const found = await checkFolder(options.kind, folder.id);
+      const changes = [
+        found.new ? t("nowe: {count}", { count: formatCount(found.new) }) : "",
+        found.updated ? t("zmienione: {count}", { count: formatCount(found.updated) }) : "",
+        found.moved ? t("przeniesione: {count}", { count: formatCount(found.moved) }) : "",
+        found.missing ? t("zniknęły: {count}", { count: formatCount(found.missing) }) : ""
+      ].filter(Boolean).join(", ");
+      if (found.status === "failed") showToast(t("Nie udało się sprawdzić folderu. Powód jest w panelu, w Indeksowaniu."), "error");
+      else if (found.status === "already_running") showToast(t("Skan tej biblioteki już trwa. Spróbuj za chwilę."), "error");
+      else if (found.status === "started") showToast(t("Folder jest duży, więc sprawdza się w tle. Zmiany pojawią się tu za chwilę."));
+      else if (changes === "") showToast(t("Folder „{name}” sprawdzony, nic się nie zmieniło.", { name: folder.name }), "success");
+      else {
+        showToast(t("Folder „{name}” sprawdzony: {changes}.", { name: folder.name, changes }), "success");
+        await load(false);
+      }
+    } catch (error) {
+      showToast(failureText(error, t("Nie udało się sprawdzić folderu.")), "error");
+    }
+  };
+
   // --- The grid --------------------------------------------------------------------------------------
   const previews = createPreviews();
   const cards: CardContext = {
@@ -430,6 +473,8 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     },
     addToCollection,
     addFolder: (folder) => openCollectionPicker(options.kind, { kind: options.kind, directory_id: folder.id }),
+    checkFolder: (folder) => void lookAtFolder(folder),
+    editAlbum: (folder) => void correctFolder(folder),
     // The card it was opened from may have been drawn anew by then, so the focus has nowhere to go back to.
     editTags: (item) => openMetadataEditor(item, () => {
       if (!grid.contains(document.activeElement)) grid.querySelector<HTMLElement>(`[data-media-id="${item.id}"] .media-card__more`)?.focus({ preventScroll: true });

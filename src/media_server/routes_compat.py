@@ -126,13 +126,18 @@ async def _release_stream(
     await lease.release()
 
 
+def beside(track: dict[str, Any]) -> bool:
+    """Text of a file that lies beside the film."""
+    return track.get("source") == "external" and bool(track.get("supported")) and not track.get("image")
+
+
 def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
     router = APIRouter()
 
-    async def opened(token: str) -> tuple[TransferGrant, ResolvedItem]:
+    async def opened(token: str, *also: str) -> tuple[TransferGrant, ResolvedItem]:
         """The film every route here is about."""
         grant = open_token(token, config)
-        require_use(grant, "file", "compat")
+        require_use(grant, "file", "compat", *also)
         source = await granted_file(grant, config, app.state.disks)
         if config.stereo.ffmpeg_path is None:
             raise HTTPException(status_code=503, detail="Compatibility mode is not configured")
@@ -140,8 +145,12 @@ def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
 
     @router.get("/v1/stereo-info/{token}")
     async def compatible_stereo_info(token: str) -> Response:
-        _grant, source = await opened(token)
-        return JSONResponse(await probe_media_info(source, config.stereo), headers={"Cache-Control": "private, no-store"})
+        grant, source = await opened(token, "subs")
+        info = await probe_media_info(source, config.stereo)
+        if grant.uses == {"subs"}:
+            # For a film played as it is: the text files beside it, which cost nothing. What is inside the film would have to be read out of all of it.
+            info = {"audio_tracks": [], "subtitle_tracks": [track for track in info.get("subtitle_tracks", []) if beside(track)]}
+        return JSONResponse(info, headers={"Cache-Control": "private, no-store"})
 
     @router.get("/v1/stereo-keyframe/{token}")
     async def compatible_keyframe(token: str, request: Request) -> Response:
@@ -236,11 +245,12 @@ def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
 
     @router.get("/v1/subtitles/{token}")
     async def compatible_subtitles(token: str, request: Request) -> Response:
-        _grant, source = await opened(token)
+        grant, source = await opened(token, "subs")
         subtitle_track = _number(request, "subtitle_track", "-1", int, 0, 63)
         start_seconds = _number(request, "start_seconds", "0", float, 0, _WEEK)
         media_info = await probe_media_info(source, config.stereo)
-        if subtitle_track not in {int(track["index"]) for track in media_info.get("subtitle_tracks", []) if track.get("supported")}:
+        offered = beside if grant.uses == {"subs"} else lambda track: bool(track.get("supported"))
+        if subtitle_track not in {int(track["index"]) for track in media_info.get("subtitle_tracks", []) if offered(track)}:
             raise HTTPException(status_code=422, detail="Subtitle track cannot be converted")
         # A file beside the film is found by the server: a request names a track by its number, and never a file.
         sidecar = await find_external_subtitle(source, media_info, subtitle_track)

@@ -158,3 +158,23 @@ def test_a_file_that_is_gone_is_said_so_and_the_music_plays_on(listener: Viewer)
         assert _state(listener)["button"] == "Pauza" and "/music/" in page.url
     finally:
         (album / "zabrany").rename(album / "02 - Plik.mp3")
+
+
+def test_an_album_described_wrongly_is_corrected_once_and_put_back(listener: Viewer) -> None:
+    page, database = listener.page, listener.site.database
+    database.execute("UPDATE users SET role = 'admin' WHERE username = %s", (page.locator(".user-chip__name").inner_text(),))
+    page.goto(f"{listener.site.url}/music/")
+    card = page.locator(".media-card--folder", has_text="Album").first
+    card.locator(".media-card__more").click()
+    page.get_by_role("menuitem", name="Popraw opisy").click()
+    dialog = page.get_by_role("dialog")
+    assert dialog.get_by_role("button", name="Zapisz zmiany").is_disabled()
+    dialog.get_by_label("Artysta").fill("Zespół Próbny")
+    dialog.get_by_text("→ Zespół Próbny").first.wait_for()
+    assert dialog.get_by_text("→ Zespół Próbny").count() == dialog.locator("li").count() == 8
+    dialog.get_by_role("button", name="Zapisz zmiany").click()
+    page.get_by_text("Poprawiono opisy 8 utworów.").wait_for()
+    corrected = "SELECT COUNT(*) FROM media_metadata_overrides WHERE artist = 'Zespół Próbny'"
+    assert database.value(corrected) == 8
+    page.get_by_role("button", name="Cofnij").click()
+    listener.wait(lambda: database.value(corrected) == 0, "zmiana nie została cofnięta")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,9 +17,10 @@ from .housekeeping import forget_old_traces
 from .loudness import measure_loudness
 from .metadata_worker import MetadataWorkerError, run_metadata_worker
 from .probe import ProbeError, ffprobe_for
+from .thumbnails import make_thumbnails
 from .title_worker import TitleWorkerError, lookups_stopped, run_title_lookups
 
-STEPS: tuple[str, ...] = ("scan", "metadata", "titles", "loudness", "forget")
+STEPS: tuple[str, ...] = ("scan", "metadata", "titles", "thumbnails", "loudness", "forget")
 # Steps a run takes only when they are named.
 OPTIONAL_STEPS: tuple[str, ...] = ("prune",)
 
@@ -38,6 +40,8 @@ _STEP_FAILURES = (
 # app_settings: whether the caches are cleaned every week (absent: yes), and how it went the last time.
 CLEANING_SETTING = "cache_cleaning"
 CLEANING_RESULT = "cache_cleaning_last"
+# When the last whole run ended, and which of its steps failed.
+LAST_RUN = "maintenance_last"
 # A week, for a run that starts a few hours earlier than the last one did.
 _CLEANING_EVERY = timedelta(days=6, hours=12)
 
@@ -89,6 +93,14 @@ def _clean_weekly(config: AppConfig, now: datetime) -> dict[str, Any] | None:
     return report
 
 
+def _remember(config: AppConfig, name: str, value: dict[str, Any]) -> None:
+    with _connect(config.database) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO app_settings (setting_key, setting_value) VALUES (%s, %s) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)",
+            (name, json.dumps(value, ensure_ascii=False)),
+        )
+
+
 def run_maintenance(
     *,
     config: AppConfig,
@@ -100,6 +112,7 @@ def run_maintenance(
     metadata_timeout_seconds: float = 15.0,
     titles_limit: int = 50,
     titles_min_interval: float = 1.2,
+    thumbnail_minutes: float = 30,
     loudness_minutes: float = 60,
 ) -> dict[str, Any]:
     started = time.monotonic()
@@ -193,6 +206,14 @@ def run_maintenance(
             else:
                 record("titles", "ok", root=root_slug, report=report)
 
+    if "thumbnails" in steps and thumbnail_minutes > 0:
+        try:
+            report = make_thumbnails(config, minutes=thumbnail_minutes)
+        except _STEP_FAILURES as failure:
+            record("thumbnails", "failed", error=str(failure))
+        else:
+            record("thumbnails", "ok", report=report)
+
     # After the tags, which spare it the tracks that say how loud they are.
     if "loudness" in steps and loudness_minutes > 0:
         try:
@@ -221,11 +242,16 @@ def run_maintenance(
             if cleaned is not None:
                 record("prune", "ok" if cleaned["status"] == "ok" else "skipped", report=cleaned)
 
-    failed = sum(1 for entry in entries if entry["status"] == "failed")
+    broken = [entry for entry in entries if entry["status"] == "failed"]
+    finished_at = datetime.now(UTC).isoformat(timespec="seconds")
+    if "scan" in steps:
+        # For the card "State of the server". A database that is away has other ways to be noticed.
+        with suppress(pymysql.MySQLError):
+            _remember(config, LAST_RUN, {"at": finished_at, "failed": [f"{entry['step']} {entry.get('root', '')}".strip() for entry in broken]})
     return {
-        "status": "partial" if failed else "ok",
-        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "status": "partial" if broken else "ok",
+        "finished_at": finished_at,
         "seconds": round(time.monotonic() - started, 3),
-        "failed": failed,
+        "failed": len(broken),
         "steps": entries,
     }

@@ -52,7 +52,7 @@ its group.
 
 - A file goes in pieces, one byte range per request. `If-Range` keeps two versions of a file from being glued together.
 - A ZIP is made on the way, without compression and without a temporary file. When a file is missing, or goes missing meanwhile, the archive
-  goes on, and its name is written to `_BRAKUJACE-PLIKI.txt` inside.
+  goes on, and its name is written to `_MISSING-FILES.txt` inside.
 - **A broken download** can be finished by the browser for 12 hours after the ticket ran out (`RESUME_SECONDS`), as long as the file is the
   same.
 - **A refusal** is a sentence and not the end of the page: the page asks with `HEAD` first, and whoever opens the address directly reads one
@@ -60,11 +60,15 @@ its group.
 - **Every source has threads of its own** (`disks.py`). A disk that is silent holds up only itself; after 25 s the answer is `503`.
 - Sending, compatibility mode, thumbnails, subtitles for a viewer and subtitles made in the background each have a limit. One account never
   takes every place, downloads leave two for those who watch, and guests of all links count as one account.
+- **The speed of downloads** (`pace.py`) is limited only when the panel says so. The bridge seals the limit into the ticket, because the service sees
+  neither the settings nor where the visitor is; at home there is none. While anybody watches or listens, limited downloads keep to a half.
 - **Compatibility mode** (`compatible_stream.py`) is FFmpeg sending a film in pieces, in a format the browser knows. A separate observer clears away a
   stream that was left.
 - **Music the browser does not know** (`audio.py`) is converted once to AAC and kept up to the size set. A download is always the original.
 - **A thumbnail** has the digest of the path, of the place of the frame and of the file's size and time in its name, so a replaced film gets a
   new one. An image larger than 300 KB gets a smaller copy.
+- **The address of a thumbnail** stays the same for a whole day (UTC), so a browser fetches each picture once: the ticket begins with the day and
+  its nonce comes from its contents. Every other ticket is new each time.
 - **Cleaning** (`cacheprune.py`) works out the names every file of the library would have and takes the rest for unneeded. It deletes only
   with `--apply`, only what is older than a week, and never more than half without `--allow-mass-delete`.
 
@@ -104,9 +108,21 @@ many streams and downloads it has in the set window. Administrators are not limi
   (`PermissionGroups::opensSource`).
 - A download is reserved with the account's row locked, and only after the ticket is made, so a failed request does not use up the limit.
 - **A guest link** acts as its author, and checks the author's rights on every visit. Its key stands after the `#` in the address, so no log
-  records it.
+  records it. Who knows the password of a link gets a pass to show with every file; twenty wrong ones in a row close the link.
+- **A link that sets a password** works once: for 7 days when an administrator made it, for 30 minutes when it came by mail. Using it signs
+  everybody out of the account and leaves two-factor sign-in as it was.
+- **A change somebody else could have made** (the password, the address, the second factor, an administrator's rights) is told to the owner by mail.
+  `AccountAlerts::watch()` compares the account before with the account after, so it is right whatever way led to the change. A new way to change
+  one of them has to go through it. A letter that does not go out never undoes the change.
 - **Deleting an account** takes everything that belongs to it. General play counts, corrections of the catalogue without a signature and
   entries of the log without an author stay. Switching an account off deletes nothing.
+
+## The state of the server
+
+`GET ?action=admin_health` (`ServerHealth.php`) gives the panel a row for everything that can stop without anybody noticing. What only the
+service can see it is asked for (`POST /v1/stats/health`), and the run at night leaves a word about itself in `app_settings` (`maintenance_last`).
+What cannot be checked is said to be not known, never to be all right. `stage/digest.php`, which the schedule starts every day, writes to the
+administrators about what has been wrong for a day, once, and again when it is over (`health_state`).
 
 ## The database
 

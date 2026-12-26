@@ -17,22 +17,20 @@ final class CatalogTransferGateway
     private const DOWNLOAD_TTL_SECONDS = 300;
     private const SHORT_TTL_SECONDS = 900;
 
-    /**
-     * For how long the bridge lets a browser keep the redirect to a preview: the grant's life less two minutes, so a
-     * kept redirect never points at a grant that has run out (the two clocks may differ, and the picture has to be
-     * fetched after the redirect was).
-     */
-    public const THUMBNAIL_REDIRECT_SECONDS = TransferToken::MAX_TTL_SECONDS[TransferToken::PURPOSE_THUMB] - 120;
+    /** For how long a browser may keep the redirect to a picture; the grant behind it lives a day longer at least. */
+    public const THUMBNAIL_REDIRECT_SECONDS = 3600;
 
     private ?PermissionGroups $groups = null;
 
     /** @var array<int, array<string, bool|int|string>> effective rights by account, for this request */
     private array $effective = [];
 
+    /** @param array{0:int,1:int} $downloadRate bytes a second for one download and for all together (Context::downloadRate) */
     public function __construct(
         private readonly PDO $database,
         private readonly string $encodedTransferKey,
-        private readonly string $transferBaseUrl = '/media-transfer'
+        private readonly string $transferBaseUrl = '/media-transfer',
+        private readonly array $downloadRate = [0, 0]
     ) {
         if ($this->encodedTransferKey === '') {
             throw new BridgeRequestException();
@@ -58,18 +56,17 @@ final class CatalogTransferGateway
 
     /**
      * A preview picture: a frame of a film, the cover art inside a track, or an image itself (the thumbnail route serves
-     * those as they are).
-     *
-     * @return array{method:string,url:string,token:string,name:string,media_kind:string}
+     * those as they are). `$small` is the copy for a card.
      */
-    public function thumbnail(Identity $identity, int $mediaItemId): array
+    public function thumbnail(Identity $identity, int $mediaItemId, bool $small = false): string
     {
-        return $this->issue(
-            $identity,
-            $mediaItemId,
-            TransferToken::PURPOSE_THUMB,
-            '/v1/thumbnails/'
-        );
+        return $this->issue($identity, $mediaItemId, TransferToken::PURPOSE_THUMB, '/v1/thumbnails/')['url'] . ($small ? '?size=small' : '');
+    }
+
+    /** The address of the subtitle files beside a film, in the form the page makes the others of. */
+    public function subtitles(Identity $identity, int $mediaItemId): string
+    {
+        return $this->issue($identity, $mediaItemId, TransferToken::PURPOSE_SUBS, '/v1/stereo/')['url'];
     }
 
     /** @return array{method:string,url:string,token:string,name:string,media_kind:string} */
@@ -114,7 +111,8 @@ final class CatalogTransferGateway
                 $subject ?? $identity->subject(),
                 $maxStreams,
                 $maxDownloads,
-                $purpose
+                $purpose,
+                $this->downloadRate
             );
         } catch (\InvalidArgumentException) {
             throw new BridgeRequestException('Tego pliku nie da się wydać (niedozwolony znak w nazwie).');
@@ -237,7 +235,8 @@ final class CatalogTransferGateway
                 $name,
                 self::DOWNLOAD_TTL_SECONDS,
                 $identity->subject(),
-                $maxDownloads
+                $maxDownloads,
+                $this->downloadRate
             );
         }
         $key = random_bytes(32);
@@ -264,7 +263,8 @@ final class CatalogTransferGateway
             $name,
             self::DOWNLOAD_TTL_SECONDS,
             $identity->subject(),
-            $maxDownloads
+            $maxDownloads,
+            $this->downloadRate
         );
     }
 

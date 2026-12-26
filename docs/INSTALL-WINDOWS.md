@@ -38,7 +38,7 @@ tasks in the Task Scheduler run on it, and only it, SYSTEM and administrators re
 | Command | What it does |
 |---|---|
 | `Install.cmd` | installs, and when the server is there already, changes its settings |
-| `Zainstaluj.cmd` | the same in Polish |
+| `Install.cmd -Language pl` | the same in Polish, `en` in English; without it the wizard speaks the language of Windows |
 | `Install.cmd -DryRun` | a trial: the whole way, but every change is only described |
 | `Install.cmd -DryRun -AnswerFile installer\examples\answers-vps.json` | a trial without a window, with answers from a file |
 
@@ -237,9 +237,9 @@ scripts\start-stage-windows.bat
 scripts\stop-stage-windows.bat
 ```
 
-The scripts know the service by its folder, so they do not stop another program or a second installation. The supervisor in the Task Scheduler starts the
-service again within seconds of a failure. After five quick failures it stops trying and leaves the reason in `logs\supervisor.log`. The service's own log
-is `logs\media-server.jsonl`.
+The task starts the service with Windows, or when somebody signs in and it is not running. The scripts know the service by its folder, so they do not stop
+another program or a second installation. The supervisor in the Task Scheduler starts the service again within seconds of a failure. After five quick
+failures it stops trying and leaves the reason in `logs\supervisor.log`. The service's own log is `logs\media-server.jsonl`.
 
 `scripts\unregister-stage-task-windows.ps1` and `scripts\unregister-maintenance-task-windows.ps1` remove the tasks.
 
