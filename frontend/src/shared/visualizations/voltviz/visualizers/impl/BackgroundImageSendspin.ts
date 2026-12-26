@@ -69,9 +69,13 @@ const BackgroundImageSendspin: VisualizerFactory = ({ container, metadata: initi
       const barSpacing = totalWidth / numBars;
       const startX = (w - totalWidth) / 2;
 
-      let x = startX;
+      const hue = (190 + currentSettings.hueShift) % 360;
 
+      // Fork: every glow in one path, blurred once; upstream blurred each of the 128 bars.
+      const glow = new Path2D();
+      const core = new Path2D();
       for (let i = 0; i < bufferLength; i++) {
+        const x = startX + i * barSpacing;
         const windowMultiplier = Math.sin((i / (bufferLength - 1)) * Math.PI);
 
         let barHeight = (dataArray[i] / 255) * (h * 0.4) * currentSettings.sensitivity * currentSettings.scale;
@@ -79,33 +83,23 @@ const BackgroundImageSendspin: VisualizerFactory = ({ container, metadata: initi
 
         if (barHeight < 2) barHeight = 2;
 
-        const hue = (190 + currentSettings.hueShift) % 360;
-
-        // Draw the glow
-        ctx.beginPath();
-        ctx.moveTo(x, centerY - barHeight);
-        ctx.lineTo(x, centerY + barHeight);
-
-        ctx.shadowBlur = 20;
-        ctx.shadowColor = `hsla(${hue}, 100%, 50%, 0.8)`;
-        ctx.strokeStyle = `hsla(${hue}, 100%, 70%, 0.8)`;
-        ctx.lineWidth = Math.max(2, barSpacing * 0.6);
-        ctx.lineCap = 'round';
-        ctx.stroke();
-
-        // Draw the core
-        ctx.beginPath();
-        ctx.moveTo(x, centerY - barHeight * 0.9);
-        ctx.lineTo(x, centerY + barHeight * 0.9);
-
-        ctx.shadowBlur = 0;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = Math.max(1, barSpacing * 0.3);
-        ctx.lineCap = 'round';
-        ctx.stroke();
-
-        x += barSpacing;
+        glow.moveTo(x, centerY - barHeight);
+        glow.lineTo(x, centerY + barHeight);
+        core.moveTo(x, centerY - barHeight * 0.9);
+        core.lineTo(x, centerY + barHeight * 0.9);
       }
+
+      ctx.lineCap = 'round';
+      ctx.shadowBlur = 20;
+      ctx.shadowColor = `hsla(${hue}, 100%, 50%, 0.8)`;
+      ctx.strokeStyle = `hsla(${hue}, 100%, 70%, 0.8)`;
+      ctx.lineWidth = Math.max(2, barSpacing * 0.6);
+      ctx.stroke(glow);
+
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1, barSpacing * 0.3);
+      ctx.stroke(core);
     },
     dispose() {
       wrapper.remove();

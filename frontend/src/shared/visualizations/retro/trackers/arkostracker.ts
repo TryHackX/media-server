@@ -244,36 +244,48 @@ function strokeCoverage(lines: readonly number[][], sx: number, sy: number, radi
   const alpha = new Uint16Array(width * height);
   const seg = Float64Array.from(segments);
   const r2 = radius * radius;
-  const nearest = (px: number, py: number): number => {
-    let best = Infinity;
-    for (let k = 0; k < seg.length; k += 4) {
-      const ax = seg[k]!;
-      const ay = seg[k + 1]!;
-      const dx = seg[k + 2]! - ax;
-      const dy = seg[k + 3]! - ay;
-      const length = dx * dx + dy * dy;
-      let t = length > 0 ? ((px - ax) * dx + (py - ay) * dy) / length : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = ax + t * dx - px;
-      const ey = ay + t * dy - py;
-      const d = ex * ex + ey * ey;
-      if (d < best) best = d;
-    }
-    return best;
+  /** The square of the distance to the segment at `k`. */
+  const away = (k: number, px: number, py: number): number => {
+    const ax = seg[k]!;
+    const ay = seg[k + 1]!;
+    const dx = seg[k + 2]! - ax;
+    const dy = seg[k + 3]! - ay;
+    const length = dx * dx + dy * dy;
+    let t = length > 0 ? ((px - ax) * dx + (py - ay) * dy) / length : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = ax + t * dx - px;
+    const ey = ay + t * dy - py;
+    return ex * ex + ey * ey;
   };
+  // Those that may reach some point of the pixel under way.
+  const close = new Int32Array(seg.length / 4);
+  const reach = (radius + 1.5) ** 2;
   for (let j = 0; j < height; j += 1) {
     for (let i = 0; i < width; i += 1) {
       const cx = x0 + i + 0.5;
       const cy = y0 + j + 0.5;
-      const d = Math.sqrt(nearest(cx, cy));
+      let best = Infinity;
+      let count = 0;
+      for (let k = 0; k < seg.length; k += 4) {
+        const squared = away(k, cx, cy);
+        if (squared < best) best = squared;
+        if (squared < reach) close[count++] = k;
+      }
+      const d = Math.sqrt(best);
       if (d > radius + 0.72) continue;
       if (d < radius - 0.72) {
         alpha[j * width + i] = 256;
         continue;
       }
-      let count = 0;
-      for (let v = 0; v < 4; v += 1) for (let u = 0; u < 4; u += 1) if (nearest(x0 + i + (u + 0.5) / 4, y0 + j + (v + 0.5) / 4) <= r2) count += 1;
-      alpha[j * width + i] = count * 16;
+      let covered = 0;
+      for (let v = 0; v < 4; v += 1) {
+        for (let u = 0; u < 4; u += 1) {
+          let at = 0;
+          while (at < count && away(close[at]!, x0 + i + (u + 0.5) / 4, y0 + j + (v + 0.5) / 4) > r2) at += 1;
+          if (at < count) covered += 1;
+        }
+      }
+      alpha[j * width + i] = covered * 16;
     }
   }
   return { x: x0, y: y0, width, height, alpha };

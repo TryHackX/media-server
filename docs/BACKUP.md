@@ -1,22 +1,24 @@
-# Kopia zapasowa i odtworzenie
+# Backup and restoring
 
-Program pobierzesz jeszcze raz, a bibliotekę serwer zeskanuje od nowa. Nie wróci to, co powstało u Ciebie:
+You can download the program again, and the server scans the library anew. What was made at your place does not come back:
 
-| Co | Jak zrobić kopię |
+| What | How to copy it |
 |---|---|
-| ustawienia i klucze serwera oraz baza: konta, oceny, playlisty, miejsca w filmach | jeden zaszyfrowany plik, opisany niżej |
-| własne paczki presetów, tekstur i ikon | skopiuj folder `frontend/vendor` |
-| filmy i muzyka | własna kopia dysków |
+| the server's settings and keys, and the database: accounts, ratings, playlists, places in films | one encrypted file, described below |
+| your own packs of presets, textures and icons | copy the folder `frontend/vendor` |
+| films and music | a copy of the disks, your own way |
 
-**Kiedy:** po każdej zmianie ustawień (foldery, dostęp, poczta, certyfikat) i regularnie dla bazy, na przykład raz w tygodniu. Po awarii tracisz tyle dni ocen i kont, ile dni ma ostatnia kopia.
+**When:** after every change of settings (folders, access, mail, certificate), and regularly for the database, for example once a week. After a failure
+you lose as many days of ratings and accounts as your last copy is old.
 
-**Gdzie:** na innym dysku albo komputerze. Kopia na tym samym dysku przepada razem z nim. Wystarczą dwie: najnowsza i poprzednia.
+**Where:** on another disk or computer. A copy on the same disk is lost together with it. Two are enough: the newest and the one before.
 
-**Hasło do kopii** trzymaj w menedżerze haseł i w jednym miejscu poza komputerem, nigdy obok pliku. Bez hasła kopii nie otworzy nikt, także Ty.
+**The password of the copy** belongs in a password manager and in one place away from the computer, never beside the file. Without it nobody can open
+the copy, and neither can you.
 
-## Zrób kopię
+## Make a copy
 
-Windows, PowerShell uruchomiony jako administrator, w folderze serwera:
+Windows, PowerShell run as administrator, in the server's folder:
 
 ```powershell
 .venv\Scripts\python.exe scripts\secret-backup.py encrypt
@@ -29,103 +31,113 @@ sudo /opt/tryhackx-media-server/current/.venv/bin/python \
     /opt/tryhackx-media-server/current/scripts/secret-backup.py encrypt
 ```
 
-Skrypt pyta dwa razy o hasło (co najmniej 12 znaków), wypisuje, co wziął, i podaje nazwę pliku `secrets-<data>.thxbak`. Na Windows plik trafia do folderu `backups`, na Debianie do `/var/backups/tryhackx-media-server/`. **Przenieś go stamtąd na inny dysk albo komputer.**
+The script asks twice for a password (12 characters or more), says what it took and names the file, `secrets-<date>.thxbak`. On Windows the file goes to
+the folder `backups`, on Debian to `/var/backups/tryhackx-media-server/`. **Move it from there to another disk or computer.**
 
-Przydatne dodatki:
+Useful additions:
 
-- `--include ŚCIEŻKA` dokłada plik albo folder, na przykład certyfikat, który leży gdzie indziej. W kopii taki plik stoi w `external/<folder>/`, a `external/spis.txt` mówi, skąd pochodzi.
-- `--no-database` robi kopię samych ustawień i kluczy.
-- `--config PLIK` wskazuje ustawienia, które nie leżą w zwykłym miejscu.
-- `--mysqldump PLIK` wskazuje program do kopiowania bazy. Zwykle nie trzeba: skrypt sam sprawdza, czy to MySQL, czy MariaDB.
-- `database` zamiast `encrypt` zapisuje samą bazę, bez szyfrowania, do pliku `.sql.gz` i zostawia pięć najnowszych.
+- `--include PATH` adds a file or a folder, for example a certificate that lies elsewhere. In the copy it stands in `external/<folder>/`, and
+  `external/spis.txt` says where it came from.
+- `--no-database` copies only the settings and the keys.
+- `--config FILE` names settings that are not in the usual place.
+- `--mysqldump FILE` names the program that copies the database. Usually not needed: the script finds out by itself whether it is MySQL or MariaDB.
+- `database` instead of `encrypt` saves the database alone, not encrypted, as `.sql.gz`, and keeps the five newest.
 
-## Sprawdź kopię
+## Check the copy
 
 ```powershell
-.venv\Scripts\python.exe scripts\secret-backup.py list D:\kopie\secrets-20261226-200000.thxbak
+.venv\Scripts\python.exe scripts\secret-backup.py list D:\copies\secrets-20261226-200000.thxbak
 ```
 
-Na liście muszą być `config/config.local.toml` i `database/dump.sql`, obie z rozmiarem większym od zera. Zrób to po pierwszej kopii i co jakiś czas później. Kopia, której nikt nie otworzył, jest tylko nadzieją.
+The list must have `config/config.local.toml` and `database/dump.sql`, both larger than zero. Do this after the first copy and now and then later. A copy
+nobody has opened is only a hope.
 
-## Przywrócenie kopii bazy
+## Restore a copy of the database
 
-Potrzebne po nieudanej aktualizacji. Oba instalatory robią kopię bazy, zanim ją zmienią:
+Needed after an update that failed. Both installers copy the database before they change it:
 
-- Windows: `backups\database\<baza>-<data>-before-<wersja>.sql` w folderze serwera,
-- Debian: `/var/backups/tryhackx-media-server/database/<baza>-<data>.sql.gz`.
+- Windows: `backups\database\<database>-<date>-before-<version>.sql` in the server's folder,
+- Debian: `/var/backups/tryhackx-media-server/database/<database>-<date>.sql.gz`.
 
-Nadaje się też `database/dump.sql` z zaszyfrowanej kopii. Przywrócenie **kasuje obecną bazę**, więc znika wszystko, co przybyło po zrobieniu kopii. Dlatego najpierw sprawdź plik.
+`database/dump.sql` from an encrypted copy will do too. Restoring **deletes the present database**, so everything added after the copy is lost. Check the
+file first.
 
 ### Windows
 
-PowerShell, w folderze serwera. Zacznij od czterech wartości. Nazwa bazy i port są w `config\config.local.toml`, w sekcji `[database]`:
+PowerShell, in the server's folder. Begin with four values. The name of the database and the port are in `config\config.local.toml`, in the
+`[database]` section:
 
 ```powershell
-$kopia  = "C:\TryHackX\MediaServer\backups\database\media_server-20261226-200000-before-1.0.2.sql"
-$klient = "C:\wamp64\bin\mysql\mysql8.4.7\bin\mysql.exe"
-$port   = 3306
-$baza   = "media_server"
+$copy     = "C:\TryHackX\MediaServer\backups\database\media_server-20261226-200000-before-1.0.2.sql"
+$client   = "C:\wamp64\bin\mysql\mysql8.4.7\bin\mysql.exe"
+$port     = 3306
+$database = "media_server"
 ```
 
-Gdy serwer używa MariaDB, `$klient` to jej własny program, na przykład `C:\wamp64\bin\mariadb\mariadb11.4.9\bin\mysql.exe`, a port to zwykle 3307.
+When the server uses MariaDB, `$client` is MariaDB's own program, for example `C:\wamp64\bin\mariadb\mariadb11.4.9\bin\mysql.exe`, and the port is
+usually 3307.
 
-1. Sprawdź kopię. Rozmiar musi być większy od zera, a ostatnia linia ma się zaczynać od `-- Dump completed`:
+1. Check the copy. The size has to be larger than zero, and the last line should begin with `-- Dump completed`:
 
    ```powershell
-   Get-Item $kopia | Select-Object Length, LastWriteTime
-   Get-Content $kopia -Tail 1
+   Get-Item $copy | Select-Object Length, LastWriteTime
+   Get-Content $copy -Tail 1
    ```
 
-2. Zatrzymaj usługę:
+2. Stop the service:
 
    ```powershell
    scripts\stop-stage-windows.bat
    ```
 
-3. Wgraj kopię. Każde polecenie pyta o hasło konta `root`. W świeżym WampServerze jest puste, więc wystarczy Enter:
+3. Load the copy. Each command asks for the password of the `root` account. In a fresh WampServer it is empty, so press Enter:
 
    ```powershell
-   & $klient --host=127.0.0.1 --port=$port --user=root --password --execute="DROP DATABASE $baza; CREATE DATABASE $baza CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-   cmd /c "`"$klient`" --host=127.0.0.1 --port=$port --user=root --password --default-character-set=utf8mb4 $baza < `"$kopia`""
+   & $client --host=127.0.0.1 --port=$port --user=root --password --execute="DROP DATABASE $database; CREATE DATABASE $database CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+   cmd /c "`"$client`" --host=127.0.0.1 --port=$port --user=root --password --default-character-set=utf8mb4 $database < `"$copy`""
    ```
 
-4. Baza jest teraz taka jak przed aktualizacją. Uruchom aktualizację jeszcze raz albo wgraj poprzednią wersję programu i włącz usługę poleceniem `scripts\start-stage-windows.bat`.
+4. The database is now as it was before the update. Run the update again, or put the previous version of the program back and start the service with
+   `scripts\start-stage-windows.bat`.
 
 ### Debian
 
 ```bash
-kopia=/var/backups/tryhackx-media-server/database/media_server-20261226-200000.sql.gz
-baza=media_server
-sudo gzip -t "$kopia" && sudo zcat "$kopia" | tail -n 1     # ma się zaczynać od: -- Dump completed
+copy=/var/backups/tryhackx-media-server/database/media_server-20261226-200000.sql.gz
+database=media_server
+sudo gzip -t "$copy" && sudo zcat "$copy" | tail -n 1     # should begin with: -- Dump completed
 ```
 
-Dopiero gdy ta linia się zgadza:
+Only when that line is right:
 
 ```bash
 sudo systemctl stop tryhackx-media-transfer
-sudo mariadb -e "DROP DATABASE $baza; CREATE DATABASE $baza CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-sudo zcat "$kopia" | sudo mariadb "$baza"
+sudo mariadb -e "DROP DATABASE $database; CREATE DATABASE $database CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+sudo zcat "$copy" | sudo mariadb "$database"
 ```
 
-Potem wróć do poprzedniej wersji programu (to także włącza usługę):
+Then go back to the previous version of the program (this starts the service too):
 
 ```bash
 sudo bash /opt/tryhackx-media-server/current/scripts/release-debian.sh --rollback
 ```
 
-albo dokończ aktualizację: `sudo bash zainstaluj-debian.sh --zmien migracje`, a po niej `sudo systemctl start tryhackx-media-transfer`.
+or finish the update: `sudo bash zainstaluj-debian.sh --reconfigure migrate --lang en`, and after it `sudo systemctl start tryhackx-media-transfer`.
 
-## Odtworzenie całego serwera
+## Restore the whole server
 
-Nowy komputer albo nowy dysk. Potrzebujesz pliku `.thxbak`, hasła do niego i paczki programu w tej samej albo nowszej wersji.
+A new computer or a new disk. You need the `.thxbak` file, its password, and the package of the program in the same version or a newer one.
 
-Ustawienia odtwarzaj zawsze razem z bazą. Kluczem z ustawień zaszyfrowane są kody z telefonu, więc sama baza z nowym kluczem nie wpuści nikogo, kto ich używa.
+Always restore the settings together with the database. The codes from phones are encrypted with a key from the settings, so a database with a new key
+lets in nobody who uses them.
 
 ### Windows
 
-1. Zainstaluj WampServer, Pythona i FFmpeg, jak przy pierwszej instalacji (`INSTALL-WINDOWS.md`).
-2. Rozpakuj paczkę programu do docelowego folderu, na przykład `C:\TryHackX\MediaServer`. Kreatora jeszcze nie uruchamiaj. Kto używa własnych paczek z `frontend\vendor`, zamiast paczki programu klonuje repozytorium, wkłada je i buduje stronę: `npm --prefix frontend ci`, potem `npm --prefix frontend run build`.
-3. Przygotuj Pythona w tym folderze:
+1. Install WampServer, Python and FFmpeg, as for a first installation (`INSTALL-WINDOWS.md`).
+2. Unpack the package of the program into its final folder, for example `C:\TryHackX\MediaServer`. Do not start the wizard yet. If you use packs of your
+   own from `frontend\vendor`, clone the repository instead of taking the package, put them in and build the page: `npm --prefix frontend ci`, then
+   `npm --prefix frontend run build`.
+3. Prepare Python in that folder:
 
    ```powershell
    cd C:\TryHackX\MediaServer
@@ -134,75 +146,81 @@ Ustawienia odtwarzaj zawsze razem z bazą. Kluczem z ustawień zaszyfrowane są 
    .venv\Scripts\python.exe -m pip install --disable-pip-version-check --no-deps --no-build-isolation -e .
    ```
 
-4. Otwórz kopię w folderze zamkniętym dla innych kont, bo będą w nim hasła i klucze (PowerShell jako administrator):
+4. Open the copy in a folder closed to other accounts, because it will hold passwords and keys (PowerShell as administrator):
 
    ```powershell
-   New-Item -ItemType Directory C:\odtworzone | Out-Null
-   icacls C:\odtworzone /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
-   .venv\Scripts\python.exe scripts\secret-backup.py decrypt D:\kopie\secrets-20261226-200000.thxbak --output-dir C:\odtworzone
-   Copy-Item C:\odtworzone\config\* config\ -Recurse
+   New-Item -ItemType Directory C:\restored | Out-Null
+   icacls C:\restored /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+   .venv\Scripts\python.exe scripts\secret-backup.py decrypt D:\copies\secrets-20261226-200000.thxbak --output-dir C:\restored
+   Copy-Item C:\restored\config\* config\ -Recurse
    ```
 
-   `integrations\php\stage\config.local.php` i pliki z `external\` wracają na swoje miejsca, jeśli były w kopii (`external\spis.txt` podaje dawne ścieżki). Własny certyfikat domu musi wrócić, bo VPS ufa tylko jemu.
+   `integrations\php\stage\config.local.php` and the files from `external\` go back to their places, if they were in the copy (`external\spis.txt` gives
+   their old paths). The house's own certificate has to come back, because the VPS trusts only that one.
 
-5. Załóż bazę i jej konto. Nazwę, konto i hasło weź z `config\config.local.toml`, z sekcji `[database]`. W kliencie bazy, jako `root`:
+5. Create the database and its account. Take the name, the account and the password from the `[database]` section of `config\config.local.toml`. In the
+   database client, as `root`:
 
    ```sql
    CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-   CREATE USER 'media_server'@'localhost' IDENTIFIED BY '<hasło z config.local.toml>';
-   CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY '<to samo hasło>';
+   CREATE USER 'media_server'@'localhost' IDENTIFIED BY '<password from config.local.toml>';
+   CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY '<the same password>';
    GRANT SELECT, INSERT, UPDATE, DELETE ON `media\_server`.* TO 'media_server'@'localhost', 'media_server'@'127.0.0.1';
    ```
 
-   Wgraj do niej `C:\odtworzone\database\dump.sql` drugim poleceniem z kroku 3 w „Przywrócenie kopii bazy”, a potem dociągnij ją do wersji programu:
+   Load `C:\restored\database\dump.sql` into it with the second command of step 3 in “Restore a copy of the database”, and then bring it up to the
+   version of the program:
 
    ```powershell
    .venv\Scripts\python.exe -m media_server --config config\config.local.toml migrate --as-user root
    ```
 
-6. Uruchom `Zainstaluj.cmd` z tego folderu i wybierz **Napraw**. Kreator odtworzy prawa plików, plik Apache, reguły zapory i oba zadania, a potem uruchomi usługę. Gdy w kopii nie było `installer.local.json`, plik Apache odtwarza „Sposób dostępu”.
-7. Jeśli filmy i muzyka leżą teraz gdzie indziej, wybierz „Foldery z mediami” i „Zmień ścieżkę…”. Oceny i playlisty zostają przy plikach.
-8. Usuń `C:\odtworzone`.
+6. Start `Install.cmd` from this folder and choose **Repair**. The wizard restores the permissions of files, the Apache file, the firewall rules and both
+   tasks, and then starts the service. When the copy had no `installer.local.json`, “Access mode” restores the Apache file.
+7. If films and music lie elsewhere now, choose “Media folders” and “Change path…”. Ratings and playlists stay with the files.
+8. Delete `C:\restored`.
 
 ### Debian
 
-1. Zainstaluj serwer od nowa tą samą albo nowszą paczką (`INSTALL-DEBIAN.md`), z tą samą nazwą bazy i konta co dawniej.
-2. Otwórz kopię:
+1. Install the server anew with the same package or a newer one (`INSTALL-DEBIAN.md`), with the same names of the database and the account as before.
+2. Open the copy:
 
    ```bash
    sudo /opt/tryhackx-media-server/current/.venv/bin/python \
        /opt/tryhackx-media-server/current/scripts/secret-backup.py decrypt ~/secrets-20261226-200000.thxbak \
-       --output-dir /root/odtworzone
+       --output-dir /root/restored
    ```
 
-3. Zatrzymaj usługę i przywróć dawne ustawienia i klucze:
+3. Stop the service and bring back the old settings and keys:
 
    ```bash
    sudo systemctl stop tryhackx-media-transfer
-   sudo install -m 0640 -o root -g www-data /root/odtworzone/config/config.local.toml /etc/tryhackx-media-server/config.local.toml
-   sudo sh -c 'test ! -d /root/odtworzone/config/origin || cp /root/odtworzone/config/origin/* /etc/tryhackx-media-server/origin/'
+   sudo install -m 0640 -o root -g www-data /root/restored/config/config.local.toml /etc/tryhackx-media-server/config.local.toml
+   sudo sh -c 'test ! -d /root/restored/config/origin || cp /root/restored/config/origin/* /etc/tryhackx-media-server/origin/'
    ```
 
-   Pliku `config.migrate.toml` nie kopiuj: nowa instalacja ma własny, z własnym hasłem.
+   Do not copy `config.migrate.toml`: the new installation has its own, with its own password.
 
-4. Konto bazy musi mieć hasło z przywróconego pliku (sekcja `[database]`):
+4. The database account needs the password from the restored file (the `[database]` section):
 
    ```bash
-   sudo mariadb -e "ALTER USER 'media_server'@'localhost' IDENTIFIED BY '<hasło>'; ALTER USER 'media_server'@'127.0.0.1' IDENTIFIED BY '<hasło>';"
+   sudo mariadb -e "ALTER USER 'media_server'@'localhost' IDENTIFIED BY '<password>'; ALTER USER 'media_server'@'127.0.0.1' IDENTIFIED BY '<password>';"
    ```
 
-5. Wgraj bazę:
+5. Load the database:
 
    ```bash
    sudo mariadb -e "DROP DATABASE media_server; CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-   sudo sh -c 'mariadb media_server < /root/odtworzone/database/dump.sql'
-   sudo bash zainstaluj-debian.sh --zmien migracje
+   sudo sh -c 'mariadb media_server < /root/restored/database/dump.sql'
+   sudo bash zainstaluj-debian.sh --reconfigure migrate --lang en
    sudo systemctl start tryhackx-media-transfer
    ```
 
-6. Jeśli zmieniły się foldery albo adres: `sudo bash zainstaluj-debian.sh --zmien foldery` i `--zmien dostep`.
-7. Usuń otwartą kopię: `sudo rm -r /root/odtworzone`.
+6. If the folders or the address changed: `sudo bash zainstaluj-debian.sh --reconfigure folders --lang en` and `--reconfigure access`.
+7. Delete the opened copy: `sudo rm -r /root/restored`.
 
-## Co jest w pliku kopii
+## What is in the file
 
-Pierwsza linia opisuje szyfrowanie (scrypt i AES-256-GCM), dalej jest spakowany zbiór plików. Bez hasła nie widać nawet ich nazw, a zmieniony plik nie da się otworzyć. Baza idzie prosto do szyfrowania i nie leży po drodze na dysku. Hasło bazy nie pojawia się w wierszu poleceń.
+The first line describes the encryption (scrypt and AES-256-GCM), and after it comes a packed set of files. Without the password not even their names can
+be seen, and a changed file does not open. The database goes straight into the encryption and does not lie on the disk on its way. The password of the
+database never appears on the command line.

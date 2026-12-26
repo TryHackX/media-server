@@ -20,8 +20,7 @@ def test_the_same_bytes_give_the_same_fingerprint(tmp_path: Path) -> None:
 
 
 def test_a_different_length_is_a_different_file(tmp_path: Path) -> None:
-    # A truncated download shares both ends with the complete copy, so the size
-    # has to be in the hash or the two would agree.
+    # A truncated download shares both ends with the complete copy.
     whole = _write(tmp_path / "whole.mp3", b"x" * (CHUNK_BYTES * 4))
     cut = _write(tmp_path / "cut.mp3", b"x" * (CHUNK_BYTES * 3))
     assert fingerprint_file(whole) != fingerprint_file(cut)
@@ -44,13 +43,7 @@ def test_a_changed_start_is_a_different_file(tmp_path: Path) -> None:
 
 
 def test_the_middle_is_not_read(tmp_path: Path) -> None:
-    """
-    The documented limit, pinned by a test so nobody mistakes this for a checksum.
-
-    Two files identical at both ends and different in between agree. That is the
-    price of two reads instead of forty gigabytes, and it is why a fingerprint
-    may match a rating and may never authorise anything.
-    """
+    """The documented limit: files that differ only in between agree, so a fingerprint may match a rating and never authorise anything."""
     body = bytearray(b"m" * (CHUNK_BYTES * 4))
     original = _write(tmp_path / "one.mkv", bytes(body))
     body[CHUNK_BYTES * 2] = ord("!")

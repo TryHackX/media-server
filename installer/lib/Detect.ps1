@@ -1,10 +1,6 @@
 ﻿<#
-    What is on this machine. Everything in this file only looks: it reads files,
-    asks programs for their version and lists services, tasks and firewall rules.
-    Nothing here changes anything, which is why a dry run and the requirements
-    page can call it freely.
-
-    Keep this file pure ASCII; translated text lives in installer\lang\*.psd1.
+    What is on this machine. Everything here only looks, so a dry run and the requirements page call it freely.
+    Pure ASCII: translated text lives in installer\lang\*.psd1.
 #>
 
 $script:SetupNames = @{
@@ -26,18 +22,12 @@ $script:SetupNames = @{
     UrlFfmpeg       = 'https://ffmpeg.org/download.html'
 }
 
-# Read from the code, not from memory: PDO with the MySQL driver (every bridge
-# class), OpenSSL (TransferToken seals with AES-256-GCM), mbstring (names and
-# search). The optional ones lose a feature each, not the server.
+# pdo_mysql for every bridge class, openssl for the tickets, mbstring for names. Without an optional one a feature is missing, not the server.
 $script:SetupPhpRequired = @('pdo_mysql', 'openssl', 'mbstring')
-$script:SetupPhpOptional = @('curl', 'SimpleXML', 'iconv')
+$script:SetupPhpOptional = @('curl', 'xmlreader', 'iconv')
 
 function Get-SetupRequiredModules {
-    <#
-        Apache modules the generated configuration needs: the directives of
-        deploy/apache/media-next-stage-wamp.conf.example, plus TLS for the two shapes
-        that answer on port 443. Mirrors installer/setup_helper/apacheconf.py.
-    #>
+    <# Apache modules the generated configuration needs; mirrors installer/setup_helper/apacheconf.py. #>
     param([string] $Mode)
     $modules = @('alias_module', 'authz_core_module', 'authz_host_module', 'dir_module', 'env_module', 'headers_module', 'mime_module', 'proxy_module', 'proxy_http_module')
     if ($Mode -eq 'vps' -or $Mode -eq 'direct') { $modules += @('ssl_module', 'socache_shmcb_module') }
@@ -190,7 +180,6 @@ function Get-SetupWamp {
     $services = if ($ini['service']) { $ini['service'] } else { @{} }
     $wamp.Version = [string] $main['wampserverVersion']
     $wamp.AliasDir = Join-Path $root 'alias'
-    $wamp.WwwDir = Join-Path $root 'www'
 
     # ---- Apache: the one the service runs, else the one WampServer says is current.
     $apacheService = Get-SetupServiceInfo ($(if ($services['ServiceApache']) { $services['ServiceApache'] } else { 'wampapache64' }))
@@ -213,30 +202,23 @@ function Get-SetupWamp {
         $apache.Conf = Join-Path $apacheDir 'conf\httpd.conf'
         $apache.VhostsConf = Join-Path $apacheDir 'conf\extra\httpd-vhosts.conf'
         $apache.OpenSsl = Join-Path $apacheDir 'bin\openssl.exe'
-        $apache.OpenSslConf = Join-Path $apacheDir 'conf\openssl.cnf'
         $probe = Invoke-SetupProbe -File $httpd -Arguments @('-v') -Oem
         foreach ($line in $probe.Lines) { if ($line -match 'Apache/([0-9.]+)') { $apache.Version = $Matches[1] } }
         $modules = Invoke-SetupProbe -File $httpd -Arguments @('-M') -Oem
         $apache.Modules = @($modules.Lines | ForEach-Object { if ($_ -match '^\s*([a-z0-9_]+_module)\s+\(') { $Matches[1] } })
         if (-not $modules.Ok) {
-            # Apache cannot read its own configuration as it stands. Changing it further
-            # would bury the original mistake under ours.
+            # A configuration Apache cannot read now is not changed further: our change would bury the original mistake.
             $apache.ConfigOk = $false
             $apache.ConfigError = (@($modules.Lines | Where-Object { $_ -and $_ -notmatch '^AH00112' } | Select-Object -Last 3) -join ' ')
         }
-        # The ports Apache listens on ("Listen 0.0.0.0:80", "Listen [::0]:80", "Listen 443"):
-        # the wizard serves http://localhost/ from WampServer's port-80 host, and one moved to
-        # another port used to fail at step 10, after the database and the account existed.
+        # WampServer's port-80 host serves http://localhost/, so one moved to another port has to be known before anything is installed.
         $apache.ListenPorts = @()
         if (Test-Path -LiteralPath $apache.Conf) {
             $apache.ListenPorts = @([System.IO.File]::ReadAllLines($apache.Conf) | ForEach-Object {
                     if ($_ -match '^\s*Listen\s+(?:\S*:)?(\d+)\s*$') { [int] $Matches[1] }
                 } | Select-Object -Unique)
         }
-        # Every file Apache reads, as it says itself: HTTPS switched on in conf\extra\httpd-ssl.conf is as
-        # much in the way as a host in httpd-vhosts.conf. The access page asks about all of them before the
-        # wizard adds its own. Their certificates too: a self-signed one made by hand for a VPS is taken
-        # over instead of replaced (Step-Certificate), or the VPS loses the pin.
+        # Every file Apache reads, as it says itself: HTTPS may be on in httpd-ssl.conf too, and a certificate a VPS has pinned is taken over.
         $included = Invoke-SetupProbe -File $httpd -Arguments @('-t', '-D', 'DUMP_INCLUDES') -Oem
         $apache.Files = @(@($apache.Conf, $apache.VhostsConf) + @($included.Lines | ForEach-Object { if ($_ -match '^\s*\((?:\*|\d+)\)\s+(.+?)\s*$') { $Matches[1].Replace('/', '\') } }) |
             Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Sort-Object -Unique)
@@ -279,7 +261,6 @@ function Get-SetupWamp {
 
     # ---- Databases: MySQL and MariaDB, each with its own service, port and client.
     $databases = New-Object System.Collections.ArrayList
-    $options = if ($ini['options']) { $ini['options'] } else { @{} }
     foreach ($engine in @('mysql', 'mariadb')) {
         $section = if ($ini[$engine]) { $ini[$engine] } else { @{} }
         $version = [string] $section[$engine + 'Version']
@@ -298,7 +279,6 @@ function Get-SetupWamp {
         if ($port -le 0) { $port = if ($engine -eq 'mysql') { 3306 } else { 3307 } }
         $serviceKey = if ($engine -eq 'mysql') { 'ServiceMysql' } else { 'ServiceMariadb' }
         $serviceName = if ($services[$serviceKey]) { $services[$serviceKey] } elseif ($engine -eq 'mysql') { 'wampmysqld64' } else { 'wampmariadb64' }
-        $supportKey = if ($engine -eq 'mysql') { 'SupportMySQL' } else { 'SupportMariaDB' }
         # What the migrations use: DROP CONSTRAINT (MySQL 8.0.19), RENAME COLUMN (MariaDB 10.5.2).
         $minimum = if ($engine -eq 'mysql') { '8.0.19' } else { '10.5.2' }
         [void] $databases.Add(@{
@@ -309,7 +289,6 @@ function Get-SetupWamp {
             Client = $client
             Port = $port
             Service = Get-SetupServiceInfo $serviceName
-            Enabled = ($options[$supportKey] -ne 'off')
             Supported = ((Compare-SetupVersion $version $minimum) -ge 0)
         })
     }
@@ -345,11 +324,7 @@ function Select-SetupDatabase {
 # -- Python and FFmpeg -----------------------------------------------------------------------
 
 function Get-SetupPythonRank {
-    <#
-        2: 64-bit and within 3.11-3.14, the versions the locked packages have wheels for;
-        1: 64-bit outside that range; 0: 32-bit. A newer Python is not better: a future 3.15
-        would have to build pydantic-core and friends from source (audit P3-6).
-    #>
+    <# 2: 64-bit and within 3.11-3.14, for which the locked packages have wheels; 1: 64-bit outside that range; 0: 32-bit. #>
     param([hashtable] $Entry)
     if (-not $Entry.Is64) { return 0 }
     if ((Compare-SetupVersion $Entry.Version '3.11') -ge 0 -and (Compare-SetupVersion $Entry.Version $script:SetupPythonCeiling) -lt 0) { return 2 }
@@ -471,7 +446,6 @@ function Get-SetupPortOwner {
         Port = $Port; InUse = $true; ProcessId = $processId
         Process = if ($process) { [string] $process.Name } elseif ($processId -eq 4) { 'System (HTTP.sys / IIS)' } else { "PID $processId" }
         Path = if ($process) { [string] $process.ExecutablePath } else { '' }
-        CommandLine = if ($process) { [string] $process.CommandLine } else { '' }
     }
 }
 
@@ -491,10 +465,10 @@ function Get-SetupLan {
             # Public, Private or DomainAuthenticated: a home-network firewall rule holds on private networks only.
             $category = ''
             try { $category = [string] (Get-NetConnectionProfile -InterfaceIndex $config.InterfaceIndex -ErrorAction Stop | Select-Object -First 1).NetworkCategory } catch { }
-            return @{ Found = $true; Address = [string] $address.IPAddress; Prefix = [int] $address.PrefixLength; Gateway = [string] @($config.IPv4DefaultGateway)[0].NextHop; Category = $category }
+            return @{ Found = $true; Address = [string] $address.IPAddress; Category = $category }
         }
     } catch { }
-    return @{ Found = $false; Address = ''; Prefix = 0; Gateway = ''; Category = '' }
+    return @{ Found = $false; Address = ''; Category = '' }
 }
 
 function Get-SetupDisk {
@@ -521,11 +495,7 @@ function Test-SetupWebPort {
 }
 
 function Get-SetupFirewall {
-    <#
-        Our own rules, and those of others that decide who reaches Apache: Generic let everybody in (the
-        rule Windows made for httpd.exe, or one for the port alone), Blocking keep everybody out ("Cancel"
-        in the question Windows asks about a new program) - and a blocking rule beats every other.
-    #>
+    <# Firewall rules: ours, Generic ones that let everybody reach Apache, and Blocking ones, which beat every other rule. #>
     param([string] $Httpd)
     $result = @{ Available = [bool] (Get-SetupServiceInfo 'MpsSvc').Running; Ours = @(); Generic = @(); Blocking = @() }
     if (-not $result.Available) { return $result }
@@ -592,11 +562,7 @@ function Get-SetupSecretFiles {
 }
 
 function Test-SetupPrivateFile {
-    <#
-        Whether a file with secrets is closed to the machine's other accounts: no rule lets in
-        Everyone, Users, Authenticated Users or the like. A tree moved with robocopy /MOVE keeps
-        only inherited rights (audit P2-10). Unreadable rights count as fine: nothing to report.
-    #>
+    <# Whether a file with secrets is closed to the machine's other accounts. Rights that cannot be read count as fine. #>
     param([string] $Path)
     try { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop } catch { return $true }
     $broad = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4', 'S-1-2-0', 'S-1-2-1', 'S-1-5-2', 'S-1-5-7', 'S-1-5-32-546')
@@ -635,17 +601,13 @@ function Get-SetupLeftovers {
 }
 
 function Find-SetupExisting {
-    <#
-        An installation on this machine: the tree the wizard was started from, or the one the tasks and
-        Apache point at. One that stopped before it had either is where the registry says it was begun.
-    #>
+    <# An installation on this machine: the tree the wizard runs from, the one the tasks and Apache point at, or the one the registry says was begun. #>
     param([string] $SourceRoot, $Wamp)
     $serviceTask = Get-SetupTaskInfo $script:SetupNames.ServiceTask 'run-stage-supervisor-windows.ps1'
     $maintenanceTask = Get-SetupTaskInfo $script:SetupNames.MaintenanceTask 'run-maintenance-windows.ps1'
     $aliases = New-Object System.Collections.ArrayList
     if ($Wamp -and $Wamp.Found -and (Test-Path -LiteralPath $Wamp.AliasDir)) {
-        # Only what Apache loads (Include "${INSTALL_DIR}/alias/*.conf"): a .bak copy beside it
-        # must not become "the wizard's file" (audit P3-10).
+        # Only what Apache loads: a .bak copy beside it is not the wizard's file.
         foreach ($file in @(Get-ChildItem -LiteralPath $Wamp.AliasDir -File -Filter '*.conf' -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.conf' })) {
             $text = [System.IO.File]::ReadAllText($file.FullName, [System.Text.Encoding]::GetEncoding(28591))
             if ($text -match '(?m)^\s*Define\s+TRYHACKX_MEDIA_ROOT\s+"?([^"\r\n]+?)"?\s*$') {
@@ -669,12 +631,21 @@ function Find-SetupExisting {
     return $existing
 }
 
+function Get-SetupPrevious {
+    <# The version an update replaced, kept whole: its files, its Python and the scripts that stop and start it. #>
+    param([string] $Root)
+    $folder = Join-Path $Root 'backups\previous'
+    $record = Read-SetupJsonFile (Join-Path $folder 'previous.json')
+    $program = Join-Path $folder 'program'
+    if (-not $record -or (Get-SetupVersion $program) -ne [string] $record.version -or -not (Test-Path -LiteralPath (Join-Path $program '.venv\Scripts\python.exe'))) { return $null }
+    return @{ Folder = $folder; Program = $program; Version = [string] $record.version; DatabaseCopy = [string] $record.database_copy }
+}
+
 function Add-SetupInstallation {
     param([hashtable] $Existing, [string] $SourceRoot)
     $root = $Existing.Root
     $Existing.Config = Join-Path $root 'config\config.local.toml'
-    # Left by a first installation that never reached its end (Step-PythonEnvironment writes it,
-    # Step-SaveState removes it): such a tree is offered to be finished, not maintained.
+    # The marker of a first installation that did not reach its end: such a tree is finished, not maintained.
     $existing.Unfinished = Test-Path -LiteralPath (Join-Path $root $script:SetupNames.PendingFile)
     $existing.Pending = Read-SetupJsonFile (Join-Path $root $script:SetupNames.PendingFile)
     # An update that stopped half way (Step-StopService writes it, the last step removes it).
@@ -687,6 +658,7 @@ function Add-SetupInstallation {
     $existing.VenvWorks = $existing.HasVenv -and (Test-SetupPythonStarts $existing.VenvPython)
     $existing.Version = Get-SetupVersion $root
     $existing.State = Read-SetupJsonFile (Join-Path $root $script:SetupNames.StateFile)
+    $existing.Previous = Get-SetupPrevious $root
     # A configuration nothing uses: no task and no Apache file point here, and no record says who made it.
     $pointed = @(@($existing.ServiceTask, $existing.MaintenanceTask) + @($existing.Aliases) | Where-Object { $_ -and $_.Root -and [System.IO.Path]::GetFullPath($_.Root).TrimEnd('\') -ieq $root })
     $existing.Leftover = ($pointed.Count -eq 0 -and -not $existing.State -and -not $existing.Unfinished)
@@ -719,10 +691,7 @@ function Get-SetupHealth {
 }
 
 function Get-SetupInstalledDetails {
-    <# What an existing installation says about itself: its configuration (through the helper) and
-       the kinds of its folders (from the catalogue, when the database answers). Reads only. It
-       starts two processes and one of them waits for the database, so it belongs to detection,
-       which runs in the background, and not to the window's thread. #>
+    <# An existing installation about itself: its configuration and the kinds of its folders. It waits for the database, so detection asks, off the window's thread. #>
     param($Environment)
     $details = @{ Summary = $null; SummaryError = ''; Kinds = @{}; Schema = $null; SchemaError = '' }
     $existing = $Environment.Existing
@@ -765,11 +734,7 @@ function Test-SetupNodeVersion {
 }
 
 function Find-SetupNode {
-    <#
-        node.exe with npm beside it (node_modules\npm\bin\npm-cli.js), a supported version first,
-        then the newest. npm is run as `node npm-cli.js`, never through npm.cmd: no cmd.exe between
-        the wizard and the arguments.
-    #>
+    <# node.exe with npm beside it, a supported version first, then the newest. npm runs as `node npm-cli.js`: no cmd.exe between the wizard and the arguments. #>
     $candidates = New-Object System.Collections.ArrayList
     # PATH as the registry has it now: a Node.js installed a minute ago (winget) is not in this process's copy.
     $paths = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'), $env:Path) -join ';'
@@ -797,14 +762,7 @@ function Find-SetupNode {
 }
 
 function Get-SetupFrontend {
-    <#
-        The interface of the tree the wizard runs from. A release package carries it built
-        (public\assets\build). A clone of the repository does not: it has the sources (frontend\)
-        and, when the private packs were cloned into frontend\vendor, those too - the wizard builds
-        it before installing (Step-BuildFrontend). Only a tree that has to be built looks for Node.js.
-        A clone is built every time, also when an earlier run left a build in it: after `git pull`
-        (of the code or of the packs) that build is the old interface, and Update must not install it.
-    #>
+    <# The interface of the tree the wizard runs from. A clone is built every time: a build left in it is the interface of an older pull. #>
     param([string] $SourceRoot)
     $built = Test-Path -LiteralPath (Join-Path $SourceRoot 'public\assets\build\index.html') -PathType Leaf
     $sources = Test-Path -LiteralPath (Join-Path $SourceRoot 'frontend\package-lock.json') -PathType Leaf
@@ -872,11 +830,7 @@ function Test-SetupOwnedByApache {
 }
 
 function Get-SetupRequirements {
-    <#
-        The requirements page as data: one row per check, with a status
-        (ok | fix | warn | error) and the actions offered. 'fix' means the wizard
-        will take care of it during installation; only 'error' stops the Next button.
-    #>
+    <# The requirements page as data. 'fix' means the wizard does it during installation; only 'error' stops Next. #>
     param([hashtable] $Environment, [string] $Mode = 'install', [string] $AccessMode = 'local')
     $rows = New-Object System.Collections.ArrayList
     $add = { param($id, $status, $title, $detail, $actions) [void] $rows.Add(@{ Id = $id; Status = $status; Title = $title; Detail = $detail; Actions = @($actions) }) }
@@ -900,8 +854,7 @@ function Get-SetupRequirements {
         elseif (-not $apache.ConfigOk) { & $add 'apache' 'error' (T 'req.apache') (T 'req.apache.broken' $apache.ConfigError) @() }
         elseif ((Compare-SetupVersion $apache.Version '2.4') -lt 0) { & $add 'apache' 'error' (T 'req.apache') (T 'req.apache.old' $apache.Version) @() }
         elseif (@($apache.ListenPorts | Where-Object { $_ }).Count -gt 0 -and @($apache.ListenPorts) -notcontains 80) {
-            # Only when the ports were read: @($null) counts as one and would block every machine
-            # whose Listen lines detection could not parse.
+            # Only when the ports could be read.
             & $add 'apache' 'error' (T 'req.apache') (T 'req.apache.port' (@($apache.ListenPorts | Where-Object { $_ }) -join ', ')) @()
         }
         else {
@@ -964,8 +917,7 @@ function Get-SetupRequirements {
         $nodeActions = @()
         if ($Environment.Winget) { $nodeActions += @{ Id = 'winget-node'; Label = (T 'req.action.winget') } }
         $nodeActions += @{ Id = 'open-node'; Label = (T 'req.action.site') }
-        # Only an installation or an update builds: the other actions on an installation made from a
-        # clone (folders, access, repair...) do not stop for a Node.js they never use.
+        # Only an installation or an update builds; the other actions never need Node.js.
         $noNode = if ($Mode -eq 'maintain') { 'warn' } else { 'error' }
         if (-not $node.Found) { & $add 'frontend' $noNode (T 'req.frontend') ((T 'req.frontend.noNode') + ' ' + $packs) $nodeActions }
         elseif (-not $node.Ok) { & $add 'frontend' $noNode (T 'req.frontend') ((T 'req.frontend.oldNode' $node.Version) + ' ' + $packs) $nodeActions }
@@ -973,8 +925,7 @@ function Get-SetupRequirements {
     }
 
     $ports = $Environment.Ports
-    # Port 80 is needed by every mode; 443 only by "own domain" and "VPS", which the access page
-    # checks once a mode is chosen - "this computer" must not be blocked by it (audit P3-23).
+    # Every mode needs port 80; 443 is checked on the access page, once a mode that uses it is chosen.
     if (-not (Test-SetupOwnedByApache $ports.Http $Environment)) {
         & $add 'ports' 'error' (T 'req.ports') (T 'req.ports.taken' $ports.Http.Port $ports.Http.Process) @()
     }

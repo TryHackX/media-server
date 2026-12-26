@@ -8,6 +8,7 @@ import { viewTransition } from "../../shared/motion";
 import { defaultDeviceLabel } from "../../shared/queue-sync";
 import { THEMES, applyTheme, currentTheme, rememberTheme, type Theme } from "../../shared/theme";
 import { defaultUserPreferences, type SessionResponse, type UserPreferences } from "../../shared/types";
+import { languageName } from "../../shared/viewer/tracks";
 
 /** A panel with a few fields and one button that saves them; `save` answers with what to say. */
 function settingsPanel(title: string, copy: string, fields: HTMLElement[], save: () => string | Promise<string>): HTMLElement {
@@ -140,6 +141,26 @@ export function languagePanel(session: SessionResponse): HTMLElement {
     });
 }
 
+/** What the lists of languages offer, the ones a household meets most often first. */
+const FILM_LANGUAGES = ["pol", "eng", "ger", "fre", "spa", "ita", "cze", "slo", "ukr", "rus", "hun", "dut", "swe", "nor", "dan", "fin", "por", "tur", "jpn", "kor", "chi", "ara", "hin", "heb"];
+
+/** The languages a film starts in. */
+export function filmsPanel(session: SessionResponse): HTMLElement {
+  const current = session.preferences?.tracks ?? { audio: "", subtitles: "" };
+  const languages = (none: string): [string, string][] => [["", none], ...FILM_LANGUAGES.map((code): [string, string] => [code, languageName(code)])];
+  const audio = choice(languages(t("Pierwszy w pliku")), current.audio);
+  const subtitles = choice(languages(t("Wyłączone")), current.subtitles);
+  const asks = checkbox(session.preferences?.still_watching !== false);
+  return settingsPanel(
+    t("Filmy"),
+    t("Język, od którego zaczyna się każdy film, jeśli go ma. Napisy włączają się same, gdy dźwięk jest w innym języku. To, co wybierzesz w odcinku serialu, obowiązuje w następnych."),
+    [field(t("Dźwięk"), audio), field(t("Napisy"), subtitles), toggle(asks, t("Po trzech odcinkach bez naciśnięcia zapytaj, czy nadal oglądam"))],
+    async () => {
+      session.preferences = await saveUserPreferences({ tracks: { audio: audio.value, subtitles: subtitles.value }, still_watching: asks.checked });
+      return t("Zapisano. Obowiązuje od następnego filmu.");
+    });
+}
+
 /** What this browser is called on the account's other devices. The name belongs to the device, so it stays in this browser. */
 export function devicePanel(): HTMLElement {
   const recognised = deviceName(defaultDeviceLabel());
@@ -170,21 +191,36 @@ export function privacyPanel(session: SessionResponse): HTMLElement {
     });
 }
 
-/** What the queue shows beside a track. Kept with the account, so the phone and the computer agree. */
+/** Other people's presets come under names of their own. A guest has no such choice: the panel never shows them. */
+export function visualizerPanel(session: SessionResponse): HTMLElement {
+  const hidden = checkbox(session.preferences?.hide_rude_presets === true);
+  return settingsPanel(
+    t("Wizualizacje"),
+    t("Kilkaset presetów z obcych paczek ma wulgarne nazwy. Gościom nie pokazujemy ich nigdy, a Ty możesz je ukryć także u siebie."),
+    [toggle(hidden, t("Ukryj presety o wulgarnych nazwach"))],
+    async () => {
+      session.preferences = await saveUserPreferences({ hide_rude_presets: hidden.checked });
+      return hidden.checked ? t("Zapisano. Nie będzie ich na liście, w wyszukiwarce ani w Auto.") : t("Zapisano. Znów są na liście.");
+    });
+}
+
+/** How music is played, and what the queue shows beside a track. Kept with the account, so the phone and the computer agree. */
 export function queuePanel(session: SessionResponse, onSaved: () => void): HTMLElement {
   const current = { ...defaultUserPreferences.queue, ...session.preferences?.queue };
+  const level = checkbox(session.preferences?.level_loudness !== false);
   const index = checkbox(current.index);
   const favorite = checkbox(current.favorite);
   const rating = choice([["own", t("Moja ocena")], ["average", t("Średnia ocena")], ["none", t("Bez oceny")]], current.rating);
   return settingsPanel(
-    t("Kolejka odtwarzania"),
-    t("Wybierz, co pokazuje lista kolejki obok tytułu utworu."),
-    [toggle(index, t("Numer pozycji")), toggle(favorite, t("Znacznik ulubionych")), field(t("Ocena"), rating)],
+    t("Muzyka i kolejka"),
+    t("Głośniejsze nagrania grają ciszej, żeby nie sięgać po głośność przy każdym utworze. Na iPhonie głośnością rządzi system. Poniżej wybierz, co lista kolejki pokazuje obok tytułu."),
+    [toggle(level, t("Wyrównuj głośność utworów")), toggle(index, t("Numer pozycji")), toggle(favorite, t("Znacznik ulubionych")), field(t("Ocena"), rating)],
     async () => {
       session.preferences = await saveUserPreferences({
+        level_loudness: level.checked,
         queue: { index: index.checked, favorite: favorite.checked, rating: rating.value as UserPreferences["queue"]["rating"] }
       });
       onSaved();
-      return t("Zapisano — kolejka używa nowych ustawień.");
+      return t("Zapisano. Obowiązuje od razu.");
     });
 }

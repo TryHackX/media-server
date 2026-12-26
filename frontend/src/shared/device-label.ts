@@ -56,6 +56,9 @@ export function agentLabel(agent: string, touch: boolean): string {
   return browser ? `${system} · ${browser}` : system;
 }
 
+/** A television, or something else with no pointer at all: it is steered with arrows. */
+export const isTelevision = (): boolean => agentLabel(navigator.userAgent ?? "", false) === TELEVISION || window.matchMedia("(any-pointer: none)").matches;
+
 /** Whether this is an iPad's screen or a phone's rather than a computer's. */
 export const hasTouchScreen = (): boolean => navigator.maxTouchPoints > 1;
 

@@ -1,7 +1,4 @@
-"""What somebody without an account hears and sees behind a shared link.
-
-Run by hand before a release that touches the guest page or the tickets (see browser_harness.py).
-"""
+"""What somebody without an account hears and sees behind a shared link."""
 from __future__ import annotations
 
 import json
@@ -26,14 +23,14 @@ def shared(_site_session: Site) -> None:
     make_film(movies / "Obcy.mp4", seconds=20, codec="mpeg4", tones=["pol"], embedded_subtitles=False)
 
 
-def _open(site: Site, viewer: Viewer, folder: str, kind: str) -> None:
+def _open(site: Site, viewer: Viewer, folder: str, kind: str, downloads: int = 0) -> None:
     site.catalogue()
     site.database.user("gospodarz")
     site.database.setting("guest_links_enabled", "1")
     link = site.runner.run(
         "$links = new GuestLinks($db);"
-        "out($links->issue(identity($db, 'gospodarz'), ['target_kind' => 'directory', 'target_id' => %d, 'days' => 1], %s)['token']);"
-        % (site.database.directory_id(folder, kind), json.dumps(site.url))
+        "out($links->issue(identity($db, 'gospodarz'), ['target_kind' => 'directory', 'target_id' => %d, 'days' => 1, 'max_downloads' => %d], %s)['token']);"
+        % (site.database.directory_id(folder, kind), downloads, json.dumps(site.url))
     )
     viewer.page.goto(f"{site.url}/guest/#{link}")
     viewer.page.wait_for_selector(".guest-item")
@@ -75,6 +72,16 @@ def test_a_guest_hears_a_recording_their_browser_does_not_know(shared: None, sit
     _press(viewer, "Obcy")
     viewer.wait_until(lambda: _media(viewer)["running"] and _media(viewer)["time"] > 1, "gość nie słyszy nagrania")
     assert _media(viewer)["said"] == ""
+
+
+def test_the_last_download_takes_the_buttons_with_it(shared: None, site: Site, viewer: Viewer) -> None:
+    _open(site, viewer, "Trzy krótkie", "music", downloads=1)
+    save = viewer.page.get_by_role("button", name="Pobierz")
+    assert save.count() == viewer.page.locator(".guest-item").count()
+    with viewer.page.expect_download():
+        save.first.click()
+    viewer.wait_until(lambda: save.count() == 0, "przyciski zostały")
+    assert "Pobrania: 1 z 1" in viewer.page.locator(".guest-header").inner_text()
 
 
 def test_an_album_goes_on_by_itself_in_one_player(shared: None, site: Site, viewer: Viewer) -> None:

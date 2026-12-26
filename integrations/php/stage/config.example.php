@@ -20,7 +20,7 @@ return [
         // gdy na tym hoście coś innego używa tej samej nazwy; same litery i cyfry.
         'name' => 'TRYHACKXSESSID',
         // Wyłączyć wyłącznie w sieci prywatnej bez TLS (patrz docs/PUBLIC-EXPOSURE.md,
-        // „Sieć domowa”). Przy dostępie z internetu HTTPS jest obowiązkowe: bez niego
+        // „Home network”). Przy dostępie z internetu HTTPS jest obowiązkowe: bez niego
         // hasło i ciasteczko sesji lecą tekstem.
         'require_https' => true,
     ],

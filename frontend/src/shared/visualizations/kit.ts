@@ -3,3 +3,4 @@ export { VisualizerEngine } from "./engine";
 export { canonicalVisualizerId } from "./internal-plugin";
 export { PresetSearch } from "./preset-catalogs";
 export { orderedVisualizerPlugins } from "./registry";
+export { hideRudeNames } from "./rude-names";

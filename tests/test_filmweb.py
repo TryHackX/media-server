@@ -57,9 +57,18 @@ def test_a_part_number_names_a_different_film(left: str, right: str, expected: b
     assert other_part(left, right) is expected
 
 
+@pytest.mark.parametrize(("left", "right", "alike"), [
+    ("Up", "Superman", False), ("It", "Split", False), ("Up", "Back Up", False), ("Rio", "Rio Bravo", False), ("Batman", "Batman Forever", True),
+    ("Сталкер", "Сталкер", True), ("Сталкер", "Солярис", False), ("Straße", "STRASSE", True),
+])
+def test_a_title_is_found_in_another_by_whole_words(left: str, right: str, alike: bool) -> None:
+    from media_server.filmweb import _similarity
+
+    assert (_similarity(left, right) >= 0.88) is alike and _similarity(left, right) == _similarity(right, left)
+
+
 def test_the_first_part_of_a_series_is_no_longer_too_close_to_call() -> None:
-    # The case from the review list: exact title and year, runtime five minutes
-    # out — against the sequel, which used to score 89 to the film's 92.
+    # Exact title and year, runtime five minutes out, against the sequel.
     match = best_match(
         subject("Scary Movie", 2000),
         [SCARY_MOVIE, SCARY_MOVIE_2, SCARY_MOVIE_1991],
@@ -133,9 +142,9 @@ def test_nothing_plausible_is_not_a_review() -> None:
 
 
 def test_a_longer_cut_of_the_only_exact_match_is_still_the_film() -> None:
-    gladiator = film(30, "Gladiator", "Gladiator", 2000, 155)
-    match = best_match(subject("Gladiator", 2000), [gladiator], duration_ms=171 * 60_000)
-    assert match.accepted and match.candidate == gladiator
+    lamplighter = film(30, "Lamplighter", "Lamplighter", 2000, 155)
+    match = best_match(subject("Lamplighter", 2000), [lamplighter], duration_ms=171 * 60_000)
+    assert match.accepted and match.candidate == lamplighter
     assert "exact title and year, nothing else close" in match.reasons
 
 
@@ -143,15 +152,15 @@ def test_a_longer_cut_of_the_only_exact_match_is_still_the_film() -> None:
     ("candidates", "minutes", "year"),
     [
         # A rival worth offering: a person decides.
-        ([film(30, "Gladiator", "Gladiator", 2000, 155), film(31, "Gladiator", "Gladiator", 2000, 100)], 171, 2000),
+        ([film(30, "Lamplighter", "Lamplighter", 2000, 155), film(31, "Lamplighter", "Lamplighter", 2000, 100)], 171, 2000),
         # A two-minute file is not a director's cut.
-        ([film(30, "Gladiator", "Gladiator", 2000, 155)], 2, 2000),
+        ([film(30, "Lamplighter", "Lamplighter", 2000, 155)], 2, 2000),
         # The year has to agree exactly.
-        ([film(30, "Gladiator", "Gladiator", 2000, 155)], 171, 2001),
+        ([film(30, "Lamplighter", "Lamplighter", 2000, 155)], 171, 2001),
     ],
 )
 def test_the_sole_match_rule_stays_narrow(candidates: list[Candidate], minutes: int, year: int) -> None:
-    assert not best_match(subject("Gladiator", year), candidates, duration_ms=minutes * 60_000).accepted
+    assert not best_match(subject("Lamplighter", year), candidates, duration_ms=minutes * 60_000).accepted
 
 
 def test_a_series_without_a_year_still_goes_to_a_person() -> None:
@@ -161,7 +170,6 @@ def test_a_series_without_a_year_still_goes_to_a_person() -> None:
 
 
 def test_cached_answers_do_not_share_a_file_across_alphabets_or_long_titles(tmp_path) -> None:
-    """The name kept only Latin letters: every Cyrillic or Japanese title was `search.json` (T-10)."""
     import hashlib
 
     from media_server.filmweb import FilmwebClient

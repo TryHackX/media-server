@@ -1,21 +1,7 @@
-"""Stopping FFmpeg and giving back what a compatibility stream held.
+"""Stopping FFmpeg and giving back what a compatibility stream held, with an ordinary child process in its place.
 
-Two failures, both reproduced here with an ordinary child process instead of
-FFmpeg, so they run on any machine CI has:
-
-* Since Python 3.12 ``Process.wait()`` resolves only once the child has exited
-  **and** every pipe to it has reached its end. A stdout nobody reads any more —
-  the read-ahead buffer is full because the viewer paused — never reaches it.
-  FFmpeg blocked writing into that full pipe does not act on SIGTERM, so the
-  grace period ran out, the kill followed, and the wait started right after it
-  never finished: the seek that asked for the stop hung with it. Windows kills
-  on ``terminate()`` already, so there the hang needs an FFmpeg that outlives the
-  first signal; the tests simulate that by making ``terminate()`` do nothing,
-  which is what SIGTERM amounts to for an FFmpeg stuck in ``write()``.
-* Starlette ends a streamed response on disconnect by cancelling it through an
-  anyio cancel scope, and anyio cancels **every** ``await`` inside that scope,
-  including the ones in ``finally``. The cleanup that stops FFmpeg, returns the
-  transfer slot and lowers the transfer counter never got past its first line.
+``Process.wait()`` ends only when every pipe has reached its end, and a viewer who paused leaves one full: the pipe has to be closed.
+Starlette cancels a streamed response through anyio, which cancels every ``await`` in ``finally`` too: the cleanup must not be one.
 """
 from __future__ import annotations
 
@@ -32,13 +18,12 @@ import anyio
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
+from media_tools import item_of, ticket
 
 import media_server.app as app_module
 from media_server import stereo
 from media_server.app import create_app
 from media_server.config import AppConfig, StereoConfig
-from media_server.paths import ResolvedItem
-from media_server.security import GrantItem, seal_grant
 from media_server.stereo import CompatibleProcessRegistry, compatible_media_chunks
 
 # A stand-in for FFmpeg that writes as fast as the pipe allows and never stops.
@@ -47,11 +32,6 @@ _FLOOD = "import sys\nchunk = b'x' * 65536\nwhile True:\n    sys.stdout.buffer.w
 _SHORT = "import sys\nfor _ in range(512):\n    sys.stdout.buffer.write(b'x' * 4096)\n    sys.stdout.buffer.flush()\n"
 # A stand-in for FFmpeg that says a little and then has nothing more to say.
 _STALL = "import sys, time\nsys.stdout.buffer.write(b'x' * 1024)\nsys.stdout.buffer.flush()\ntime.sleep(3600)\n"
-
-
-def _resolved(path: Path) -> ResolvedItem:
-    stat = path.stat()
-    return ResolvedItem(path.resolve(), path.name, stat.st_size, stat.st_mtime_ns)
 
 
 def _ignore_sigterm(process: asyncio.subprocess.Process) -> None:
@@ -68,12 +48,7 @@ def _kill_leftover(process: asyncio.subprocess.Process) -> None:
 
 
 async def _until_reading_paused(process: asyncio.subprocess.Process) -> None:
-    """Wait until the event loop has stopped reading the child's stdout.
-
-    That is the state a paused viewer leaves behind: the read-ahead queue is full,
-    the stream reader's buffer is over its limit, and the transport stops asking
-    the pipe for more.
-    """
+    """Wait until the event loop has stopped reading the child's stdout, which is what a paused viewer leaves behind."""
     pipe = process._transport.get_pipe_transport(1)  # noqa: SLF001 - the precondition itself
     deadline = time.monotonic() + 15
     while pipe.is_reading():
@@ -100,8 +75,7 @@ def test_stopping_a_process_does_not_wait_for_a_pipe_nobody_reads() -> None:
         finally:
             _kill_leftover(process)
 
-    # Closing our end of the pipe is what lets the wait finish — and it also
-    # ends a writer that ignored the polite signal, well inside the grace period.
+    # Closing our end of the pipe is what lets the wait finish.
     assert asyncio.run(scenario()) < 10
 
 
@@ -117,11 +91,10 @@ def test_a_seek_is_not_held_up_by_the_stream_it_replaces(tmp_path: Path, monkeyp
         registry = CompatibleProcessRegistry()
         generation = await registry.begin("viewer-1")
         body = compatible_media_chunks(
-            _resolved(film), StereoConfig(ffmpeg_path="ffmpeg"), 64 * 1024,
+            item_of(film), StereoConfig(ffmpeg_path="ffmpeg"), 64 * 1024,
             stream_id="viewer-1", stream_generation=generation, process_registry=registry,
         )
-        # The viewer took one fragment and paused; FFmpeg ran ahead until both the
-        # read-ahead queue and the pipe were full.
+        # The viewer took one fragment and paused: the queue and the pipe are full.
         assert await anext(body)
         process = registry._processes["viewer-1"][1]
         try:
@@ -148,7 +121,7 @@ def test_a_film_ends_for_a_viewer_slower_than_ffmpeg(tmp_path: Path, monkeypatch
 
     async def watch() -> int:
         received = 0
-        async for chunk in compatible_media_chunks(_resolved(film), StereoConfig(ffmpeg_path="ffmpeg"), 64 * 1024):
+        async for chunk in compatible_media_chunks(item_of(film), StereoConfig(ffmpeg_path="ffmpeg"), 64 * 1024):
             received += len(chunk)
             await asyncio.sleep(0.01)
         return received
@@ -166,7 +139,7 @@ def test_a_cancelled_stream_still_stops_its_ffmpeg(tmp_path: Path, monkeypatch) 
         registry = CompatibleProcessRegistry()
         generation = await registry.begin("viewer-2")
         body = compatible_media_chunks(
-            _resolved(film), StereoConfig(ffmpeg_path="ffmpeg"), 64 * 1024,
+            item_of(film), StereoConfig(ffmpeg_path="ffmpeg"), 64 * 1024,
             stream_id="viewer-2", stream_generation=generation, process_registry=registry,
         )
         first_fragment = asyncio.Event()
@@ -231,17 +204,7 @@ def test_a_player_closed_for_good_leaves_nothing_behind() -> None:
 
 
 def _compatible_token(config: AppConfig, path: str) -> str:
-    return seal_grant(
-        key=config.security.transfer_key,
-        kind="file",
-        items=[GrantItem(root="music", path=path)],
-        download_name=Path(path).name,
-        disposition="inline",
-        ttl_seconds=900,
-        subject="7",
-        max_streams=1,
-        purpose="compat",
-    )
+    return ticket(config, path, subject="7", max_streams=1, purpose="compat")
 
 
 async def _film_info(*_args, **_kwargs) -> dict[str, object]:

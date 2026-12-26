@@ -146,4 +146,4 @@ def test_thresholds_are_clamped_and_hard_never_below_soft(bridge_db, bridge_php)
     assert result["pass"] == 60
     assert result["defaults"] == {"soft": 30, "hard": 100, "window": 3600}
     assert result["off_all_ok"] is True
-    assert result["keys"] == 5 + 3 * 6
+    assert result["keys"] == 5 + 3 * 7

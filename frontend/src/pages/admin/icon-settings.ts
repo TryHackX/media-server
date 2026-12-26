@@ -7,7 +7,7 @@ import { icon, type IconName } from "../../shared/icons";
 import type { AdminSettings } from "../../shared/types";
 import { sectionHeading } from "./parts";
 
-const GUIDE = "https://github.com/TryHackX/media-server/blob/main/docs/FRONTEND.md";
+const GUIDE = "https://github.com/TryHackX/media-server/blob/main/docs/VENDOR.md";
 const SAMPLES: IconName[] = ["home", "music", "film", "list", "smart", "search", "play", "shuffle", "download", "user", "settings", "star"];
 
 /** Font Awesome Free or a style of an installed Pro package, with a preview in the chosen style. */

@@ -42,7 +42,7 @@ export class Listing {
   public items: MediaItem[] = [];
   /** The size of the playlist, not of the part that has been loaded. */
   public total = 0;
-  public playlistSort: CollectionItemSort = "position";
+  public chosenSort: CollectionItemSort = "position";
   public playlistSeed = randomId();
 
   public page = 1;
@@ -74,14 +74,24 @@ export class Listing {
     return this.playlist ?? this.card ?? { name: "", is_smart: false, is_owned: false };
   }
 
+  /** The order chosen for playlists, as far as this one knows it: one computed from rules has no order of its own, and the server answers in title order. */
+  public get playlistSort(): CollectionItemSort {
+    return this.chosenSort === "position" && this.about().is_smart ? "title_asc" : this.chosenSort;
+  }
+
+  /** Where an item of the playlist stands among those that have been loaded; -1 when it does not. */
+  public place(id: number | null): number {
+    return this.items.findIndex((item) => item.id === id);
+  }
+
   /** From here on it is that playlist; `card` is what is known of it before it has been read. */
   public openPlaylist(id: number, card: UserCollection | null): void {
     this.playlistId = id;
     this.playlist = null;
     this.card = card;
+    this.items = [];
     this.total = card?.item_count ?? 0;
     this.searchText = "";
-    this.settleOrder();
   }
 
   public leavePlaylist(): void {
@@ -104,10 +114,11 @@ export class Listing {
     try {
       if (this.playlistId !== null) {
         const order = this.playlistSort === "random" ? { sort: this.playlistSort, shuffleSeed: this.playlistSeed } : { sort: this.playlistSort };
-        const data = await getCollection(this.playlistId, page, 100, { ...order, signal });
+        // By what is here and not by the page: an item taken off the list has moved all that follow it one place up.
+        const data = await getCollection(this.playlistId, 1, 100, { ...order, offset: append ? this.items.length : 0, signal });
         if (request !== this.request) return { came: "superseded" };
         if (data.collection.media_kind !== this.kind) throw new Error("collection kind mismatch");
-        return this.takePlaylist(data, page, append);
+        return this.takePlaylist(data, append);
       }
       const [data] = await Promise.all([
         browseLibrary(this.kind, this.directoryId, this.searchText, page, 48, this.sort, this.seed, this.filters(), signal),
@@ -142,23 +153,16 @@ export class Listing {
     this.rootId = breadcrumbs[0]?.id ?? this.rootId;
   }
 
-  private takePlaylist(data: CollectionPage, page: number, append: boolean): Outcome {
-    this.page = page;
+  private takePlaylist(data: CollectionPage, append: boolean): Outcome {
     this.hasMore = data.has_more;
     this.directory = null;
     this.directoryId = null;
     this.playlist = data.collection;
     this.total = data.total;
-    this.settleOrder();
     // A list that changed between two parts may name a title twice.
     const known = new Set(append ? this.items.map(({ id }) => id) : []);
     const added = data.items.filter(({ id }) => !known.has(id));
     this.items = append ? [...this.items, ...added] : added;
     return { came: "playlist", data, added };
-  }
-
-  /** A list computed from rules has no order of its own; the server answers in title order. */
-  private settleOrder(): void {
-    if (this.about().is_smart && this.playlistSort === "position") this.playlistSort = "title_asc";
   }
 }

@@ -6,7 +6,7 @@ import { t, tn } from "../../shared/i18n";
 import { icon } from "../../shared/icons";
 import type { AdminData, AdminMetadataFailure, ToldNote } from "../../shared/types";
 import { cleaningPanel } from "./cleaning";
-import { sourceFacts } from "./overview";
+import { sourceFacts, sourceName } from "./overview";
 import { outcomeLine, prettyPath, rowList, savedAtOnce, sectionHeading, sectionPanel, told, type Row, type Section } from "./parts";
 import { subtitlesPanel } from "./subtitles";
 
@@ -166,18 +166,20 @@ function metadataPanel(): { element: HTMLElement; update(data: AdminData): void 
 }
 
 /** Looks film genres up. It waits a second or so between titles, so the whole queue takes a while. */
-function titlesPanel({ settings, title_lookup_locked: locked = false }: AdminData): HTMLElement {
+function titlesPanel({ settings, title_lookup_locked: locked = false, catalog }: AdminData): HTMLElement {
   const outcome = outcomeLine();
   const allowed = checkbox(!locked && settings.title_lookup_enabled !== false);
   allowed.disabled = locked;
   const size = choice([
     ["50", t("Porcja 50 tytułów")], ["200", t("Porcja 200 tytułów")], ["500", t("Porcja 500 tytułów")], ["5000", t("Cała kolejka")]
   ], "50", t("Wielkość porcji"));
+  const films = catalog.filter((row) => Number(row.video) > 0);
+  const source = choice(films.map((row) => [row.slug, sourceName(row)] as const), films[0]?.slug ?? "movies", t("Źródło"));
   const run = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("history"), t("Sprawdź gatunki"));
   run.addEventListener("click", () => {
     run.disabled = true;
     outcome.say(t("Uruchamianie…"));
-    startTitleWorker(Number(size.value))
+    startTitleWorker(Number(size.value), source.value || "movies")
       .then((result) => outcome.say(
         result.status === "switched_off" ? t("Pytanie Filmwebu jest wyłączone.")
           : result.status === "already_running" ? t("Wyszukiwanie już trwa.")
@@ -196,7 +198,7 @@ function titlesPanel({ settings, title_lookup_locked: locked = false }: AdminDat
     el("p", { className: "muted", text: t("Co noc i po naciśnięciu przycisku serwer wysyła do filmweb.pl tytuły z nazw plików filmów, po jednym. Nie wysyła niczego o osobach.") }),
     toggle(allowed, t("Pytaj Filmweb o gatunki i lata")),
     ...(locked ? [el("p", { className: "muted", text: t("Wyłączone w pliku ustawień serwera: [titles] enabled = false.") })] : []),
-    el("div", { className: "admin-card__actions" }, size, run, outcome.element));
+    el("div", { className: "admin-card__actions" }, ...(films.length > 1 ? [source] : []), size, run, outcome.element));
 }
 
 /** Everything that works in the background, in the order it runs: find the files, read them, name them, prepare their subtitles. */

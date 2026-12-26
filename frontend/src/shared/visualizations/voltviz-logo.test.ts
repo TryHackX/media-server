@@ -5,7 +5,9 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { findLogos } from "../../../scripts/voltviz-logos.mjs";
-import { traceLogo, type LogoPixels } from "./voltviz/logo.ts";
+import { outlinePaths, traceLogo, type LogoPixels } from "./voltviz/logo.ts";
+import { outlineOf } from "./voltviz/outline.ts";
+import { dataOf } from "./voltviz/svg-logo.ts";
 
 /** A picture of `width` × `height` whose pixel colour (RGBA, 0…255) `paint` gives. */
 function picture(width: number, height: number, paint: (x: number, y: number) => readonly number[]): LogoPixels {
@@ -27,8 +29,7 @@ test("Your Logo traces a picture: a ring on a transparent picture is two closed 
   });
   const paths = traceLogo(ring);
   assert.equal(paths.length, 2);
-  for (const { path, color } of paths) {
-    assert.equal(color, null);
+  for (const { path } of paths) {
     // 300 to 3000 points by length (getPointAtLength in voltviz), and the last on the first.
     assert.ok(path.length >= 301 && path.length <= 3001, `${path.length} points`);
     assert.deepEqual(path.at(-1), path[0]);
@@ -86,4 +87,46 @@ test("Your Logo's logos come from vendor/voltviz-logos by file name, and nothing
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+const shape = (d: string, dx = 0) => ({ outline: outlineOf("path", { d })!, place: ({ x, y }: { x: number; y: number }) => ({ x: x + dx, y }) });
+
+test("an SVG logo's shapes stand where their groups put them", () => {
+  const paths = outlinePaths([shape("M0 0h10v10h-10z", 5), shape("M0 0h10v10h-10z", 105)]);
+  const spans = paths.map(({ path }) => [Math.min(...path.map(([x]) => x!)), Math.max(...path.map(([x]) => x!))]);
+  // From 5 to 115: the middle at 60, half the width 55.
+  assert.deepEqual(spans.map((span) => span.map((x) => Math.round(x * 55 + 60))), [[5, 15], [105, 115]]);
+  assert.equal(outlinePaths([shape("M0 0h10M20 0h10")]).length, 2, "a jump starts another path");
+  assert.deepEqual(outlinePaths([shape("")]), []);
+});
+
+test("a logo of many curves is measured at once and kept light enough to turn", () => {
+  const curves = (seed: number): string => `M${(seed % 8) * 30} ${Math.floor(seed / 8) * 40}${Array.from({ length: 40 }, (_, at) => `c${[1, 2, 3, 4, 5, 6].map((k) => ((seed * 7 + at * 13 * k) % 18) - 9).join(" ")}`).join("")}z`;
+  const started = performance.now();
+  const paths = outlinePaths(Array.from({ length: 40 }, (_, index) => shape(curves(index))));
+  const points = paths.reduce((sum, { path }) => sum + path.length, 0);
+  assert.ok(paths.length >= 40 && points > 15_000 && points < 21_000, `${points} points in ${paths.length} paths`);
+  assert.ok(performance.now() - started < 3000);
+});
+
+test("every shape of an SVG becomes path data", () => {
+  const drawn = (localName: string, values: Record<string, number>, attributes: Record<string, string> = {}) => dataOf({
+    localName, getAttribute: (name: string) => attributes[name] ?? null,
+    ...Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { baseVal: { value } }]))
+  } as never);
+  const box = (d: string): number[] => {
+    const points = outlinePaths([{ outline: outlineOf("path", { d })! }]).flatMap(({ path }) => path);
+    const across = Math.max(...points.map(([x]) => x!)) - Math.min(...points.map(([x]) => x!));
+    return [across, Math.max(...points.map(([, y]) => y!)) - Math.min(...points.map(([, y]) => y!))].map((side) => Math.round(side * 100) / 100);
+  };
+  assert.deepEqual(box(drawn("rect", { x: 3, y: 4, width: 40, height: 20 })), [2, 1]);
+  const corner = outlineOf("path", { d: drawn("rect", { x: 0, y: 0, width: 40, height: 20, rx: 5 }, { rx: "5" }) })!;
+  assert.ok(corner.getTotalLength() < 120 && corner.getTotalLength() > 108, `round corners: ${corner.getTotalLength()}`);
+  assert.deepEqual(box(drawn("ellipse", { cx: 9, cy: 9, rx: 20, ry: 10 })), [2, 1]);
+  assert.deepEqual(box(drawn("circle", { cx: 9, cy: 9, r: 5 })), [2, 2]);
+  assert.equal(drawn("line", { x1: 1, y1: 2, x2: 3, y2: 4 }), "M1 2L3 4");
+  assert.equal(dataOf({ localName: "polygon", getAttribute: () => null, points: [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 4 }] } as never), "M0 0L4 0L4 4Z");
+  assert.equal(dataOf({ localName: "polyline", getAttribute: () => null, points: [] } as never), "");
+  assert.equal(drawn("rect", { x: 1, y: 1, width: 0, height: 5 }), "");
+  assert.equal(drawn("path", {}, { d: "M1 1h2" }), "M1 1h2");
 });

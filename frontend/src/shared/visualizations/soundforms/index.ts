@@ -1,3 +1,4 @@
+import { AdaptiveScale, pixelRatio } from "../adaptive";
 import { t } from "../../i18n";
 import { calmMode } from "../calm";
 import { PresetChoice } from "../choice";
@@ -28,9 +29,12 @@ import { createSpectrum } from "./spectrum";
 const AUTO_SECONDS = 30;
 const FADE_MS = 1200;
 const STORAGE_KEY = "media-visualizer-preset:soundforms";
-/** The picture is the panel × devicePixelRatio, up to 2, and never above ~2.4 Mpx (fill rate). */
-const MAX_PIXEL_RATIO = 2;
+/** Fewer than elsewhere: its passes cost fill rate. */
 const MAX_PIXELS = 2048 * 1152;
+/** The picture's sizes on a machine that cannot keep up. Few of them: each change wipes the trails. */
+const SIZES = [0.5, 0.7, 0.85, 1];
+/** When, after the start, the shaders of the other presets are ordered, a preset a frame: by the time one is wanted they are there. */
+const OTHERS_AFTER_MS = 2000;
 
 function createScene(pipeline: Pipeline, preset: PresetDef): Scene {
   switch (preset.scene) {
@@ -82,7 +86,12 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
   let size = "";
   let destroyed = false;
   let audioTime = 0;
+  let othersAt = 0;
+  let ordered = 0;
   const lost = (): boolean => destroyed || gl.isContextLost();
+  /** One for all the presets: on one card they cost much the same. */
+  const adaptive = new AdaptiveScale(window.matchMedia("(pointer: coarse)").matches ? 1000 / 30 : 1000 / 60, SIZES[0], 1, SIZES);
+  const fit = (): void => pipeline.resize(Math.max(1, Math.round(canvas.width * adaptive.scale)), Math.max(1, Math.round(canvas.height * adaptive.scale)));
   const choice = new PresetChoice({
     visualizer: "soundforms", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, members: () => ids, doubtful: true, lost,
     changed: () => listener?.()
@@ -171,8 +180,14 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
     render(time: number): void {
       if (lost() || !width) return;
       // The music is read once a frame, whichever presets are drawing.
-      feed.update(audioTime ? Math.min(0.1, Math.max(0, (time - audioTime) / 1000)) : 1 / 60);
+      const elapsed = audioTime ? Math.max(0, time - audioTime) : 1000 / 60;
+      feed.update(Math.min(0.1, elapsed / 1000));
       audioTime = time;
+      // While one preset fades into another a frame is two, and says nothing of either.
+      const { scale } = adaptive;
+      if (base && !incoming && adaptive.update(elapsed) !== scale) fit();
+      if (base) othersAt ||= time + OTHERS_AFTER_MS;
+      if (othersAt && time > othersAt && ordered < PRESETS.length) createScene(pipeline, PRESETS[ordered++]!).dispose();
       const next = choice.due(time);
       if (incoming && !incoming.fadeAt && !choice.wants(incoming.preset.id)) {
         drop(incoming);
@@ -184,14 +199,16 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
       let fade = 0;
       if (coming) {
         const firstFrame = coming.previous === 0;
-        if (!paint(coming, time)) {
+        if (firstFrame && !pipeline.ready()) {
+          // Its shaders are still being compiled: what is on the screen plays on.
+        } else if (!paint(coming, time)) {
           drop(coming);
           incoming = null;
         } else if (!base) {
           choice.shown(coming.preset.id);
           settle();
         } else if (!coming.fadeAt && !firstFrame) {
-          // Drawn once unseen (shaders compiled, first frame done): now it fades in.
+          // Drawn once unseen: now it fades in.
           coming.fadeAt = time;
           choice.shown(coming.preset.id);
         } else if (coming.fadeAt) {
@@ -204,11 +221,7 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
       pipeline.present(base ? (base as Layer).outputs : null, above?.fadeAt ? above.outputs : null, fade);
     },
     resize(nextWidth: number, nextHeight: number): void {
-      const ratio = Math.max(0.5, Math.min(
-        MAX_PIXEL_RATIO,
-        window.devicePixelRatio || 1,
-        Math.sqrt(MAX_PIXELS / Math.max(1, nextWidth * nextHeight))
-      ));
+      const ratio = pixelRatio(nextWidth, nextHeight, MAX_PIXELS);
       const key = `${nextWidth}x${nextHeight}@${ratio.toFixed(3)}`;
       if (key === size || lost()) return;
       size = key;
@@ -217,7 +230,7 @@ export async function createSoundForms(analyser: AnalyserNode, options: External
       const pixelHeight = Math.max(1, Math.round(nextHeight * ratio));
       canvas.width = pixelWidth;
       canvas.height = pixelHeight;
-      pipeline.resize(pixelWidth, pixelHeight);
+      fit();
     },
     destroy(): void {
       if (destroyed) return;

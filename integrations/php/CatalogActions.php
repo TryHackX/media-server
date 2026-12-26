@@ -170,28 +170,32 @@ final class CatalogActions
 
         $this->database->beginTransaction();
         try {
-            $statement = $this->database->prepare(
-                'SELECT rating, favorite FROM user_ratings
-                 WHERE user_id = :user_id AND media_item_id = :item_id FOR UPDATE'
-            );
-            $statement->execute(['user_id' => $identity->userId, 'item_id' => $itemId]);
-            $existing = $statement->fetch(PDO::FETCH_ASSOC) ?: ['rating' => null, 'favorite' => 0];
-            $nextRating = $hasRating ? $rating : ($existing['rating'] === null ? null : (float) $existing['rating']);
-            $nextFavorite = $hasFavorite ? (int) $favorite : (int) $existing['favorite'];
-            $statement = $this->database->prepare(
-                'INSERT INTO user_ratings (user_id, media_item_id, rating, favorite)
-                 VALUES (:user_id, :item_id, :rating, :favorite)
-                 ON DUPLICATE KEY UPDATE rating = VALUES(rating), favorite = VALUES(favorite)'
-            );
-            $statement->execute([
+            // One statement, and no look at the row before it: of two requests that came together each waited for the
+            // other's look at a row that was not there yet, and the database gave one of them up.
+            // Only one that waited for the network gives way to a choice made since, on another device: of two made
+            // together both are kept, whichever the database takes first.
+            $newest = ($payload['age_ms'] ?? 0) === 0 ? 'TRUE' : 'updated_at <= VALUES(updated_at)';
+            $this->database->prepare(
+                'INSERT INTO user_ratings (user_id, media_item_id, rating, favorite, updated_at)
+                 VALUES (:user_id, :item_id, :rating, :favorite, ' . self::happened($payload) . ')
+                 ON DUPLICATE KEY UPDATE
+                   rating = IF(:has_rating = 1 AND (rating IS NULL OR ' . $newest . '), VALUES(rating), rating),
+                   favorite = IF(:has_favorite = 1 AND ' . $newest . ', VALUES(favorite), favorite),
+                   updated_at = GREATEST(updated_at, VALUES(updated_at))'
+            )->execute([
                 'user_id' => $identity->userId,
                 'item_id' => $itemId,
-                'rating' => $nextRating,
-                'favorite' => $nextFavorite,
+                'rating' => $rating,
+                'favorite' => (int) $favorite,
+                'has_rating' => (int) $hasRating,
+                'has_favorite' => (int) $hasFavorite,
             ]);
+            $statement = $this->database->prepare('SELECT rating, favorite FROM user_ratings WHERE user_id = :user_id AND media_item_id = :item_id');
+            $statement->execute(['user_id' => $identity->userId, 'item_id' => $itemId]);
+            $saved = $statement->fetch(PDO::FETCH_ASSOC);
             $this->audit($identity->userId, 'media.rating', 'media_item', (string) $itemId, [
-                'rating' => $nextRating,
-                'favorite' => (bool) $nextFavorite,
+                'rating' => $saved['rating'] === null ? null : (float) $saved['rating'],
+                'favorite' => (int) $saved['favorite'] === 1,
             ]);
             $this->database->commit();
         } catch (\Throwable $error) {
@@ -226,14 +230,16 @@ final class CatalogActions
             // means "watched to the end" everywhere else. It also clears an earlier dismissal:
             // hiding a film from the shelf says "not now", and sitting down to watch it again
             // answers that. Progress alone must not, or an accidental click would undo the choice.
+            // One that waited for the network counts as a play all the same, but a place saved since, on another
+            // device, stays. The time comes last: what stands before it still compares with the old one.
             $statement = $this->database->prepare(
                 'INSERT INTO playback_stats (user_id, media_item_id, play_count, last_position_ms, last_played_at)
-                 VALUES (:user_id, :item_id, :increment, :position, CURRENT_TIMESTAMP(6))
+                 VALUES (:user_id, :item_id, :increment, :position, ' . self::happened($payload) . ')
                  ON DUPLICATE KEY UPDATE
                    play_count = play_count + VALUES(play_count),
-                   last_position_ms = IF(VALUES(play_count) > 0, last_position_ms, VALUES(last_position_ms)),
-                   last_played_at = CURRENT_TIMESTAMP(6),
-                   continue_hidden_at = IF(VALUES(play_count) > 0, NULL, continue_hidden_at)'
+                   last_position_ms = IF(VALUES(play_count) > 0 OR VALUES(last_played_at) < last_played_at, last_position_ms, VALUES(last_position_ms)),
+                   continue_hidden_at = IF(VALUES(play_count) > 0 AND VALUES(last_played_at) >= COALESCE(continue_hidden_at, VALUES(last_played_at)), NULL, continue_hidden_at),
+                   last_played_at = GREATEST(COALESCE(last_played_at, VALUES(last_played_at)), VALUES(last_played_at))'
             );
             $statement->execute([
                 'user_id' => $identity->userId,
@@ -254,6 +260,18 @@ final class CatalogActions
             $this->database->rollBack();
             throw $error;
         }
+        return ['success' => true];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{success:true}
+     */
+    public function chooseTracks(LegacyIdentity $identity, array $payload): array
+    {
+        $itemId = self::positiveId($payload['media_item_id'] ?? null);
+        $this->assertItem($identity, $itemId, 'video');
+        (new TrackChoices($this->database))->save($identity, $itemId, $payload);
         return ['success' => true];
     }
 
@@ -1213,6 +1231,9 @@ final class CatalogActions
         $rating = $queue['rating'] ?? 'own';
         $language = is_array($stored) ? ($stored['language'] ?? null) : null;
         $theme = is_array($stored) ? ($stored['theme'] ?? null) : null;
+        $tracks = is_array($stored) && is_array($stored['tracks'] ?? null) ? $stored['tracks'] : [];
+        // ISO 639-2, as the files name their tracks; empty is the file's own first track, or no subtitles.
+        $spoken = static fn (mixed $code): string => is_string($code) && preg_match('/^[a-z]{3}$/D', $code) === 1 ? $code : '';
         return [
             // Polish stays the default for accounts that never chose: reading the
             // browser's language instead would quietly switch the interface for
@@ -1229,6 +1250,10 @@ final class CatalogActions
                 'rating' => in_array($rating, ['own', 'average', 'none'], true) ? $rating : 'own',
             ],
             'uncounted' => is_array($stored) && ($stored['uncounted'] ?? false) === true,
+            'hide_rude_presets' => is_array($stored) && ($stored['hide_rude_presets'] ?? false) === true,
+            'level_loudness' => !is_array($stored) || ($stored['level_loudness'] ?? true) === true,
+            'still_watching' => !is_array($stored) || ($stored['still_watching'] ?? true) === true,
+            'tracks' => ['audio' => $spoken($tracks['audio'] ?? null), 'subtitles' => $spoken($tracks['subtitles'] ?? null)],
         ];
     }
 
@@ -1447,8 +1472,8 @@ final class CatalogActions
         unset($collection);
         usort($collections, static function (array $left, array $right) use ($sort): int {
             $result = match ($sort) {
-                'name_asc' => strnatcasecmp((string) $left['name'], (string) $right['name']),
-                'name_desc' => strnatcasecmp((string) $right['name'], (string) $left['name']),
+                'name_asc' => strnatcmp(self::nameKey($left['name']), self::nameKey($right['name'])),
+                'name_desc' => strnatcmp(self::nameKey($right['name']), self::nameKey($left['name'])),
                 // "Best rated" means the list people rated best, not the list
                 // whose songs happen to be well rated — that is what the stars
                 // on its card say, and a sort must agree with what it sorts.
@@ -1475,6 +1500,7 @@ final class CatalogActions
         if (!is_string($kind) || !in_array($kind, ['music', 'movies'], true)) {
             throw new BridgeRequestException();
         }
+        $this->assertLibraryAccess($identity, $kind);
         $rules = self::collectionRules($payload['rules'] ?? null);
         $description = self::optionalText($payload['description'] ?? null, 500) ?? '';
         $queueRating = self::queueRatingMode($payload['queue_rating'] ?? null);
@@ -1506,7 +1532,30 @@ final class CatalogActions
     }
 
     /**
-     * Rename an owned collection or change its description.
+     * How many items rules find for their author, before a list is saved with them.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{count:int}
+     */
+    public function countByRules(LegacyIdentity $identity, array $payload): array
+    {
+        $this->assertPermission($identity, 'can_create_collections');
+        $kind = $payload['media_kind'] ?? null;
+        $rules = self::collectionRules($payload['rules'] ?? null);
+        if (!in_array($kind, ['music', 'movies'], true) || $rules === null) {
+            throw new BridgeRequestException('Nieprawidłowe reguły playlisty.');
+        }
+        $this->assertLibraryAccess($identity, $kind);
+        [$join, $filter, $params] = self::collectionScopeSql(['media_kind' => $kind, 'owner_id' => $identity->userId], $rules);
+        $statement = $this->database->prepare('SELECT COUNT(*)' . self::collectionItemFrom($join, false, $filter) . $filter);
+        self::bindIdentity($statement, $identity);
+        self::bindParams($statement, $params);
+        $statement->execute();
+        return ['count' => (int) $statement->fetchColumn()];
+    }
+
+    /**
+     * Change an owned collection: its name, description, rules, and how its queue is drawn.
      *
      * @param array<string, mixed> $payload
      */
@@ -1548,6 +1597,16 @@ final class CatalogActions
             $assignments[] = 'queue_favorite = :queue_favorite';
             $params['queue_favorite'] = $queueFavorite;
             $changes['queue_favorite'] = $queueFavorite;
+        }
+        // A list keeps its kind: rules would hide what was put on it by hand.
+        if (array_key_exists('rules', $payload)) {
+            $rules = self::collectionRules($payload['rules']);
+            if ($rules === null || $owned['rules_json'] === null) {
+                throw new BridgeRequestException('Nieprawidłowe reguły playlisty.');
+            }
+            $assignments[] = 'rules_json = :rules_json';
+            $params['rules_json'] = json_encode($rules, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            $changes['rules'] = true;
         }
         if ($assignments === []) {
             throw new BridgeRequestException('Brak zmian do zapisania.');
@@ -1674,15 +1733,12 @@ final class CatalogActions
         if (!in_array($direction, ['up', 'down'], true)) {
             throw new BridgeRequestException();
         }
-        $collection = $this->ownedCollection($identity, $id);
-        if ($collection['rules_json'] !== null) {
-            throw new BridgeRequestException('Inteligentna kolekcja jest wyliczana z reguł.');
-        }
         $this->database->beginTransaction();
         try {
+            $library = $this->lockedManualCollection($identity, $id);
             $current = $this->database->prepare(
                 'SELECT position FROM user_collection_items
-                 WHERE collection_id = :collection_id AND media_item_id = :item_id FOR UPDATE'
+                 WHERE collection_id = :collection_id AND media_item_id = :item_id'
             );
             $current->execute(['collection_id' => $id, 'item_id' => $itemId]);
             $position = $current->fetchColumn();
@@ -1690,16 +1746,17 @@ final class CatalogActions
                 throw new CatalogItemNotFoundException('Pozycja nie istnieje w kolekcji.');
             }
             $position = (int) $position;
-            // The adjacent item is the one with the next-lower (up) or next-higher
-            // (down) position; ties on equal positions break deterministically.
+            // The item next to it on the list as it is shown: one whose file is away keeps its place
+            // and is not on it, and changing places with that one changed nothing to be seen.
+            [$beyond, $nearest] = $direction === 'up' ? ['<', 'DESC'] : ['>', 'ASC'];
             $neighbour = $this->database->prepare(
-                $direction === 'up'
-                    ? 'SELECT media_item_id, position FROM user_collection_items
-                       WHERE collection_id = :collection_id AND position < :position
-                       ORDER BY position DESC, media_item_id DESC LIMIT 1 FOR UPDATE'
-                    : 'SELECT media_item_id, position FROM user_collection_items
-                       WHERE collection_id = :collection_id AND position > :position
-                       ORDER BY position ASC, media_item_id ASC LIMIT 1 FOR UPDATE'
+                "SELECT uci.media_item_id, uci.position
+                   FROM user_collection_items uci
+                   INNER JOIN media_items mi ON mi.id = uci.media_item_id
+                   INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
+                  WHERE uci.collection_id = :collection_id AND uci.position {$beyond} :position
+                    AND mi.deleted_at IS NULL AND mi.catalog_status = 'ready' AND " . self::librarySql($library) . "
+                  ORDER BY uci.position {$nearest}, uci.media_item_id {$nearest} LIMIT 1"
             );
             $neighbour->execute(['collection_id' => $id, 'position' => $position]);
             $other = $neighbour->fetch(PDO::FETCH_ASSOC);
@@ -1710,22 +1767,57 @@ final class CatalogActions
                 );
                 $swap->execute(['position' => (int) $other['position'], 'collection_id' => $id, 'item_id' => $itemId]);
                 $swap->execute(['position' => $position, 'collection_id' => $id, 'item_id' => (int) $other['media_item_id']]);
+                $this->touchCollection($id);
             }
-            $this->database->prepare(
-                'UPDATE user_collections SET updated_at = CURRENT_TIMESTAMP(6) WHERE id = :id'
-            )->execute(['id' => $id]);
             $this->database->commit();
         } catch (\Throwable $error) {
             $this->database->rollBack();
             throw $error;
         }
-        return ['success' => true];
+        return ['success' => true, 'neighbour_id' => is_array($other) ? (int) $other['media_item_id'] : null];
+    }
+
+    /**
+     * One of the caller's own hand-made lists, held until the transaction ends: two changes that come together stand
+     * in line for it, instead of each waiting for what the other has taken.
+     *
+     * @return string the library it belongs to
+     */
+    private function lockedManualCollection(LegacyIdentity $identity, int $id): string
+    {
+        $statement = $this->database->prepare(
+            'SELECT media_kind, rules_json FROM user_collections WHERE id = :id AND user_id = :user_id FOR UPDATE'
+        );
+        $statement->execute(['id' => $id, 'user_id' => $identity->userId]);
+        $collection = $statement->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($collection)) {
+            throw new CatalogItemNotFoundException('Kolekcja nie istnieje.');
+        }
+        if ($collection['rules_json'] !== null) {
+            throw new BridgeRequestException('Inteligentna kolekcja jest wyliczana z reguł.');
+        }
+        return (string) $collection['media_kind'];
+    }
+
+    /** Moves a list up "recently changed". */
+    private function touchCollection(int $id): void
+    {
+        $this->database->prepare('UPDATE user_collections SET updated_at = CURRENT_TIMESTAMP(6) WHERE id = :id')->execute(['id' => $id]);
+    }
+
+    /** A name to order by: numbers by their value, and a Polish letter right after the plain one, not after "z". */
+    private static function nameKey(string $name): string
+    {
+        return strtr(mb_strtolower($name, 'UTF-8'), [
+            'ą' => "a\x7F", 'ć' => "c\x7F", 'ę' => "e\x7F", 'ł' => "l\x7F", 'ń' => "n\x7F", 'ó' => "o\x7F", 'ś' => "s\x7F", 'ź' => "z\x7E", 'ż' => "z\x7F",
+        ]);
     }
 
     /** @param array<string, mixed> $payload */
     public function deleteCollection(LegacyIdentity $identity, array $payload): array
     {
-        $this->assertPermission($identity, 'can_create_collections');
+        // One's own list may always be thrown away, and hidden again: a group that lost the right to make or
+        // share them would otherwise leave its members' lists in public for good.
         $id = self::positiveId($payload['collection_id'] ?? null);
         $statement = $this->database->prepare(
             'DELETE FROM user_collections WHERE id = :id AND user_id = :user_id'
@@ -1741,11 +1833,13 @@ final class CatalogActions
     /** @param array<string, mixed> $payload */
     public function setCollectionShared(LegacyIdentity $identity, array $payload): array
     {
-        $this->assertPermission($identity, 'can_share');
         $id = self::positiveId($payload['collection_id'] ?? null);
         $shared = $payload['shared'] ?? null;
         if (!is_bool($shared)) {
             throw new BridgeRequestException();
+        }
+        if ($shared) {
+            $this->assertPermission($identity, 'can_share');
         }
         $statement = $this->database->prepare(
             'UPDATE user_collections SET is_shared = :shared, updated_at = CURRENT_TIMESTAMP(6)
@@ -1814,56 +1908,148 @@ final class CatalogActions
         return $this->collectionRatingSummary($identity->userId, $collectionId);
     }
 
-    /** @param array<string, mixed> $payload */
-    public function setCollectionItem(LegacyIdentity $identity, array $payload): array
+    /**
+     * Put files on a list, at its end and in the order given, or take them off it.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{changed:list<int>} what really came or went, which is what taking it back has to name
+     */
+    public function setCollectionItems(LegacyIdentity $identity, array $payload): array
     {
         $this->assertPermission($identity, 'can_create_collections');
         $collectionId = self::positiveId($payload['collection_id'] ?? null);
-        $itemId = self::positiveId($payload['media_item_id'] ?? null);
         $included = $payload['included'] ?? true;
         if (!is_bool($included)) {
             throw new BridgeRequestException();
         }
-        $statement = $this->database->prepare(
-            'SELECT media_kind, rules_json FROM user_collections
-             WHERE id = :id AND user_id = :user_id LIMIT 1'
-        );
-        $statement->execute(['id' => $collectionId, 'user_id' => $identity->userId]);
-        $collection = $statement->fetch(PDO::FETCH_ASSOC);
-        if (!is_array($collection)) {
-            throw new CatalogItemNotFoundException('Kolekcja nie istnieje.');
+        $ids = self::itemIds($payload);
+        $this->database->beginTransaction();
+        try {
+            $library = $this->lockedManualCollection($identity, $collectionId);
+            // Adding is checked against the library and the caller's rights; taking
+            // an item off one's own list is not, so a track that has since become
+            // unreachable can still be removed rather than stick there for good.
+            if ($included) {
+                $ids = $this->reachableItems($identity, $ids, $library === 'music' ? 'audio' : 'video', $library);
+            }
+            $holders = implode(', ', array_fill(0, count($ids), '?'));
+            $statement = $this->database->prepare("SELECT media_item_id FROM user_collection_items WHERE collection_id = ? AND media_item_id IN ({$holders})");
+            $statement->execute([$collectionId, ...$ids]);
+            $there = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
+            $changed = array_values($included ? array_diff($ids, $there) : array_intersect($ids, $there));
+            if ($changed !== []) {
+                if ($included) {
+                    $last = $this->database->prepare('SELECT COALESCE(MAX(position), 0) FROM user_collection_items WHERE collection_id = ?');
+                    $last->execute([$collectionId]);
+                    $position = (int) $last->fetchColumn();
+                    $rows = [];
+                    foreach ($changed as $itemId) {
+                        array_push($rows, $collectionId, $itemId, ++$position);
+                    }
+                    $this->database->prepare('INSERT INTO user_collection_items (collection_id, media_item_id, position) VALUES '
+                        . implode(', ', array_fill(0, count($changed), '(?, ?, ?)')))->execute($rows);
+                } else {
+                    $holders = implode(', ', array_fill(0, count($changed), '?'));
+                    $this->database->prepare("DELETE FROM user_collection_items WHERE collection_id = ? AND media_item_id IN ({$holders})")->execute([$collectionId, ...$changed]);
+                }
+                $this->touchCollection($collectionId);
+                $this->audit($identity->userId, 'collection.item', 'collection', (string) $collectionId,
+                    (count($changed) === 1 ? ['media_item_id' => $changed[0]] : ['items' => count($changed)]) + ['included' => $included]);
+            }
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
         }
-        if ($collection['rules_json'] !== null) {
-            throw new BridgeRequestException('Inteligentna kolekcja jest wyliczana z reguł.');
+        return ['changed' => $changed];
+    }
+
+    /**
+     * Give many files a heart at once, or take it away.
+     *
+     * @param array<string, mixed> $payload
+     * @return array{changed:list<int>}
+     */
+    public function setFavorites(LegacyIdentity $identity, array $payload): array
+    {
+        $this->assertPermission($identity, 'can_favorite');
+        $favorite = $payload['favorite'] ?? null;
+        if (!is_bool($favorite)) {
+            throw new BridgeRequestException();
         }
-        $expectedKind = $collection['media_kind'] === 'music' ? 'audio' : 'video';
-        // Adding is checked against the library and the caller's rights; taking
-        // an item off one's own list is not, so a track that has since become
-        // unreachable can still be removed rather than stick there for good.
-        if ($included) {
-            $this->assertItem($identity, $itemId, $expectedKind, (string) $collection['media_kind']);
+        $ids = $this->reachableItems($identity, self::itemIds($payload), ['audio', 'video']);
+        $holders = implode(', ', array_fill(0, count($ids), '?'));
+        $this->database->beginTransaction();
+        try {
+            $statement = $this->database->prepare("SELECT media_item_id FROM user_ratings WHERE user_id = ? AND favorite = 1 AND media_item_id IN ({$holders})");
+            $statement->execute([$identity->userId, ...$ids]);
+            $loved = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
+            $changed = array_values($favorite ? array_diff($ids, $loved) : array_intersect($ids, $loved));
+            if ($changed !== []) {
+                $rows = [];
+                foreach ($changed as $itemId) {
+                    array_push($rows, $identity->userId, $itemId, (int) $favorite);
+                }
+                $this->database->prepare('INSERT INTO user_ratings (user_id, media_item_id, favorite, updated_at) VALUES '
+                    . implode(', ', array_fill(0, count($changed), '(?, ?, ?, CURRENT_TIMESTAMP(6))'))
+                    . ' ON DUPLICATE KEY UPDATE favorite = VALUES(favorite), updated_at = VALUES(updated_at)')->execute($rows);
+                $this->audit($identity->userId, 'media.favorites', 'media_item', null, ['items' => count($changed), 'favorite' => $favorite]);
+            }
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
         }
-        if (!$included) {
-            $this->database->prepare(
-                'DELETE FROM user_collection_items WHERE collection_id = :collection_id AND media_item_id = :item_id'
-            )->execute(['collection_id' => $collectionId, 'item_id' => $itemId]);
-        } else {
-            $statement = $this->database->prepare(
-                'INSERT INTO user_collection_items (collection_id, media_item_id, position)
-                 SELECT :collection_id, :item_id, COALESCE(MAX(position), 0) + 1
-                 FROM user_collection_items WHERE collection_id = :position_collection
-                 ON DUPLICATE KEY UPDATE media_item_id = VALUES(media_item_id)'
-            );
-            $statement->execute([
-                'collection_id' => $collectionId,
-                'item_id' => $itemId,
-                'position_collection' => $collectionId,
-            ]);
+        return ['changed' => $changed];
+    }
+
+    /**
+     * Give many files one genre; the other corrections of their descriptions stay.
+     *
+     * @param array<string, mixed> $payload `changes`: genres (null for the file's own) and the files that get each
+     * @return array{before:list<array{genre:string|null,media_item_ids:list<int>}>} the same the other way round, for taking it back
+     */
+    public function setGenres(LegacyIdentity $identity, array $payload): array
+    {
+        $this->assertPermission($identity, 'can_edit_metadata');
+        $changes = $payload['changes'] ?? null;
+        if (!is_array($changes) || !array_is_list($changes) || $changes === [] || count($changes) > self::MOST_AT_ONCE) {
+            throw new BridgeRequestException();
         }
-        $this->audit($identity->userId, 'collection.item', 'collection', (string) $collectionId, [
-            'media_item_id' => $itemId, 'included' => $included,
-        ]);
-        return ['success' => true];
+        $wanted = [];
+        foreach ($changes as $change) {
+            $genre = self::optionalText(is_array($change) ? $change['genre'] ?? null : null, 191);
+            foreach ($this->reachableItems($identity, self::itemIds((array) $change), ['audio', 'video']) as $itemId) {
+                $wanted[$itemId] = $genre;
+            }
+        }
+        $ids = array_keys($wanted);
+        $holders = implode(', ', array_fill(0, count($ids), '?'));
+        $this->database->beginTransaction();
+        try {
+            $statement = $this->database->prepare("SELECT media_item_id, genre FROM media_metadata_overrides WHERE media_item_id IN ({$holders})");
+            $statement->execute($ids);
+            $before = $statement->fetchAll(PDO::FETCH_KEY_PAIR);
+            $rows = [];
+            foreach ($wanted as $itemId => $genre) {
+                array_push($rows, $itemId, $genre, $identity->userId);
+            }
+            $this->database->prepare('INSERT INTO media_metadata_overrides (media_item_id, genre, updated_by) VALUES '
+                . implode(', ', array_fill(0, count($wanted), '(?, ?, ?)'))
+                . ' ON DUPLICATE KEY UPDATE genre = VALUES(genre), updated_by = VALUES(updated_by)')->execute($rows);
+            $this->audit($identity->userId, 'media.genre', 'media_item', null, ['items' => count($wanted), 'genre' => implode(', ', array_unique(array_map(strval(...), $wanted)))]);
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
+        }
+        $groups = [];
+        foreach ($ids as $itemId) {
+            $genre = $before[$itemId] ?? null;
+            $groups[(string) $genre] ??= ['genre' => $genre, 'media_item_ids' => []];
+            $groups[(string) $genre]['media_item_ids'][] = $itemId;
+        }
+        return ['before' => array_values($groups)];
     }
 
     /**
@@ -2050,11 +2236,7 @@ final class CatalogActions
         self::bindParams($statement, $params);
         $statement->bindValue(':row_limit', $maximum + 1, PDO::PARAM_INT);
         $statement->execute();
-        $ids = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
-        if ($ids === [] || count($ids) > $maximum) {
-            throw new BridgeRequestException('Playlista jest pusta albo przekracza limit 1000 plików na archiwum.');
-        }
-        return $ids;
+        return LibraryBrowser::archived($statement->fetchAll(PDO::FETCH_COLUMN), $maximum);
     }
 
     /**
@@ -2190,6 +2372,7 @@ final class CatalogActions
             $this->database->prepare(
                 'DELETE FROM user_collection_artwork WHERE collection_id = :id'
             )->execute(['id' => $collectionId]);
+            $this->touchCollection($collectionId);
             $this->audit($identity->userId, 'collection.artwork_remove', 'collection', (string) $collectionId, null);
             return ['success' => true, 'removed' => true];
         }
@@ -2206,6 +2389,7 @@ final class CatalogActions
         $statement->bindValue(':content_hash', hash('sha256', $image, true), PDO::PARAM_LOB);
         $statement->bindValue(':updated_by', $identity->userId, PDO::PARAM_INT);
         $statement->execute();
+        $this->touchCollection($collectionId);
         $this->audit($identity->userId, 'collection.artwork', 'collection', (string) $collectionId, [
             'mime_type' => $mimeType, 'bytes' => strlen($image),
         ]);
@@ -2566,8 +2750,18 @@ final class CatalogActions
         return $requeued;
     }
 
-    /** How many entries one exported file may carry, playlist or ratings alike. */
-    private const EXPORT_MAX_ENTRIES = 50000;
+    /** This installation's own mark: an item's number in a file means something only where the file was made. */
+    public function installation(): string
+    {
+        $mark = $this->storedSetting('installation_id', '');
+        if ($mark !== '') {
+            return $mark;
+        }
+        // It begins with a letter, so no spreadsheet takes it for a number.
+        $this->database->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('installation_id', :mark)")
+            ->execute(['mark' => 'ms-' . bin2hex(random_bytes(16))]);
+        return $this->storedSetting('installation_id', '');
+    }
 
     /**
      * One playlist as a file, carrying identifiers rather than paths.
@@ -2598,20 +2792,11 @@ final class CatalogActions
         // each evaluating the rules over the whole library again and sorting
         // it to throw all but one page away. It is now one
         // statement, in well under a second.
-        $rows = $this->collectionEntries($identity, $collection, self::EXPORT_MAX_ENTRIES);
-
-        // The fingerprint is the only thing in an exported playlist that means
-        // anything in another installation; it rides on the same rows.
-        $fingerprints = [];
-        foreach ($rows as $row) {
-            if ($row['fingerprint'] !== null) {
-                $fingerprints[$row['id']] = $row['fingerprint'];
-            }
-        }
+        $rows = $this->collectionEntries($identity, $collection, PlaylistParser::MAX_ENTRIES);
         $name = self::exportFileName((string) $collection['name'], $format);
         $body = $format === 'xspf'
-            ? self::renderXspf((string) $collection['name'], $rows, $fingerprints)
-            : self::renderM3u($rows, $fingerprints);
+            ? self::renderXspf((string) $collection['name'], $rows, $this->installation())
+            : self::renderM3u($rows, $this->installation());
         $this->audit($identity->userId, 'collection.export', 'user_collection', (string) $collectionId, [
             'format' => $format,
             'entries' => count($rows),
@@ -2632,11 +2817,15 @@ final class CatalogActions
      * reads back; the title and artist columns are there so the file can be
      * opened by a person and still mean something.
      *
+     * `$separator` belongs to the reader's country: a Polish spreadsheet puts a
+     * file with commas into one column, and takes "4.5" for the fourth of May.
+     *
      * @return array{filename:string,mime_type:string,body:string,count:int}
      */
-    public function exportRatings(LegacyIdentity $identity, string $format = 'csv'): array
+    public function exportRatings(LegacyIdentity $identity, string $format = 'csv', string $separator = 'comma'): array
     {
         $format = self::enumValue($format, ['csv', 'json']);
+        $semicolon = self::enumValue($separator, ['comma', 'semicolon']) === 'semicolon';
         // Only libraries the account can still open: a group that has lost the
         // films keeps its film ratings, but they are not read back out as titles.
         $reachable = $this->accessibleRootSql($identity);
@@ -2651,7 +2840,7 @@ final class CatalogActions
              LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
              WHERE ur.user_id = :user_id AND (ur.rating IS NOT NULL OR ur.favorite = 1) AND {$reachable}
              ORDER BY ur.media_item_id
-             LIMIT " . self::EXPORT_MAX_ENTRIES
+             LIMIT " . PlaylistParser::MAX_ENTRIES
         );
         $statement->execute(['user_id' => $identity->userId]);
         $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
@@ -2686,6 +2875,7 @@ final class CatalogActions
                 // from any other JSON somebody drops on it.
                 'format' => 'tryhackx-media-ratings',
                 'version' => 1,
+                'source' => $this->installation(),
                 'exported_at' => gmdate('c'),
                 'count' => count($entries),
                 'entries' => $entries,
@@ -2698,16 +2888,19 @@ final class CatalogActions
             ];
         }
 
-        $lines = ['media_item_id,fingerprint,media_kind,title,artist,rating,favorite'];
+        $mark = $this->installation();
+        $line = static fn (array $fields): string => implode($semicolon ? ';' : ',', array_map(self::csvField(...), $fields));
+        $lines = [$line(['media_item_id', 'fingerprint', 'media_kind', 'title', 'artist', 'rating', 'favorite', 'source'])];
         foreach ($rows as $row) {
-            $lines[] = implode(',', [
-                (int) $row['media_item_id'],
-                self::csvField((string) ($row['content_fingerprint'] ?? '')),
-                self::csvField((string) $row['media_kind']),
-                self::csvField((string) $row['title']),
-                self::csvField((string) $row['artist']),
-                $row['rating'] === null ? '' : number_format((float) $row['rating'], 1, '.', ''),
+            $lines[] = $line([
+                (string) $row['media_item_id'],
+                (string) ($row['content_fingerprint'] ?? ''),
+                (string) $row['media_kind'],
+                (string) $row['title'],
+                (string) $row['artist'],
+                $row['rating'] === null ? '' : number_format((float) $row['rating'], 1, $semicolon ? ',' : '.', ''),
                 (int) $row['favorite'] === 1 ? '1' : '0',
+                $mark,
             ]);
         }
         return [
@@ -2720,13 +2913,10 @@ final class CatalogActions
         ];
     }
 
-    /**
-     * @param array<int, array<string, mixed>> $rows
-     * @param array<int, string> $fingerprints
-     */
-    private static function renderM3u(array $rows, array $fingerprints = []): string
+    /** @param array<int, array<string, mixed>> $rows */
+    private static function renderM3u(array $rows, string $source): string
     {
-        $lines = ['#EXTM3U'];
+        $lines = ['#EXTM3U', '#TRYHACKX-SOURCE:' . $source];
         foreach ($rows as $row) {
             $seconds = (int) round(((int) ($row['duration_ms'] ?? 0)) / 1000);
             $label = trim((string) ($row['artist'] ?? '')) !== ''
@@ -2737,25 +2927,25 @@ final class CatalogActions
             $lines[] = '#EXTINF:' . ($seconds > 0 ? $seconds : -1) . ',' . str_replace(["\r", "\n"], ' ', $label);
             // A comment, so every M3U reader ignores it and ours can use it to
             // find the same file in a library that has never seen our ids.
-            if (isset($fingerprints[(int) $row['id']])) {
-                $lines[] = '#TRYHACKX-FINGERPRINT:' . $fingerprints[(int) $row['id']];
+            if ($row['fingerprint'] !== null) {
+                $lines[] = '#TRYHACKX-FINGERPRINT:' . $row['fingerprint'];
             }
-            $lines[] = 'tryhackx:item:' . (int) $row['id'];
+            $lines[] = PlaylistParser::ITEM_PREFIX . (int) $row['id'];
         }
         return implode("\n", $lines) . "\n";
     }
 
-    /**
-     * @param array<int, array<string, mixed>> $rows
-     * @param array<int, string> $fingerprints
-     */
-    private static function renderXspf(string $title, array $rows, array $fingerprints = []): string
+    /** @param array<int, array<string, mixed>> $rows */
+    private static function renderXspf(string $title, array $rows, string $source): string
     {
-        $escape = static fn (string $value): string => htmlspecialchars($value, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        // Some characters may not stand in XML in any form, and one of them in one title made the whole file unreadable.
+        $escape = static fn (string $value): string => htmlspecialchars(
+            (string) preg_replace('/[^\x{9}\x{A}\x{D}\x{20}-\x{D7FF}\x{E000}-\x{FFFD}\x{10000}-\x{10FFFF}]/u', ' ', $value), ENT_XML1 | ENT_QUOTES, 'UTF-8');
         $parts = [
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<playlist version="1" xmlns="http://xspf.org/ns/0/">',
             '  <title>' . $escape($title) . '</title>',
+            '  <meta rel="urn:tryhackx:source">' . $source . '</meta>',
             '  <trackList>',
         ];
         foreach ($rows as $row) {
@@ -2763,11 +2953,11 @@ final class CatalogActions
             // <identifier> is exactly what XSPF has for "the sender's own id";
             // <location> is deliberately absent, because that is the field that
             // would carry a path.
-            $parts[] = '      <identifier>tryhackx:item:' . (int) $row['id'] . '</identifier>';
+            $parts[] = '      <identifier>' . PlaylistParser::ITEM_PREFIX . (int) $row['id'] . '</identifier>';
             // <meta> is XSPF's own slot for "something the sender knows"; it is
             // the fingerprint that makes this file mean anything elsewhere.
-            if (isset($fingerprints[(int) $row['id']])) {
-                $parts[] = '      <meta rel="urn:tryhackx:fingerprint">' . $fingerprints[(int) $row['id']] . '</meta>';
+            if ($row['fingerprint'] !== null) {
+                $parts[] = '      <meta rel="urn:tryhackx:fingerprint">' . $row['fingerprint'] . '</meta>';
             }
             $parts[] = '      <title>' . $escape((string) $row['title']) . '</title>';
             if (trim((string) ($row['artist'] ?? '')) !== '') {
@@ -2970,15 +3160,20 @@ final class CatalogActions
 
         // Which works, and which files under them. One query each rather than a
         // round trip per work: this runs over five hundred of them at a time.
+        // The files of a work are all of them, wherever they lie: the decision
+        // closes the work, and a copy in another folder would stay without it.
         $statement = $this->database->prepare(
-            "SELECT DISTINCT mtl.id AS lookup_id, mi.id AS item_id
+            "SELECT mtl.id AS lookup_id, mi.id AS item_id
              FROM media_title_lookups mtl
              INNER JOIN media_items mi
                ON mi.root_id = mtl.root_id AND mi.title_subject_hash = mtl.subject_hash
               AND mi.media_kind = 'video' AND mi.deleted_at IS NULL
              WHERE mtl.status = :status
                AND mtl.source <> 'manual'
-               AND SUBSTRING_INDEX(mi.relative_path, '/', 1) = :folder"
+               AND EXISTS (SELECT 1 FROM media_items here
+                            WHERE here.root_id = mtl.root_id AND here.title_subject_hash = mtl.subject_hash
+                              AND here.media_kind = 'video' AND here.deleted_at IS NULL
+                              AND SUBSTRING_INDEX(here.relative_path, '/', 1) = :folder)"
         );
         $statement->execute(['status' => $status, 'folder' => $folder]);
         $lookupIds = [];
@@ -3229,7 +3424,7 @@ final class CatalogActions
         $decision = self::enumValue($payload['decision'] ?? 'confirm', ['confirm', 'skip', 'manual']);
 
         $statement = $this->database->prepare(
-            'SELECT id, root_id, subject_hash, candidates_json FROM media_title_lookups WHERE id = :id LIMIT 1'
+            'SELECT id, root_id, subject_hash, is_episode, status, candidates_json FROM media_title_lookups WHERE id = :id LIMIT 1'
         );
         $statement->execute(['id' => $id]);
         $lookup = $statement->fetch(PDO::FETCH_ASSOC);
@@ -3238,22 +3433,17 @@ final class CatalogActions
         }
 
         if ($decision === 'skip') {
-            $this->writeItemGenres((int) $lookup['root_id'], (string) $lookup['subject_hash'], [], null);
-            $this->closeLookup($id, 'skipped', $identity, null);
-            return ['success' => true, 'status' => 'skipped'];
+            return $this->settleLookup($identity, $lookup, 'skipped', [], null);
         }
 
         if ($decision === 'manual') {
             $genreIds = self::genreIdList($payload['genres'] ?? null);
             $year = filter_var($payload['year'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1888, 'max_range' => 2049]]);
-            $this->writeItemGenres(
-                (int) $lookup['root_id'],
-                (string) $lookup['subject_hash'],
-                $genreIds,
-                is_int($year) ? $year : null
-            );
-            $this->closeLookup($id, 'matched', $identity, null);
-            return ['success' => true, 'status' => 'matched'];
+            if ($genreIds === [] && !is_int($year)) {
+                throw new BridgeRequestException('Wybierz gatunek albo podaj rok.');
+            }
+            // A year says nothing about the genre: alone it leaves the genres as they are, and the question open.
+            return $this->settleLookup($identity, $lookup, $genreIds === [] ? null : 'matched', $genreIds ?: null, is_int($year) ? $year : null);
         }
 
         $filmwebId = filter_var($payload['filmweb_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
@@ -3271,15 +3461,34 @@ final class CatalogActions
             throw new BridgeRequestException('Ta pozycja nie była wśród propozycji.');
         }
         $genreIds = $this->genreIdsForFilmweb(array_map('intval', (array) ($chosen['genre_ids'] ?? [])));
-        $year = isset($chosen['year']) ? (int) $chosen['year'] : null;
-        $this->writeItemGenres(
-            (int) $lookup['root_id'],
-            (string) $lookup['subject_hash'],
-            $genreIds,
-            $year > 0 ? $year : null
-        );
-        $this->closeLookup($id, 'matched', $identity, $chosen);
-        return ['success' => true, 'status' => 'matched'];
+        // The year of a series is the one it began in, and says nothing about an episode of it.
+        $year = (int) $lookup['is_episode'] === 1 ? 0 : (int) ($chosen['year'] ?? 0);
+        return $this->settleLookup($identity, $lookup, 'matched', $genreIds ?: null, $year > 0 ? $year : null, $chosen);
+    }
+
+    /**
+     * Write what was decided about a work: on its files, and on the question itself.
+     *
+     * @param array<string, mixed> $lookup
+     * @param string|null $status what becomes of the question; null leaves it open
+     * @param array<int, int>|null $genreIds null leaves the genres as they are
+     * @param array<string, mixed>|null $chosen the candidate that was confirmed
+     * @return array{success:bool,status:string,closed:bool}
+     */
+    private function settleLookup(LegacyIdentity $identity, array $lookup, ?string $status, ?array $genreIds, ?int $year, ?array $chosen = null): array
+    {
+        $this->database->beginTransaction();
+        try {
+            $this->writeItemGenres((int) $lookup['root_id'], (string) $lookup['subject_hash'], $genreIds, $year);
+            if ($status !== null) {
+                $this->closeLookup((int) $lookup['id'], $status, $identity, $chosen);
+            }
+            $this->database->commit();
+        } catch (\Throwable $error) {
+            $this->database->rollBack();
+            throw $error;
+        }
+        return ['success' => true, 'status' => $status ?? (string) $lookup['status'], 'closed' => $status !== null];
     }
 
     /** @return list<array{id:int,slug:string,name_pl:string,name_en:string}> */
@@ -3327,7 +3536,7 @@ final class CatalogActions
      *
      * @param list<int> $genreIds
      */
-    private function writeItemGenres(int $rootId, string $subjectHash, array $genreIds, ?int $year): void
+    private function writeItemGenres(int $rootId, string $subjectHash, ?array $genreIds, ?int $year): void
     {
         $statement = $this->database->prepare(
             "SELECT id FROM media_items
@@ -3342,33 +3551,22 @@ final class CatalogActions
             return;
         }
         $placeholders = implode(', ', array_fill(0, count($itemIds), '?'));
-
-        $this->database->beginTransaction();
-        try {
-            if ($year !== null) {
-                $update = $this->database->prepare(
-                    "UPDATE media_items SET release_year = ?, release_year_source = 'manual'
-                     WHERE id IN ({$placeholders})"
-                );
-                $update->execute([$year, ...$itemIds]);
-            }
+        if ($year !== null) {
             $this->database
-                ->prepare("DELETE FROM media_item_genres WHERE media_item_id IN ({$placeholders})")
-                ->execute($itemIds);
-            if ($genreIds !== []) {
-                $insert = $this->database->prepare(
-                    "INSERT IGNORE INTO media_item_genres (media_item_id, genre_id, source) VALUES (?, ?, 'manual')"
-                );
-                foreach ($itemIds as $itemId) {
-                    foreach ($genreIds as $genreId) {
-                        $insert->execute([$itemId, $genreId]);
-                    }
-                }
+                ->prepare("UPDATE media_items SET release_year = ?, release_year_source = 'manual' WHERE id IN ({$placeholders})")
+                ->execute([$year, ...$itemIds]);
+        }
+        if ($genreIds === null) {
+            return;
+        }
+        $this->database
+            ->prepare("DELETE FROM media_item_genres WHERE media_item_id IN ({$placeholders})")
+            ->execute($itemIds);
+        $insert = $this->database->prepare("INSERT IGNORE INTO media_item_genres (media_item_id, genre_id, source) VALUES (?, ?, 'manual')");
+        foreach ($itemIds as $itemId) {
+            foreach ($genreIds as $genreId) {
+                $insert->execute([$itemId, $genreId]);
             }
-            $this->database->commit();
-        } catch (\Throwable $error) {
-            $this->database->rollBack();
-            throw $error;
         }
     }
 
@@ -4710,42 +4908,32 @@ final class CatalogActions
         $params = [];
         $query = is_string($rules['query'] ?? null) ? trim($rules['query']) : '';
         if ($query !== '') {
-            // Fold "_", "-" and "." to spaces on both sides so a rule typed as
-            // "You Are" still collects "104-atomic_kitten-you_are".
-            $haystack = "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(CONCAT_WS(' ',"
-                . " COALESCE(mo.title, mi.title, ''), mi.relative_path,"
-                . " COALESCE(mo.artist, mi.artist, ''), COALESCE(mo.album, mi.album, '')"
-                . "), '_', ' '), '-', ' '), '.', ' '), '/', ' '))";
-            $conditions[] = "({$haystack} LIKE :rule_query ESCAPE '\\\\')";
-            $folded = trim((string) preg_replace(
-                '/\s+/u',
-                ' ',
-                str_replace(['_', '-', '.', '/'], ' ', mb_strtolower($query, 'UTF-8'))
-            ));
-            $params['rule_query'] = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $folded) . '%';
+            [$conditions[], $params] = LibraryBrowser::searchRule($query);
         }
+        // "Mine" in a rule is its author's: `rur` and `rps` are the author's ratings
+        // and plays, whoever reads the list, and `opa` and `ups` are other people's.
         // A condition that can only hold for an existing row names the bare
-        // column (`ur.favorite = 1`, not COALESCE(…) = 1): MySQL then knows the
+        // column (`rur.favorite = 1`, not COALESCE(…) = 1): MySQL then knows the
         // LEFT JOIN is an inner one and may start from the few hundred rows of
         // this account's ratings instead of walking the whole library.
         if (($rules['favorite'] ?? 'any') === 'yes') {
-            $conditions[] = 'ur.favorite = 1';
+            $conditions[] = 'rur.favorite = 1';
         } elseif (($rules['favorite'] ?? 'any') === 'no') {
-            $conditions[] = 'COALESCE(ur.favorite, 0) = 0';
+            $conditions[] = 'COALESCE(rur.favorite, 0) = 0';
         }
         if (($rules['rating_status'] ?? 'all') === 'rated') {
-            $conditions[] = 'ur.rating IS NOT NULL';
+            $conditions[] = 'rur.rating IS NOT NULL';
         } elseif (($rules['rating_status'] ?? 'all') === 'unrated') {
-            $conditions[] = 'ur.rating IS NULL';
+            $conditions[] = 'rur.rating IS NULL';
         }
         $playScope = $rules['play_scope'] ?? 'total';
         $playColumn = match ($playScope) {
-            'own', 'unplayed' => 'COALESCE(ps.play_count, 0)',
-            'others' => 'GREATEST(COALESCE(mpt.play_count, 0) - COALESCE(ps.play_count, 0) - COALESCE(ups.play_count, 0), 0)',
+            'own', 'unplayed' => 'COALESCE(rps.play_count, 0)',
+            'others' => 'GREATEST(COALESCE(mpt.play_count, 0) - COALESCE(rps.play_count, 0) - COALESCE(ups.play_count, 0), 0)',
             default => 'COALESCE(mpt.play_count, 0)',
         };
         if ($playScope === 'unplayed') {
-            $conditions[] = 'COALESCE(ps.play_count, 0) = 0';
+            $conditions[] = 'COALESCE(rps.play_count, 0) = 0';
         }
         // A range that excludes nothing ("from 0, no upper limit") is not written
         // at all. Every list used to carry three of them, each naming a joined
@@ -4757,7 +4945,7 @@ final class CatalogActions
         $maxPlays = self::unboundedMaximum($rules['max_plays'] ?? 0, 1000000000);
         if ($minPlays > 0 || $maxPlays < 1000000000) {
             $barePlays = match ($playScope) {
-                'own', 'unplayed' => 'ps.play_count',
+                'own', 'unplayed' => 'rps.play_count',
                 'others' => null,
                 default => 'mpt.play_count',
             };
@@ -4771,7 +4959,7 @@ final class CatalogActions
             $minOwn = (float) ($rules['min_user_rating'] ?? 0);
             $maxOwn = self::unboundedMaximum($rules['max_user_rating'] ?? 0, 5);
             if ($minOwn > 0 || $maxOwn < 5) {
-                $conditions[] = ($minOwn > 0 ? 'ur.rating' : 'COALESCE(ur.rating, 0)')
+                $conditions[] = ($minOwn > 0 ? 'rur.rating' : 'COALESCE(rur.rating, 0)')
                     . ' BETWEEN :rule_min_user_rating AND :rule_max_user_rating';
                 $params['rule_min_user_rating'] = $minOwn;
                 $params['rule_max_user_rating'] = $maxOwn;
@@ -4797,7 +4985,7 @@ final class CatalogActions
         }
         $dateScope = $rules['date_scope'] ?? 'any';
         $dateColumn = match ($dateScope) {
-            'own' => 'ps.last_played_at',
+            'own' => 'rps.last_played_at',
             'total' => 'mpt.last_played_at',
             'others' => 'opa.last_played_at',
             default => null,
@@ -4888,18 +5076,22 @@ final class CatalogActions
                 LEFT JOIN user_ratings ur ON ur.media_item_id = mi.id AND ur.user_id = :rating_user_id' : '')
             . ($uses('ps') ? '
                 LEFT JOIN playback_stats ps ON ps.media_item_id = mi.id AND ps.user_id = :playback_user_id' : '')
+            . ($uses('rur') ? '
+                LEFT JOIN user_ratings rur ON rur.media_item_id = mi.id AND rur.user_id = :author_rating_user_id' : '')
+            . ($uses('rps') ? '
+                LEFT JOIN playback_stats rps ON rps.media_item_id = mi.id AND rps.user_id = :author_playback_user_id' : '')
             . ($uses('mpt') ? '
                 LEFT JOIN media_play_totals mpt ON mpt.media_item_id = mi.id' : '')
             . ($uses('opa') ? '
                 LEFT JOIN (
                   SELECT media_item_id, MAX(last_played_at) AS last_played_at
-                  FROM playback_stats WHERE user_id <> :other_playback_user_id AND user_id NOT IN (' . self::UNCOUNTED_LISTENERS_SQL . ')
+                  FROM playback_stats WHERE user_id <> :author_other_user_id AND user_id NOT IN (' . self::UNCOUNTED_LISTENERS_SQL . ')
                   GROUP BY media_item_id
                 ) opa ON opa.media_item_id = mi.id' : '')
             . ($uses('ups') ? '
                 LEFT JOIN (
                   SELECT media_item_id, SUM(play_count) AS play_count
-                  FROM playback_stats WHERE user_id <> :uncounted_playback_user_id AND user_id IN (' . self::UNCOUNTED_LISTENERS_SQL . ')
+                  FROM playback_stats WHERE user_id <> :author_uncounted_user_id AND user_id IN (' . self::UNCOUNTED_LISTENERS_SQL . ')
                   GROUP BY media_item_id
                 ) ups ON ups.media_item_id = mi.id' : '')
             . ($uses('ra') ? '
@@ -4930,6 +5122,13 @@ final class CatalogActions
         $join = '';
         if (is_array($rules)) {
             [$ruleWhere, $params] = self::collectionRuleSql($rules);
+            // The joins these name come only with a rule that needs them (collectionItemFrom).
+            $author = (int) ($collection['user_id'] ?? $collection['owner_id']);
+            foreach (['rur' => 'author_rating_user_id', 'rps' => 'author_playback_user_id', 'opa' => 'author_other_user_id', 'ups' => 'author_uncounted_user_id'] as $alias => $name) {
+                if (str_contains($ruleWhere, "{$alias}.")) {
+                    $params[$name] = $author;
+                }
+            }
         } else {
             $join = ' INNER JOIN user_collection_items uci
                        ON uci.media_item_id = mi.id AND uci.collection_id = :collection_id';
@@ -4967,7 +5166,7 @@ final class CatalogActions
     /** Binds the reader wherever the statement names them (see collectionItemFrom: joins come and go). */
     private static function bindIdentity(PDOStatement $statement, LegacyIdentity $identity): void
     {
-        foreach ([':rating_user_id', ':playback_user_id', ':other_playback_user_id', ':uncounted_playback_user_id'] as $placeholder) {
+        foreach ([':rating_user_id', ':playback_user_id'] as $placeholder) {
             if (str_contains($statement->queryString, $placeholder)) {
                 $statement->bindValue($placeholder, $identity->userId, PDO::PARAM_INT);
             }
@@ -5160,6 +5359,52 @@ final class CatalogActions
         if (!$this->rootAccessible($identity, $rootKind)) {
             throw new BridgeAuthorizationException('Ta biblioteka jest niedostępna dla Twojej grupy.');
         }
+    }
+
+    private const MOST_AT_ONCE = 1000;
+
+    /**
+     * The files a request names, one (`media_item_id`) or many (`media_item_ids`), each once and in its order.
+     *
+     * @param array<string, mixed> $payload
+     * @return non-empty-list<int>
+     */
+    private static function itemIds(array $payload): array
+    {
+        $ids = $payload['media_item_ids'] ?? [$payload['media_item_id'] ?? null];
+        if (!is_array($ids) || $ids === [] || count($ids) > self::MOST_AT_ONCE) {
+            throw new BridgeRequestException();
+        }
+        return array_values(array_unique(array_map(self::positiveId(...), $ids)));
+    }
+
+    /**
+     * Those of the files that are there and open to whoever asks. One alone is refused with its reason; of many, the
+     * ones that went away since the page was drawn are left out.
+     *
+     * @param non-empty-list<int> $ids
+     * @return non-empty-list<int>
+     */
+    private function reachableItems(LegacyIdentity $identity, array $ids, string|array $kind, ?string $library = null): array
+    {
+        if (count($ids) > 1) {
+            $kinds = (array) $kind;
+            $statement = $this->database->prepare(
+                "SELECT mi.id, mr.media_kind FROM media_items mi
+                 INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
+                 WHERE mi.deleted_at IS NULL AND mi.catalog_status = 'ready' AND mi.media_kind IN (" . implode(', ', array_fill(0, count($kinds), '?')) . ')
+                   AND mi.id IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')'
+            );
+            $statement->execute([...$kinds, ...$ids]);
+            $open = array_filter($statement->fetchAll(PDO::FETCH_KEY_PAIR), fn (string $root): bool =>
+                ($library === null || in_array($root, [$library, 'mixed'], true)) && $this->rootAccessible($identity, $root));
+            $left = array_values(array_filter($ids, static fn (int $id): bool => isset($open[$id])));
+            if ($left !== []) {
+                return $left;
+            }
+        }
+        $this->assertItem($identity, $ids[0], $kind, $library);
+        return [$ids[0]];
     }
 
     /**
@@ -5365,6 +5610,21 @@ final class CatalogActions
         if (!$identity->isOperator()) {
             throw new BridgeAuthorizationException('Wymagane są uprawnienia administratora.');
         }
+    }
+
+    /**
+     * When something reported now took place, in SQL: `age_ms` ago, for a report that waited in the browser for a
+     * network. How long ago, and not when: the browser's own clock may be wrong.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private static function happened(array $payload): string
+    {
+        $age = $payload['age_ms'] ?? 0;
+        if (!is_int($age) || $age < 0) {
+            throw new BridgeRequestException();
+        }
+        return 'DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL ' . min($age, 30 * 86_400_000) * 1000 . ' MICROSECOND)';
     }
 
     private static function positiveId(mixed $value): int

@@ -38,6 +38,7 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from datetime import date
 
 __all__ = [
     "SearchSubject",
@@ -49,11 +50,8 @@ __all__ = [
     "strip_technical_tokens",
 ]
 
-# 1888 is Roundhay Garden Scene; the upper bound only has to sit above anything
-# anyone will name a file and below a four digit number that is not a year
-# ("Order.2472" is an episode title).
+# 1888 is Roundhay Garden Scene. A film from the future is a number in a title ("Blade Runner 2049").
 _MIN_YEAR = 1888
-_MAX_YEAR = 2049
 
 _YEAR = r"(?:18[89]\d|19\d{2}|20[0-4]\d)"
 
@@ -64,15 +62,15 @@ _DASH = "[-‐‑‒–—―]"
 _BRACKETED_YEAR = re.compile(r"[(\[]\s*(" + _YEAR + r")\s*[)\]]")
 _BARE_YEAR = re.compile(r"(?<![A-Za-z0-9])(" + _YEAR + r")(?![0-9])")
 
-# "1997 - 2023", "1989–1990", "2023 -" (a series still running).
-_YEAR_RANGE = re.compile(_YEAR + r"\s*" + _DASH + r"\s*(?:" + _YEAR + r")?")
+# "1997 - 2023", "1989–1990", "(2023 -)" (a series still running); in "Avatar - 2009 - Lektor PL" the year is one.
+_YEAR_RANGE = re.compile(_YEAR + r"\s*" + _DASH + r"\s*(?:" + _YEAR + r"|(?=[)\]]|$))")
 
 # Everything that carries digits and is never a year. Order matters only in that
 # the wider patterns must not eat a narrower one's left edge, which is why each
 # is anchored on a non-alphanumeric boundary.
 _TECHNICAL_TOKENS = (
     re.compile(r"(?<![A-Za-z0-9])s\s*\d{1,2}\s*[._\- ]?\s*e\s*\d{1,3}(?![0-9])", re.I),  # S01E02
-    re.compile(r"(?<![A-Za-z0-9])s\s*\d{1,2}(?![0-9])", re.I),                            # S01
+    re.compile(r"(?<![A-Za-z0-9])s(?:\d{1,2}|\s+0\d)(?![0-9])", re.I),                    # S01, but not "Ocean's 11"
     re.compile(r"(?<![A-Za-z0-9])\d{3,4}\s?x\s?\d{3,4}(?![0-9])"),                        # 1920x1080
     re.compile(r"(?<![A-Za-z0-9])\d{3,4}[pi](?![A-Za-z0-9])", re.I),                      # 1080p, 576i
     re.compile(r"(?<![A-Za-z0-9])[xh]\s?26[45](?![0-9])", re.I),                          # x264, h265
@@ -100,8 +98,12 @@ def strip_technical_tokens(name: str) -> str:
     return name
 
 
+def _latest_year() -> int:
+    return date.today().year + 1
+
+
 def _plausible(year: int) -> bool:
-    return _MIN_YEAR <= year <= _MAX_YEAR
+    return _MIN_YEAR <= year <= _latest_year()
 
 
 def _year_in(name: str) -> int | None:
@@ -156,11 +158,13 @@ def release_year_from_path(relative_path: str) -> int | None:
 # rest of its folder, the way EpisodeOrder does, and a caller that has the whole
 # library at hand passes its answer to ``search_subject_from_path``.
 _EPISODE_MARKER = re.compile(
-    r"(?<![A-Za-z0-9])s\s*(\d{1,2})\s*[._\- ]?\s*e\s*(\d{1,3})(?![0-9])"
+    r"(?<![A-Za-z0-9])s\s*(\d{1,2})\s*[._\- ]?\s*e\s*(\d{1,4})(?![0-9])"
     r"|(?<![A-Za-z0-9])(\d{1,2})\s*x\s*(\d{1,3})(?![0-9])"
     # As EpisodeOrder.php spells it, to the character: the two are one rule
     # (tests/test_episode_rules_agree.py puts the same names to both).
-    r"|(?<![A-Za-z0-9])e(?:p|pisode)?\s*[._\- ]?()(\d{1,3})(?![0-9])",
+    r"|(?<![A-Za-z0-9])odc(?:inek)?\s*[._\-]?\s*()(\d{1,4})(?![0-9])"
+    r"|(?<![A-Za-z0-9])ep(?:isode)?\s*[._\-]?\s*()((?!(?:19|20)\d{2})\d{1,4})(?![0-9])"
+    r"|(?<![A-Za-z0-9])e\s*[._\- ]?()(\d{1,3})(?![0-9])",
     re.I,
 )
 
@@ -178,6 +182,7 @@ _SEASON_MARKER = re.compile(r"(?<![A-Za-z0-9])(?:s|season|sezon|seria)\s?\.?\s?\
 # numbered run and the title queue's are the same idea.
 _BARE_NOISE = (
     re.compile(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}"),
+    re.compile(r"(?<![A-Za-z0-9])\d{3,4}\s?x\s?\d{3,4}(?![0-9])", re.I),
     re.compile(r"(?<![A-Za-z0-9])(?:19|20)\d{2}(?![0-9])"),
     re.compile(r"(?<![A-Za-z0-9])\d{3,4}[pi](?![A-Za-z0-9])", re.I),
     re.compile(r"(?<![A-Za-z0-9])[xh]\s?26[45](?![0-9])", re.I),
@@ -185,7 +190,7 @@ _BARE_NOISE = (
     re.compile(r"(?<![A-Za-z0-9])[2457]\.[01](?![0-9])"),
     re.compile(r"(?<![A-Za-z0-9])\d{2,5}\s?k(?:b|bps|bit)?s?(?![A-Za-z])", re.I),
 )
-_BARE_NUMBER = re.compile(r"(?<![A-Za-z0-9])(\d{1,3})(?![0-9])")
+_BARE_NUMBER = re.compile(r"(?<![A-Za-z0-9])(\d{1,3}|(?!1080|1440|2160)\d{4})(?![0-9])")
 # EpisodeOrder's bar for believing a bare number: the folder's habit, not a
 # coincidence in one or two names.
 _BARE_MINIMUM = 3
@@ -196,45 +201,40 @@ _BARE_MAJORITY = 0.6
 # which more than this share of the numbered files does is not a run of episodes.
 _BARE_MAX_DATED_SHARE = 0.2
 
-# Words a release name carries that no catalogue would ever call a title. Kept
-# to what actually appears on this disk; anything unknown is left in the title,
-# because a stray word costs a fuzzy match far less than a truncated title does.
-_RELEASE_WORDS = re.compile(
-    r"(?<![A-Za-z0-9])(?:"
-    r"blu\s?-?ray|bluray|brrip|bdrip|dvdrip|dvdscr|web\s?-?dl|webrip|hdtv|hdrip|remux|"
-    r"lektor|napisy|dubbing|dub|pl\s?dub|pl\s?sub|multi|subbed|"
-    r"nf|amzn|dsnp|hmax|atvp|itunes|"
-    r"avc|hevc|xvid|divx|x?264|x?265|aac|ac\s?-?3|dts|hd|uhd|sdr|hdr|imax|"
-    r"theatrical|extended|unrated|directors?\s?cut|remastered|repack|proper|"
-    r"complete|animated|anthology|collection|pentalogy|trilogy|tetralogy|duologia|trylogia|"
-    r"pl|eng|pol|ita|ger|fra|esp|vo|ov"
+# What no title holds: the title of a film ends before the first of them.
+_PACKAGING = re.compile(
+    r"[\[{]"
+    r"|(?<![A-Za-z0-9])(?:"
+    r"blu\s?-?ray|brrip|bdrip|dvd\s?-?rip|dvdscr|web\s?-?dl|web\s?-?rip|hdtv|hdrip|remux|"
+    r"hevc|xvid|divx|avc|aac|ac\s?-?3|dts|uhd|[xh]\W?26[45]|\d{3,4}[pi]|\d{3,4}\s?x\s?\d{3,4}|"
+    r"pl\W?dub(?:bing)?|dub(?:bing)?\W?pl|pl\W?sub(?:bed)?|lektor\W{1,3}pl|napisy\W{1,3}pl"
     r")(?![A-Za-z0-9])",
     re.I,
 )
 
-_HYPHEN_TAG = re.compile(r"[-–]\s*([A-Za-z0-9]+)")
+# What a name may trail when nothing else says where the title ended. Inside a
+# title they are words like any other ("A Complete Unknown", "Lektor (2008)").
+_TRAILING_WORD = re.compile(
+    r"[\s\-–—.(]+(?:lektor|napisy|dubbing|dub|multi|subbed|nf|amzn|dsnp|hmax|atvp|itunes|hd|sdr|hdr|imax|"
+    r"theatrical|extended|unrated|directors?\s?cut|remastered|repack|proper|"
+    r"anthology|collection|kolekcja|pentalogy|trilogy|tetralogy|duologia|trylogia|"
+    r"pl|eng|pol|ita|ger|fra|esp|vo|ov)[\s)]*$",
+    re.I,
+)
+_ARTICLE = re.compile(r"(?:the|a|an)", re.I)
+
+# "S01E02", "S01": which episode, never what the show is called.
+_EPISODE_TOKENS = re.compile(r"(?<![A-Za-z0-9])s(?:\d{1,2}|\s+0\d)(?:\s*[._\- ]?\s*e\s*\d{1,4})?(?![0-9])", re.I)
 
 
-def _looks_like_release_group(token: str) -> bool:
+def _without_release_group(name: str) -> str:
     """
-    Whether a hyphenated token is a scene tag rather than half of a title.
-
-    Vocabulary cannot answer this — new groups are named every week — but shape
-    can: a group name carries a digit or a second capital somewhere after its
-    first letter ("GRUP4", "GrupaRX", "GrUpA", "KoMPAS", "BS"), while the tail
-    of a hyphenated title does not ("Z-Notes", "Otter-Man", "BOLT-E"). Getting
-    this wrong in the permissive direction quietly truncates titles, so anything
-    that does not clearly look like a tag is left alone.
+    "Some.Film-GRP" without its tag: only of a name written with dots, for a title written like a title may end the same
+    way ("Catch-22", "K-PAX"), and only a tag with a digit or a second capital in it ("Otter-Man" has neither).
     """
-    return any(character.isdigit() for character in token) or any(character.isupper() for character in token[1:])
-
-
-def _drop_release_group(text: str) -> str:
-    """Everything from the first scene tag onwards is packaging, not title."""
-    for match in _HYPHEN_TAG.finditer(text):
-        if _looks_like_release_group(match.group(1)):
-            return text[: match.start()]
-    return text
+    head, hyphen, tag = name.rpartition("-")
+    dotted = " " not in name and re.search(r"[._]", head)
+    return head if hyphen and dotted and tag.isalnum() and re.search(r"\d|(?<=.)[A-Z]", tag) else name
 
 _BRACKETED_GROUP = re.compile(r"\[[^\]]*\]|\{[^}]*\}|\([^)]*\)")
 
@@ -261,11 +261,8 @@ def episode_marker(name: str) -> tuple[int, int] | None:
     match = _EPISODE_MARKER.search(name)
     if match is None:
         return None
-    if match.group(1) is not None:
-        return int(match.group(1)), int(match.group(2))
-    if match.group(3) is not None:
-        return int(match.group(3)), int(match.group(4))
-    return 0, int(match.group(6))
+    season, episode = (value for value in match.groups() if value is not None)
+    return int(season or 0), int(episode)
 
 
 def _bare_number(name: str) -> int | None:
@@ -276,13 +273,19 @@ def _bare_number(name: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _has_own_year(name: str, number: int) -> bool:
+    """Whether a name states a year after its number, the way a film's does; a show's own stands before (EpisodeOrder)."""
+    return re.search(rf"(?<![A-Za-z0-9])0*{number}(?![0-9]).*(?<![A-Za-z0-9]){_YEAR}(?![0-9xp])", name, re.I | re.S) is not None
+
+
 def _folder_of(relative_path: str) -> str:
     return "/".join(segment for segment in relative_path.replace("\\", "/").split("/")[:-1] if segment)
 
 
 def _numbered_without_year(stem: str) -> bool:
     """A name whose only claim to a place in a run is a bare number: no marker, no year of its own."""
-    return episode_marker(stem) is None and _bare_number(stem) is not None and _year_in(stem) is None
+    number = _bare_number(stem)
+    return episode_marker(stem) is None and number is not None and not _has_own_year(stem, number)
 
 
 def bare_episode_folders(relative_paths: Iterable[str]) -> frozenset[str]:
@@ -305,13 +308,13 @@ def bare_episode_folders(relative_paths: Iterable[str]) -> frozenset[str]:
         stems[_folder_of(path)].append(_EXTENSION.sub("", name))
     found: set[str] = set()
     for folder, names in stems.items():
-        if not folder or sum(1 for name in names if episode_marker(name) is not None) >= 2:
+        if not folder or len({episode_marker(name) for name in names} - {None}) >= 2:
             continue
-        numbered = [name for name in names if episode_marker(name) is None and _bare_number(name) is not None]
-        distinct = {_bare_number(name) for name in numbered}
+        numbered = [(name, number) for name in names if episode_marker(name) is None and (number := _bare_number(name)) is not None]
+        distinct = {number for _name, number in numbered}
         if len(distinct) < _BARE_MINIMUM or len(distinct) < len(names) * _BARE_MAJORITY:
             continue
-        if sum(1 for name in numbered if _year_in(name) is not None) > len(numbered) * _BARE_MAX_DATED_SHARE:
+        if sum(1 for name, number in numbered if _has_own_year(name, number)) > len(numbered) * _BARE_MAX_DATED_SHARE:
             continue
         found.add(folder)
     return frozenset(found)
@@ -319,43 +322,56 @@ def bare_episode_folders(relative_paths: Iterable[str]) -> frozenset[str]:
 
 def _tidy(text: str) -> str:
     # Dots and underscores stand in for spaces in a scene release name.
-    text = re.sub(r"[._]+", " ", text)
-    text = _RELEASE_WORDS.sub(" ", text)
-    text = re.sub(r"\s+", " ", text).strip(" -–—_.")
-    text = _drop_release_group(text)
-    return re.sub(r"\s+", " ", text).strip(" -–—_.")
+    text = re.sub(r"[._]+", " ", _BRACKETED_GROUP.sub(" ", text))
+    return re.sub(r"\s+", " ", text).strip(" -–—_.[](){}")
+
+
+def _title_part(name: str) -> str:
+    """
+    A name up to where its title ends: at the year the film came out in, or at the first word of its packaging.
+
+    Whatever stands before that is the title's own, however much it looks like packaging or like a year:
+    "Lektor (2008)", "Blade Runner 2049 (2017)", "K-PAX [1080p]".
+    """
+    bracketed = [match for match in _BRACKETED_YEAR.finditer(name) if _plausible(int(match.group(1)))]
+    ends = [match.start() for match in (bracketed[-1] if bracketed else None, _PACKAGING.search(name, 1)) if match]
+    cut = name[: min(ends)] if ends else name
+    if not bracketed:
+        years = [match for match in _BARE_YEAR.finditer(cut) if _plausible(int(match.group(1))) and _tidy(cut[: match.start()])]
+        if years:
+            return _tidy(cut[: years[-1].start()])
+    cut = _tidy(cut if ends else _without_release_group(cut))
+    while (match := _TRAILING_WORD.search(cut)) and (rest := _tidy(cut[: match.start()])) and not _ARTICLE.fullmatch(rest):
+        cut = rest
+    return cut
 
 
 def _clean_title(segment: str) -> str:
-    """
-    A path segment reduced to the words a person would search for.
-
-    The year comes out because it is not part of the title — except when it is.
-    "1923", "2012" and "1685" are films and shows whose whole name is a year, so
-    if striking the year out leaves nothing behind, the year was the title.
-    """
-    text = _EXTENSION.sub("", segment)
-    text = strip_technical_tokens(text)
-    text = _YEAR_RANGE.sub(" ", text)
-    # Bracketed groups hold technical description, never a title.
-    text = _BRACKETED_GROUP.sub(" ", text)
-    without_year = _tidy(_BARE_YEAR.sub(" ", text))
-    return without_year or _tidy(text)
+    """A path segment, without its extension, reduced to the words a person would search for."""
+    text = _YEAR_RANGE.sub(" ", _EPISODE_TOKENS.sub(" ", segment))
+    # A name that opens with its packaging says its title after it ("[GRP] Film").
+    return _title_part(text) or _title_part(_BRACKETED_GROUP.sub(" ", text))
 
 
-def _names_something(title: str) -> bool:
+def _names_something(title: str, segment: str = "") -> bool:
     """
     Whether a cleaned title is worth searching for.
 
-    "00001.m2ts" and "22392.mp4" are a disc stream and a camera dump; neither
-    names a work, and the folder above them usually does. A bare year is the
-    exception, because that is how "1923" is spelled.
+    "00001.m2ts" and "22392.mp4" are a disc stream and a camera dump, and
+    "VTS_01_1.VOB" and "film.mkv" say no more; the folder above usually does. A
+    bare year is a title, because that is how "1923" is spelled, and so is any
+    number with a year beside it in `segment` ("300 (2006)").
     """
-    if not title:
+    if not title or _BRACKETED_YEAR.search(segment):
+        return bool(title)
+    if _NAMES_NOTHING.fullmatch(title):
         return False
-    if any(character.isalpha() for character in title):
-        return True
-    return bool(re.fullmatch(_YEAR, title)) and _plausible(int(title))
+    return any(character.isalpha() for character in title) or (bool(re.fullmatch(_YEAR, title)) and _plausible(int(title)))
+
+
+# The folders and files of a disc, and what a file is called when nobody named it.
+_NAMES_NOTHING = re.compile(
+    r"(?:video|audio) ts|bdmv|stream|vts \d+ \d+|(?:film|movie|video|title|cd|dvd|disc|disk|dysk|płyta|part|cz|część)\W?\d{0,2}", re.I)
 
 
 def _series_folder(ancestors: list[str]) -> str:
@@ -410,7 +426,10 @@ def search_subject_from_path(
     numbered_episode = bool(numbered_folders) and (
         "/".join(segments[:-1]) in numbered_folders and _numbered_without_year(file_name)
     )
-    if episode_marker(file_name) is not None or inside_a_season or numbered_episode:
+    marker = episode_marker(file_name)
+    # "Star Wars Episode 4 - A New Hope (1977)": an episode of a show has no year of its own in brackets.
+    marked = marker is not None and not (marker[0] == 0 and _BRACKETED_YEAR.search(file_name))
+    if marked or inside_a_season or numbered_episode:
         series_folder = _series_folder(segments[:-1])
         title = _clean_title(series_folder)
         if not _names_something(title):
@@ -425,13 +444,15 @@ def search_subject_from_path(
     # "Merry Tea Time 2U (2019)/[4K] [10 Bit] [HDR]/00001.m2ts" — the file is a
     # disc stream number, so the nearest folder that names something wins.
     for index in range(len(segments) - 1, -1, -1):
-        title = _clean_title(file_name if index == len(segments) - 1 else segments[index])
-        if _names_something(title):
+        named = file_name if index == len(segments) - 1 else segments[index]
+        title = _clean_title(named)
+        if _names_something(title, named):
             return SearchSubject(
                 title=title,
                 year=release_year_from_path(relative_path),
                 is_episode=False,
-                group_key=segments[index],
+                # The same file name in two folders is one film kept twice; the same folder name may be two films.
+                group_key=segments[index] if index == len(segments) - 1 else "/".join(segments[: index + 1]),
             )
     return None
 

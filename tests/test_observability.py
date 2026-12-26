@@ -100,7 +100,6 @@ def test_json_log_rotates_at_configured_size(tmp_path: Path) -> None:
 
 
 def test_picture_subtitle_routes_are_sanitized() -> None:
-    # Polled every few seconds while a film with bitmap subtitles plays; each line
-    # used to carry a token good for fifteen minutes.
+    # Polled every few seconds, and the address holds a ticket.
     assert sanitize_route("/v1/subtitle-pictures/secret-token") == "/v1/subtitle-pictures/{token}"
     assert sanitize_route("/v1/subtitle-picture/secret-token") == "/v1/subtitle-picture/{token}"

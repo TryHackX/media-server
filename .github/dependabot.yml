@@ -9,6 +9,16 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # Cropper 2 leaves the frame short of the picture's edge after a quick move; 1.x lays it on the edge.
+      - dependency-name: cropperjs
+        versions: [">=2"]
+      # In later ones ambient light shines on metal, and Aurum Leaf shows the capsule it stands in.
+      - dependency-name: three
+        versions: [">0.186.1"]
+      # Published without its types, and the part of it the page uses did not change.
+      - dependency-name: eel-wasm
+        versions: ["0.0.17"]
   - package-ecosystem: pip
     directory: /
     schedule:

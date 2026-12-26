@@ -96,7 +96,7 @@ class FilmwebError(ToldError):
 
 
 class FilmwebUnavailable(FilmwebError):
-    """Filmweb itself did not answer — the network, a timeout, a 5xx, a 429.
+    """Filmweb itself did not answer — the network, a timeout, a 5xx, a 429, a refusal to us (403) or a page in place of data.
 
     Told apart from a bad record because it says nothing about the work being
     looked up: the next one will fail the same way, and the right response is to
@@ -105,7 +105,9 @@ class FilmwebUnavailable(FilmwebError):
 
 
 # HTTP answers that mean "not now" rather than "not this".
-_UNAVAILABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+_UNAVAILABLE_STATUSES = frozenset({401, 403, 408, 425, 429, 451, 500, 502, 503, 504, *range(520, 527)})
+# The longest wait Filmweb may ask for ("Retry-After") that is worth sitting out in the middle of a run.
+_LONGEST_WAIT = 60
 
 
 @dataclass(frozen=True)
@@ -173,7 +175,7 @@ def _fold(text: str) -> str:
     text = unicodedata.normalize("NFKD", text)
     text = "".join(character for character in text if not unicodedata.combining(character))
     text = text.replace("ł", "l").replace("Ł", "L")
-    text = re.sub(r"[^0-9a-zA-Z]+", " ", text.lower())
+    text = re.sub(r"[\W_]+", " ", text.casefold())
     # Leading articles move around between languages and catalogues.
     text = re.sub(r"^(?:the|a|an)\s+", "", text)
     return re.sub(r"\s+", " ", text).strip()
@@ -224,7 +226,8 @@ def _similarity(left: str, right: str) -> float:
     ratio = SequenceMatcher(None, left, right).ratio()
     # "Batman" against "Batman Forever" is a real containment rather than a
     # coincidence, but it is still not an identity, so it is capped below one.
-    if left in right or right in left:
+    # By whole words, and not for the shortest titles: "Up" is in "Superman", and says nothing in "Back Up" either.
+    if min(len(left), len(right)) > 3 and (f" {left} " in f" {right} " or f" {right} " in f" {left} "):
         ratio = max(ratio, 0.88)
     return ratio
 
@@ -329,6 +332,7 @@ class FilmwebClient:
         )
         # One more try after a pause for a failure that is Filmweb's rather than
         # the record's: a dropped connection should not cost the work a day.
+        pause = 0
         for attempt in range(1 + self._retries):
             try:
                 with self._opener(request, timeout=self._timeout) as response:
@@ -338,6 +342,10 @@ class FilmwebClient:
                 if exc.code not in _UNAVAILABLE_STATUSES:
                     raise FilmwebError("Filmweb odmówił odpowiedzi", f"HTTP {exc.code}") from exc
                 failure: FilmwebError = FilmwebUnavailable("Filmweb nie odpowiada", f"HTTP {exc.code}")
+                asked = (exc.headers or {}).get("Retry-After") or ""
+                pause = int(asked) if asked.isdigit() else 0
+                if pause > _LONGEST_WAIT:
+                    raise failure from exc
             except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
                 failure = FilmwebUnavailable("Filmweb nie odpowiada", repr(exc))
             except ValueError as exc:
@@ -347,12 +355,12 @@ class FilmwebClient:
                 self.requests_made += 1
             if attempt >= self._retries:
                 raise failure
-            self._sleep(self._retry_pause * (attempt + 1))
+            self._sleep(max(pause, self._retry_pause * (attempt + 1)))
 
         try:
             body = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
-            raise FilmwebError("Nie udało się odczytać odpowiedzi Filmwebu", "JSON") from exc
+            raise FilmwebUnavailable("Nie udało się odczytać odpowiedzi Filmwebu", "JSON") from exc
         self._write_cache(cache_key, body)
         return body
 
@@ -361,7 +369,7 @@ class FilmwebClient:
         query = title.strip()
         if not query:
             return []
-        cache_key = f"search-{_fold(query)}"
+        cache_key = f"search-{unicodedata.normalize('NFKC', query).casefold()}"
         body = self._get("/live/search?query=" + urllib.parse.quote(query, safe=""), cache_key)
         hits = []
         try:
@@ -393,19 +401,25 @@ class FilmwebClient:
         """
         hits = self.search(subject.title)
         near = [hit for hit in hits if _similarity(subject.title, hit["title"]) >= _PREVIEW_THRESHOLD]
+        # The likest first, whatever order the page has them in: the film itself may stand behind all its sequels.
+        near.sort(key=lambda hit: _similarity(subject.title, hit["title"]), reverse=True)
         candidates = []
+        unread: FilmwebError | None = None
         for hit in (near or hits)[:_MAX_PREVIEWS]:
             try:
                 candidate = self.preview(hit["id"], hit["entity"])
             except FilmwebUnavailable:
                 raise
-            except FilmwebError:
+            except FilmwebError as error:
                 # One unreadable candidate is one candidate fewer, not a failed
                 # lookup: the others are still evidence, and the bars that guard
                 # the catalogue still apply to whichever of them wins.
+                unread = error
                 continue
             if candidate is not None:
                 candidates.append(candidate)
+        if unread is not None and not candidates:
+            raise unread
         return best_match(subject, candidates, duration_ms=duration_ms)
 
     def preview(self, filmweb_id: int, entity: str) -> Candidate | None:

@@ -1,5 +1,4 @@
-// Native helpers of the TryHackX Media Server wizard. C# 5 only: Windows PowerShell 5.1
-// compiles this with the compiler that ships with .NET Framework.
+// C# 5 only: Windows PowerShell 5.1 compiles this.
 using System;
 using System.Collections;
 using System.Collections.Concurrent;
@@ -11,15 +10,7 @@ using System.Threading;
 
 namespace TryHackX.Setup
 {
-    /// <summary>
-    /// Runs one child process and hands its output over line by line.
-    ///
-    /// PowerShell cannot do this itself from a background runspace: its event
-    /// handlers are script blocks, and a script block invoked on a thread-pool
-    /// thread has no runspace to run in. Here both streams are read by .NET and
-    /// queued; the script only polls the queue. Standard output and standard
-    /// error arrive interleaved, in the order they were written.
-    /// </summary>
+    /// <summary>Runs one child process and queues its output line by line; PowerShell's own handlers cannot run on a thread without a runspace. The order between the two streams is not guaranteed.</summary>
     public sealed class ProcessRunner : IDisposable
     {
         private readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
@@ -28,13 +19,13 @@ namespace TryHackX.Setup
 
         public ConcurrentQueue<string> Lines { get { return lines; } }
 
+        /// <summary>The last line written as an error. The two streams are read side by side, so the last of Lines may be any.</summary>
+        public string LastError { get; private set; }
+
         [DllImport("kernel32.dll")]
         private static extern uint GetOEMCP();
 
-        /// <summary>
-        /// The code page a console program without a window writes in: the system's OEM page
-        /// (852 on Polish Windows), which follows the system locale, not the user's formats.
-        /// </summary>
+        /// <summary>The code page a console program without a window writes in: it follows the system locale.</summary>
         public static Encoding OemEncoding
         {
             get
@@ -70,7 +61,7 @@ namespace TryHackX.Setup
             process = new Process();
             process.StartInfo = info;
             process.OutputDataReceived += OnData;
-            process.ErrorDataReceived += OnData;
+            process.ErrorDataReceived += OnError;
             openStreams = 2;
             process.Start();
             process.BeginOutputReadLine();
@@ -79,8 +70,7 @@ namespace TryHackX.Setup
             {
                 if (standardInput != null && standardInput.Length > 0)
                 {
-                    // Bytes, not text: the writer .NET offers would re-encode a password
-                    // in the console code page.
+                    // Bytes, because the writer of .NET would re-encode a password in the console code page.
                     process.StandardInput.BaseStream.Write(standardInput, 0, standardInput.Length);
                     process.StandardInput.BaseStream.Flush();
                 }
@@ -90,6 +80,15 @@ namespace TryHackX.Setup
             {
                 // The child closed its input before reading it; its exit code will say why.
             }
+        }
+
+        private void OnError(object sender, DataReceivedEventArgs e)
+        {
+            if (!string.IsNullOrWhiteSpace(e.Data))
+            {
+                LastError = e.Data;
+            }
+            OnData(sender, e);
         }
 
         private void OnData(object sender, DataReceivedEventArgs e)
@@ -110,8 +109,6 @@ namespace TryHackX.Setup
             get { return process != null && process.HasExited && Volatile.Read(ref openStreams) <= 0; }
         }
 
-        public bool HasExited { get { return process != null && process.HasExited; } }
-
         public int ExitCode { get { return process.ExitCode; } }
 
         public void Kill()
@@ -120,8 +117,7 @@ namespace TryHackX.Setup
             {
                 if (process != null && !process.HasExited)
                 {
-                    // The whole tree, not only the direct child: Process.Kill on .NET Framework
-                    // leaves what the child started (pip's builds, a script's own programs) running.
+                    // The whole tree: Process.Kill leaves what the child started running.
                     try
                     {
                         var info = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "taskkill.exe"),

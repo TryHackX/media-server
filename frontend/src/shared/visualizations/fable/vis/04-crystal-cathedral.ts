@@ -95,6 +95,8 @@ uniform vec3 uGlow, uHaze, uTint, uVein, uVeinHot, uSun, uFold;
 uniform vec3 uShardA[${SHARDS}];
 uniform vec3 uShardE[${SHARDS}];
 uniform vec4 uWave[${WAVES}];
+// Always 0. A loop that starts from it is not unrolled: with every call of map() and env() copied out the compiler took twice as long.
+uniform int uZero;
 
 // The building, in its own units. A bay is L along the nave; the nave is 2 XP across. The
 // camera's z stays small (the nave is folded every WRAP of it); uBay says which bay z = 0 is.
@@ -123,7 +125,7 @@ const float ROSE = 0.095;
 // narrow hoop of light; y: what it leaves alight behind it, fading toward the eye.
 vec2 pulse(float z) {
   vec2 sum = vec2(0.0);
-  for (int i = 0; i < ${WAVES}; i++) {
+  for (int i = uZero; i < ${WAVES}; i++) {
     float u = z - uWave[i].x;
     float w = 0.1 + 0.32 * (uWave[i].z - 0.9);
     float front = exp(-u * u / (w * w));
@@ -221,7 +223,7 @@ vec2 lattice(vec3 p) {
   vec3 q = abs(fract(p * 0.4 + 0.25) - 0.5) * 2.4;
   float s = 0.96;
   vec2 trap = vec2(1e3);
-  for (int i = 0; i < 4; i++) {
+  for (int i = uZero; i < 4; i++) {
     q = abs(q) - uFold;
     q.xy = TURN_A * q.xy;
     q.yz = TURN_B * q.yz;
@@ -365,9 +367,16 @@ vec3 shade(vec3 p, vec3 rd, float dist, float d0) {
   // The normal, and from the same four taps how the surface bends: ridges and creases.
   float e = 0.002 + 0.0021 * dist;
   vec2 k = vec2(1.0, -1.0);
-  float m0 = map(p + k.xyy * e), m1 = map(p + k.yyx * e), m2 = map(p + k.yxy * e), m3 = map(p + k.xxx * e);
-  vec3 n = normalize(k.xyy * m0 + k.yyx * m1 + k.yxy * m2 + k.xxx * m3);
-  float bend = (m0 + m1 + m2 + m3 - 4.0 * d0) / e;
+  vec3 n = vec3(0.0);
+  float taps = 0.0;
+  for (int i = uZero; i < 4; i++) {
+    vec3 o = i == 0 ? k.xyy : i == 1 ? k.yyx : i == 2 ? k.yxy : k.xxx;
+    float m = map(p + o * e);
+    n += o * m;
+    taps += m;
+  }
+  n = normalize(n);
+  float bend = (taps - 4.0 * d0) / e;
   float edge = smoothstep(0.03, 0.5, bend);
   float crease = smoothstep(0.05, 0.5, -bend);
   float ndv = saturate(dot(n, -rd));
@@ -375,8 +384,13 @@ vec3 shade(vec3 p, vec3 rd, float dist, float d0) {
   float soft = smoothstep(4.0, 14.0, dist);
   float side = p.x < 0.0 ? -1.0 : 1.0;
   // Occlusion, and how thick the crystal is behind the surface.
-  float ao = saturate(0.5 * map(p + n * 0.1) / 0.09 + 0.5 * map(p + n * 0.4) / 0.36);
-  float thick = 0.45 * saturate(-map(p - n * 0.1) / 0.09) + 0.55 * saturate(-map(p - n * 0.36) / 0.3);
+  float ao = 0.0, thick = 0.0;
+  for (int i = uZero; i < 4; i++) {
+    float m = map(p + n * (i == 0 ? 0.1 : i == 1 ? 0.4 : i == 2 ? -0.1 : -0.36));
+    if (i < 2) ao += 0.5 * m / (i == 0 ? 0.09 : 0.36);
+    else thick += (i == 2 ? 0.45 : 0.55) * saturate(-m / (i == 2 ? 0.09 : 0.3));
+  }
+  ao = saturate(ao);
   // Reflection; and refraction a colour at a time, the glass behind seen as colour, not as panes.
   vec3 r = reflect(rd, n);
   vec3 refl = env(p, r, max(soft, 0.4), beyond(r));
@@ -384,7 +398,10 @@ vec3 shade(vec3 p, vec3 rd, float dist, float d0) {
   vec3 out0 = p - n * 0.1;
   vec3 inside = refract(rd, n, 0.66);
   vec3 far = beyond(inside);
-  vec3 through = vec3(env(out0, refract(rd, n, 0.74), ghost, far).r, env(out0, inside, ghost, far).g, env(out0, refract(rd, n, 0.58), ghost, far).b);
+  vec3 through = vec3(0.0);
+  for (int i = uZero; i < 3; i++) {
+    through += env(out0, refract(rd, n, i == 0 ? 0.74 : i == 1 ? 0.66 : 0.58), ghost, far) * vec3(i == 0 ? 1.0 : 0.0, i == 1 ? 1.0 : 0.0, i == 2 ? 1.0 : 0.0);
+  }
   vec3 body = through * pow(uTint, vec3(0.8 + 3.0 * thick)) * exp(-2.6 * thick) * 0.85;
   // The sun through the glass, thrown onto the crystal as it is onto the floor.
   vec3 amb = bayGlow(p.z + n.z * 0.3, side);
@@ -397,7 +414,7 @@ vec3 shade(vec3 p, vec3 rd, float dist, float d0) {
   vec2 wave = pulse(p.z);
   float wd = 0.003 + 0.0013 * dist;
   float threads = 0.0, veils = 0.0;
-  for (int i = 0; i < 2; i++) {
+  for (int i = uZero; i < 2; i++) {
     vec2 trap = lattice(p + inside * (0.03 + 0.09 * float(i)));
     float fade = 1.0 - 0.45 * float(i);
     threads += fade * (exp(-sq(trap.x / wd)) + 0.3 * exp(-trap.x * 70.0));
@@ -427,7 +444,7 @@ vec3 shade(vec3 p, vec3 rd, float dist, float d0) {
 vec3 beams(vec3 ro, vec3 rd, float reach, float jitter) {
   vec3 sum = vec3(0.0);
   float span = min(reach, 16.0);
-  for (int i = 0; i < 6; i++) {
+  for (int i = uZero; i < 6; i++) {
     float t = span * (float(i) + jitter) / 6.0;
     sum += glassLight(ro + rd * t, -uSun, 1.0) * exp(-FOG * t);
   }
@@ -443,7 +460,7 @@ float erfApprox(float x) {
 float waveHaze(vec3 ro, vec3 rd, float reach) {
   float rz = abs(rd.z) < 0.06 ? 0.06 : abs(rd.z);
   float sum = 0.0;
-  for (int i = 0; i < ${WAVES}; i++) {
+  for (int i = uZero; i < ${WAVES}; i++) {
     float u0 = (ro.z - uWave[i].x) / 0.5;
     float u1 = u0 + rd.z * reach / 0.5;
     sum += uWave[i].w * 0.4431 / rz * abs(erfApprox(u1) - erfApprox(u0));
@@ -467,7 +484,7 @@ void main() {
   float firstLeg = -1.0;
   bool hit = false;
   vec3 p = ro;
-  for (int i = 0; i < ${STEPS}; i++) {
+  for (int i = uZero; i < ${STEPS}; i++) {
     p = ro + rd * t;
     d = map(p);
     if (d < 0.0012 + 0.0011 * (travelled + t)) { hit = true; break; }
@@ -654,7 +671,7 @@ function create(environment: FvEnvironment, preset: string, seed: number): FvIns
         uGrow: look.growth * (1 + 0.07 * Math.sin(f.breath * Math.PI * 0.25) * (0.3 + mid)), uSlender: look.slender,
         uFacet: look.facets, uCut: look.cut, uLight: look.light, uShaft: look.shaft,
         uGlass: look.glass, uGlow: look.glow, uHaze: look.haze, uTint: look.tint, uVein: look.vein, uVeinHot: look.veinHot,
-        uSun: sun.map((value) => value / sunLength), uFold: fold, uShardA: shardAxis, uShardE: shardAcross, uWave: waves
+        uSun: sun.map((value) => value / sunLength), uFold: fold, uShardA: shardAxis, uShardE: shardAcross, uWave: waves, uZero: 0
       });
       environment.post.render(scene, frame.out, frame.dt, {
         exposure: look.exposure, bloom: look.bloom, threshold: 1.0, vignette: 0.35, contrast: 0.5, saturation: 1.12, gentle: frame.gentle

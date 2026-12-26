@@ -21,6 +21,7 @@ use TryHackX\Media\Integration\BridgeUnavailableException;
 use TryHackX\Media\Integration\CatalogItemNotFoundException;
 use TryHackX\Media\Integration\CatalogTransferGateway;
 use TryHackX\Media\Integration\Database;
+use TryHackX\Media\Integration\DeviceLogins;
 use TryHackX\Media\Integration\GuestLinks;
 use TryHackX\Media\Integration\HomeShelves;
 use TryHackX\Media\Integration\LegacySessionBridge;
@@ -31,7 +32,9 @@ use TryHackX\Media\Integration\PermissionGroups;
 use TryHackX\Media\Integration\CaptchaGuard;
 use TryHackX\Media\Integration\CatalogActions;
 use TryHackX\Media\Integration\PlaylistImporter;
+use TryHackX\Media\Integration\PlaylistParser;
 use TryHackX\Media\Integration\SessionStore;
+use TryHackX\Media\Integration\TrackChoices;
 use TryHackX\Media\Integration\TrustedProxy;
 
 // Before anything of the program is loaded: the files may be only half replaced.
@@ -54,6 +57,7 @@ require_once __DIR__ . '/../TransferToken.php';
 require_once __DIR__ . '/../TrustedProxy.php';
 require_once __DIR__ . '/../CatalogTransferGateway.php';
 require_once __DIR__ . '/../LibraryBrowser.php';
+require_once __DIR__ . '/../TrackChoices.php';
 require_once __DIR__ . '/../CatalogActions.php';
 require_once __DIR__ . '/../HomeShelves.php';
 require_once __DIR__ . '/../BridgeConfigLoader.php';
@@ -64,6 +68,7 @@ require_once __DIR__ . '/../CaptchaGuard.php';
 require_once __DIR__ . '/../StepUpGuard.php';
 require_once __DIR__ . '/../Totp.php';
 require_once __DIR__ . '/../TwoFactor.php';
+require_once __DIR__ . '/../DeviceLogins.php';
 require_once __DIR__ . '/../PermissionGroups.php';
 require_once __DIR__ . '/../GuestLinks.php';
 require_once __DIR__ . '/../LibraryDigest.php';
@@ -456,6 +461,7 @@ try {
         bridgeDerivedKey(bridgeConfigValue($config, 'transfer', 'key'), 'tryhackx-totp-recovery:v1')
     );
     $twoFactorIssuer = 'TryHackX Media';
+    $deviceLogins = new DeviceLogins($database, bridgeDerivedKey(bridgeConfigValue($config, 'transfer', 'key'), 'tryhackx-device-login:v1'));
     // The last part of every sign-in, after the password and (when it is on)
     // the second factor: bind the session, remember the device, list the session.
     $finishSignIn = static function (LegacyIdentity $identity, bool $untilClosed, bool $touch, array $extra = []) use ($sessionBridge, $sessions, $accounts, $deviceCookieName, $isHttps, $userAgent): never {
@@ -493,9 +499,9 @@ try {
     $stepUpUncounted = ['auth_state', 'session', 'logout', 'preview', 'collection_preview'];
     // Counted, but never answered with a challenge: the page could not show it
     // (a download link, a guest page with no session) or it is the way out.
-    $stepUpUnchallengeable = ['captcha_challenge', 'captcha_pass', 'guest', 'guest_file', 'collection_export', 'ratings_export'];
+    $stepUpUnchallengeable = ['captcha_challenge', 'captcha_pass', 'guest', 'guest_file', 'collection_export', 'ratings_export', 'device_code', 'device_code_state'];
     $preAuthActions = ['auth_state', 'captcha_challenge', 'captcha_pass', 'login', 'login_2fa', 'register', 'activate',
-        'resend_activation', 'email_change_confirm', 'guest', 'guest_file'];
+        'resend_activation', 'email_change_confirm', 'guest', 'guest_file', 'device_code', 'device_code_state'];
     if (in_array($action, $preAuthActions, true) && !in_array($action, $stepUpUncounted, true)
         && !$stepUp->admit('request', $preAuthSubjects, null, $hasHumanPass(), !in_array($action, $stepUpUnchallengeable, true))) {
         throw $stepUpChallenge(false);
@@ -534,7 +540,7 @@ try {
 
     if ($action === 'login' || $action === 'register' || $action === 'activate'
         || $action === 'resend_activation' || $action === 'email_change_confirm' || $action === 'captcha_pass'
-        || $action === 'login_2fa') {
+        || $action === 'login_2fa' || $action === 'device_code' || $action === 'device_code_state') {
         if ($method !== 'POST') {
             header('Allow: POST');
             bridgeResponse(405, ['error' => 'method_not_allowed']);
@@ -609,6 +615,26 @@ try {
                 ] + ($mustSetUp ? $twoFactor->beginSetup($userId, (string) $row['username'], $twoFactorIssuer) : []));
             }
             $finishSignIn($accounts->openSession($_SESSION, $row), $untilClosed, ($payload['touch'] ?? false) === true);
+        }
+        if ($action === 'device_code') {
+            $stepUp->admit('device_code', $preAuthSubjects, null, false, false);
+            $asked = $deviceLogins->ask(LegacySessionBridge::deviceLabel($userAgent, ($payload['touch'] ?? false) === true), $clientDigest);
+            $_SESSION['device_login'] = $asked['id'];
+            bridgeResponse(201, ['code' => $asked['code'], 'expires_in' => DeviceLogins::LIFETIME_SECONDS]);
+        }
+        if ($action === 'device_code_state') {
+            $asked = $_SESSION['device_login'] ?? null;
+            $answer = is_int($asked) ? $deviceLogins->collect($asked) : 'expired';
+            if (is_string($answer)) {
+                bridgeResponse(200, ['state' => $answer]);
+            }
+            unset($_SESSION['device_login']);
+            $sessionBridge->leave($_SESSION, session_id() ?: '');
+            $identity = $accounts->openSession($_SESSION, $accounts->signInRow($answer));
+            (new CatalogActions($database))->auditEvent($answer, 'user.device_login', 'user', (string) $answer, [
+                'device' => LegacySessionBridge::deviceLabel($userAgent, ($payload['touch'] ?? false) === true),
+            ]);
+            $finishSignIn($identity, false, ($payload['touch'] ?? false) === true, ['state' => 'signed_in']);
         }
         if ($action === 'login_2fa') {
             $ticket = $_SESSION['twofa_ticket'] ?? null;
@@ -1036,10 +1062,11 @@ try {
             $export = $actions->exportCollection($identity, $collectionId, $format);
         } else {
             $ratingsFormat = $_GET['format'] ?? 'csv';
-            if (!is_string($ratingsFormat)) {
+            $separator = $_GET['separator'] ?? 'comma';
+            if (!is_string($ratingsFormat) || !is_string($separator)) {
                 throw new BridgeRequestException();
             }
-            $export = $actions->exportRatings($identity, $ratingsFormat);
+            $export = $actions->exportRatings($identity, $ratingsFormat, $separator);
         }
         header('Content-Type: ' . $export['mime_type']);
         header('Content-Length: ' . strlen($export['body']));
@@ -1059,7 +1086,7 @@ try {
         }
         bridgeResponse(200, [
             'imports' => $importId === null
-                ? ['pending' => $importer->pending($identity)]
+                ? ['pending' => $importer->pending($identity), 'max_bytes' => PlaylistParser::MAX_BYTES]
                 : $importer->status($identity, $importId),
         ]);
     }
@@ -1214,7 +1241,7 @@ try {
     $sessionBridge->assertCsrf($_SESSION, $_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
     $payload = bridgeJsonBody(match (true) {
         in_array($action, ['artwork', 'collection_artwork'], true) => 1000000,
-        // A 2 MB document is roughly 2.7 MB once base64-encoded.
+        // Packed by the page: fifty thousand entries fit, and PHP and Apache take no more in one request.
         $action === 'import_start' => 3000000,
         default => 65536,
     });
@@ -1225,6 +1252,9 @@ try {
     }
     if ($action === 'playback') {
         bridgeResponse(200, $actions->playback($identity, $payload));
+    }
+    if ($action === 'track_choice') {
+        bridgeResponse(200, $actions->chooseTracks($identity, $payload));
     }
     if ($action === 'guest_link_create') {
         $actions->assertCanShare($identity);
@@ -1238,7 +1268,7 @@ try {
     }
     if ($action === 'guest_link_revoke') {
         $revoked = (new GuestLinks($database))->revoke($identity, $payload);
-        $actions->auditEvent($identity->userId, 'guest_link.revoke', 'guest_link', (string) $payload['link_id']);
+        $actions->auditEvent($identity->userId, 'guest_link.revoke', 'guest_link', isset($payload['link_id']) ? (string) $payload['link_id'] : null);
         bridgeResponse(200, $revoked);
     }
     if ($action === 'digest_subscribe') {
@@ -1295,11 +1325,34 @@ try {
             $actions->accessibleLibraries($identity)
         ))->dismiss($payload));
     }
+    // A code from a television's screen: what it belongs to, and then the answer.
+    if ($action === 'device_login') {
+        $appStepUp('device_code');
+        $code = $payload['code'] ?? null;
+        $allow = $payload['allow'] ?? null;
+        if (!is_string($code) || ($allow !== null && !is_bool($allow))) {
+            throw new BridgeRequestException();
+        }
+        $asking = $deviceLogins->look($code, $clientDigest);
+        if ($allow === true && $identity->isOperator()) {
+            $requireConfirmed();
+        }
+        if ($allow !== null) {
+            $deviceLogins->answer($asking['id'], $allow ? $identity->userId : null);
+        }
+        bridgeResponse(200, ['device' => $asking['device'], 'nearby' => $asking['nearby']]);
+    }
     if ($action === 'profile_visibility') {
         bridgeResponse(200, $actions->setProfileVisibility($identity, $payload));
     }
     if ($action === 'account_preferences') {
         bridgeResponse(200, $actions->savePreferences($identity, $payload));
+    }
+    if ($action === 'favorites') {
+        bridgeResponse(200, $actions->setFavorites($identity, $payload));
+    }
+    if ($action === 'genres') {
+        bridgeResponse(200, $actions->setGenres($identity, $payload));
     }
     if ($action === 'metadata') {
         bridgeResponse(200, $actions->saveMetadata($identity, $payload));
@@ -1309,6 +1362,9 @@ try {
     }
     if ($action === 'collection_create') {
         bridgeResponse(201, $actions->createCollection($identity, $payload));
+    }
+    if ($action === 'collection_count') {
+        bridgeResponse(200, $actions->countByRules($identity, $payload));
     }
     if ($action === 'collection_update') {
         bridgeResponse(200, $actions->updateCollection($identity, $payload));
@@ -1326,7 +1382,14 @@ try {
         bridgeResponse(200, $actions->setCollectionShared($identity, $payload));
     }
     if ($action === 'collection_item') {
-        bridgeResponse(200, $actions->setCollectionItem($identity, $payload));
+        if (is_int($payload['directory_id'] ?? null) && is_string($payload['kind'] ?? null)) {
+            $actions->assertLibraryAccess($identity, $payload['kind']);
+            $payload['media_item_ids'] = $library->folderItemIds($payload['kind'], $payload['directory_id'], 1001);
+            if ($payload['media_item_ids'] === [] || count($payload['media_item_ids']) > 1000) {
+                throw new BridgeRequestException('Folder jest pusty albo ma więcej niż 1000 plików.');
+            }
+        }
+        bridgeResponse(200, $actions->setCollectionItems($identity, $payload));
     }
     if ($action === 'collection_rating') {
         bridgeResponse(200, ['rating' => $actions->rateCollection($identity, $payload)]);
@@ -1473,10 +1536,9 @@ try {
         || $action === 'import_apply' || $action === 'import_discard') {
         $importer = new PlaylistImporter($database, $actions);
         if ($action === 'import_start') {
-            // The document arrives base64-encoded inside the JSON body: the
-            // bridge speaks JSON everywhere else, and a multipart upload here
-            // would be a second request shape to guard. 2 MB of file is about
-            // 2.7 MB encoded, which is what bridgeJsonBody was told to allow.
+            // The document arrives gzipped and base64-encoded inside the JSON
+            // body: the bridge speaks JSON everywhere else, and a multipart
+            // upload here would be a second request shape to guard.
             $encoded = $payload['content'] ?? '';
             $sourceName = $payload['source_name'] ?? 'playlist';
             $mediaKind = $payload['media_kind'] ?? 'music';
@@ -1484,6 +1546,9 @@ try {
                 throw new BridgeRequestException();
             }
             $document = base64_decode($encoded, true);
+            if ($document !== false && ($payload['packed'] ?? false) === true) {
+                $document = @gzdecode($document, PlaylistParser::MAX_BYTES + 1);
+            }
             if ($document === false) {
                 throw new BridgeRequestException('Nie udało się odczytać przesłanego pliku.');
             }
@@ -1646,7 +1711,10 @@ try {
             throw new BridgeRequestException();
         }
         $appStepUp('compat');
-        bridgeResponse(200, ['transfer' => $gateway->stereo($identity, $mediaItemId)]);
+        bridgeResponse(200, [
+            'transfer' => $gateway->stereo($identity, $mediaItemId),
+            'tracks' => (new TrackChoices($database))->forItem($identity, $mediaItemId),
+        ]);
     }
 
     if ($action === 'archive') {

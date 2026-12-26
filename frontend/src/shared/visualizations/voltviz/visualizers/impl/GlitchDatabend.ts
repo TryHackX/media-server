@@ -2,6 +2,7 @@
 import type { VisualizerFactory } from '../runtime/types';
 
 const FFT_SIZE = 1024;
+const MOST_PIXELS = 400_000;
 
 const GlitchDatabend: VisualizerFactory = ({ container }) => {
   const wrapper = document.createElement('div');
@@ -25,10 +26,16 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
     [255, 51, 0],     // red-orange
   ];
 
+  // Fork: it reads and shifts every pixel in JavaScript, so it works on fewer of them, enlarged by CSS;
+  // the sizes it has in pixels shrink along (`unit`).
+  let unit = 1;
+  let copy = new Uint8ClampedArray(0);
+
   return {
     resize(w, h) {
-      canvas.width = w;
-      canvas.height = h;
+      unit = Math.min(1, Math.sqrt(MOST_PIXELS / Math.max(1, w * h)));
+      canvas.width = Math.max(1, Math.round(w * unit));
+      canvas.height = Math.max(1, Math.round(h * unit));
     },
     frame({ audio, settings }) {
       const w = canvas.width;
@@ -73,8 +80,8 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
         let bx = i * blockW;
         let by = h - blockH;
         if (bass > 0.4) {
-          bx += (Math.random() - 0.5) * bass * 30;
-          by += (Math.random() - 0.5) * bass * 20;
+          bx += (Math.random() - 0.5) * bass * 30 * unit;
+          by += (Math.random() - 0.5) * bass * 20 * unit;
         }
 
         const col = palette[i % palette.length];
@@ -101,7 +108,7 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
         const y = (v * h) / 2;
         // Corrupt waveform positions on beats
         const corruptY = high > 0.3 && Math.random() < high * 0.1
-          ? y + (Math.random() - 0.5) * 100
+          ? y + (Math.random() - 0.5) * 100 * unit
           : y;
         if (i === 0) ctx.moveTo(x, corruptY);
         else ctx.lineTo(x, corruptY);
@@ -123,36 +130,26 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
             const length = Math.floor(Math.random() * w * 0.5 * mid) + 10;
             const endX = Math.min(startX + length, w);
 
-            // Collect pixels in this row segment
-            const rowPixels: { brightness: number; r: number; g: number; b: number; a: number }[] = [];
-            for (let px = startX; px < endX; px++) {
-              const idx = (row * w + px) * 4;
-              const br = pixels[idx] * 0.299 + pixels[idx + 1] * 0.587 + pixels[idx + 2] * 0.114;
-              rowPixels.push({ brightness: br, r: pixels[idx], g: pixels[idx + 1], b: pixels[idx + 2], a: pixels[idx + 3] });
+            // Fork: sorted as numbers, brightness above the place it came from, not as objects.
+            const from = (row * w + startX) * 4;
+            const line = pixels.slice(from, (row * w + endX) * 4);
+            const order = new Uint32Array(endX - startX);
+            for (let px = 0; px < order.length; px++) {
+              order[px] = ((line[px * 4] * 299 + line[px * 4 + 1] * 587 + line[px * 4 + 2] * 114) << 12) | px;
             }
-            rowPixels.sort((a, b) => a.brightness - b.brightness);
-
-            // Write back sorted pixels
-            for (let px = 0; px < rowPixels.length; px++) {
-              const idx = (row * w + startX + px) * 4;
-              pixels[idx] = rowPixels[px].r;
-              pixels[idx + 1] = rowPixels[px].g;
-              pixels[idx + 2] = rowPixels[px].b;
-              pixels[idx + 3] = rowPixels[px].a;
+            order.sort();
+            for (let px = 0; px < order.length; px++) {
+              const at = (order[px] & 4095) * 4;
+              for (let c = 0; c < 4; c++) pixels[from + px * 4 + c] = line[at + c];
             }
           }
         }
 
         // Effect 2: Channel shift / chromatic aberration on bass
         if (bass > 0.3) {
-          const shift = Math.floor(bass * 15 * s.scale);
-          const tempR = new Uint8ClampedArray(pixels.length);
-          const tempB = new Uint8ClampedArray(pixels.length);
-
-          for (let i = 0; i < pixels.length; i += 4) {
-            tempR[i] = pixels[i]; // red channel original
-            tempB[i + 2] = pixels[i + 2]; // blue channel original
-          }
+          const shift = Math.floor(bass * 15 * s.scale * unit);
+          if (copy.length !== pixels.length) copy = new Uint8ClampedArray(pixels.length);
+          copy.set(pixels);
 
           // Shift red channel right, blue channel left
           for (let y = 0; y < h; y++) {
@@ -160,8 +157,8 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
               const idx = (y * w + px) * 4;
               const srcR = (y * w + Math.max(0, px - shift)) * 4;
               const srcB = (y * w + Math.min(w - 1, px + shift)) * 4;
-              pixels[idx] = tempR[srcR]; // shifted red
-              pixels[idx + 2] = tempB[srcB + 2]; // shifted blue
+              pixels[idx] = copy[srcR]; // shifted red
+              pixels[idx + 2] = copy[srcB + 2]; // shifted blue
             }
           }
         }
@@ -170,12 +167,12 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
         if (high > 0.35) {
           const numBlocks = Math.floor(high * 8 * s.scale);
           for (let b = 0; b < numBlocks; b++) {
-            const bw = Math.floor(Math.random() * 120 + 20);
-            const bh = Math.floor(Math.random() * 60 + 5);
+            const bw = Math.floor((Math.random() * 120 + 20) * unit);
+            const bh = Math.floor((Math.random() * 60 + 5) * unit);
             const srcX = Math.floor(Math.random() * (w - bw));
             const srcY = Math.floor(Math.random() * (h - bh));
-            const dstX = srcX + Math.floor((Math.random() - 0.5) * 200 * high);
-            const dstY = srcY + Math.floor((Math.random() - 0.5) * 100 * high);
+            const dstX = srcX + Math.floor((Math.random() - 0.5) * 200 * high * unit);
+            const dstY = srcY + Math.floor((Math.random() - 0.5) * 100 * high * unit);
 
             // Copy block to displaced position
             for (let row = 0; row < bh; row++) {
@@ -232,24 +229,12 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
             const tearShift = Math.floor((Math.random() - 0.5) * w * 0.3 * bass);
 
             for (let row = tearY; row < Math.min(tearY + tearH, h); row++) {
-              const rowData = new Uint8ClampedArray(w * 4);
-              for (let px = 0; px < w; px++) {
-                const srcIdx = (row * w + px) * 4;
-                rowData[px * 4] = pixels[srcIdx];
-                rowData[px * 4 + 1] = pixels[srcIdx + 1];
-                rowData[px * 4 + 2] = pixels[srcIdx + 2];
-                rowData[px * 4 + 3] = pixels[srcIdx + 3];
-              }
-              for (let px = 0; px < w; px++) {
-                let srcPx = px - tearShift;
-                if (srcPx < 0) srcPx += w;
-                if (srcPx >= w) srcPx -= w;
-                const dstIdx = (row * w + px) * 4;
-                pixels[dstIdx] = rowData[srcPx * 4];
-                pixels[dstIdx + 1] = rowData[srcPx * 4 + 1];
-                pixels[dstIdx + 2] = rowData[srcPx * 4 + 2];
-                pixels[dstIdx + 3] = rowData[srcPx * 4 + 3];
-              }
+              const start = row * w * 4;
+              const line = pixels.slice(start, start + w * 4);
+              // The row turned round by tearShift pixels.
+              const turn = (((tearShift % w) + w) % w) * 4;
+              pixels.set(line.subarray(0, line.length - turn), start + turn);
+              pixels.set(line.subarray(line.length - turn), start);
             }
           }
         }
@@ -286,7 +271,7 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
         for (let i = 0; i < count; i++) {
           const text = glitchTexts[Math.floor(Math.random() * glitchTexts.length)];
           const col = palette[Math.floor(Math.random() * palette.length)];
-          ctx.font = `${Math.floor(12 + Math.random() * 24)}px monospace`;
+          ctx.font = `${Math.floor((12 + Math.random() * 24) * unit)}px monospace`;
           ctx.fillStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, ${0.5 + Math.random() * 0.5})`;
           ctx.fillText(text, Math.random() * w, Math.random() * h);
         }
@@ -303,7 +288,7 @@ const GlitchDatabend: VisualizerFactory = ({ container }) => {
         const barCount = Math.floor(overall * 3);
         for (let i = 0; i < barCount; i++) {
           const barY = Math.random() * h;
-          const barH = Math.random() * 30 + 5;
+          const barH = (Math.random() * 30 + 5) * unit;
           const col = palette[Math.floor(Math.random() * palette.length)];
           ctx.fillStyle = `rgba(${col[0]}, ${col[1]}, ${col[2]}, 0.03)`;
           ctx.fillRect(0, barY, w, barH);

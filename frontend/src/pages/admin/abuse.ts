@@ -13,6 +13,7 @@ function contextLabels(): Array<[StepUpContext, string]> {
     ["download", t("Pobrania (pliki i archiwa)")],
     ["compat", t("Strumienie trybu zgodnego")],
     ["guest_link", t("Nowe linki gościnne")],
+    ["device_code", t("Kody do logowania telefonem")],
     ["register", t("Rejestracje")],
     ["resend", t("Ponowne wysłanie linku aktywacyjnego")]
   ];

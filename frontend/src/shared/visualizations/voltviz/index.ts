@@ -3,6 +3,7 @@ import "./stage.css";
 import extraCatalog from "virtual:voltviz-extra";
 import logoFiles from "virtual:voltviz-logos";
 
+import { pixelRatio } from "../adaptive";
 import { calmMode } from "../calm";
 import { NothingToPlay, PresetChoice } from "../choice";
 import { Unavailable } from "../fetching";
@@ -18,6 +19,7 @@ import { halftoneStyle, halftoneVariants, type HalftoneLook, type HalftoneVarian
 import dummyCover from "./images/dummycover.jpg";
 import { HALFTONE, halftoneListed, logoListed, voltvizGroups, voltvizListing, webgpuAvailable } from "./listing";
 import { traceLogo, type TracedPath } from "./logo";
+import { svgLogo } from "./svg-logo";
 import { halftoneOverlay, iconsOverlay, type HalftonePicture, type MountedOverlay } from "./overlays";
 import type { VisualizerSettings } from "./types";
 import { DeviceLost } from "./visualizers/lib/webgpu";
@@ -66,12 +68,6 @@ const FADE_MS = 500;
 const TRACK_POLL_MS = 1000;
 /** Without a frame for this long (panel closed, tab hidden), the analysis is paused. */
 const IDLE_MS = 3000;
-/**
- * voltviz renders at the device's pixel ratio up to 2; the panel can be a 4K screen, so the
- * picture is also capped at 1440p, as MilkDrop's is.
- */
-const MAX_PIXEL_RATIO = 2;
-const MAX_PIXELS = 2560 * 1440;
 const STORAGE_KEY = "media-visualizer-preset:voltviz";
 /** Halftone Pulse's look chosen in its overlay ("your style"), for plain Halftone Pulse. */
 const HALFTONE_STYLE_KEY = "media-visualizer-voltviz-halftone";
@@ -118,10 +114,8 @@ async function logoPixels(url: string): Promise<ImageData> {
   return context.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-type LogoShape = { svg: string } | { paths: TracedPath[] };
-
-/** What Your Logo draws for each logo, fetched (and traced) once a page. */
-const logoShapes = new Map<string, Promise<LogoShape>>();
+/** What Your Logo draws for each logo, fetched and measured or traced once a page. */
+const logoShapes = new Map<string, Promise<TracedPath[]>>();
 
 /**
  * Your Logo with one of the owner's logos. The file is fetched, and a picture traced, while the
@@ -129,15 +123,15 @@ const logoShapes = new Map<string, Promise<LogoShape>>();
  * cannot be fetched.
  */
 function logoEntry(logo: { id: string; name: string; kind: "svg" | "image"; url: string }): VoltVizEntry {
-  const shape = (): Promise<LogoShape> => {
+  const shape = (): Promise<TracedPath[]> => {
     let pending = logoShapes.get(logo.id);
     if (!pending) {
       pending = logo.kind === "svg"
-        ? fetch(logo.url).then(async (response): Promise<LogoShape> => {
+        ? fetch(logo.url).then(async (response) => {
           if (!response.ok) throw new Error(`Logo ${logo.url}: HTTP ${response.status}`);
-          return { svg: await response.text() };
+          return svgLogo(await response.text());
         })
-        : logoPixels(logo.url).then((pixels): LogoShape => ({ paths: traceLogo(pixels) }));
+        : logoPixels(logo.url).then(traceLogo);
       // A failure is not kept: the next try fetches again.
       pending.catch(() => logoShapes.delete(logo.id));
       logoShapes.set(logo.id, pending);
@@ -148,12 +142,11 @@ function logoEntry(logo: { id: string; name: string; kind: "svg" | "image"; url:
     ...logoListed(logo),
     perFrame: true,
     load: async (): Promise<VisualizerModule> => {
-      const [module, drawn] = await Promise.all([import("./visualizers/impl/YourLogo"), shape()]);
+      const [module, paths] = await Promise.all([import("./visualizers/impl/YourLogo"), shape()]);
       return {
         default: async (context) => {
           const instance = await module.default(context);
-          const api = instance.api as unknown as { loadSvg(svg: string): boolean; loadPaths(paths: TracedPath[]): boolean };
-          if (!("svg" in drawn ? api.loadSvg(drawn.svg) : api.loadPaths(drawn.paths))) {
+          if (!(instance.api as unknown as { loadPaths(paths: TracedPath[]): boolean }).loadPaths(paths)) {
             instance.dispose();
             throw new Error(`Logo ${logo.name}: nothing to draw`);
           }
@@ -436,11 +429,7 @@ export async function createVoltViz(analyser: AnalyserNode, options: ExternalOpt
       stage.play(choice, time, show);
     },
     resize(nextWidth: number, nextHeight: number): void {
-      const ratio = Math.max(0.5, Math.min(
-        MAX_PIXEL_RATIO,
-        window.devicePixelRatio || 1,
-        Math.sqrt(MAX_PIXELS / Math.max(1, nextWidth * nextHeight))
-      ));
+      const ratio = pixelRatio(nextWidth, nextHeight);
       const key = `${nextWidth}x${nextHeight}@${ratio.toFixed(3)}`;
       if (key === size) return;
       size = key;

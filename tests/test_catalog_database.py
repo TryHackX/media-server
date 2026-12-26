@@ -1,11 +1,4 @@
-"""The scanner against MySQL (tests/bridge_harness.py): what it writes that only a real database shows.
-
-`media_items.created_at` — when the catalogue first met a file (migration 049).
-"Recently added", the "newest first" order of smart lists and the weekly digest all
-read it (C-01): it must not move when a scan sees the file again, and a file that was
-only renamed or moved must keep the date it had. And the stored MIME type, which
-comes from the server's own table (T-07) and is brought in line by every scan.
-"""
+"""The scanner against MySQL (tests/bridge_harness.py): what it writes that only a real database shows."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -108,7 +101,7 @@ def test_a_catalogue_from_before_the_column_is_refused_by_name(bridge_db) -> Non
 
 
 def test_stored_types_are_brought_in_line_with_the_table(bridge_db, bridge_library) -> None:
-    """Rows written when the type came from the machine's registry say audio/x-flac, or nothing at all (T-07)."""
+    """Rows written when the type came from the machine's registry say audio/x-flac, or nothing at all."""
     bridge_library.scan("movies", "mixed", ["a.flac", "b.ts", "c.vob", "d.mkv", "notes.ass", "cover.jpg"])
 
     def types() -> dict[str, str | None]:

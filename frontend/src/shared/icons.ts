@@ -30,6 +30,7 @@ export type IconName =
   | "lock"
   | "magnet"
   | "menu"
+  | "moon"
   | "more"
   | "music"
   | "next"
@@ -89,6 +90,7 @@ const definitions: Record<IconName, string> = {
   lock: "fa-lock",
   magnet: "fa-magnet",
   menu: "fa-bars",
+  moon: "fa-moon",
   more: "fa-ellipsis",
   music: "fa-music",
   next: "fa-forward-step",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
-import { settled } from "../../scripts/test-fakes.mjs";
+import { settled, storage } from "../../scripts/test-fakes.mjs";
 import { stub } from "../../scripts/test-hooks.mjs";
 
 const asked = { signIn: 0, password: 0, toasts: [] as string[] };
@@ -16,16 +16,18 @@ stub(here("./step-up.ts"), { runStepUp: async (_challenge: unknown, submit: (tok
 stub(here("./toast.ts"), { showToast: (text: string) => { asked.toasts.push(text); } });
 const api = await import("./api.ts");
 
-interface Sent { action: string; token: string | undefined; keepalive: boolean }
+interface Sent { action: string; token: string | undefined; keepalive: boolean; body: Record<string, unknown> }
+/** A status of 0: nobody answers. */
 type Reply = [status: number, body: unknown];
 const sent: Sent[] = [];
 /** What the bridge answers to each action, in order; the last answer stays. */
 const replies = new Map<string, Reply[]>();
 globalThis.fetch = (async (address: string, init: RequestInit = {}) => {
   const action = new URL(address, "http://media.test/").searchParams.get("action") ?? "";
-  sent.push({ action, token: (init.headers as Record<string, string>)["X-CSRF-Token"], keepalive: init.keepalive === true });
+  sent.push({ action, token: (init.headers as Record<string, string>)["X-CSRF-Token"], keepalive: init.keepalive === true, body: JSON.parse(String(init.body ?? "{}")) as Record<string, unknown> });
   const line = replies.get(action) ?? [];
   const [status, body] = (line.length > 1 ? line.shift() : line[0]) ?? [200, { success: true }];
+  if (status === 0) throw new TypeError("Failed to fetch");
   return { ok: status < 300, status, json: async () => structuredClone(body) };
 }) as unknown as typeof fetch;
 const went: string[] = [];
@@ -35,8 +37,11 @@ const tokens = (action: string): Array<string | undefined> => sent.filter((one) 
 const signedOut: Reply = [401, { error: "authentication_required", message: "Zaloguj się." }];
 const state = (userId: number | null, token: string): Reply => [200, { authenticated: userId !== null, user_id: userId, csrf_token: token, captcha: { provider: "none", login: false } }];
 
+const actions = (): string[] => sent.map((one) => one.action);
+
 beforeEach(async () => {
   replies.clear();
+  storage.clear();
   replies.set("session", [[200, { csrf_token: "first", user: { id: 7, username: "ola", is_guest: false }, preferences: {} }]]);
   await api.getSession();
   sent.length = 0;
@@ -104,6 +109,62 @@ test("a film goes on when the session has ended: that is said once, and nobody i
   await assert.rejects(api.savePlaybackQueue(queue, { keepalive: true }), { status: 401 });
   assert.ok(sent.at(-1)?.keepalive);
   assert.equal(asked.toasts.length, 1);
+});
+
+test("a place in a film that nobody took waits for the network, and is told with its age", async () => {
+  replies.set("playback", [[0, null]]);
+  await api.recordPlayback(5, "start", 1000);
+  await api.recordPlayback(5, "progress", 60_000);
+  await api.recordPlayback(5, "progress", 70_000);
+  sent.length = 0;
+  replies.clear();
+  window.dispatchEvent(new Event("online"));
+  await settled(20);
+  assert.deepEqual(sent.map(({ action, body }) => [action, body.event, body.position_ms]), [["playback", "start", 1000], ["playback", "progress", 70_000]]);
+  assert.ok(sent.every(({ body }) => Number.isInteger(body.age_ms)));
+  sent.length = 0;
+  window.dispatchEvent(new Event("online"));
+  await settled(20);
+  assert.deepEqual(actions(), []);
+});
+
+test("what a session that ended did not let through is told after signing in, and what is refused for good is not", async () => {
+  replies.set("playback", [signedOut]);
+  await api.recordPlayback(5, "progress", 60_000);
+  replies.set("playback", [[404, { error: "not_found" }]]);
+  sent.length = 0;
+  await api.getSession();
+  await settled(20);
+  assert.deepEqual(actions(), ["session", "playback"]);
+  await api.getSession();
+  await settled(20);
+  assert.deepEqual(actions(), ["session", "playback", "session"]);
+});
+
+test("a page that is going away keeps its last word until it is taken", async () => {
+  replies.set("playback", [[0, null]]);
+  const leaving = api.recordPlayback(5, "progress", 60_000, true);
+  assert.match(localStorage.getItem("media-outbox-v1:7") ?? "", /60000/);
+  await leaving;
+  assert.match(localStorage.getItem("media-outbox-v1:7") ?? "", /60000/);
+  replies.clear();
+  await api.recordPlayback(5, "progress", 61_000, true);
+  assert.equal(localStorage.getItem("media-outbox-v1:7"), null);
+});
+
+test("stars given without a network are shown as given and told later; a wrong press is still refused", async () => {
+  const film = { id: 5, rating: 3, favorite: false, avg_rating: 3.5, rating_count: 2, favorite_count: 0 } as never;
+  replies.set("rating", [[0, null]]);
+  assert.deepEqual(await api.updateRating(film, { rating: null }), { user_rating: null, user_favorite: false, avg_rating: 3.5, rating_count: 2, favorite_count: 0 });
+  assert.equal((await api.updateRating(film, { favorite: true })).user_favorite, true);
+  assert.match(asked.toasts[0] ?? "", /Zapisze się, gdy wróci/);
+  replies.set("rating", [[403, { error: "forbidden", message: "Ocenianie jest wyłączone dla Twojej grupy." }]]);
+  await assert.rejects(api.updateRating(film, { rating: 1 }), { status: 403 });
+  replies.clear();
+  sent.length = 0;
+  window.dispatchEvent(new Event("online"));
+  await settled(20);
+  assert.deepEqual(sent.map(({ body }) => [body.rating, body.favorite]), [[null, undefined], [undefined, true]]);
 });
 
 test("a page that only reads goes to the sign-in page and comes back to its place", async () => {

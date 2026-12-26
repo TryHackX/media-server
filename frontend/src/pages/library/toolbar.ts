@@ -10,8 +10,7 @@ import type { Listing } from "./listing";
 interface ToolbarOptions {
   kind: LibraryKind;
   listing: Listing;
-  selected: ReadonlySet<number>;
-  /** A whole folder (a playlist counts as one), a ticked set, the library's root, and a cover for one's own playlist. */
+  /** A whole folder (a playlist counts as one), files picked by a search, the library's root, and a cover for one's own playlist. */
   rights: { downloadFolder: boolean; downloadSelection: boolean; downloadLibrary: boolean; collections: boolean };
   /** The switch of the filters, which stands in the row on a phone. */
   filterToggle: HTMLElement;
@@ -20,7 +19,6 @@ interface ToolbarOptions {
   reload(): void;
   play(): void;
   archive(): Promise<void>;
-  archiveSelected(): Promise<void>;
   changeCover(): void;
 }
 
@@ -29,7 +27,7 @@ export interface LibraryToolbar {
   playButton: HTMLButtonElement;
   /** Show the controls that belong to the view being looked at. */
   sync(): void;
-  /** How much there is here, or how much is ticked. */
+  /** How much there is here. */
   summarise(): void;
   /** Nothing to sort, play or download; `sync` brings the row back. */
   hide(): void;
@@ -44,7 +42,7 @@ function storedChoice<T extends string>(key: string, select: HTMLSelectElement, 
 }
 
 export function createToolbar(options: ToolbarOptions): LibraryToolbar {
-  const { kind, listing, rights, selected } = options;
+  const { kind, listing, rights } = options;
   const summary = el("span", { className: "library-toolbar__summary", text: t("Ładowanie biblioteki…") });
   const folderSort = el("select", { className: "input library-sort", attrs: { "aria-label": t("Sortowanie biblioteki") } },
     option(t("Po kolei"), "path_asc"), option(t("A–Z"), "title_asc"), option(t("Z–A"), "title_desc"), option(t("Najwięcej odtworzeń"), "plays_desc"),
@@ -57,7 +55,7 @@ export function createToolbar(options: ToolbarOptions): LibraryToolbar {
     option(t("Najwięcej odtworzeń"), "plays_desc"), option(t("Ostatnio dodane"), "added_desc"), option(t("Losowo"), "random"));
   const FOLDER_SORT = `media-${kind}-sort`, PLAYLIST_SORT = "media-collection-sort";
   listing.sort = folderSort.value = storedChoice<LibrarySort>(FOLDER_SORT, folderSort, listing.sort);
-  listing.playlistSort = storedChoice<CollectionItemSort>(PLAYLIST_SORT, playlistSort, listing.playlistSort);
+  listing.chosenSort = storedChoice<CollectionItemSort>(PLAYLIST_SORT, playlistSort, listing.chosenSort);
   /** A fresh seed each time, so choosing the random order again deals it again. */
   const deal = (): void => {
     if (listing.playlistId !== null) listing.playlistSeed = randomId();
@@ -71,8 +69,8 @@ export function createToolbar(options: ToolbarOptions): LibraryToolbar {
     options.reload();
   });
   playlistSort.addEventListener("change", () => {
-    listing.playlistSort = playlistSort.value as CollectionItemSort;
-    localStorage.setItem(PLAYLIST_SORT, listing.playlistSort);
+    listing.chosenSort = playlistSort.value as CollectionItemSort;
+    localStorage.setItem(PLAYLIST_SORT, listing.chosenSort);
     deal();
     sync();
     options.reload();
@@ -96,12 +94,6 @@ export function createToolbar(options: ToolbarOptions): LibraryToolbar {
   archive.addEventListener("click", () => {
     archive.disabled = true;
     void options.archive().finally(() => { archive.disabled = false; });
-  });
-  const archiveSelected = secondary("check", t("Pobierz wybrane"));
-  archiveSelected.classList.add("library-toolbar__selected", "hidden");
-  archiveSelected.addEventListener("click", () => {
-    archiveSelected.disabled = true;
-    void options.archiveSelected().finally(summarise);
   });
   const cover = secondary("image", t("Okładka playlisty"));
   cover.addEventListener("click", options.changeCover);
@@ -131,7 +123,7 @@ export function createToolbar(options: ToolbarOptions): LibraryToolbar {
   }, { signal: options.signal });
 
   const element = el("div", { className: "library-toolbar" }, summary,
-    el("div", { className: "library-toolbar__actions" }, folderSort, options.filterToggle, playlistSort, reshuffle, playButton, archiveSelected, moreToggle, more));
+    el("div", { className: "library-toolbar__actions" }, folderSort, options.filterToggle, playlistSort, reshuffle, playButton, moreToggle, more));
   const show = (control: HTMLElement, shown: boolean): void => { control.classList.toggle("hidden", !shown); };
 
   const sync = (): void => {
@@ -160,11 +152,7 @@ export function createToolbar(options: ToolbarOptions): LibraryToolbar {
     if (!anyMore) setMore(false);
   };
   const summarise = (): void => {
-    archiveSelected.disabled = selected.size === 0;
-    // There when there is something to download, out of the row when there is not.
-    show(archiveSelected, rights.downloadSelection && selected.size > 0);
-    if (selected.size > 0) summary.textContent = t("Wybrano: ") + selected.size;
-    else if (listing.playlistId !== null) {
+    if (listing.playlistId !== null) {
       summary.textContent = tn(listing.total, { one: "{count} pozycja", few: "{count} pozycje", many: "{count} pozycji" })
         + (listing.about().is_smart ? " · " + t("lista inteligentna") : "");
     } else if (listing.found !== null) {

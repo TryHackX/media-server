@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# TryHackX Media Server - the installer for Debian 13. What it can do: --help (--lang en --help for English).
-#
-# This script asks, runs the system's commands and reports; every decision (packages, Apache files, firewall
-# rules, SQL) belongs to the tested helper in Python (installer/setup_helper). No Polish letters here on
-# purpose: the texts are in installer/debian/lang/*.sh.
+# TryHackX Media Server: the installer for Debian 13. What it can do: --help.
+# It asks, runs the system's commands and reports; every decision belongs to the tested helper in Python (installer/setup_helper).
+# No Polish letters here on purpose: the texts are in installer/debian/lang/*.sh.
 set -euo pipefail
 
-# `su` without the dash keeps the user's PATH, which on Debian has no /usr/sbin: a2enmod, ufw and
-# sshd would be "not found" half way through (audit P2-3). Added at the end, so nothing found first moves.
+# `su` without the dash keeps the user's PATH, which on Debian has no /usr/sbin.
 for THX_SBIN in /usr/local/sbin /usr/sbin /sbin; do
     case ":$PATH:" in *":$THX_SBIN:"*) ;; *) PATH="$PATH:$THX_SBIN" ;; esac
 done
@@ -90,7 +87,9 @@ case "$LANG_CODE" in
         exit 2 ;;
 esac
 
-for library in common ui detect steps wizard flows; do
+for library in common ui detect wizard plan \
+        steps-system steps-config steps-database steps-apache steps-firewall steps-vps steps-finish \
+        flow-install flow-change flow-rotate flow-uninstall; do
     if [[ ! -r "$THX_INSTALLER/debian/lib/$library.sh" ]]; then
         printf 'Nie znaleziono %s. Rozpakuj cala paczke i uruchom skrypt z jej katalogu.\n' "installer/debian/lib/$library.sh" >&2
         printf '%s was not found. Unpack the whole package and run the script from its folder.\n' "installer/debian/lib/$library.sh" >&2
@@ -164,13 +163,12 @@ main() {
         return 0
     fi
     trap on_exit EXIT
-    # Without these a dropped SSH connection ends bash with the code of the last command - 0 - and
-    # on_exit takes a change broken off in the middle for a finished one.
+    # Without these a dropped SSH connection ends bash with the code of the last command, 0, and on_exit takes a broken off change for a finished one.
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
     start_work
-    # --status only reads: no log left in /var/log for it (seen on a real Debian 13), and no lock -
+    # --status only reads: no log left in /var/log for it, and no lock -
     # it may be asked while an installation runs.
     if [[ "$MODE" != "status" ]]; then start_log; fi
     find_python

@@ -5,6 +5,7 @@ import { avsApes } from "./scripts/avs-apes.mjs";
 import { avsPresets } from "./scripts/avs-presets.mjs";
 import { butterchurnPatches } from "./scripts/butterchurn-patches.mjs";
 import { iconPacks } from "./scripts/icon-packs.mjs";
+import { licenses } from "./scripts/licenses.mjs";
 import { milkdropPresets } from "./scripts/milkdrop-presets.mjs";
 import { retroCthugha } from "./scripts/retro-cthugha.mjs";
 import { shaderVisualizers } from "./scripts/shader-visualizers.mjs";
@@ -31,6 +32,7 @@ export default defineConfig({
   base,
   plugins: [
     applyBase,
+    licenses(),
     // The theme of the last visit, on <html> before the first paint: the tag for
     // public/theme-boot.js, written where each page says <!--theme-boot-->.
     themeBoot({ base }),
@@ -69,6 +71,8 @@ export default defineConfig({
     sourcemap: false,
     cssCodeSplit: true,
     modulePreload: { polyfill: false },
+    // The licences of the npm packages that went in, beside the texts of licenses().
+    license: { fileName: "licenses/npm.md" },
     // MilkDrop's preset packs (shared/visualizations/milkdrop.ts) are single
     // chunks of up to 1.3 MB — fetched only when that visualizer is opened.
     chunkSizeWarningLimit: 1400,

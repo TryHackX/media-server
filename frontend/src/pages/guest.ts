@@ -3,15 +3,18 @@ import "../styles/core.css";
 import { apiBase } from "../shared/config";
 import { adoptIsoTimes } from "../shared/datetime";
 import { el, requireRoot } from "../shared/dom";
+import { saveFile } from "../shared/download";
 import { ApiError, failureText, reach } from "../shared/failure";
 import { downloadsText, formatDateTime, formatDuration } from "../shared/format";
 import { icon, primeIconFont } from "../shared/icons";
 import { convertedUrl } from "../shared/audio-kinds";
 import { loadLanguage, t, tn, visitorLanguage } from "../shared/i18n";
 import { RenewedSource } from "../shared/renewed-source";
+import { walkWithArrows } from "../shared/spatial-nav";
 
 // A visitor has no account to read a language from, so this page follows the browser, exactly as the sign-in page does.
 primeIconFont();
+walkWithArrows();
 
 // English words are a chunk of their own (i18n-en/), waited for before anything is drawn.
 document.documentElement.lang = await loadLanguage(visitorLanguage());
@@ -182,9 +185,10 @@ export async function mount(): Promise<void> {
     status.textContent = t("Przygotowywanie…");
     try {
       const answer = await transfer(item.id, false);
+      await saveFile(answer.transfer.url);
       view.downloads_used += 1;
       meta.textContent = meta.textContent!.replace(/[^·]+$/, " " + budget());
-      window.location.assign(answer.transfer.url);
+      if (view.downloads_used >= view.max_downloads) for (const button of host.querySelectorAll(".guest-item__save")) button.remove();
       status.textContent = "";
     } catch (error) {
       status.textContent = failureText(error, t("Nie udało się pobrać pliku."));
@@ -203,8 +207,8 @@ export async function mount(): Promise<void> {
     el("ol", { className: "guest-list" }, ...view.items.map((item) => {
       const listen = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("play"), el("span", { text: t("Odtwórz") }));
       listen.addEventListener("click", () => void play(item));
-      const save = view.max_downloads === 0 ? null
-        : el("button", { className: "icon-button", attrs: { type: "button", "aria-label": t("Pobierz {title}", { title: item.title }) } }, icon("download"));
+      const save = view.downloads_used >= view.max_downloads ? null
+        : el("button", { className: "icon-button guest-item__save", attrs: { type: "button", "aria-label": t("Pobierz {title}", { title: item.title }) } }, icon("download"));
       save?.addEventListener("click", () => void download(item));
       return el("li", { className: "guest-item", dataset: { itemId: item.id } },
         el("div", { className: "guest-item__copy" },

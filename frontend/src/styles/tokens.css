@@ -12,6 +12,8 @@
     /* The system's own interface font. */
     --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+    /* The mark of where the keyboard stands. */
+    --focus-width: 0.1875rem;
 
     /* Surfaces, from the page outwards. */
     --color-canvas: #0b0f14;

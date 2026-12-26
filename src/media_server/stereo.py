@@ -45,6 +45,8 @@ _STREAM_PATTERN = re.compile(
     rb"Stream #\d+:(?P<stream>\d+)(?:\[[^]]+\])?(?:\((?P<language>[^)]+)\))?(?:\[[^]]+\])?: "
     rb"(?P<kind>Video|Audio|Subtitle): (?P<codec>[^,\s]+)(?P<details>[^\r\n]*)"
 )
+# "Lektor", "Dubbing", "Forced": what the file calls the track, on a line of its own under the stream's.
+_TRACK_TITLE = re.compile(rb"^ +title +: (?P<title>[^\r\n]+)", re.MULTILINE)
 _TEXT_SUBTITLE_CODECS = {"ass", "mov_text", "ssa", "subrip", "text", "webvtt"}
 # Subtitles that are pictures of text rather than text. FFmpeg converts none of
 # these to WebVTT. What can be done with them lives in subtitle_pictures: show
@@ -933,7 +935,9 @@ def _parsed_media_info(item: ResolvedItem, external: list[Path], stderr: bytes) 
     video_frame_rate: str | None = None
     audio_tracks: list[dict[str, Any]] = []
     subtitle_tracks: list[dict[str, Any]] = []
-    for match in _STREAM_PATTERN.finditer(stderr):
+    streams = list(_STREAM_PATTERN.finditer(stderr))
+    ends = [match.start() for match in streams[1:]] + [len(stderr)]
+    for match, end in zip(streams, ends):
         kind = match.group("kind").decode("ascii", errors="ignore")
         codec = match.group("codec").decode("ascii", errors="ignore").lower()
         language = (match.group("language") or b"und").decode("ascii", errors="ignore").lower()
@@ -965,6 +969,9 @@ def _parsed_media_info(item: ResolvedItem, external: list[Path], stderr: bytes) 
             "codec": codec,
             **_stream_facts(codec, details),
         }
+        title = _TRACK_TITLE.search(stderr, match.end(), end)
+        if title is not None:
+            entry["title"] = title.group("title").decode("utf-8", errors="replace").strip()[:96]
         if kind == "Subtitle":
             entry["supported"] = codec in _TEXT_SUBTITLE_CODECS
             entry["source"] = "embedded"

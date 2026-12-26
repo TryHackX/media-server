@@ -1,12 +1,7 @@
 ﻿<#
     -Preview: every page of every mode, drawn with sample data and saved as PNG.
-
-    Nothing on the machine is read except the files of the wizard itself, and
-    nothing is written except the pictures. The sample values are the documentation
-    ones (example.org, 203.0.113.10, 198.51.100.7), so a screenshot can be shown to
-    anybody.
-
-    Keep this file pure ASCII; translated text lives in installer\lang\*.psd1.
+    The names and addresses are the documentation ones, so a picture can be shown to anybody.
+    Pure ASCII: translated text lives in installer\lang\*.psd1.
 #>
 
 function Get-SetupSampleEnvironment {
@@ -16,21 +11,21 @@ function Get-SetupSampleEnvironment {
     $modules = @('alias_module', 'authz_core_module', 'authz_host_module', 'dir_module', 'env_module', 'headers_module', 'mime_module',
         'proxy_module', 'proxy_http_module', 'php_module', 'rewrite_module')
     if ($Variant -eq 'missing') { $modules = @($modules | Where-Object { $_ -ne 'proxy_http_module' -and $_ -ne 'headers_module' }) }
-    $extensions = @('Core', 'ctype', 'curl', 'iconv', 'json', 'mbstring', 'openssl', 'PDO', 'pdo_mysql', 'session', 'SimpleXML')
+    $extensions = @('Core', 'ctype', 'curl', 'iconv', 'json', 'mbstring', 'openssl', 'PDO', 'pdo_mysql', 'session', 'xmlreader')
     if ($Variant -eq 'missing') { $extensions = @($extensions | Where-Object { $_ -ne 'curl' }) }
     $running = @{ Name = 'wampapache64'; Exists = $true; Running = $true; StartMode = 'Manual' }
     $wamp = @{
-        Found = ($Variant -ne 'nowamp'); InstallDir = 'C:\wamp64'; Version = '3.3.7'; AliasDir = 'C:\wamp64\alias'; WwwDir = 'C:\wamp64\www'
+        Found = ($Variant -ne 'nowamp'); InstallDir = 'C:\wamp64'; Version = '3.3.7'; AliasDir = 'C:\wamp64\alias'
         Apache = @{ Found = $true; Httpd = "$apacheDir\bin\httpd.exe"; Dir = $apacheDir; Conf = "$apacheDir\conf\httpd.conf"
-            VhostsConf = "$apacheDir\conf\extra\httpd-vhosts.conf"; OpenSsl = "$apacheDir\bin\openssl.exe"; OpenSslConf = "$apacheDir\conf\openssl.cnf"
+            VhostsConf = "$apacheDir\conf\extra\httpd-vhosts.conf"; OpenSsl = "$apacheDir\bin\openssl.exe"
             Version = '2.4.62'; Modules = $modules; Available = @($modules + @('ssl_module', 'socache_shmcb_module', 'proxy_http_module', 'headers_module'))
             ConfigOk = $true; ConfigError = ''; Service = $running; HttpsHosts = @(); HttpsEntries = @(); HttpsOff = @(); Files = @() }
         Php = @{ Found = $true; Exe = 'C:\wamp64\bin\php\php8.3.14\php.exe'; Dir = 'C:\wamp64\bin\php\php8.3.14'; Version = '8.3.14'; Extensions = $extensions }
         Databases = @(
             @{ Engine = 'mysql'; Label = 'MySQL 8.4.3'; Version = '8.4.3'; Client = 'C:\wamp64\bin\mysql\mysql8.4.3\bin\mysql.exe'; Port = 3306
-                Service = @{ Name = 'wampmysqld64'; Exists = $true; Running = $true; StartMode = 'Manual' }; Enabled = $true; Supported = $true },
+                Service = @{ Name = 'wampmysqld64'; Exists = $true; Running = $true; StartMode = 'Manual' }; Supported = $true },
             @{ Engine = 'mariadb'; Label = 'MariaDB 11.5.2'; Version = '11.5.2'; Client = 'C:\wamp64\bin\mariadb\mariadb11.5.2\bin\mysql.exe'; Port = 3307
-                Service = @{ Name = 'wampmariadb64'; Exists = $true; Running = $false; StartMode = 'Manual' }; Enabled = $true; Supported = $true }
+                Service = @{ Name = 'wampmariadb64'; Exists = $true; Running = $false; StartMode = 'Manual' }; Supported = $true }
         )
     }
     $free = @{ InUse = $false; Process = ''; Path = ''; ProcessId = 0 }
@@ -51,7 +46,7 @@ function Get-SetupSampleEnvironment {
             ServiceSuggested = 8765
         }
         Disk = @{ Drive = 'C:\'; FreeBytes = [long] (182GB); Ready = $true; Type = 'Fixed' }
-        Lan = @{ Found = $true; Address = '192.168.1.20'; Prefix = 24; Gateway = '192.168.1.1' }
+        Lan = @{ Found = $true; Address = '192.168.1.20' }
         Firewall = @{ Available = $true; Ours = @(); Generic = @(@{ Name = '{4C1B7A8E-0000-4000-8000-000000000001}'; DisplayName = 'Apache HTTP Server'; Enabled = $true; Profile = 'Private, Public' }); Blocking = @() }
     }
     if ($Variant -eq 'missing') {
@@ -221,6 +216,7 @@ function Get-SetupPreviewShots {
             }),
         (& $shot '10-finish-dry' 'install' 'finish' { param($s) $script:SetupContext.DryRun = $true }),
         (& $shot '20-status' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'ok' }),
+        (& $shot '20-status-previous' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.Existing.Previous = @{ Version = '1.1.0'; DatabaseCopy = 'C:\TryHackX\MediaServer\backups\database\media_server-20261226-120000-before-1.2.0.sql' } }),
         (& $shot '20-status-problem' 'status' 'status' { param($s) Set-SetupSampleMaintain $s 'problem' }),
         (& $shot '20-status-update' 'status' 'status' { param($s)
                 Set-SetupSampleMaintain $s 'ok'
@@ -242,6 +238,7 @@ function Get-SetupPreviewShots {
         (& $shot '23-admin' 'admin' 'admin' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Admin = @{ Username = 'anna'; Email = ''; Password = 'przykladowe-haslo' } }),
         (& $shot '24-update' 'update' 'update' { param($s) Set-SetupSampleMaintain $s 'problem'; $s.Database.Tested = $false; $s.Database.Test = $null }),
         (& $shot '24-update-summary' 'update' 'summary' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Env.LongPaths = $false }),
+        (& $shot '26-back-summary' 'back' 'summary' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.InPlace = $true; $s.Env.Existing.Previous = @{ Version = '1.1.0'; DatabaseCopy = 'C:\TryHackX\MediaServer\backups\database\media_server-20261226-120000-before-1.2.0.sql' } }),
         (& $shot '25-repair-summary' 'repair' 'summary' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.InPlace = $true }),
         (& $shot '26-uninstall' 'uninstall' 'uninstall' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.Uninstall = @{ DropDatabase = $true; RemoveData = $true; RemoveConfig = $false; ConfirmText = 'media_server' } }),
         (& $shot '26-uninstall-found-database' 'uninstall' 'uninstall' { param($s) Set-SetupSampleMaintain $s 'ok'; $s.SavedState.database.created_by_wizard = $false; $s.Uninstall = @{ DropDatabase = $false; RemoveData = $true; RemoveConfig = $false; ConfirmText = '' } }),

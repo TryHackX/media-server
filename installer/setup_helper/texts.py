@@ -1,8 +1,4 @@
-"""What the helper says to whoever runs an installer, in their language.
-
-The code holds the Polish sentence, this table its English. Both installers put their language into
-MEDIA_SERVER_LANGUAGE, which every program they start inherits, and show a refusal as it comes.
-"""
+"""What the helper says, in the language of MEDIA_SERVER_LANGUAGE. The code holds the Polish sentence, this table its English."""
 from __future__ import annotations
 
 import os
@@ -101,7 +97,6 @@ ENGLISH = {
     "Wartości {key} nie da się bezpiecznie zapisać w skrypcie dla VPS": "The value of {key} cannot be written safely into the script for the VPS",
     "Wartości {key} nie da się zapisać w komentarzu skryptu dla VPS": "The value of {key} cannot be written into a comment of the script for the VPS",
     "Plik {name} zawiera linię, która zakończyłaby go w skrypcie przedwcześnie": "The file {name} contains a line that would end it too early inside the script",
-    "Skrypt dla VPS nie zawiera pliku {name}": "The script for the VPS does not contain the file {name}",
     # between an installer and its helper
     "Stan instalacji nie może zawierać pola „{forbidden}”": 'The record of the installation must not contain the field "{forbidden}"',
     "Brak pola „{key}” w żądaniu": 'The request lacks the field "{key}"',

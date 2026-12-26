@@ -97,40 +97,42 @@ void main() {
 export class Program {
   readonly program: WebGLProgram;
   private readonly locations = new Map<string, WebGLUniformLocation | null>();
+  /** Until it is looked at. */
+  private shaders: WebGLShader[] | null = [];
 
+  /** Handed to the driver, and looked at when it is first drawn with: asking sooner holds the page. */
   constructor(private readonly gl: WebGL2RenderingContext, vertex: string, fragment: string) {
     const program = gl.createProgram();
-    const shaders: WebGLShader[] = [];
     for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
       const shader = gl.createShader(type);
       if (!shader) throw new Error("WebGL shader allocation failed");
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
-        const log = gl.getShaderInfoLog(shader) ?? "shader";
-        gl.deleteShader(shader);
-        for (const other of shaders) gl.deleteShader(other);
-        gl.deleteProgram(program);
-        throw new Error(`Formy dźwięku: shader failed: ${log}`);
-      }
       gl.attachShader(program, shader);
-      shaders.push(shader);
+      this.shaders!.push(shader);
     }
     gl.linkProgram(program);
-    for (const shader of shaders) {
-      gl.detachShader(program, shader);
-      gl.deleteShader(shader);
-    }
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
-      const log = gl.getProgramInfoLog(program) ?? "program";
-      gl.deleteProgram(program);
-      throw new Error(`Formy dźwięku: program failed: ${log}`);
-    }
     this.program = program;
   }
 
+  /** Whether drawing with it would not wait for the driver. Always true where the browser cannot tell. */
+  ready(parallel: KHR_parallel_shader_compile | null): boolean {
+    return !this.shaders || !parallel || Boolean(this.gl.getProgramParameter(this.program, parallel.COMPLETION_STATUS_KHR));
+  }
+
   use(): this {
-    this.gl.useProgram(this.program);
+    const { gl, shaders } = this;
+    if (shaders) {
+      const failed = !gl.getProgramParameter(this.program, gl.LINK_STATUS) && !gl.isContextLost();
+      const logs = failed ? [...shaders.map((shader) => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(this.program)].filter(Boolean) : [];
+      if (failed) throw new Error(`Formy dźwięku: program failed: ${logs.join("; ")}`);
+      this.shaders = null;
+      for (const shader of shaders) {
+        gl.detachShader(this.program, shader);
+        gl.deleteShader(shader);
+      }
+    }
+    gl.useProgram(this.program);
     return this;
   }
 
@@ -185,6 +187,7 @@ export class Program {
   }
 
   dispose(): void {
+    for (const shader of this.shaders ?? []) this.gl.deleteShader(shader);
     this.gl.deleteProgram(this.program);
   }
 }

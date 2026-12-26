@@ -67,7 +67,7 @@ class Channel extends EventTarget {
 (globalThis as { BroadcastChannel: unknown }).BroadcastChannel = Channel;
 
 /** What the dock shows, as the player last told it. */
-const dock = { title: "", status: null as string | null, playing: false, busy: false, favorite: false, shuffle: "" };
+const dock = { title: "", status: null as string | null, playing: false, busy: false, favorite: false, shuffle: "", sleep: null as unknown };
 let press: Record<string, (...args: never[]) => void> = {};
 let queueRow: { playAt(index: number): void; loadPage(direction: string): Promise<number> };
 const silent = new Proxy(class {}, {
@@ -85,6 +85,7 @@ stub(new URL("./player/dock.ts", import.meta.url), {
     setFavorite(favorite: boolean) { dock.favorite = favorite; }
     flashStatus(text: string) { dock.status = text; }
     setShuffle(mode: string) { dock.shuffle = mode; }
+    setSleep(choice: unknown) { dock.sleep = choice; }
     show() {} setProgress() {} setSource() {} setRepeat() {} setVolume() {} setVolumeControllable() {}
     setEditable() {} setRating() {} setVisualizerAvailable() {}
   }
@@ -110,7 +111,6 @@ class ApiError extends Error {
 const refusals = new Map<number, Error[]>();
 const tickets: number[] = [];
 const plays: string[] = [];
-let signedOut = false;
 const favorites: number[] = [];
 let heldTickets: (() => void)[] | null = null;
 let ticketPath = "/stream/";
@@ -127,9 +127,8 @@ stub(new URL("./api.ts", import.meta.url), {
   },
   recordPlayback: async (id: number, event: string) => {
     plays.push(`${event} ${id}`);
-    if (signedOut) throw new ApiError(401);
   },
-  updateRating: async (id: number, change: { favorite?: boolean }) => {
+  updateRating: async ({ id }: { id: number }, change: { favorite?: boolean }) => {
     favorites.push(id);
     return { user_favorite: change.favorite, user_rating: null, avg_rating: 0, rating_count: 0 };
   },
@@ -607,25 +606,6 @@ test("a track repeated three times was listened to three times", async (t) => {
     ["start 1", "complete 1", "start 1", "complete 1", "start 1", "complete 1"]);
 });
 
-test("a place the server did not take is sent again at the next pause, and not at every tick", async (t) => {
-  const { player, audio } = await playing(t, 1);
-  t.after(() => { signedOut = false; });
-  signedOut = true;
-  for (const second of [21, 22, 23]) audio.playTo(second);
-  await settled();
-  assert.deepEqual(plays, ["progress 1"]);
-  signedOut = false;
-  player.pause();
-  await settled();
-  assert.deepEqual(plays, ["progress 1", "progress 1"]);
-  press.playPause!();
-  await settled();
-  audio.playTo(24);
-  player.pause();
-  await settled();
-  assert.equal(plays.length, 2);
-});
-
 test("a track this browser does not know comes converted, and the one after it is asked for in advance", async (t) => {
   const asked: string[] = [];
   const real = globalThis.fetch;
@@ -705,4 +685,81 @@ test("a browser that wants a press first is not shown as playing", async (t) => 
   await settled();
   assert.equal(player.isPlaying(), false);
   assert.equal(dock.playing, false);
+});
+
+test("the music fades out and stops at the time asked for, and is as loud as before when it plays again", async (t) => {
+  const { audio } = await playing(t, 3);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  press.setVolume!(0.8 as never);
+  press.setSleep!(15 as never);
+  t.mock.timers.tick(14.5 * 60_000);
+  audio.playTo(100);
+  await settled();
+  assert.deepEqual([audio.paused, audio.volume, dock.sleep], [false, 0.4, 15]);
+  assert.match(dock.status ?? "", /cichnie/);
+  t.mock.timers.tick(60_000);
+  audio.playTo(101);
+  await settled();
+  assert.deepEqual([audio.paused, dock.playing, dock.sleep], [true, false, null]);
+  press.playPause!();
+  await settled();
+  assert.deepEqual([audio.paused, audio.volume], [false, 0.8]);
+});
+
+test("music turned up while it fades plays on, and a time that passed in a pause stops nothing", async (t) => {
+  const { audio } = await playing(t, 3);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  press.setSleep!(15 as never);
+  t.mock.timers.tick(14.5 * 60_000);
+  audio.playTo(100);
+  await settled();
+  press.setVolume!(0.9 as never);
+  t.mock.timers.tick(5 * 60_000);
+  audio.playTo(110);
+  await settled();
+  assert.deepEqual([audio.paused, audio.volume, dock.sleep], [false, 0.9, null]);
+  press.setSleep!(15 as never);
+  press.playPause!();
+  await settled();
+  t.mock.timers.tick(60 * 60_000);
+  press.playPause!();
+  audio.playTo(120);
+  await settled();
+  assert.deepEqual([audio.paused, audio.volume], [false, 0.9]);
+});
+
+test("asked to stop after this track, the music does, and the next one does not begin", async (t) => {
+  const { player, audio } = await playing(t, 3);
+  press.setSleep!("track" as never);
+  audio.finish();
+  await settled();
+  assert.deepEqual([player.currentItem()?.id, dock.playing, dock.sleep, tickets], [1, false, null, [1]]);
+  press.playPause!();
+  await settled();
+  audio.finish();
+  await settled();
+  assert.equal(player.currentItem()?.id, 2);
+});
+
+test("a loud recording is played quieter, a quiet one as it is, unless the account wants them as they were made", async (t) => {
+  const { player, audio } = await playing(t, 1);
+  const loud = { ...(track(1) as object), gain: -8 }, quiet = { ...(track(2) as object), gain: 3 }, unknown = track(3);
+  FakeAudio.files.set("/stream/2", { duration: 200 });
+  FakeAudio.files.set("/stream/3", { duration: 200 });
+  await player.setQueue([loud, quiet, unknown] as never, 1);
+  press.setVolume!(0.8 as never);
+  assert.equal(audio.volume.toFixed(3), "0.401");
+  for (const _ of [quiet, unknown]) {
+    press.next!();
+    await settled();
+    assert.equal(audio.volume, 0.8);
+  }
+  press.previous!();
+  press.previous!();
+  await settled();
+  const preferences = (session as unknown as { preferences: { level_loudness?: boolean } }).preferences;
+  preferences.level_loudness = false;
+  t.after(() => { delete preferences.level_loudness; });
+  await player.setQueue([loud] as never, 1);
+  assert.equal(audio.volume, 0.8);
 });

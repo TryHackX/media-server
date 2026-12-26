@@ -1,12 +1,14 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
-import type { ExtendedFeatureCollection, GeoProjection } from 'd3-geo';
 import { t } from '../../../../i18n';
 import type { VisualizerFactory } from '../runtime/types';
+import { Lights, strokeLit } from '../../../lights';
 
 interface Node {
   id: number;
   lon: number;
   lat: number;
+  x: number;
+  y: number;
   isMajor: boolean;
   energy: number;
 }
@@ -55,12 +57,12 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
   const ctx = canvas.getContext('2d')!;
 
   // Load d3-geo and the local GeoJSON map data
-  const [{ geoMercator, geoPath, geoContains }, geoModule] = await Promise.all([
+  // Fork: the points in the country are a list; finding them among 342 outlines took half a second.
+  const [{ geoMercator, geoPath }, { default: mapData }, { default: points }] = await Promise.all([
     import('d3-geo'),
     import('../../data/Netherlands_gemeentes.json'),
+    import('../../data/dutch-grid-points.json'),
   ]);
-  const geojson = geoModule.default as unknown as ExtendedFeatureCollection;
-  const mapData = geojson;
 
   // Generate Network
   const nodes: Node[] = [];
@@ -86,20 +88,10 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
   ];
 
   majorCities.forEach((city, i) => {
-    nodes.push({ id: i, lon: city.lon, lat: city.lat, isMajor: true, energy: 0 });
+    nodes.push({ id: i, lon: city.lon, lat: city.lat, x: 0, y: 0, isMajor: true, energy: 0 });
   });
 
-  const numMinorNodes = 250;
-  let attempts = 0;
-  while (nodes.length < numMinorNodes + majorCities.length && attempts < 3000) {
-    attempts++;
-    const lon = 3.3 + Math.random() * (7.2 - 3.3);
-    const lat = 50.7 + Math.random() * (53.5 - 50.7);
-
-    if (geojson.features.some(f => geoContains(f, [lon, lat]))) {
-      nodes.push({ id: nodes.length, lon, lat, isMajor: false, energy: 0 });
-    }
-  }
+  for (const [lon, lat] of points) nodes.push({ id: nodes.length, lon, lat, x: 0, y: 0, isMajor: false, energy: 0 });
 
   // Connect major nodes (High Voltage)
   for (let i = 0; i < majorCities.length; i++) {
@@ -149,30 +141,78 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
 
   const particles: Particle[] = [];
   const sparks: Spark[] = [];
-  let projection: GeoProjection | null = null;
+  const lights = new Lights();
+  const consumptionEdges = edges.map((_, i) => i).filter(i => nodes[edges[i].from].isMajor !== nodes[edges[i].to].isMajor);
+  const distributionEdges = edges.map((_, i) => i).filter(i => !nodes[edges[i].from].isMajor && !nodes[edges[i].to].isMajor);
+
+  // Fork: the map and the lines of the grid stand still, so they are drawn once for each size.
+  let w = 1;
+  let h = 1;
+  let ratio = 1;
+  let drawnFor = '';
+  const still = document.createElement('canvas');
+  const drawStill = (scale: number, hueShift: number) => {
+    const ctx = still.getContext('2d')!;
+    still.width = canvas.width;
+    still.height = canvas.height;
+    ctx.scale(ratio, ratio);
+
+    const padding = Math.min(60, w / 8, h / 8);
+    const proj = geoMercator().fitExtent([[padding, padding], [w - padding, h - padding]], mapData);
+    for (const node of nodes) {
+      const [x, y] = proj([node.lon, node.lat]) || [0, 0];
+      // Apply scale from the center of the screen
+      node.x = w/2 + (x - w/2) * scale;
+      node.y = h/2 + (y - h/2) * scale;
+    }
+
+    // Clear background (Dark teal/mint)
+    ctx.fillStyle = '#021210';
+    ctx.fillRect(0, 0, w, h);
+
+    // Draw map contours
+    ctx.save();
+    ctx.translate(w/2, h/2);
+    ctx.scale(scale, scale);
+    ctx.translate(-w/2, -h/2);
+    ctx.beginPath();
+    geoPath().projection(proj).context(ctx)(mapData);
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.15)'; // Subtle green/teal
+    ctx.lineWidth = 1.5 / scale;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.03)';
+    ctx.fill();
+    ctx.restore();
+
+    // Draw edges
+    ctx.lineCap = 'round';
+    for (const edge of edges) {
+      ctx.beginPath();
+      ctx.moveTo(nodes[edge.from].x, nodes[edge.from].y);
+      ctx.lineTo(nodes[edge.to].x, nodes[edge.to].y);
+
+      const baseHue = edge.isHighVoltage ? 170 : 30; // Teal or Orange
+      const hue = (baseHue + hueShift) % 360;
+
+      ctx.strokeStyle = `hsla(${hue}, 80%, 40%, 0.4)`;
+      ctx.lineWidth = (edge.isHighVoltage ? 2 : 1) * scale;
+      ctx.stroke();
+    }
+  };
 
   loading.remove();
 
   return {
-    resize(w, h) {
-      canvas.width = w;
-      canvas.height = h;
-
-      if (mapData) {
-        const padding = 60;
-        const drawAreaW = w - padding * 2;
-        const drawAreaH = h - padding * 2;
-
-        const proj = geoMercator().fitSize([drawAreaW, drawAreaH], mapData);
-        proj.translate([proj.translate()[0] + padding, proj.translate()[1] + padding]);
-        projection = proj;
-      }
+    resize(width, height, dpr) {
+      w = Math.max(1, width);
+      h = Math.max(1, height);
+      ratio = dpr;
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(h * ratio);
+      drawnFor = '';
     },
     frame({ audio, settings }) {
-      const w = canvas.width;
-      const h = canvas.height;
       const currentSettings = settings;
-      const proj = projection;
       const sensitivity = currentSettings.sensitivity * 0.8;
 
       const dataArray = audio.spectrum({ fftSize: 512, smoothing: 0.8 });
@@ -187,52 +227,14 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
       // Treble: 4000-16000Hz (bins 47-185)
       const treble = dataArray.slice(47, 186).reduce((a, b) => a + b, 0) / 139;
 
-      // Clear background (Dark teal/mint)
-      ctx.fillStyle = '#021210';
-      ctx.fillRect(0, 0, w, h);
-
-      if (!proj || !mapData) return;
-
-      const getScreenPos = (n: Node) => {
-        const [x, y] = proj([n.lon, n.lat]) || [0, 0];
-        // Apply scale from the center of the screen
-        const scaledX = w/2 + (x - w/2) * currentSettings.scale;
-        const scaledY = h/2 + (y - h/2) * currentSettings.scale;
-        return { x: scaledX, y: scaledY };
-      };
-
-      // Draw map contours
-      const pathGen = geoPath().projection(proj).context(ctx);
-      ctx.save();
-      ctx.translate(w/2, h/2);
-      ctx.scale(currentSettings.scale, currentSettings.scale);
-      ctx.translate(-w/2, -h/2);
-      ctx.beginPath();
-      pathGen(mapData);
-      ctx.strokeStyle = 'rgba(74, 222, 128, 0.15)'; // Subtle green/teal
-      ctx.lineWidth = 1.5 / currentSettings.scale;
-      ctx.stroke();
-      ctx.fillStyle = 'rgba(74, 222, 128, 0.03)';
-      ctx.fill();
-      ctx.restore();
-
-      // Draw edges
-      ctx.lineCap = 'round';
-      edges.forEach(edge => {
-        const n1 = getScreenPos(nodes[edge.from]);
-        const n2 = getScreenPos(nodes[edge.to]);
-
-        ctx.beginPath();
-        ctx.moveTo(n1.x, n1.y);
-        ctx.lineTo(n2.x, n2.y);
-
-        const baseHue = edge.isHighVoltage ? 170 : 30; // Teal or Orange
-        const hue = (baseHue + currentSettings.hueShift) % 360;
-
-        ctx.strokeStyle = `hsla(${hue}, 80%, 40%, 0.4)`;
-        ctx.lineWidth = (edge.isHighVoltage ? 2 : 1) * currentSettings.scale;
-        ctx.stroke();
-      });
+      const look = `${currentSettings.scale} ${currentSettings.hueShift}`;
+      if (drawnFor !== look) {
+        drawStill(currentSettings.scale, currentSettings.hueShift);
+        drawnFor = look;
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(still, 0, 0);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
       // Spawn particles
       if (bass * sensitivity > 150 && Math.random() > 0.5) {
@@ -252,10 +254,9 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
 
       if (treble * sensitivity > 100 && Math.random() > 0.3) {
         // Consumption: Flow from major to minor
-        const validEdges = edges.map((e, i) => ({e, i})).filter(x => nodes[x.e.from].isMajor !== nodes[x.e.to].isMajor);
-        if (validEdges.length > 0) {
-          const {e, i} = validEdges[Math.floor(Math.random() * validEdges.length)];
-          const isFromMajor = nodes[e.from].isMajor;
+        if (consumptionEdges.length > 0) {
+          const i = consumptionEdges[Math.floor(Math.random() * consumptionEdges.length)];
+          const isFromMajor = nodes[edges[i].from].isMajor;
           particles.push({
             edgeIndex: i,
             progress: isFromMajor ? 0 : 1,
@@ -269,9 +270,8 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
 
       if (mid * sensitivity > 120 && Math.random() > 0.4) {
         // Distribution: Flow between minor nodes
-        const validEdges = edges.map((e, i) => ({e, i})).filter(x => !nodes[x.e.from].isMajor && !nodes[x.e.to].isMajor);
-        if (validEdges.length > 0) {
-          const {e, i} = validEdges[Math.floor(Math.random() * validEdges.length)];
+        if (distributionEdges.length > 0) {
+          const i = distributionEdges[Math.floor(Math.random() * distributionEdges.length)];
           const direction = Math.random() > 0.5 ? 1 : -1;
           particles.push({
             edgeIndex: i,
@@ -289,14 +289,13 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
         const numSparks = Math.floor((bass * sensitivity - 170) / 5);
         for (let i = 0; i < numSparks; i++) {
           const sourceNode = nodes[Math.floor(Math.random() * nodes.length)];
-          const pos = getScreenPos(sourceNode);
           const angle = Math.random() * Math.PI * 2;
           const speed = 8 + Math.random() * 15 * currentSettings.speed;
           const hue = (Math.random() > 0.5 ? 40 : 150) + currentSettings.hueShift + (Math.random() * 30 - 15);
 
           sparks.push({
-            x: pos.x,
-            y: pos.y,
+            x: sourceNode.x,
+            y: sourceNode.y,
             vx: Math.cos(angle) * speed,
             vy: Math.sin(angle) * speed,
             life: 1.0,
@@ -317,19 +316,18 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
         }
 
         const edge = edges[p.edgeIndex];
-        const n1 = getScreenPos(nodes[edge.from]);
-        const n2 = getScreenPos(nodes[edge.to]);
+        const n1 = nodes[edge.from];
+        const n2 = nodes[edge.to];
 
         const x = n1.x + (n2.x - n1.x) * p.progress;
         const y = n1.y + (n2.y - n1.y) * p.progress;
 
+        const radius = (p.type === 'return' ? 3 : 2) * currentSettings.scale;
+        lights.draw(ctx, p.color, x, y, 10 * currentSettings.scale, radius);
         ctx.beginPath();
-        ctx.arc(x, y, (p.type === 'return' ? 3 : 2) * currentSettings.scale, 0, Math.PI * 2);
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
         ctx.fillStyle = p.color;
-        ctx.shadowBlur = 10 * currentSettings.scale;
-        ctx.shadowColor = p.color;
         ctx.fill();
-        ctx.shadowBlur = 0;
       }
 
       // Draw and update sparks
@@ -351,15 +349,11 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
         ctx.lineTo(spark.x - spark.vx * 2 * currentSettings.scale, spark.y - spark.vy * 2 * currentSettings.scale);
         ctx.strokeStyle = `${spark.color}${spark.life})`;
         ctx.lineWidth = spark.size * currentSettings.scale;
-        ctx.shadowBlur = 12 * currentSettings.scale;
-        ctx.shadowColor = `${spark.color}${spark.life})`;
-        ctx.stroke();
-        ctx.shadowBlur = 0;
+        strokeLit(ctx, 12 * currentSettings.scale, spark.life);
       }
 
       // Draw nodes
       nodes.forEach(node => {
-        const pos = getScreenPos(node);
         const freqIndex = Math.floor((node.id / nodes.length) * (bufferLength * 0.5));
         const val = dataArray[freqIndex] / 255;
 
@@ -370,15 +364,12 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
         const baseHue = node.isMajor ? 170 : 30;
         const hue = (baseHue + currentSettings.hueShift) % 360;
 
+        const color = `hsla(${hue}, 80%, 60%, 1)`;
+        if (node.energy > 0.5) lights.draw(ctx, color, node.x, node.y, 15 * node.energy * currentSettings.scale, radius);
         ctx.beginPath();
-        ctx.arc(pos.x, pos.y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = `hsla(${hue}, 80%, 60%, 1)`;
-        if (node.energy > 0.5) {
-          ctx.shadowBlur = 15 * node.energy * currentSettings.scale;
-          ctx.shadowColor = `hsla(${hue}, 80%, 60%, 1)`;
-        }
+        ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
+        ctx.fillStyle = color;
         ctx.fill();
-        ctx.shadowBlur = 0;
       });
 
       // Draw HUD
@@ -390,6 +381,7 @@ const DutchGrid: VisualizerFactory = async ({ container }) => {
       ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
       ctx.fillRect(20, 20, 240, 110);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.lineWidth = 1;
       ctx.strokeRect(20, 20, 240, 110);
 
       ctx.font = '14px "JetBrains Mono", monospace';

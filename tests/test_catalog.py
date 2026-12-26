@@ -209,7 +209,6 @@ def test_bins_thumbnails_and_system_folders_are_not_part_of_a_library(tmp_path: 
 
 
 def test_a_library_is_walked_in_the_order_of_names(tmp_path: Path) -> None:
-    """The first numbers in a new catalogue follow the album: the second record used to come before the first."""
     for path in ("Album/CD2/01.mp3", "Album/CD1/02.mp3", "Album/CD1/01.mp3", "Album/00.mp3", "Abba/01.mp3"):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(b"x")
@@ -232,8 +231,7 @@ def test_a_file_from_before_1970_or_the_far_future_has_a_date_the_database_can_h
 def test_a_name_the_database_cannot_store_is_skipped_not_fatal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # On Linux a CP1250 file name arrives with surrogate escapes and strict UTF-8
-    # refuses it; one such file used to end the scan of the whole root.
+    # On Linux a CP1250 file name arrives with surrogate escapes, which strict UTF-8 refuses.
     from media_server import catalog
 
     (tmp_path / "Album").mkdir()
@@ -372,7 +370,6 @@ class _RecordingConnection:
 
 
 def test_a_scan_batch_is_one_transaction_of_a_few_statements() -> None:
-    """Every row used to be its own statement and, in autocommit, its own commit."""
     import pymysql.cursors
 
     from media_server import catalog
@@ -424,11 +421,7 @@ def test_folder_rows_are_written_in_bulk_too() -> None:
 
 
 def test_a_replaced_file_loses_its_old_fingerprint_in_the_same_write() -> None:
-    """The fingerprint survived a replacement: the new file claimed the old one's identity.
-
-    MySQL and MariaDB run the assignments of ON DUPLICATE KEY UPDATE left to
-    right, so the comparison has to come before size and time are overwritten.
-    """
+    """The assignments of ON DUPLICATE KEY UPDATE run left to right, so the comparison comes before size and time are overwritten."""
     from media_server import catalog
 
     sql = " ".join(catalog._UPSERT_SQL.split())
@@ -496,7 +489,7 @@ def test_a_numbered_run_becomes_its_series_except_where_a_person_decided() -> No
                 "title_subject_hash": subject_hash}
 
     series = catalog._path_hash("movies", "Krasnale")
-    # The first file was decided by a person as a work of its own; the rest never got an answer.
+    # The first file was decided by a person as a work of its own.
     connection = _SweepConnection(
         [item(1, paths[0], own(paths[0])), item(2, paths[1], own(paths[1])), item(3, paths[2], None),
          item(4, paths[3], own(paths[3]))],
@@ -507,10 +500,33 @@ def test_a_numbered_run_becomes_its_series_except_where_a_person_decided() -> No
         (None, None, series, 2), (None, None, series, 3), (None, None, series, 4)
     ]
 
-    # The series itself is decided: a file already in it stays, and an unanswered one is not
-    # hidden inside a decision whose genres it never got — it stays a question of its own.
+    # The series itself is decided: a file already in it stays, and an unanswered one is a question of its own.
     connection = _SweepConnection(
         [item(1, paths[0], series), item(2, paths[1], own(paths[1]))], decided=[series]
     )
     assert catalog._apply_name_derived_fields(connection, 3, "movies") == 0
     assert connection.writes == []
+
+
+def test_catalog_discovers_directories_images_and_safe_auxiliary_files(tmp_path: Path) -> None:
+    album = tmp_path / "Artist" / "Album"
+    album.mkdir(parents=True)
+    (album / "song.flac").write_bytes(b"audio")
+    (album / "cover.jpg").write_bytes(b"image")
+    (album / "notes.nfo").write_text("notes", encoding="utf-8")
+    (album / "run.exe").write_bytes(b"unsafe")
+
+    entries = list(discover_catalog("music", tmp_path, "music"))
+    directories = [entry.relative_path for entry in entries if isinstance(entry, DiscoveredDirectory)]
+    files = {
+        entry.relative_path: entry.media_kind
+        for entry in entries
+        if isinstance(entry, DiscoveredFile)
+    }
+
+    assert set(directories) == {"", "Artist", "Artist/Album"}
+    assert files == {
+        "Artist/Album/song.flac": "audio",
+        "Artist/Album/cover.jpg": "image",
+        "Artist/Album/notes.nfo": "other",
+    }

@@ -164,3 +164,19 @@ test("a faster screen does not play the shaders faster", async () => {
     shaders.destroy();
   }
 });
+
+test("a picture made here in place of one of Shadertoy's is a small one: it is worked out while the page waits", async () => {
+  const names = ["Shadertoy Blue Noise 1024x1024.png", "Shadertoy Rusty Metal 512x512.jpg", "Shadertoy Stars.jpg", "Shadertoy RGBA Noise 256x256.png"];
+  files([[entry("A"), program("A")], ...names.map((file, at): [ReturnType<typeof entry>, object] => [entry(`N${at}`), program(`N${at}`, picture(file))])]);
+  const shaders = await open("A");
+  const { gl } = shaders.canvas as unknown as FakeCanvas;
+  const sizes: number[] = [];
+  gl!.texImage2D = (...upload: unknown[]) => { if (upload.at(-1) instanceof Uint8Array) sizes.push((upload.at(-1) as Uint8Array).length / 4); };
+  for (const [at] of names.entries()) {
+    shaders.choose(`N${at}`);
+    await play(shaders, 4000);
+    assert.equal(shaders.current(), `N${at}`);
+  }
+  assert.ok(sizes.length >= names.length && Math.max(...sizes) <= 256 * 256, `${sizes} pixels`);
+  shaders.destroy();
+});

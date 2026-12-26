@@ -30,7 +30,7 @@ from .priority import io_priority
 from .probe import ProbeError, ffprobe_for
 from .roots import list_roots, sync_roots
 from .security import MAX_TOKEN_BYTES, GrantItem, seal_grant
-from .title_worker import TitleWorkerError, enqueue_only, lookups_stopped, run_title_lookups
+from .title_worker import TitleWorkerError, clear_episode_years, enqueue_only, lookups_stopped, run_title_lookups
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -82,6 +82,16 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     join.add_argument("--apply", action="store_true", help="Połącz (bez tego tylko lista)")
+
+    years = commands.add_parser(
+        "clear-episode-years",
+        help="Zdejmij odcinkom seriali rok, w którym serial się zaczął",
+        description=(
+            "Dawniej każdy odcinek dostawał z Filmwebu rok pierwszego sezonu. To polecenie zostawia rok zapisany w nazwie pliku"
+            " albo folderu, a bez niego żaden. Lat wpisanych ręcznie nie rusza. Bez --apply tylko liczy. Przed --apply zrób kopię bazy."
+        ),
+    )
+    years.add_argument("--apply", action="store_true", help="Zapisz (bez tego tylko liczba)")
 
     roots = commands.add_parser(
         "roots",
@@ -137,6 +147,7 @@ def _parser() -> argparse.ArgumentParser:
     maintenance.add_argument(
         "--titles-min-interval", type=float, default=1.2, help="Odstęp między zapytaniami do Filmwebu"
     )
+    maintenance.add_argument("--loudness-minutes", type=float, default=60, help="Przez ile minut mierzyć głośność utworów (0: wcale)")
 
     prune = commands.add_parser(
         "cache-prune",
@@ -422,6 +433,7 @@ def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
     _bounded(args.metadata_timeout_seconds, "--metadata-timeout-seconds", *TIMEOUT_RANGE)
     _bounded(args.titles_limit, "--titles-limit", 0, 5000)
     _bounded(args.titles_min_interval, "--titles-min-interval", 0, 60)
+    _bounded(args.loudness_minutes, "--loudness-minutes", 0, 600)
     report = run_maintenance(
         config=config,
         steps=steps,
@@ -433,6 +445,7 @@ def _maintenance(args: argparse.Namespace, config: AppConfig) -> int:
         metadata_timeout_seconds=args.metadata_timeout_seconds,
         titles_limit=args.titles_limit,
         titles_min_interval=args.titles_min_interval,
+        loudness_minutes=args.loudness_minutes,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["status"] == "ok" else 1
@@ -623,6 +636,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if command == "join-moved":
             print(json.dumps(join_earlier_moves(database=config.database, apply=args.apply), ensure_ascii=False, indent=2))
+            return 0
+        if command == "clear-episode-years":
+            print(json.dumps(clear_episode_years(config.database, apply=args.apply), ensure_ascii=False, indent=2))
             return 0
         if command == "roots":
             return _roots(args, config)

@@ -1,13 +1,10 @@
-"""The encrypted copy of an installation's secrets (``scripts/secret-backup.py``).
+"""The encrypted copy of an installation's secrets (``scripts/secret-backup.py``): useless without the passphrase, refused when changed,
 
-What it has to guarantee is short: the file is useless without the passphrase,
-a changed file is refused rather than half-read, restoring never overwrites or
-escapes its folder — and no password ever appears on a command line.
+and restoring never overwrites or leaves its folder.
 """
 from __future__ import annotations
 
 import gzip
-import importlib.util
 import io
 import json
 import os
@@ -16,22 +13,14 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from media_tools import script
 
 pytest.importorskip("cryptography")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("secret_backup", PROJECT_ROOT / "scripts" / "secret-backup.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["secret_backup"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-backup = _load()
+backup = script("secret-backup.py")
 PASSPHRASE = "correct horse battery staple"
 
 

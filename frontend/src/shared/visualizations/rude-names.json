@@ -1,0 +1,11 @@
+{
+  "inside": [
+    "fuck", "fuk(?!u)", "shit(?!suji)", "cunt", "whore", "bitch", "slut", "asshole", "arsehole", "dildo", "penis", "vagina", "pussy", "titt(?:y|ies)",
+    "boob", "blowjob", "masturbat", "orgasm", "piss(?!ar)", "porn", "nigg(?:er|a)", "faggot", "kurw", "chuj", "pierdol", "pizd", "jeban"
+  ],
+  "whole": [
+    "ass(?:es)?", "arse", "butthole", "cock(?:s|ed|balls|sucker)?", "dick(?:s|ed|head|less)?", "cum", "semen", "sperm", "anus", "tits", "nipples?",
+    "crotch", "crap(?:p(?:ed|ing|y))?", "wank(?:er|ing|ery)?", "jizz", "horny", "sex", "(?:cyber|soft|teen)sex", "retarded", "rap(?:e|es|ed|er|ing|ist)",
+    "rapeplay", "suicid(?:e|al)", "murder(?:er|ed|ous|s)?", "tortur(?:e|ed|ing)", "cipa", "dupa"
+  ]
+}

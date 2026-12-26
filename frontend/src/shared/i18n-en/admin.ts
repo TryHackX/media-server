@@ -262,6 +262,7 @@ export default {
   "Liczba": "Count",
   "Ostatnio": "Last",
   "Ograniczeni i zablokowani": "Throttled and blocked",
+  "Kody do logowania telefonem": "Codes for signing in with a phone",
 
   // Indexing
   "oczekuje": "queued",
@@ -321,6 +322,15 @@ export default {
   "Wszystkie źródła filmów": "All film sources",
   "Zakończenie": "Finished",
   "Źródło": "Source",
+  "Zapisano lata. Pozycje czekają dalej na gatunek.": "The years are saved. The items still wait for a genre.",
+  "Zapisano rok. Pozycja czeka dalej na gatunek.": "The year is saved. The item still waits for a genre.",
+  "Co się zgadzało: {reasons}": "What agreed: {reasons}",
+  "Usuń dopasowanie": "Remove the match",
+  "Dopasowano: {title}": "Matched: {title}",
+  "ustawione ręcznie": "set by hand",
+  "zdecydowało konto {name}": "decided by the account {name}",
+  "zdecydowało konto, którego już nie ma": "decided by an account that is gone",
+  "zdecydował program": "decided by the program",
   "Status": "Status",
   "Pozycje": "Items",
   "Metadane": "Metadata",
@@ -560,6 +570,10 @@ export default {
   "Wpisy starsze niż miesiąc są usuwane automatycznie.": "Entries older than a month are removed automatically.",
   "Wpisy starsze niż {count} miesięcy są usuwane automatycznie.": "Entries older than {count} months are removed automatically.",
   "Akcja": "Action",
+  "Logowanie kodem z telefonu": "Signed in with a code from a phone",
+  "reguły": "rules",
+  "Ulubione dla wielu plików": "Favourites for many files",
+  "Gatunek dla wielu plików": "Genre for many files",
 
   // What the service writes down about a failure (told.py)
   "ścieżka": "track",

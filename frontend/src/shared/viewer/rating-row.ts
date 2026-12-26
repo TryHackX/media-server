@@ -24,12 +24,12 @@ export function ratingRow(item: MediaItem, session: SessionResponse): HTMLElemen
   };
   const paint = (): void => {
     const picker = ratingPicker({
-      value: item.rating ?? 0,
+      own: item.rating,
       summary: item.rating === null ? t("Oceń") : t("Twoja: {value}", { value: formatRating(item.rating) }),
       ariaLabel: t("Ocena filmu {title}", { title: fileTitle(item.title) }),
       disabled: !canRate,
       onSelect: async (value) => {
-        const result = await updateRating(item.id, { rating: item.rating === value ? null : value });
+        const result = await updateRating(item, { rating: value });
         item.rating = result.user_rating;
         item.avg_rating = result.avg_rating;
         item.rating_count = result.rating_count;
@@ -55,7 +55,7 @@ export function ratingRow(item: MediaItem, session: SessionResponse): HTMLElemen
       }, icon("heart")) as HTMLButtonElement;
       button.addEventListener("click", () => {
         button.disabled = true;
-        void updateRating(item.id, { favorite: !item.favorite }).then((result) => {
+        void updateRating(item, { favorite: !item.favorite }).then((result) => {
           item.favorite = result.user_favorite;
           button.classList.toggle("is-active", item.favorite);
           button.setAttribute("aria-pressed", String(item.favorite));

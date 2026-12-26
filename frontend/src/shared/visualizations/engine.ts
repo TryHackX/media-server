@@ -19,7 +19,7 @@ const STORAGE_KEY = "media-visualizer-mode";
  * fetched ("load"), and again ("reload": a new version of the site takes the old files away); the
  * graphics card was taken away over and over ("lost"); every preset of its list failed ("empty").
  */
-export type VisualizerProblem = "unsupported" | "load" | "reload" | "lost" | "empty";
+export type VisualizerProblem = "unsupported" | "load" | "reload" | "lost" | "empty" | "preparing";
 
 /** What the panel's preset list shows for a WebGL visualizer, or null for the 2D ones. */
 export interface PresetState {
@@ -593,7 +593,7 @@ export class VisualizerEngine {
       pool: renderer?.pool?.() ?? "",
       poolsLabel: renderer?.poolsLabel?.(),
       loading: !renderer && !slot?.problem,
-      problem: slot?.problem ?? (renderer && !favoritesList && !presets.length ? "empty" : null),
+      problem: slot?.problem ?? (renderer?.preparing?.() ? "preparing" : renderer && !favoritesList && !presets.length ? "empty" : null),
       skipped: failedPresets(plugin.id).size,
       canGoBack: Boolean(renderer) && this.stepped(plugin.id, -1) >= 0,
       randomNext: this.randomNext,

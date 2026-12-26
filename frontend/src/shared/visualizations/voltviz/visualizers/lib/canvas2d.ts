@@ -3,6 +3,7 @@
  * Canvas 2D setup for visualizers. By default the backing store matches the container's CSS
  * size (what the original canvas visualizers did); pass `hiDpi: true` to render at the
  * (capped) device pixel ratio with the context pre-scaled to CSS pixels.
+ * Fork: a ratio below 1, which the adapter gives for a panel larger than 1440p, counts for both.
  */
 export interface Canvas2D {
   canvas: HTMLCanvasElement;
@@ -24,7 +25,7 @@ export function mountCanvas2D(container: HTMLElement, options: { hiDpi?: boolean
   const c: Canvas2D = {
     canvas, ctx, width: 0, height: 0, cssWidth: 0, cssHeight: 0,
     resize(width, height, dpr) {
-      const scale = options.hiDpi ? dpr : 1;
+      const scale = options.hiDpi ? dpr : Math.min(1, dpr);
       c.cssWidth = width;
       c.cssHeight = height;
       c.width = Math.round(width * scale);

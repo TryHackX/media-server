@@ -1,169 +1,154 @@
-# Instalacja na Debianie 13
+# Installing on Debian 13
 
-Python, Apache i systemd, bez Dockera. Każda wersja programu leży w osobnym katalogu, a dowiązanie
-`current` przełącza się na nową dopiero wtedy, gdy ta odpowiada. Zwykle wystarczy **instalator**;
-dalej są te same kroki jako polecenia.
+Python, Apache and systemd, without Docker. Every version of the program lies in a directory of its own, and the link `current` moves to the new one only
+when that one answers. Usually the **installer** is enough; after it come the same steps as commands.
 
-## Instalacja instalatorem
+## With the installer
 
-### Zanim zaczniesz
+### Before you begin
 
-1. **Debian 13** z systemd, internetem i dostępem do roota (`sudo`, a gdy go nie ma: `su -`).
-   Na innym wydaniu instalator ostrzega i pyta, czy iść dalej.
-2. **Program**, jedną z dwóch dróg:
-   - **Paczka wydania** `TryHackX-Media-Server-<wersja>-debian.tar.gz` ze strony *Releases*. Strona
-     jest już zbudowana.
-   - **Klon z GitHuba.** Instalator zbuduje stronę sam, przy każdej instalacji i aktualizacji, i zapyta
-     o Node.js z pakietów Debiana. Potrzeba około 2 GB wolnej pamięci. Własne paczki (presety,
-     tekstury, Font Awesome Pro) połóż wcześniej w `frontend/vendor`, jak opisuje `FRONTEND.md`.
-3. **Foldery z mediami poza `/home` i `/root`**, na przykład w `/srv/media`, czytelne dla konta
-   `www-data`. Usługa katalogów domowych nie widzi, a dowiązanie nic nie daje; działa dopiero
-   montowanie (`mount --bind`).
-4. Dla **własnej domeny**: rekord DNS wskazujący na ten serwer i otwarte porty 80 i 443. Dla dostępu
-   **przez VPS**: domena, wynajęty VPS z Debianem albo Ubuntu i przekierowanie portu 443 na domowym
-   routerze.
+1. **Debian 13** with systemd, the internet and root access (`sudo`, or `su -` where there is none). On another release the installer warns and asks whether
+   to go on.
+2. **The program**, one of two ways:
+   - **A release package**, `TryHackX-Media-Server-<version>-debian.tar.gz`, from the *Releases* page. The page is built already.
+   - **A clone from GitHub.** The installer builds the page itself, at every installation and update, and asks about Node.js from Debian's packages. It
+     needs about 2 GB of free memory. Put packs of your own (presets, textures, Font Awesome Pro) into `frontend/vendor` first, as `VENDOR.md` describes.
+3. **Media folders outside `/home` and `/root`**, for example in `/srv/media`, readable by the account `www-data`. The service does not see home
+   directories, and a link does not help; only a mount does (`mount --bind`).
+4. For **your own domain**: a DNS record that points at this server, and open ports 80 and 443. For access **through a VPS**: a domain, a rented VPS with
+   Debian or Ubuntu, and port 443 redirected on the home router.
 
-### Uruchomienie
+### Starting
 
-Z paczki:
+From a package:
 
 ```bash
 tar xzf TryHackX-Media-Server-X.Y.Z-debian.tar.gz
 cd TryHackX-Media-Server-X.Y.Z
-sudo bash zainstaluj-debian.sh
+sudo bash zainstaluj-debian.sh --lang en
 ```
 
-Z klona:
+From a clone:
 
 ```bash
 sudo apt install git
 git clone https://github.com/TryHackX/media-server.git
 cd media-server
-sudo bash zainstaluj-debian.sh
+sudo bash zainstaluj-debian.sh --lang en
 ```
 
-| Polecenie | Co robi |
+`--lang en` makes the installer speak English. The options below follow `sudo bash zainstaluj-debian.sh --lang en`:
+
+| Option | What it does |
 |---|---|
-| `sudo bash zainstaluj-debian.sh` | instalacja z pytaniami, a gdy serwer już jest: menu zmian |
-| `sudo bash zainstaluj-debian.sh --dry-run` | próba: cała droga, ale polecenia i pliki są tylko wypisane |
-| `sudo bash zainstaluj-debian.sh --zmien [co]` | `foldery`, `dostep`, `admin`, `aktualizacja`, `migracje` albo `vps` |
-| `sudo bash zainstaluj-debian.sh --odnow` | nowy certyfikat domu bez przerwy (dostęp przez VPS) |
-| `sudo bash zainstaluj-debian.sh --odinstaluj` | usuwa to, co instalator założył |
-| `sudo bash zainstaluj-debian.sh --status` | co jest zainstalowane |
-| `sudo bash zainstaluj-debian.sh --answers plik.toml` | bez pytań, odpowiedzi z pliku |
+| none | an installation with questions, and when the server is there already, a menu of changes |
+| `--dry-run` | a trial: the whole way, but commands and files are only printed |
+| `--reconfigure [what]` | `folders`, `access`, `admin`, `update`, `migrate` or `vps` |
+| `--rotate` | a new certificate of the house without a break (access through a VPS) |
+| `--uninstall` | removes what the installer created |
+| `--status` | what is installed |
+| `--answers file.toml` | no questions, answers from a file |
 
-`--lang en` to samo po angielsku, `--plain` pyta w konsoli zamiast w okienkach, `--help` pokazuje
-wszystkie opcje.
+`--plain` asks in the console instead of in windows, and `--help` shows every option.
 
-### Cztery sposoby dostępu
+### Four ways of access
 
-| Sposób | Co ustawia Apache | Zapora | Certyfikat |
+| Way | What Apache does | Firewall | Certificate |
 |---|---|---|---|
-| **Tylko ten komputer** (C) | port 80, tylko dla siebie | bez zmian | nie ma |
-| **Sieć domowa** (D) | port 80, adresy prywatne | port 80 dla sieci domowej | nie ma, więc hasło idzie bez szyfrowania |
-| **Własna domena** (S) | port 443, a 80 tylko przekierowuje | SSH, 80 i 443 | Let's Encrypt, własny plik albo tymczasowy |
-| **Przez VPS** (P) | port 443, tylko dla VPS | 443 tylko z adresu VPS | własny certyfikat domu, przypięty na VPS |
+| **This computer only** (C) | port 80, for itself only | no change | none |
+| **Home network** (D) | port 80, private addresses | port 80 for the home network | none, so passwords go without encryption |
+| **Own domain** (S) | port 443, and 80 only redirects | SSH, 80 and 443 | Let's Encrypt, a file of your own or a temporary one |
+| **Through a VPS** (P) | port 443, for the VPS only | 443 only from the address of the VPS | the house's own certificate, pinned on the VPS |
 
-Co który sposób oznacza dla bezpieczeństwa, opisuje `PUBLIC-EXPOSURE.md`.
+`PUBLIC-EXPOSURE.md` describes what each way means for security.
 
-### O co pyta i co zmienia
+### What it asks and what it changes
 
-Pyta o sposób dostępu, foldery z mediami, Filmweb, konto administratora i zaporę. Zanim cokolwiek zrobi,
-pokazuje pełną listę zmian i czeka na „tak”. Potem:
+It asks about the way of access, the media folders, Filmweb, the administrator's account and the firewall. Before doing anything it shows the full list of
+changes and waits for a “yes”. Then it:
 
-1. doinstalowuje brakujące pakiety i włącza moduły Apache. Apache, który oddaje PHP do PHP-FPM, zostaje
-   przy tym;
-2. zakłada bazę z dwoma kontami: jedno tylko czyta i zapisuje dane, drugie (`…_ddl`) zmienia tabele;
-3. zapisuje prywatną konfigurację w `/etc/tryhackx-media-server`;
-4. buduje wydanie w `/opt/tryhackx-media-server` i uruchamia usługę oraz nocne zadania systemd;
-5. zakłada konto administratora, certyfikat, reguły zapory i strony Apache. Gdy `configtest` je
-   odrzuci, wszystkie pliki wracają;
-6. dodaje polecenie `sudo media-server …` i sprawdza, czy strona odpowiada.
+1. installs missing packages and switches on Apache's modules. An Apache that hands PHP to PHP-FPM stays that way;
+2. creates the database with two accounts: one only reads and writes data, the other (`…_ddl`) changes tables;
+3. saves the private configuration in `/etc/tryhackx-media-server`;
+4. builds a release in `/opt/tryhackx-media-server` and starts the service and the nightly systemd jobs;
+5. makes the administrator's account, the certificate, the firewall rules and Apache's sites. When `configtest` turns them down, all files go back;
+6. adds the command `sudo media-server …` and checks that the page answers.
 
-Pierwsze indeksowanie rusza w tle; postęp: `journalctl -u tryhackx-media-maintenance -f`.
+The first indexing starts in the background; to follow it: `journalctl -u tryhackx-media-maintenance -f`.
 
-Każdy plik systemowy od instalatora zaczyna się linią `# TRYHACKX-MEDIA-SERVER-MANAGED v1`. Pliku bez niej
-instalator nie rusza, a kopie podmienionych leżą w `/var/backups/tryhackx-media-server/`.
+Every system file from the installer begins with the line `# TRYHACKX-MEDIA-SERVER-MANAGED v1`. The installer does not touch a file without it, and copies of
+the replaced ones lie in `/var/backups/tryhackx-media-server/`.
 
-### Zapora
+### The firewall
 
-- **Zapory, która już działa, instalator nie przebudowuje.** Do włączonego `ufw` dopisuje tylko reguły
-  serwera. Innej (`firewalld`, własne nftables) nie dotyka wcale i wypisuje porty do otwarcia.
-- **Gdy sam włącza `ufw`,** zostawia dostęp do komputera: SSH na każdym jego porcie, a w domu całą sieć
-  domową. Inne usługi tego komputera wymienia w planie, bo mogą przestać być osiągalne; ich porty
-  dopisuje się w `[firewall] extra_ports` pliku odpowiedzi.
-- **SSH spoza domu** przy dostępie z sieci domowej i przez VPS zostaje otwarte tylko dla adresu, z którego
-  uruchomiono instalator.
-- **Kontenery Dockera** omijają `ufw`; plan o tym ostrzega.
-- Reguły serwera mają komentarz `tryhackx-media`, a reguły dostępu do komputera `tryhackx-media-reach`.
-  Odinstalowanie usuwa pierwsze, a drugie tylko razem z zaporą.
+- **The installer does not rebuild a firewall that works already.** To a `ufw` that is on it only adds the server's rules. Another one (`firewalld`, nftables
+  of your own) it does not touch at all, and prints the ports to open.
+- **When it switches `ufw` on itself,** it leaves access to the computer: SSH on each of its ports, and at home the whole home network. It names other
+  services of this computer in the plan, because they may stop being reachable; add their ports in `[firewall] extra_ports` of the answers file.
+- **SSH from outside the house**, with access from the home network and through a VPS, stays open only for the address the installer was started from.
+- **Docker containers** go around `ufw`; the plan warns about it.
+- The server's rules carry the comment `tryhackx-media`, and the rules of access to the computer `tryhackx-media-reach`. An uninstall removes the first, and
+  the second only together with the firewall.
 
-### Dostęp przez VPS
+### Access through a VPS
 
-Dom instalator ustawia sam, a dla VPS zostawia `/etc/tryhackx-media-server/vps-bundle/`: skrypt
-`vps-setup.sh`, który robi wszystko, instrukcję krok po kroku z prawdziwymi wartościami i te same pliki
-osobno.
+The installer sets up the house by itself, and for the VPS it leaves `/etc/tryhackx-media-server/vps-bundle/`: the script `vps-setup.sh`, which does
+everything, a guide step by step with your real values, and the same files one by one.
 
-Instalator proponuje uruchomić skrypt przez SSH: pokazuje odcisk klucza VPS-a do potwierdzenia i ufa
-potem tylko temu kluczowi, a o hasło pyta sam program `ssh`. Można też zrobić to samemu:
+The installer offers to run the script over SSH: it shows the fingerprint of the VPS's key to confirm and trusts only that key afterwards, and the `ssh`
+program itself asks for the password. You can also do it yourself:
 
 ```bash
 sudo scp /etc/tryhackx-media-server/vps-bundle/vps-setup.sh root@203.0.113.10:
-ssh -t root@203.0.113.10 'bash vps-setup.sh'
+ssh -t root@203.0.113.10 'bash vps-setup.sh --lang en'
 ```
 
-Skrypt można uruchamiać wielokrotnie. Gdy coś się nie uda, przywraca poprzednie pliki. Kod wyjścia 3
-znaczy: VPS gotowy, dom jeszcze nie odpowiada (router albo adres). `--usun` zdejmuje konfigurację.
+The script can be run many times. When something fails, it puts the previous files back. Exit code 3 means: the VPS is ready, the house does not answer yet
+(the router or the address). `--remove` takes the configuration off.
 
-Zostają dwie rzeczy do zrobienia samemu: rekord DNS domeny na adres **VPS** i przekierowanie portu
-443 na routerze do tego komputera. Gdy VPS zostanie postawiony od nowa, usuń jego stary klucz:
-`sudo ssh-keygen -R <adres> -f /etc/tryhackx-media-server/vps_known_hosts`.
+Two things are left to you: a DNS record of the domain with the address of the **VPS**, and port 443 redirected on the router to this computer. When the VPS
+is set up anew, remove its old key: `sudo ssh-keygen -R <address> -f /etc/tryhackx-media-server/vps_known_hosts`.
 
-**`--odnow`** wymienia certyfikat domu bez przerwy: VPS przez chwilę ufa staremu i nowemu, a gdy dom
-z nowym nie odpowiada, wraca stary.
+**`--rotate`** replaces the house's certificate without a break: for a moment the VPS trusts both the old and the new one, and when the house does not answer
+with the new one, the old one comes back.
 
-### Zmiana ustawień, aktualizacja, odinstalowanie
+### Changing settings, updating, uninstalling
 
-- **`foldery`**: dodanie, usunięcie, zmiana rodzaju. Folder zdjęty z listy znika ze strony, a dodany
-  ponownie wraca z ocenami i historią. Odłączony dysk niczego nie zatrzymuje. Z panelu w przeglądarce
-  folderów nie da się zmienić, żeby przejęte konto administratora nie wystawiło całego dysku.
-- **`dostep`**: konfiguracja, zapora i Apache zmieniają się razem, a gdy coś odmówi, wszystkie wracają,
-  także po zerwanym połączeniu SSH.
-- **`admin`**: kolejny administrator. Zapomniane hasło: `sudo media-server account-password --username NAZWA`.
-- **`aktualizacja`**: z nowej paczki albo z klona po `git pull`. Najpierw kopia bazy do
-  `/var/backups/tryhackx-media-server/database/` (po udanej aktualizacji zostaje pięć najnowszych), potem
-  nowe wydanie, które samo wraca do poprzedniego, gdy nie odpowiada. Plik poprawiony ręcznie zostaje,
-  a nowa wersja leży obok z końcówką `.new`.
-- **`migracje`**: kopia bazy i same zmiany tabel. **`vps`**: paczka dla VPS od nowa.
-- **`--odinstaluj`**: usługi, strony Apache, reguły zapory i program. O pamięć podręczną, konfigurację,
-  kopie bazy i samą bazę pyta osobno, a podsumowanie mówi, co zostaje. Filmów i muzyki oraz pakietów
-  Debiana nie usuwa nigdy.
+- **`folders`**: add, remove, change the kind. A folder taken off the list disappears from the page, and added again it comes back with its ratings and
+  history. An unplugged disk stops nothing. Folders cannot be changed from the panel in the browser, so that a stolen administrator account cannot expose the
+  whole disk.
+- **`access`**: the configuration, the firewall and Apache change together, and when anything refuses, all of them go back, also after a broken SSH
+  connection.
+- **`admin`**: another administrator. A forgotten password: `sudo media-server account-password --username NAME`.
+- **`update`**: from a new package, or from a clone after `git pull`. First a copy of the database goes to `/var/backups/tryhackx-media-server/database/` (after
+  a successful update the five newest stay), then the new release, which goes back to the previous one by itself when it does not answer. A file you corrected
+  by hand stays, and the new version lies beside it with the ending `.new`.
+- **`migrate`**: a copy of the database and only the changes of tables. **`vps`**: the bundle for the VPS anew.
+- **`--uninstall`**: services, Apache's sites, firewall rules and the program. It asks separately about the cache, the configuration, copies of the database and
+  the database itself, and the summary says what stays. It never removes films, music or Debian's packages.
 
-### Bez pytań: plik odpowiedzi
+### Without questions: an answers file
 
-Przykłady są w `installer/debian/examples/`. Hasła w pliku się nie podaje: administratora bierze
-`admin.password_file` (plik z `chmod 600`) albo zmienna `TRYHACKX_ADMIN_PASSWORD`, przekazana przez
-`sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD`. Nieznany klucz jest błędem, a wszystkie błędy widać naraz.
-Przy zmianie plik zmienia tylko to, co w nim jest. Ustawienie VPS-a przez SSH bez pytań potrzebuje
-klucza (`vps.ssh_identity_file`) i odcisku (`vps.ssh_host_fingerprint`).
+Examples are in `installer/debian/examples/`. A password is not written in the file: the administrator's comes from `admin.password_file` (a file with
+`chmod 600`) or from the variable `TRYHACKX_ADMIN_PASSWORD`, passed with `sudo --preserve-env=TRYHACKX_ADMIN_PASSWORD`. An unknown key is an error, and all
+errors are shown at once. For a change, the file changes only what is in it. Setting up a VPS over SSH without questions needs a key
+(`vps.ssh_identity_file`) and a fingerprint (`vps.ssh_host_fingerprint`).
 
-### Gdy coś pójdzie nie tak
+### When something goes wrong
 
-- **Dziennik** każdego uruchomienia: `/var/log/tryhackx-media-setup-<data>.log`, bez haseł.
-- **Przerwana instalacja:** uruchom instalator jeszcze raz, a dokończy ją z tymi samymi folderami i bazą.
-- **„Usługa nie odpowiada na porcie 8765”:** prawie zawsze folder, którego `www-data` nie może czytać.
-  `curl http://127.0.0.1:8765/health/ready` powie, który.
-- **Let's Encrypt odmówił:** DNS nie wskazuje jeszcze na ten serwer albo port 80 nie dochodzi. Na razie
-  można przyjąć certyfikat tymczasowy, a potem `--zmien dostep`.
-- **„Apache odrzucił nową konfigurację”:** pliki już wróciły; komunikat cytuje `apache2ctl configtest`.
+- **The log** of every run: `/var/log/tryhackx-media-setup-<date>.log`, without passwords.
+- **An interrupted installation:** start the installer again, and it finishes with the same folders and database.
+- **The service does not answer on port 8765:** almost always a folder that `www-data` may not read. `curl http://127.0.0.1:8765/health/ready` says which.
+- **Let's Encrypt refused:** DNS does not point at this server yet, or port 80 does not get through. You can accept a temporary certificate for now, and later
+  use `--reconfigure access`.
+- **Apache rejected the new configuration:** the files are back already; the message quotes `apache2ctl configtest`.
 
-## Instalacja ręczna
+## By hand
 
-Te same kroki jako polecenia, dla serwera z własną domeną. Inne sposoby dostępu różnią się tylko krokiem 7
-i dwoma wpisami w konfiguracji; opisuje je `PUBLIC-EXPOSURE.md`. Program może leżeć gdziekolwiek, poniżej
-w `~/src/media-server`: skrypt wydania sam kopiuje go do `/opt`.
+The same steps as commands, for a server with a domain of its own. Other ways of access differ only in step 7 and two entries of the configuration;
+`PUBLIC-EXPOSURE.md` describes them. The program may lie anywhere, below in `~/src/media-server`: the release script copies it to `/opt` itself.
 
-### 1. Pakiety
+### 1. Packages
 
 ```bash
 sudo apt update
@@ -173,47 +158,46 @@ sudo apt install python3 python3-venv apache2 libapache2-mod-php \
 sudo a2enmod proxy proxy_http headers ssl deflate filter
 ```
 
-Tylko przy budowaniu strony z klona:
+Only when the page is built from a clone:
 
 ```bash
 sudo apt install nodejs npm
 ```
 
-Bez FFmpeg serwer działa, ale nie ma miniatur, czasu trwania filmów, napisów z pliku ani trybu zgodnego.
+Without FFmpeg the server works, but there are no thumbnails, no lengths of films, no subtitles from files and no compatibility mode.
 
-### 2. Baza i dwa konta
+### 2. The database and two accounts
 
-Wymyśl dwa różne hasła. `sudo mariadb`, a w nim:
+Make up two different passwords. `sudo mariadb`, and in it:
 
 ```sql
 CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER 'media_server'@'localhost' IDENTIFIED BY 'haslo-programu';
-CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY 'haslo-programu';
+CREATE USER 'media_server'@'localhost' IDENTIFIED BY 'password-of-the-program';
+CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY 'password-of-the-program';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `media\_server`.* TO 'media_server'@'localhost', 'media_server'@'127.0.0.1';
-CREATE USER 'media_server_ddl'@'localhost' IDENTIFIED BY 'haslo-do-tabel';
-CREATE USER 'media_server_ddl'@'127.0.0.1' IDENTIFIED BY 'haslo-do-tabel';
+CREATE USER 'media_server_ddl'@'localhost' IDENTIFIED BY 'password-for-the-tables';
+CREATE USER 'media_server_ddl'@'127.0.0.1' IDENTIFIED BY 'password-for-the-tables';
 GRANT ALL PRIVILEGES ON `media\_server`.* TO 'media_server_ddl'@'localhost', 'media_server_ddl'@'127.0.0.1';
 ```
 
-Ukośnik jest potrzebny tylko w `GRANT`: samo `_` znaczy tam dowolny znak, więc konto otwierałoby też bazę
-`media-server`.
+The backslash is needed in `GRANT` only: a bare `_` means any character there, so the account would open a database `media-server` too.
 
-### 3. Konfiguracja
+### 3. The configuration
 
-Najpierw program, z hasłem wpisanym bez echa:
+First the program's, with a password that is not shown while you type:
 
 ```bash
 cd ~/src/media-server
 sudo install -d -m 0750 -o root -g www-data /etc/tryhackx-media-server
-read -rs -p 'Hasło programu do bazy: ' MEDIA_SERVER_DB_PASSWORD; echo; export MEDIA_SERVER_DB_PASSWORD
+read -rs -p "The program's password for the database: " MEDIA_SERVER_DB_PASSWORD; echo; export MEDIA_SERVER_DB_PASSWORD
 sudo --preserve-env=MEDIA_SERVER_DB_PASSWORD python3 scripts/install.py --config-only \
     --config /etc/tryhackx-media-server/config.local.toml \
     --music-root /srv/media/music --movies-root /srv/media/movies \
-    --base-url https://twoj.host/
+    --base-url https://your.host/
 unset MEDIA_SERVER_DB_PASSWORD
 ```
 
-Potem kopia tej konfiguracji dla konta, które zmienia tabele:
+Then a copy of it for the account that changes tables:
 
 ```bash
 sudo install -m 0600 /etc/tryhackx-media-server/config.local.toml /etc/tryhackx-media-server/config.migrate.toml
@@ -222,11 +206,10 @@ sudo chmod 0640 /etc/tryhackx-media-server/config.local.toml
 sudo nano /etc/tryhackx-media-server/config.migrate.toml
 ```
 
-W `config.migrate.toml` zmień dwie wartości w `[database]`: `user = "media_server_ddl"` i `password` na hasło
-do tabel. Kto nie chce pytać Filmwebu o gatunki filmów, dodaje wyżej `--no-title-lookup`. Bez `--base-url`
-linki w listach e-mail nie działają.
+In `config.migrate.toml` change two values in `[database]`: `user = "media_server_ddl"`, and `password` to the one for the tables. To keep the server from
+asking Filmweb about genres of films, add `--no-title-lookup` above. Without `--base-url` the links in e-mails do not work.
 
-### 4. Pierwsze wydanie
+### 4. The first release
 
 ```bash
 cd ~/src/media-server
@@ -235,10 +218,10 @@ sudo bash scripts/release-debian.sh --migrate \
     --no-service --no-health
 ```
 
-Z klona dodaj `--build-frontend`. Skrypt kopiuje program, buduje środowisko Pythona ze sprawdzonymi sumami
-paczek, zakłada tabele i ustawia `current`.
+From a clone add `--build-frontend`. The script copies the program, builds the Python environment from packages with checked sums, creates the tables and sets
+`current`.
 
-### 5. Usługa, zadania i polecenie
+### 5. The service, the jobs and the command
 
 ```bash
 sudo cp deploy/systemd/tryhackx-media-* /etc/systemd/system/
@@ -248,30 +231,29 @@ sudo systemctl enable --now tryhackx-media-transfer
 curl --fail --silent --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8765/health/ready
 ```
 
-Odpowiedź `"status":"ready"` znaczy, że usługa działa i widzi foldery.
+The answer `"status":"ready"` means that the service runs and sees the folders.
 
-### 6. Foldery i pierwsze konto
+### 6. The folders and the first account
 
 ```bash
 sudo media-server roots sync --kind music=music --kind movies=movies
-sudo media-server account-create --username twoja-nazwa
+sudo media-server account-create --username your-name
 sudo systemctl enable --now tryhackx-media-maintenance.timer tryhackx-media-digest.timer
 sudo systemctl start --no-block tryhackx-media-maintenance
 ```
 
-Pierwsze polecenie mówi, co jest w którym folderze (`music`, `movies` albo `mixed`); bez tego nocny
-przebieg pomija folder. Ostatnie zaczyna indeksowanie w tle. Bez konta nikt się nie zaloguje, bo
-rejestracja jest na początku wyłączona.
+The first command says what each folder holds (`music`, `movies` or `mixed`); without it the nightly run skips the folder. The last one starts indexing in the
+background. Without an account nobody can sign in, because signing up is switched off at first.
 
-### 7. Certyfikat i Apache
+### 7. The certificate and Apache
 
-Certyfikat najpierw, bo Apache ze wskazanym, a nieistniejącym plikiem nie wstanie:
+The certificate first, because Apache does not start when a file it names is missing:
 
 ```bash
-sudo certbot certonly --webroot -w /var/www/html -d twoj.host --deploy-hook "systemctl reload apache2"
+sudo certbot certonly --webroot -w /var/www/html -d your.host --deploy-hook "systemctl reload apache2"
 ```
 
-Potem trzy pliki:
+Then three files:
 
 ```bash
 cd ~/src/media-server
@@ -282,10 +264,9 @@ sudo sed -i 's/^    Require local$/    Require all granted/' /etc/apache2/conf-a
 sudo nano /etc/apache2/sites-available/tryhackx-media.conf
 ```
 
-W hoście wpisz nazwę domeny, `/opt/tryhackx-media-server/current`,
-`/etc/tryhackx-media-server/config.local.toml` i ścieżki certyfikatu. Linia z `sed` otwiera pliki także dla
-gości z sieci; chroni je podpisany bilet, który strona wydaje zalogowanym. Oba pliki z `conf-available`
-wciąga host, więc nie włączaj ich przez `a2enconf`. Na koniec:
+In the host enter the name of the domain, `/opt/tryhackx-media-server/current`, `/etc/tryhackx-media-server/config.local.toml` and the paths of the
+certificate. The line with `sed` opens files to visitors from the network too; a signed ticket, which the page gives to those who are signed in, protects them.
+The host brings in both files from `conf-available`, so do not enable them with `a2enconf`. In the end:
 
 ```bash
 sudo a2ensite tryhackx-media
@@ -293,35 +274,35 @@ sudo apache2ctl configtest && sudo systemctl reload apache2
 sudo certbot renew --dry-run
 ```
 
-Test uruchamiaj po `a2ensite`: wcześniej Apache tego pliku nie czyta.
+Run the test after `a2ensite`: before it Apache does not read this file.
 
-### 8. Sprawdzenie
+### 8. A check
 
-`https://twoj.host/` pokazuje logowanie, a konto z kroku 6 działa. `sudo media-server check --database`
-sprawdza ustawienia, a całą listę podaje `PUBLIC-EXPOSURE.md`, „Zanim uznasz, że działa”.
+`https://your.host/` shows the sign-in page, and the account from step 6 works. `sudo media-server check --database` checks the settings, and
+`PUBLIC-EXPOSURE.md` has the whole list, “Before you call it working”.
 
-## Po instalacji
+## After the installation
 
-### Gdzie co leży
+### What lies where
 
-| Ścieżka | Co tam jest |
+| Path | What is there |
 |---|---|
-| `/opt/tryhackx-media-server/current` | działające wydanie; obok `previous` i `releases/` |
-| `/etc/tryhackx-media-server/config.local.toml` | prywatna konfiguracja |
-| `/var/lib/tryhackx-media-server` | miniatury, napisy, zamienione utwory, statystyki |
-| `/var/log/tryhackx-media-server` | dziennik usługi i listy e-mail, dopóki nie ma SMTP |
-| `/var/cache/tryhackx-media-server` | paczki wizualizacji do następnego budowania; można skasować |
+| `/opt/tryhackx-media-server/current` | the release that runs; beside it `previous` and `releases/` |
+| `/etc/tryhackx-media-server/config.local.toml` | the private configuration |
+| `/var/lib/tryhackx-media-server` | thumbnails, subtitles, converted music, statistics |
+| `/var/log/tryhackx-media-server` | the service's log, and e-mails as long as there is no SMTP |
+| `/var/cache/tryhackx-media-server` | visualizer packs for the next build; may be deleted |
 
-Kodowanie sprzętowe (`h264_nvenc`) w usłudze nie działa, bo jej jednostka nie widzi urządzeń. Pamięć podręczną
-przeniesioną gdzie indziej (`--thumbnail-cache`, `--subtitle-cache`) dopisz do `ReadWritePaths=` w jednostce.
+Hardware encoding (`h264_nvenc`) does not work in the service, because its unit does not see devices. A cache moved elsewhere (`--thumbnail-cache`,
+`--subtitle-cache`) has to be added to `ReadWritePaths=` in the unit.
 
-### Nocny przebieg
+### The nightly run
 
-Codziennie o 4:15: skan folderów, opisy nowych plików (najwyżej dwie godziny), gatunki filmów. Przegląd
-nowości pocztą ma własne zadanie. Raz w tygodniu przebieg czyści pamięć podręczną po plikach, których już nie
-ma; pierwszy raz tylko liczy. Ręcznie: `sudo media-server cache-prune`, a z `--apply` naprawdę.
+Every day at 4:15: it scans the folders, reads new files (two hours at most) and looks up genres of films. The summary of new things by mail has a job of its
+own. Once a week the run cleans the cache of files that are gone; the first time it only counts. By hand: `sudo media-server cache-prune`, and with `--apply`
+for real.
 
-### Aktualizacja i powrót bez instalatora
+### Updating and going back without the installer
 
 ```bash
 cd ~/src/media-server && git pull
@@ -329,28 +310,27 @@ sudo bash scripts/release-debian.sh --build-frontend --migrate \
     --migrate-config /etc/tryhackx-media-server/config.migrate.toml
 ```
 
-Nowe wydanie powstaje obok działającego. Skrypt robi kopię bazy, zmienia tabele, przełącza `current` i czeka na
-odpowiedź. Gdy jej nie ma, wraca na poprzednie. Na dysku zostają trzy wydania (`--keep`).
+The new release is made beside the one that runs. The script copies the database, changes the tables, moves `current` and waits for an answer. When there is
+none, it goes back to the previous one. Three releases stay on the disk (`--keep`).
 
 ```bash
 sudo bash scripts/release-debian.sh --list
 sudo bash scripts/release-debian.sh --rollback
 ```
 
-Powrót programu nie cofa zmian w bazie i zwykle nie musi. Kopię bazy przywraca `BACKUP.md`.
+Going back with the program does not take changes of the database back, and usually does not have to. `BACKUP.md` says how to restore a copy of the database.
 
-### Kopia zapasowa
+### Backup
 
-Kopie bazy robione przy aktualizacji leżą na tym samym dysku. Zaszyfrowaną kopię ustawień, kluczy i bazy,
-którą trzeba przenieść gdzie indziej, opisuje `BACKUP.md`.
+Copies of the database made at updates lie on the same disk. `BACKUP.md` describes an encrypted copy of the settings, keys and database, which has to be moved
+elsewhere.
 
-### Konta i klucze
+### Accounts and keys
 
-**Zanim zmienisz `transfer_key`** w konfiguracji, zresetuj w panelu weryfikację dwuetapową kont, które jej
-używają: ich kody są zaszyfrowane starym kluczem. Gdy klucz jest już nowy i nie masz jak wejść,
-`sudo media-server account-create` z inną nazwą założy konto ratunkowe.
+**Before you change `transfer_key`** in the configuration, reset two-step verification in the panel for the accounts that use it: their codes are encrypted
+with the old key. When the key is new already and you cannot get in, `sudo media-server account-create` with another name makes a rescue account.
 
-### Dzienniki
+### Logs
 
 ```bash
 curl --fail http://127.0.0.1:8765/health/status
@@ -359,32 +339,30 @@ sudo journalctl -u tryhackx-media-maintenance --since yesterday
 sudo tail -n 50 /var/log/tryhackx-media-server/media-server.jsonl
 ```
 
-### Świadome ograniczenia
+### Limits we know about
 
-- **Usługa i strona dzielą konto `www-data`.** Inna aplikacja PHP na tym samym Apache'u mogłaby przeczytać
-  konfigurację z hasłem bazy, więc obcych najlepiej tu nie trzymać.
-- **Skrypt wydania działa jako root**, razem z `npm ci` przy budowaniu z klona. Paczka wydania go nie potrzebuje.
-- **Jednostki systemd** odcinają usługę od systemu, ale nie mają filtra wywołań ani adresów, bo usługa
-  pobiera opisy z sieci i uruchamia FFmpeg.
+- **The service and the page share the account `www-data`.** Another PHP application on the same Apache could read the configuration with the password of the
+  database, so it is best to keep strangers' applications elsewhere.
+- **The release script runs as root**, together with `npm ci` when building from a clone. A release package does not need it.
+- **The systemd units** cut the service off from the system, but have no filter of system calls or addresses, because the service fetches descriptions from the
+  network and starts FFmpeg.
 
-## Cloudflare, fail2ban i limity połączeń
+## Cloudflare, fail2ban and connection limits
 
-Serwer broni się sam: liczy złe logowania i nietypowy ruch, prosi o wyzwanie, a na końcu blokuje (panel,
-„Bezpieczeństwo”). Trzy rzeczy niżej są dodatkiem i żadna nie jest potrzebna.
+The server defends itself: it counts wrong sign-ins and unusual traffic, asks for a challenge and in the end blocks (the panel, “Security”). The three things
+below are additions, and none of them is needed.
 
 ### Cloudflare
 
-Warunki darmowych planów nie pozwalają przepuszczać przez proxy filmów i dużych plików, a wszystkie idą z tej
-samej domeny co strona. Nazwa strony powinna więc zostać jako **„DNS only”**. Turnstile (wyzwanie przy
-logowaniu) działa bez proxy.
+The terms of the free plans do not allow films and large files through the proxy, and all of them go from the same domain as the page. So the page's name should
+stay **“DNS only”**. Turnstile (the challenge at sign-in) works without the proxy.
 
-Kto mimo to włączy proxy dla strony bez filmów, potrzebuje trybu SSL „Full (strict)”, portów 80 i 443 tylko dla
-adresów Cloudflare i modułu `remoteip` (`RemoteIPHeader CF-Connecting-IP`, `RemoteIPTrustedProxyList`), żeby
-serwer widział adresy gości.
+Whoever turns the proxy on anyway, for a page without films, needs the SSL mode “Full (strict)”, ports 80 and 443 for Cloudflare's addresses only, and the
+module `remoteip` (`RemoteIPHeader CF-Connecting-IP`, `RemoteIPTrustedProxyList`), so that the server sees visitors' addresses.
 
 ### fail2ban
 
-Instalator proponuje go przy własnej domenie. Ręcznie:
+The installer offers it with a domain of your own. By hand:
 
 ```bash
 sudo apt install fail2ban
@@ -394,18 +372,17 @@ sudo systemctl reload fail2ban
 sudo fail2ban-client status tryhackx-media-auth
 ```
 
-Strona zapisuje jedną linię na odrzucone logowanie, a adres dopisuje Apache, dlatego `error_log` w `php.ini`
-Apache'a ma zostać nieustawiony. Ban zdejmuje `sudo fail2ban-client set tryhackx-media-auth unbanip <adres>`.
-Za VPS-em fail2ban w domu nie ma sensu: wszyscy przychodzą z jednego adresu, więc jego miejsce jest na VPS.
+The page writes one line for each refused sign-in and Apache adds the address, so leave `error_log` in Apache's `php.ini` unset. To lift a ban:
+`sudo fail2ban-client set tryhackx-media-auth unbanip <address>`. Behind a VPS, fail2ban at home makes no sense: everybody comes from one address, so its place
+is on the VPS.
 
-### Limity w Apache
+### Limits in Apache
 
-- `deploy/apache/media-hardening-vhost.conf.example`: do hosta serwera. Ucina powolne żądania, ale nie długie
-  filmy.
-- `deploy/apache/media-hardening.conf.example`: dla całego Apache, przez `a2enconf`. Na serwerze z innymi
-  stronami najpierw przejrzyj liczby. Ukrywa też wersje Apache; PHP ukrywa `expose_php = Off`.
+- `deploy/apache/media-hardening-vhost.conf.example`: for the server's host. It cuts slow requests off, but not long films.
+- `deploy/apache/media-hardening.conf.example`: for the whole Apache, with `a2enconf`. On a server with other sites look through the numbers first. It also
+  hides Apache's version; `expose_php = Off` hides PHP's.
 
-Limitu połączeń na adres Apache nie ma. Serwer wystawiony wprost może go mieć w nftables:
+Apache has no limit of connections per address. A server exposed directly can have one in nftables:
 
 ```
 table inet tryhackx_media_limit {
@@ -419,4 +396,4 @@ table inet tryhackx_media_limit {
 }
 ```
 
-Za VPS-em wszystkie połączenia mają jego adres, więc taki limit zablokowałby wszystkich naraz.
+Behind a VPS all connections have its address, so such a limit would block everybody at once.

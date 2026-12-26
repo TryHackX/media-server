@@ -1,13 +1,7 @@
 """Identifiers for media folders: readable, stable and legal.
 
-A root's identifier is how the catalogue knows a library for ever — every file is
-stored under it — and its title-cased form is the name people see in the panel
-and as the top folder of a ZIP download. The wizard therefore derives it from the
-folder's own name (``E:\\Filmy Video`` → ``filmy_video``, shown as "Filmy Video")
-rather than numbering folders, and never changes one that already exists: a path
-that keeps its identifier keeps its catalogue.
-
-Standard library only.
+The catalogue stores every file under the identifier, and people see it in the panel, so it comes from the folder's name and
+never changes: a path that keeps its identifier keeps its catalogue.
 """
 from __future__ import annotations
 
@@ -66,14 +60,8 @@ def assign_root_ids(
 ) -> list[dict[str, str]]:
     """Give every folder an identifier, reusing the one a path already has.
 
-    ``folders`` are ``{"path", "kind"}`` (an ``"id"`` already present is kept when
-    valid); ``existing`` are the roots of the current configuration. Paths are
-    compared the way Windows compares them unless ``case_sensitive`` is set — on
-    Linux ``/srv/Media`` and ``/srv/media`` are two folders. ``recorded``
-    (``{"id", "path"}``) is every root the catalogue knows, switched-off ones included,
-    and where each of them was: the same folder added again gets its identifier back,
-    and with it its ratings and playlists; another folder never inherits them. The folder's
-    ``"real_path"``, when given, is what the catalogue wrote down for a link or a mapped drive.
+    ``existing`` are the folders of the configuration, ``recorded`` every one the catalogue knows, switched-off ones too: the same folder
+    added again gets its identifier back, and another one never inherits it. ``"real_path"`` is what the catalogue wrote down for a link.
     """
     in_use = {old["id"] for old in existing}
     result: list[dict[str, str]] = []
@@ -103,8 +91,7 @@ def assign_root_ids(
         else:
             pending.append(index)
         result.append({"id": chosen, "path": path, "kind": kind})
-    # New folders must not take the identifier of a root that was removed - just now or in an
-    # earlier run: its catalogue entries would silently become this folder's (audit P3-2).
+    # A new folder must not take the identifier of a removed one: its catalogue would silently become this folder's.
     reserved = taken | in_use | {old["id"] for old in recorded}
     for index in pending:
         chosen = root_id_for(result[index]["path"], result[index]["kind"], reserved)

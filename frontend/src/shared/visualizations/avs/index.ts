@@ -5,6 +5,7 @@ import { formatCount } from "../../format";
 import { t } from "../../i18n";
 import { NothingToPlay, PresetChoice } from "../choice";
 import { failedPresets } from "../failed-presets";
+import { isHidden } from "../rude-names";
 import { fetchJson, FILE_LIMIT_MS } from "../fetching";
 import { FRAME_MS, FrameLimit } from "../frame-limit";
 import { chunkLoader, packPool, poolGroups, type PackInfo, type PackPreset } from "../milkdrop-packs";
@@ -57,7 +58,7 @@ function vendorPorts(): Promise<void> {
 export async function createAvs(analyser: AnalyserNode, options: ExternalOptions = {}): Promise<ExternalVisualizer> {
   if (!presetsInfo) throw new NothingToPlay("This build has no AVS presets");
   const indexUrl = presetsInfo.index;
-  const packList: PackInfo[] = presetsInfo.packs.map((pack) => ({ ...pack, index: indexUrl }));
+  const packList: PackInfo[] = presetsInfo.packs.filter((pack) => !isHidden(pack.name)).map((pack) => ({ ...pack, index: indexUrl }));
   const [index] = await Promise.all([fetchJson(indexUrl), vendorPorts()]);
   const loaded = avsPackPresets(packList, index, indexUrl);
   const byId = new Map<string, PackPreset>();

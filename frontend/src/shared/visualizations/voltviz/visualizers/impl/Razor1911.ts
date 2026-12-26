@@ -1,6 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { beatStrength } from '../lib/audio';
 import type { VisualizerFactory } from '../runtime/types';
+import { drawnOnce, Lights, Pictures } from '../../../lights';
 
 const SCROLL_TEXT =
   '                    ' +
@@ -15,6 +16,9 @@ interface Star {
   z: number;
 }
 
+/** The title's size in the pictures of its light. */
+const GLOW_FONT = 24;
+
 const Razor1911: VisualizerFactory = ({ container }) => {
   const wrapper = document.createElement('div');
   wrapper.className = 'w-full h-full bg-black overflow-hidden';
@@ -24,6 +28,8 @@ const Razor1911: VisualizerFactory = ({ container }) => {
   canvas.className = 'block';
   wrapper.appendChild(canvas);
   const ctx = canvas.getContext('2d', { alpha: false })!;
+  const glows = new Pictures(120);
+  const lights = new Lights();
 
   let bassSlow = 0;
   let bassKickDecay = 0;
@@ -132,21 +138,22 @@ const Razor1911: VisualizerFactory = ({ container }) => {
           const yPos = h * 0.5 + Math.sin(phase) * h * 0.3;
           const barHue = (hue + i * 60 + elapsed * 50) % 360;
 
-          for (let line = -barHeight / 2; line < barHeight / 2; line++) {
-            const y = Math.round(yPos + line);
-            if (y < 0 || y >= h) continue;
-            const dist = Math.abs(line) / (barHeight / 2);
-            const lightness = 0.55 * (1 - dist * dist) * barAlpha;
-            ctx.fillStyle = `hsl(${barHue}, 90%, ${Math.round(lightness * 100)}%)`;
-            ctx.fillRect(0, y, w, 1);
+          // Fork: a gradient; upstream filled a bar line by line, 600 of them a frame.
+          const bar = ctx.createLinearGradient(0, yPos - barHeight / 2, 0, yPos + barHeight / 2);
+          for (let stop = 0; stop <= 12; stop++) {
+            const dist = Math.abs(stop / 6 - 1);
+            bar.addColorStop(stop / 12, `hsl(${barHue}, 90%, ${55 * (1 - dist * dist) * barAlpha}%)`);
           }
+          ctx.fillStyle = bar;
+          ctx.fillRect(0, Math.round(yPos - barHeight / 2), w, Math.round(barHeight));
         }
       }
 
       // --- "RAZOR 1911" main title ---
       const baseTitleSize = Math.max(36, Math.min(120, w / 8));
       const titlePulse = 1 + bassKickDecay * 0.2 * sens;
-      const titleSize = baseTitleSize * scale * titlePulse;
+      // Fork: in steps of 2 px, so that the browser has its letters ready; a new size in every frame took most of it.
+      const titleSize = Math.max(2, Math.round((baseTitleSize * scale * titlePulse) / 2) * 2);
       ctx.font = `900 ${titleSize}px "Impact", "Arial Black", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -162,17 +169,26 @@ const Razor1911: VisualizerFactory = ({ container }) => {
 
       // Outer glow — scales with bass
       if (bass * sens > 0.02) {
-        ctx.shadowColor = `hsl(${titleHue}, 100%, 55%)`;
-        ctx.shadowBlur = (10 + bass * 50 * sens + bassKickDecay * 40) * scale;
-        ctx.fillStyle = `hsl(${titleHue}, 100%, ${Math.round(titleGlow * 55)}%)`;
-        ctx.fillText('RAZOR 1911', titleX, titleY);
+        // Fork: the light alone, painted small for each hue and strength of it and then only scaled;
+        // blurring a title this large in every frame took most of it.
+        const glow = (blur: number) => {
+          const strength = Math.max(1, Math.round((blur / titleSize) * 10));
+          const shade = Math.round(titleHue / 6) * 6;
+          const picture = glows.get(`${strength} ${shade}`, () => drawnOnce(GLOW_FONT * 8, small => {
+            small.font = `900 ${GLOW_FONT}px "Impact", "Arial Black", sans-serif`;
+            small.textAlign = 'center';
+            small.textBaseline = 'middle';
+            small.shadowColor = `hsl(${shade}, 100%, 55%)`;
+            small.shadowBlur = (strength / 10) * GLOW_FONT;
+            small.shadowOffsetX = GLOW_FONT * 16;
+            small.fillText('RAZOR 1911', -GLOW_FONT * 16, 0);
+          }, GLOW_FONT * 3));
+          ctx.drawImage(picture, titleX - titleSize * 4, titleY - titleSize * 1.5, titleSize * 8, titleSize * 3);
+        };
+        glow((10 + bass * 50 * sens + bassKickDecay * 40) * scale);
 
         // Second glow pass for extra punch on kicks
-        if (bassKickDecay > 0.15) {
-          ctx.shadowBlur = (bassKickDecay * 80) * scale;
-          ctx.fillText('RAZOR 1911', titleX, titleY);
-        }
-        ctx.shadowBlur = 0;
+        if (bassKickDecay > 0.15) glow(bassKickDecay * 80 * scale);
       }
 
       // Chrome gradient text
@@ -223,20 +239,20 @@ const Razor1911: VisualizerFactory = ({ container }) => {
       for (let i = 0; i < SCROLL_TEXT.length; i++) {
         let xPos = i * charWidth - scrollX;
         if (xPos < -charWidth * 2) xPos += totalWidth;
-        if (xPos > w + charWidth || xPos < -charWidth) continue;
+        if (xPos > w + charWidth || xPos < -charWidth || SCROLL_TEXT[i] === ' ') continue;
 
         const sineOffset = amplitude > 1 ? Math.sin(xPos * waveFreq + elapsed * 4) * amplitude : 0;
         const charHue = (hue + xPos * 0.4 + elapsed * 40) % 360;
         const charBright = 30 + bass * 30 * sens + treble * 20 * sens;
 
         if (bassKickDecay > 0.1) {
-          ctx.shadowColor = `hsl(${charHue}, 100%, 60%)`;
-          ctx.shadowBlur = bassKickDecay * 12 * sens;
+          ctx.globalAlpha = 0.5;
+          lights.draw(ctx, `hsl(${Math.round(charHue / 8) * 8}, 100%, 60%)`, xPos + charWidth / 2, scrollY + sineOffset, bassKickDecay * 12 * sens, charWidth * 0.45, fontSize * 0.35);
+          ctx.globalAlpha = 1;
         }
         ctx.fillStyle = `hsl(${charHue}, 85%, ${Math.round(charBright)}%)`;
         ctx.fillText(SCROLL_TEXT[i], xPos, scrollY + sineOffset);
       }
-      ctx.shadowBlur = 0;
 
       // --- Horizontal separator lines (pulse on bass) ---
       const lineAlpha = 0.15 + bass * 0.7 * sens;

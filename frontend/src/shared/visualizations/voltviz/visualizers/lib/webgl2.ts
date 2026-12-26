@@ -306,30 +306,29 @@ export async function webgl2Gpu(canvas: HTMLCanvasElement, load: () => Promise<{
   const lost = new Promise<{ reason: string; message: string }>((resolve) => { lostResolve = resolve; });
   canvas.addEventListener("webglcontextlost", () => lostResolve({ reason: "WebGL context lost", message: "" }), { once: true });
 
-  const compile = (type: number, source: string, label: string): WebGLShader => {
-    const shader = gl.createShader(type)!;
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
-      const log = gl.getShaderInfoLog(shader) ?? "";
-      gl.deleteShader(shader);
-      throw new Error(`WebGL: ${label} does not compile: ${log}`);
-    }
-    return shader;
-  };
+  const parallel = gl.getExtension("KHR_parallel_shader_compile");
 
-  const link = (vertex: string, fragment: string, label: string, module: GlslModule, compute: boolean): { program: WebGLProgram; bindings: (ProgramBinding | null)[] } => {
+  /**
+   * A program compiled while the page goes on: every question about it but COMPLETION_STATUS makes
+   * the page wait for the driver. A browser that cannot do it in the background is asked at once.
+   */
+  const link = async (vertex: string, fragment: string, label: string, module: GlslModule): Promise<{ program: WebGLProgram; bindings: (ProgramBinding | null)[] }> => {
     const program = gl.createProgram()!;
-    const vs = compile(gl.VERTEX_SHADER, vertex, `${label} (vertex)`);
-    const fs = compile(gl.FRAGMENT_SHADER, fragment, `${label} (fragment)`);
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
+    const shaders = ([[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const).map(([type, source]) => {
+      const shader = gl.createShader(type)!;
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      return shader;
+    });
     gl.linkProgram(program);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
-      throw new Error(`WebGL: ${label} does not link: ${gl.getProgramInfoLog(program) ?? ""}`);
+    while (parallel && !gl.isContextLost() && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
     }
+    const linked = gl.getProgramParameter(program, gl.LINK_STATUS) || gl.isContextLost();
+    const logs = linked ? [] : [...shaders.map((shader) => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(program)];
+    for (const shader of shaders) gl.deleteShader(shader);
+    if (!linked) throw new Error(`WebGL: ${label} does not compile or link: ${logs.filter(Boolean).join("; ")}`);
     gl.useProgram(program);
     const bindings = module.bindings.map((binding, index): ProgramBinding | null => {
       if (typeof binding !== "string") {
@@ -356,7 +355,6 @@ export async function webgl2Gpu(canvas: HTMLCanvasElement, load: () => Promise<{
       // Declared but not used by this entry point: nothing to bind.
       return null;
     });
-    void compute;
     return { program, bindings };
   };
 
@@ -425,10 +423,10 @@ export async function webgl2Gpu(canvas: HTMLCanvasElement, load: () => Promise<{
       const vertex = moduleOf(descriptor.vertex);
       const fragment = moduleOf(descriptor.fragment);
       const label = `${descriptor.fragment.module.label}:${descriptor.fragment.entryPoint}`;
-      const { program, bindings } = link(
+      const { program, bindings } = await link(
         `${HEADER}#define VERTEX\n#define ENTRY_${descriptor.vertex.entryPoint}\n${vertex.code}`,
         `${HEADER}#define FRAGMENT\n#define ENTRY_${descriptor.fragment.entryPoint}\n${fragment.code}`,
-        label, fragment, false
+        label, fragment
       );
       const vao = bindings.some((binding) => binding?.kind === "instance") ? gl.createVertexArray()! : empty;
       return new Pipeline(program, bindings, vao, descriptor.fragment.targets?.[0]?.blend ?? null, false);
@@ -436,7 +434,7 @@ export async function webgl2Gpu(canvas: HTMLCanvasElement, load: () => Promise<{
     async createComputePipelineAsync(descriptor: Any): Promise<Pipeline> {
       const module = moduleOf(descriptor.compute);
       const label = `${descriptor.compute.module.label}:${descriptor.compute.entryPoint}`;
-      const { program, bindings } = link(FULLSCREEN, `${HEADER}#define COMPUTE\n#define ENTRY_${descriptor.compute.entryPoint}\n${module.code}`, label, module, true);
+      const { program, bindings } = await link(FULLSCREEN, `${HEADER}#define COMPUTE\n#define ENTRY_${descriptor.compute.entryPoint}\n${module.code}`, label, module);
       return new Pipeline(program, bindings, empty, null, true);
     },
     createBuffer(descriptor: { size: number; usage: number }): GpuBuffer {

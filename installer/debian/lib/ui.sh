@@ -1,22 +1,13 @@
 # shellcheck shell=bash
-# TryHackX Media Server - instalator dla Debiana: rozmowa z czlowiekiem.
-#
-# Five questions are all the wizard ever asks: a notice, yes/no, a line of text,
-# a password, one of several. Each exists twice - as a whiptail dialog and as a
-# plain prompt for a terminal without it (a serial console, a minimal image) -
-# and the pages in wizard.sh do not know which one they got.
-#
-# Every function returns 0 when answered and 1 when the person backed out
-# (Cancel, Esc, end of input); the answer itself is left in UI_VALUE.
-#
-# Kept pure ASCII: translated text lives in installer/debian/lang/*.sh.
+# Five questions are all the wizard ever asks: a notice, yes/no, a line of text, a password, one of several. Each exists as a whiptail dialog and as a plain prompt.
+# Every function returns 0 when answered and 1 when the person backed out; the answer is in UI_VALUE.
+# Pure ASCII: translated text lives in installer/debian/lang/*.sh.
 
 UI_VALUE=""
 UI_WIDTH=78
 
 ui_init() {
-    # Decide how to talk: TRYHACKX_UI (whiptail|plain) or --plain force it; otherwise
-    # whiptail when it is installed and both ends are a terminal.
+    # TRYHACKX_UI (whiptail|plain) or --plain force the way of talking; otherwise whiptail, when both ends are a terminal.
     local wanted="${TRYHACKX_UI:-}"
     if [[ "$UNATTENDED" -eq 1 ]]; then
         UI_MODE="none"
@@ -30,8 +21,7 @@ ui_init() {
     UI_MODE="$wanted"
     UI_NO_PERSON=0
     if [[ "$UI_MODE" == "plain" && ! -t 0 && -z "${TRYHACKX_UI:-}" ]]; then
-        # Nobody is there to answer. That is only a problem once something is asked
-        # (--status asks nothing), so it is said at the first question.
+        # Nobody is there to answer: said at the first question, because --status asks nothing.
         UI_NO_PERSON=1
     fi
     return 0

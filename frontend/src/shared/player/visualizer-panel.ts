@@ -28,6 +28,7 @@ function problemText(problem: VisualizerProblem): string {
     case "reload": return t("Nadal nie udaje się wczytać wizualizacji. Odśwież stronę: mogła pojawić się jej nowa wersja.");
     case "lost": return t("Karta graficzna przestała odpowiadać i wizualizacja się zatrzymała.");
     case "empty": return t("Żaden preset z tej listy nie chciał się tu uruchomić.");
+    case "preparing": return t("Przygotowuję obraz…");
   }
 }
 
@@ -448,27 +449,30 @@ export class VisualizerPanel {
       context.addEventListener("statechange", () => this.host.contextStateChanged());
       await context.resume().catch(() => undefined);
     }
-    if (!this.engine) {
-      let kit: VisualizerKit;
-      try {
-        kit = await this.loadVisualizers();
-      } catch {
-        this.setOpen(false);
-        showToast(t("Nie udało się wczytać wizualizacji. Spróbuj ponownie."), "error");
-        return false;
-      }
-      // Two presses in a row wait for the same fetch; the first to come back builds the engine.
-      if (!this.engine) {
-        this.engine = new kit.VisualizerEngine(this.canvas, this.analyser, this.allPlugins, this.offeredIds);
-        this.mode.value = this.engine.current()?.id ?? this.mode.value;
-        this.engine.onPresets((state) => this.renderPresetChoice(state));
-        // AVS presets read the track's position and length (Winamp gave them); a paused track
-        // keeps its position, which is how some of them notice a pause.
-        const audio = this.host.audio;
-        this.engine.setPlayer({
-          playback: () => ({ position: audio.currentTime, duration: audio.duration }), track: () => this.track
-        });
-      }
+    let kit: VisualizerKit;
+    try {
+      kit = await this.loadVisualizers();
+    } catch {
+      this.setOpen(false);
+      showToast(t("Nie udało się wczytać wizualizacji. Spróbuj ponownie."), "error");
+      return false;
+    }
+    // A guest sees no vulgar names; a member of the house chooses in the account settings.
+    const { user, preferences } = this.host.session;
+    const changed = kit.hideRudeNames(user.is_guest || preferences?.hide_rude_presets === true);
+    // Two presses in a row wait for the same fetch; the first to come back builds the engine.
+    if (this.engine) {
+      if (changed) this.engine.retry();
+    } else {
+      this.engine = new kit.VisualizerEngine(this.canvas, this.analyser, this.allPlugins, this.offeredIds);
+      this.mode.value = this.engine.current()?.id ?? this.mode.value;
+      this.engine.onPresets((state) => this.renderPresetChoice(state));
+      // AVS presets read the track's position and length (Winamp gave them); a paused track
+      // keeps its position, which is how some of them notice a pause.
+      const audio = this.host.audio;
+      this.engine.setPlayer({
+        playback: () => ({ position: audio.currentTime, duration: audio.duration }), track: () => this.track
+      });
     }
     return this.isOpen();
   }
@@ -482,7 +486,7 @@ export class VisualizerPanel {
     this.restoring = problem === "empty" && skipped > 0;
     if (problem !== null) {
       this.noticeText.textContent = problemText(problem);
-      this.noticeButton.classList.toggle("hidden", problem === "unsupported");
+      this.noticeButton.classList.toggle("hidden", problem === "unsupported" || problem === "preparing");
       this.noticeButton.replaceChildren(
         icon("refresh"), this.restoring ? t("Przywróć pominięte ({count})", { count: skipped }) : t("Spróbuj ponownie")
       );

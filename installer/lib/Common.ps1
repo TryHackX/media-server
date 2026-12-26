@@ -1,12 +1,7 @@
 ﻿<#
-    Common ground of the TryHackX Media Server wizard: the log (which never shows a
-    secret), running other programs, and the one rule every change obeys - in a dry
-    run it is described instead of made.
-
-    This file is dot-sourced by Setup.ps1 and again by every background runspace,
-    so it must not create windows or depend on the user interface.
-
-    Keep this file pure ASCII; translated text lives in installer\lang\*.psd1.
+    The log that never shows a secret, running other programs, and the one rule of every change: a dry run only describes it.
+    Loaded by Setup.ps1 and by every background runspace, so no windows here.
+    Pure ASCII: translated text lives in installer\lang\*.psd1.
 #>
 
 $script:SetupContext = @{
@@ -46,11 +41,7 @@ function Initialize-SetupContext {
 }
 
 function Import-SetupStrings {
-    <#
-        A language file read as data: the parser's tree, text constants only, so nothing in it
-        can run. Import-PowerShellDataFile did the same until the files passed 500 keys - Windows
-        PowerShell 5.1 refuses a larger table outright ("dynamic expressions").
-    #>
+    <# A language file read as data, from the parser's tree: Import-PowerShellDataFile refuses a table of more than 500 keys. #>
     param([string] $Path)
     $tokens = $null; $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref] $tokens, [ref] $errors)
@@ -117,8 +108,7 @@ function Protect-SetupText {
     foreach ($secret in $script:SetupContext.Secrets) {
         if (-not $Text.Contains($secret)) { continue }
         if ($secret.Length -ge 4) { $Text = $Text.Replace($secret, '********'); continue }
-        # A short password still must not show, but replacing every "ab" inside other words would
-        # make the log unreadable: hide it only where it stands on its own (audit P3-15).
+        # Only where it stands on its own: replacing every "ab" inside other words would make the log unreadable.
         $Text = [regex]::Replace($Text, '(?<![\p{L}\p{N}_])' + [regex]::Escape($secret) + '(?![\p{L}\p{N}_])', '********')
     }
     # Values that look like credentials even when nobody registered them.
@@ -166,11 +156,7 @@ function Test-SetupPip {
 }
 
 function Test-SetupPythonStarts {
-    <#
-        Does this interpreter start at all? A .venv whose base Python was upgraded or removed
-        answers "No Python at ..." to everything, and every helper call and every repair
-        failed on it. Asked once per path and run, unless -Fresh.
-    #>
+    <# Whether this interpreter starts at all: a .venv whose base Python is gone does not. Asked once a run, unless -Fresh. #>
     param([string] $Exe, [switch] $Fresh)
     if (-not $Exe -or -not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $false }
     if (-not $Fresh -and $script:SetupPythonProbes.ContainsKey($Exe)) { return [bool] $script:SetupPythonProbes[$Exe] }
@@ -221,13 +207,8 @@ function Join-NativeArguments {
 
 function Invoke-SetupProcess {
     <#
-        Runs a program and returns @{ ExitCode; Output } - Output being every line it
-        wrote, standard error included, in order. Lines are logged as they arrive
-        unless -Quiet. Standard input, when given, is sent as UTF-8 bytes: that is
-        how passwords travel, never on a command line.
-
-        This function always runs the program. A step that changes something calls
-        Invoke-SetupCommand instead, which a dry run turns into a line in the log.
+        Always runs the program and returns @{ ExitCode; Output; LastError }; what changes the machine goes through Invoke-SetupCommand.
+        Standard input goes as UTF-8 bytes: passwords travel there, never on a command line.
     #>
     param(
         [Parameter(Mandatory)] [string] $File,
@@ -238,8 +219,7 @@ function Invoke-SetupProcess {
         [switch] $OemOutput,
         [switch] $Quiet,
         [int] $TimeoutSeconds = 0,
-        # A program that must not be stopped half way (a migration, an Apache restart):
-        # a cancel request waits for it, and the plan stops before the next step.
+        # What must not be stopped half way (a migration, an Apache restart) makes a cancel wait.
         [switch] $Uninterruptible
     )
     $runner = New-Object TryHackX.Setup.ProcessRunner
@@ -268,18 +248,21 @@ function Invoke-SetupProcess {
             }
             if (-not $drained) { Start-Sleep -Milliseconds 40 }
         }
-        return @{ ExitCode = $runner.ExitCode; Output = @($output) }
+        return @{ ExitCode = $runner.ExitCode; Output = @($output); LastError = [string] $runner.LastError }
     } finally {
         $runner.Dispose()
     }
 }
 
+function Get-SetupReason {
+    <# Why a script of ours refused, in its own sentence. #>
+    param([hashtable] $Result)
+    if ($Result.LastError) { return $Result.LastError }
+    return [string] (@($Result.Output | Where-Object { $_ -and $_.Trim() }) | Select-Object -Last 1)
+}
+
 function Invoke-SetupCommand {
-    <#
-        A program run that changes the machine. In a dry run the command line is
-        logged and nothing is started; otherwise a non-zero exit code is an error
-        carrying the last lines of output.
-    #>
+    <# A program that changes the machine: a dry run only logs it, and a non-zero exit code is an error with the last lines of output. #>
     param(
         [Parameter(Mandatory)] [string] $File,
         [string[]] $Arguments = @(),
@@ -327,12 +310,7 @@ function Invoke-SetupChange {
 }
 
 function Invoke-SetupHelper {
-    <#
-        Asks installer\helper.py (see installer\setup_helper\cli.py). The request and
-        the answer are JSON; a refusal comes back as an exception with the helper's
-        own sentence. Read-only by itself: commands that write take a 'dry_run' or an
-        'output' field, and the caller decides.
-    #>
+    <# Asks installer\helper.py in JSON; a refusal comes back as an exception with the helper's sentence. #>
     param(
         [Parameter(Mandatory)] [string] $Python,
         [Parameter(Mandatory)] [string] $Command,

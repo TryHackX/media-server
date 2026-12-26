@@ -8,16 +8,15 @@ import { fineScrubLabel, fineScrubSpeed } from "../seek-gesture";
 import { seekByKey } from "../seek-keys";
 import type { MediaItem } from "../types";
 import { compatibleInfoUrl } from "./addresses";
-import type { FilmSubtitles } from "./subtitles";
 import { compatibleTrackLabel, subtitleNote, type CompatibleInfo } from "./tracks";
 
+/** Where a remote control gets back to from the rest of the bar: with this button the arrows wind the film. */
+export const FILM_BUTTON = ".viewer-controls .player-control--primary";
 /** Dispatched on the video element when the stream for a new second did not come. */
 export const SEEK_FAILED_EVENT = "media:compatible-seek-failed";
 
 /** A film in compatibility mode, as its controls see it: every jump is a new stream, made by the viewer. */
 export interface SteeredFilm {
-  video: HTMLVideoElement;
-  subtitles: FilmSubtitles;
   /** The second on screen, and the one a stream on its way is to start from (null when none is). */
   position(): number;
   goal(): number | null;
@@ -34,6 +33,9 @@ export interface SteeredFilm {
   beginAgain(): void;
   sound(): number;
   chooseSound(track: number): void;
+  /** The subtitles' track; none below zero. */
+  subtitles(): number;
+  chooseSubtitles(track: number): void;
   setVolume(level: number): void;
   info(): CompatibleInfo | null;
   learn(info: CompatibleInfo): void;
@@ -45,7 +47,7 @@ export interface SteeredFilm {
 
 export function filmControls(film: SteeredFilm, item: MediaItem, video: HTMLVideoElement, stage: HTMLElement, signal: AbortSignal): HTMLElement {
   let duration = Math.max(0, (item.duration_ms ?? 0) / 1000);
-  const play = el("button", { className: "player-control player-control--primary", attrs: { type: "button", "aria-label": t("Odtwórz") } }, icon("play"));
+  const play = el("button", { className: "player-control player-control--primary", attrs: { type: "button", "aria-label": t("Odtwórz") }, dataset: { navDown: ".viewer-controls__tracks-toggle" } }, icon("play"));
   const progress = el("input", {
     className: "viewer-controls__progress",
     attrs: { type: "range", min: "0", max: String(duration || 1), step: "0.01", value: String(film.position()), "aria-label": t("Pozycja filmu") }
@@ -77,7 +79,8 @@ export function filmControls(film: SteeredFilm, item: MediaItem, video: HTMLVide
   // In full screen the two lists stand over the bar, behind a button of their own (styles/viewer.css).
   const tracksToggle = el("button", {
     className: "player-control viewer-controls__tracks-toggle",
-    attrs: { type: "button", "aria-label": t("Napisy i dźwięk"), title: t("Napisy i dźwięk"), "aria-expanded": "false" }
+    attrs: { type: "button", "aria-label": t("Napisy i dźwięk"), title: t("Napisy i dźwięk"), "aria-expanded": "false" },
+    dataset: { navLeft: FILM_BUTTON }
   }, icon("filter"));
   const showTracks = (open: boolean): void => {
     stage.classList.toggle("is-tracks-open", open);
@@ -393,7 +396,7 @@ function trackSelectors(film: SteeredFilm, info: CompatibleInfo): HTMLElement[] 
 
   const subtitles = el("select", { className: "input input--compact", attrs: { "aria-label": t("Napisy") } });
   const off = el("option", { attrs: { value: "-1" }, text: t("Napisy: wyłączone") });
-  off.selected = film.subtitles.chosen < 0;
+  off.selected = film.subtitles() < 0;
   subtitles.append(off);
   for (const track of info.subtitle_tracks) {
     // Every track is offered now: a picture subtitle is shown as the picture
@@ -404,13 +407,12 @@ function trackSelectors(film: SteeredFilm, info: CompatibleInfo): HTMLElement[] 
     const named = track.source === "external" ? t("{label} — z pliku obok filmu", { label: base }) : base;
     const label = track.image ? t("{label} — napisy obrazkowe", { label: named }) : named;
     const option = el("option", { attrs: { value: String(track.index) }, text: label });
-    option.selected = track.index === film.subtitles.chosen;
+    option.selected = track.index === film.subtitles();
     subtitles.append(option);
   }
   subtitles.disabled = subtitles.options.length <= 1;
   subtitles.addEventListener("change", () => {
-    film.subtitles.chosen = Number(subtitles.value);
-    void film.subtitles.show(film.video);
+    film.chooseSubtitles(Number(subtitles.value));
   });
   return [
     el("label", {}, icon("volume"), audio),

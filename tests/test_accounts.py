@@ -37,7 +37,7 @@ def test_passwords_and_addresses_are_checked_like_the_bridge_checks_them() -> No
     with pytest.raises(accounts.AccountError):
         accounts.validate_password("x" * 11)
     assert accounts.validate_password("x" * 12)
-    # Letters, not bytes: six Polish ones used to pass for twelve.
+    # Letters, not bytes.
     assert accounts.validate_password("ż" * 12)
     for wrong in ("ż" * 11, "ż" * 2049, "x" * 4097, "x" * 12 + "\0"):
         with pytest.raises(accounts.AccountError):

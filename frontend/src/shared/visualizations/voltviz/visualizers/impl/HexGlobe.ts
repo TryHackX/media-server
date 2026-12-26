@@ -5,7 +5,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 /* ── Noise helpers ───────────────────────────────────────────── */
@@ -122,7 +122,7 @@ function scaleToDetail(scale: number): number {
 
 type CloudEntry = { id: number; nx: number; ny: number; nz: number };
 
-const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, settings }) => {
+const HexGlobe: VisualizerFactory = async ({ container, width: w, height: h, dpr, settings }) => {
   // --- Three.js Setup ---
   const renderer = createRenderer(container, w, h, dpr, { antialias: true });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -351,6 +351,8 @@ const HexGlobe: VisualizerFactory = ({ container, width: w, height: h, dpr, sett
   let globe = buildGlobe(scaleToDetail(settings.scale));
   let cloudTurn = 0;
   let third = 0;
+
+  await compiled(renderer, scene, camera, composer);
 
   return {
     resize(width, height, pr) {

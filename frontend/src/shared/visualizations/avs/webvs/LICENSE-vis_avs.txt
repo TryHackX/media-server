@@ -1,8 +1,7 @@
-The AVS effects ported in this directory (trans/Movement.ts, trans/Native.ts,
-trans/CpuDynamicMovement.ts, render/ExtraRender.ts, render/Triangle.ts and the
-AVS arithmetic in avsSupport.ts) follow Nullsoft's vis_avs source and its
-continuation grandchild/vis_avs (https://github.com/grandchild/vis_avs), which
-carry this licence:
+The files in this directory whose heading names vis_avs or one of its sources
+(r_*.cpp, e_*.cpp) are ports of Nullsoft's vis_avs source and its continuation
+grandchild/vis_avs (https://github.com/grandchild/vis_avs), which carry this
+licence:
 
 Copyright 2005 Nullsoft, Inc.
 All rights reserved.

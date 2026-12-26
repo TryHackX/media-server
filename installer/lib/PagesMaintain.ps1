@@ -1,8 +1,6 @@
 ﻿<#
-    The pages shown when an installation is already there: what state it is in,
-    and the few things that can be changed without installing again.
-
-    Keep this file pure ASCII; translated text lives in installer\lang\*.psd1.
+    The pages for an installation that is already there.
+    Pure ASCII: translated text lives in installer\lang\*.psd1.
 #>
 
 function New-UiTile {
@@ -96,8 +94,10 @@ function Get-MaintainStatusRows {
     $tasks = @($existing.ServiceTask, $existing.MaintenanceTask)
     $missing = @($tasks | Where-Object { -not $_.Exists })
     $elsewhere = @($tasks | Where-Object { $_.Exists -and $_.Root -and ([System.IO.Path]::GetFullPath($_.Root).TrimEnd('\') -ine $existing.Root) })
+    $foreign = @($tasks | Where-Object { $_.Exists -and -not $_.UsesScript })
     if ($missing.Count -gt 0) { $rows += @{ Status = 'warn'; Title = (T 'status.tasks'); Detail = (T 'status.tasks.missing' (@($missing | ForEach-Object { $_.Name }) -join ', ')) } }
     elseif ($elsewhere.Count -gt 0) { $rows += @{ Status = 'warn'; Title = (T 'status.tasks'); Detail = (T 'status.tasks.elsewhere' $elsewhere[0].Root) } }
+    elseif ($foreign.Count -gt 0) { $rows += @{ Status = 'warn'; Title = (T 'status.tasks'); Detail = (T 'status.tasks.foreign' $foreign[0].Name) } }
     else { $rows += @{ Status = 'ok'; Title = (T 'status.tasks'); Detail = (T 'status.tasks.ok' (T ('task.' + $existing.ServiceTask.State)) (T ('task.' + $existing.MaintenanceTask.State))) } }
 
     $apache = $State.Env.Wamp.Apache
@@ -114,8 +114,7 @@ function Get-MaintainStatusRows {
     if ($access.Inferred) { $where += '  ' + (T 'status.access.inferred') }
     $rows += @{ Status = 'ok'; Title = (T 'status.access'); Detail = $where }
 
-    # VPS and home-network modes promise that only those addresses get in: a catch-all rule
-    # Windows made for httpd.exe breaks that promise silently (audit P2-6).
+    # A rule for everybody breaks the promise of these modes silently.
     $generic = @($State.Env.Firewall.Generic | Where-Object { $_ -and $_.Enabled })
     if (@('vps', 'lan') -contains [string] $access.Mode -and $generic.Count -gt 0) {
         $names = (@($generic | ForEach-Object { '{0} ({1})' -f $_.DisplayName, $_.Profile } | Select-Object -Unique) -join ', ')
@@ -129,14 +128,14 @@ function Get-MaintainStatusRows {
     }
     if ($access.Mode -eq 'direct' -and $access.CertificateFile) { $rows += Get-MaintainCertificateRow ([string] $access.CertificateFile) }
 
-    # The private configuration readable by every account on the machine (audit P2-10).
+    # The private configuration readable by every account on the machine.
     $open = @($existing.OpenSecrets | Where-Object { $_ })
     if ($open.Count -gt 0) {
         $shown = (@($open | Select-Object -First 2 | ForEach-Object { [System.IO.Path]::GetFileName($_) }) -join ', ') + $(if ($open.Count -gt 2) { ', ...' } else { '' })
         $rows += @{ Status = 'warn'; Title = (T 'status.privacy'); Detail = (T 'status.privacy.open' $shown) }
     }
 
-    # A .venv whose Python is gone: everything but update and repair needs it (audit P2-3).
+    # A .venv whose Python is gone: everything but update and repair needs it.
     if ($existing.HasVenv -and -not $existing.VenvWorks) { $rows += @{ Status = 'error'; Title = (T 'status.python'); Detail = (T 'status.python.broken') } }
     elseif (-not $existing.HasVenv) { $rows += @{ Status = 'error'; Title = (T 'status.python'); Detail = (T 'status.python.missing') } }
 
@@ -175,9 +174,7 @@ function Build-PageStatus {
     $removed = Test-SetupRemoved $State
     if ($removed) { $script:Ui.Title.Text = T 'status.removed.title'; $script:Ui.Subtitle.Text = '' }
     $statusRows = @(Get-MaintainStatusRows $State)
-    # More status than room: the page scrolls, and everything on it is laid out narrower by the
-    # bar's width at once - laid out first and narrowed later, the tiles ran under the bar and a
-    # horizontal bar appeared.
+    # More status than room: the page scrolls, and everything is laid out narrower by the bar's width from the start.
     $headingProbe = New-UiLabel -Text (T 'status.actions') -Width $width -Font 'Heading'
     $needed = (S 10) + $headingProbe.Height + (S 8) + 2 * (S 76) + (S 10)
     $headingProbe.Dispose()
@@ -208,6 +205,13 @@ function Build-PageStatus {
     $heading = New-UiLabel -Text (T 'status.actions') -Width $width -Font 'Heading'
     $heading.Location = New-UiPoint 0 $y
     $Content.Controls.Add($heading)
+    $previous = $State.Env.Existing.Previous
+    if ($previous -and $State.Env.Wamp.Found -and -not $removed -and $previous.Version -ne $State.Env.Existing.Version) {
+        $back = New-UiButton -Text (T 'status.back' $previous.Version) -Kind 'Secondary' -Glyph 0xE7A7 -Height 28
+        $back.Location = New-UiPoint ($width - $back.Width) ($y - (S 5))
+        $back.Add_Click({ Start-MaintainFlow 'back' })
+        $Content.Controls.Add($back)
+    }
     $y += $heading.Height + (S 8)
 
     # Folders, access and a new administrator all run the installation's own Python.
@@ -226,8 +230,7 @@ function Build-PageStatus {
     $gap = S 10
     # Rounded down: [int] rounds to the nearest, and one pixel too many makes a horizontal bar.
     $tileWidth = [int] [Math]::Floor(($width - 2 * $gap) / 3)
-    # Tiles shrink to fit, but never below what two lines of text need; a page with
-    # more status text than room scrolls instead of cutting the tiles.
+    # Tiles shrink, but never below two lines of text.
     $tileHeight = [int] [Math]::Max((S 76), [Math]::Min((S 92), [Math]::Floor(($Content.ClientSize.Height - $y - $gap) / 2)))
     if ($y + 2 * $tileHeight + $gap -gt $Content.ClientSize.Height) { $Content.AutoScroll = $true }
     for ($i = 0; $i -lt $tiles.Count; $i++) {
@@ -252,7 +255,7 @@ function Start-MaintainFlow {
     Clear-SetupUndo $state
     if ($Flow -eq 'admin') { $state.Admin = @{ Username = ''; Email = ''; Password = '' } }
     if ($Flow -eq 'update') { $state.InPlace = [bool] $state.Env.Existing.SameTree }
-    if ($Flow -eq 'repair' -or $Flow -eq 'uninstall') { $state.InPlace = $true }
+    if (@('repair', 'uninstall', 'back') -contains $Flow) { $state.InPlace = $true }
     Set-SetupFlow (Get-SetupFlowPages $Flow)
 }
 
@@ -345,7 +348,7 @@ function Build-PageUninstall {
         $megabytes = [Math]::Ceiling(($copies | Measure-Object -Property Length -Sum).Sum / 1MB)
         $removeCopies = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.copies' $copies.Count $megabytes) -Checked ([bool] $uninstall.RemoveCopies) -Width $width) -Gap 8
     }
-    # A database this wizard did not create may serve something else too: it stays (audit P3-11).
+    # A database this wizard did not create may serve something else too: it stays.
     $takes = Get-SetupUninstall $State
     $possible = ($takes.DatabaseIsOurs -and $takes.DatabaseReachable)
     $drop = Add-UiStack $stack (New-UiCheck -Text (T 'uninstall.database' $State.Database.Name) -Checked ([bool] $uninstall.DropDatabase -and $possible) -Width $width) -Gap 4

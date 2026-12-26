@@ -115,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         + "\n".join(build_requires)
         + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     for command in _compile_commands(uv, python_floor, args.upgrade, args.upgrade_package):
         print("Generowanie", command[-1])

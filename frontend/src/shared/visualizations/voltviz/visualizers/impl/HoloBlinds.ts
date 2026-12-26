@@ -1,6 +1,6 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import * as THREE from 'three';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 const vertexShader = `
@@ -120,7 +120,7 @@ const BASE_L2_TWIST_SPEED = -0.4;
 const BASE_L1_THICKNESS = 0.1;
 const BASE_L2_THICKNESS = 0.06;
 
-const HoloBlinds: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const HoloBlinds: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   // Current frame's spectrum (fftSize 2048 / smoothing 0.8), read by bandEnergy
   let freqData: Uint8Array = new Uint8Array(0);
 
@@ -193,6 +193,8 @@ const HoloBlinds: VisualizerFactory = ({ container, width: w, height: h, dpr }) 
     for (let i = start; i < end; i++) sum += freqData[i];
     return end > start ? sum / ((end - start) * 255) : 0;
   };
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(width, height, d) {

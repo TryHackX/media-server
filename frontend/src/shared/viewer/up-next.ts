@@ -9,13 +9,19 @@ import type { MediaItem, UpNextEntry } from "../types";
 
 /** How long the credits panel waits before rolling into the next episode. */
 const UP_NEXT_SECONDS = 12;
+/** After this many episodes in a row without a press, the next one waits to be asked for: everybody may be asleep. */
+const UNATTENDED_EPISODES = 3;
 
 interface Host {
+  /** The window with the film: a press anywhere in it is somebody watching. */
+  root: HTMLElement;
   /** The body's frame: laid over it, the panel covers what is visible and no more. */
   content: HTMLElement;
   /** The film's stage, null when there is none. */
   stage(): HTMLElement | null;
   open(item: MediaItem): void;
+  /** Whether the account wants to be asked if it is still watching. */
+  asks(): boolean;
 }
 
 let sequence = 0;
@@ -26,14 +32,19 @@ export class UpNext {
   private timer = 0;
   /** Everything it listens to outside itself; aborted when it goes. */
   private abort: AbortController | null = null;
+  /** Episodes that have ended since the last press. */
+  private unattended = 0;
 
-  public constructor(private readonly host: Host) {}
+  public constructor(private readonly host: Host) {
+    for (const press of ["pointerdown", "keydown"]) host.root.addEventListener(press, () => { this.unattended = 0; }, { capture: true });
+  }
 
   public get open(): boolean {
     return this.panel !== null;
   }
 
   public async show(item: MediaItem, video: HTMLVideoElement, stillOn: () => boolean): Promise<void> {
+    this.unattended += 1;
     let data;
     try {
       data = await getUpNext(item.id, 8);
@@ -51,6 +62,7 @@ export class UpNext {
     if (!stillOn()) return;
 
     this.dismiss();
+    const asks = this.unattended >= UNATTENDED_EPISODES && this.host.asks();
     const abort = new AbortController();
     this.abort = abort;
     const card = (entry: UpNextEntry, primary: boolean, turn = 0): HTMLButtonElement => {
@@ -108,9 +120,9 @@ export class UpNext {
     const panel = el(
       "section",
       // `countdown` is what the ring goes by: running, stopped by a sign of somebody in the room, or none at all.
-      { className: "viewer__up-next", attrs: { "aria-labelledby": headingId }, dataset: { countdown: data.next ? "running" : "none" } },
+      { className: "viewer__up-next", attrs: { "aria-labelledby": headingId }, dataset: { countdown: data.next && !asks ? "running" : "none" } },
       el("div", { className: "viewer__up-next-head" },
-        el("h3", { text: featured ? t("Za chwilę następny odcinek") : t("Co dalej"), attrs: { id: headingId } }),
+        el("h3", { text: !featured ? t("Co dalej") : asks ? t("Czy nadal oglądasz?") : t("Za chwilę następny odcinek"), attrs: { id: headingId } }),
         countdown,
         close),
       announce,
@@ -127,6 +139,10 @@ export class UpNext {
     (featured ?? grid.querySelector<HTMLElement>("button") ?? close).focus({ preventScroll: true });
 
     if (!data.next) return;
+    if (asks) {
+      countdown.textContent = announce.textContent = t("Następny odcinek czeka, aż go wybierzesz.");
+      return;
+    }
     const target = data.next;
     let remaining = UP_NEXT_SECONDS;
     const paint = (): void => {

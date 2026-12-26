@@ -97,7 +97,6 @@ class _Client:
 
 
 def test_one_bad_record_fails_alone_and_the_queue_goes_on(monkeypatch, tmp_path: Path) -> None:
-    """Only FilmwebError was caught: anything else ended the run — on the same first row, every run."""
     connection = _Connection()
     lookups = [_lookup(1, "Broken"), _lookup(2, "Good"), _lookup(3, "Odd", attempts=2)]
     recorded = _worker(monkeypatch, connection, lookups)
@@ -160,11 +159,10 @@ def test_a_failed_row_comes_back_when_its_pause_is_over() -> None:
     first, second = connection.statements
     assert "status = 'failed'" in first[0] and "retry_at <= CURRENT_TIMESTAMP(6)" in first[0]
     assert first[1] == (3,)
-    assert "INTERVAL %s DAY" in second[0] and second[1] == (3, 90)
+    assert "ORDER BY checked_at" in second[0] and second[1] == (3, 365, 90, title_worker.RECHECKED_A_RUN)
 
 
 def test_the_worker_looks_up_only_the_root_it_is_given(monkeypatch, tmp_path: Path) -> None:
-    """A run for one source used to drain the pending rows of every source."""
     connection = _Connection()
     title_worker._pending_lookups(connection, 10, 7)
     title_worker._pending_lookups(connection, 10)
@@ -176,6 +174,7 @@ def test_the_worker_looks_up_only_the_root_it_is_given(monkeypatch, tmp_path: Pa
     monkeypatch.setattr(title_worker, "_connect", lambda _database: _Connection())
     monkeypatch.setattr(title_worker, "_root_id", lambda _connection, _slug: 7)
     monkeypatch.setattr(title_worker, "enqueue_title_lookups", lambda _connection, root_id: 0)
+    monkeypatch.setattr(title_worker, "share_decisions", lambda _connection, root_id: 0)
     monkeypatch.setattr(title_worker, "reopen_stale_lookups", lambda _connection, root_id, days: 0)
     monkeypatch.setattr(title_worker, "run_title_worker", lambda **kwargs: seen.update(kwargs) or {})
     title_worker.run_title_lookups(database=None, root_slug="movies", cache_path=tmp_path)
@@ -193,7 +192,7 @@ class _Response:
         return False
 
     def read(self) -> bytes:
-        return json.dumps(self.body).encode("utf-8")
+        return (self.body if isinstance(self.body, str) else json.dumps(self.body)).encode("utf-8")
 
 
 def _client(tmp_path: Path, answers: list[Any]) -> tuple[FilmwebClient, list[float]]:
@@ -209,8 +208,56 @@ def _client(tmp_path: Path, answers: list[Any]) -> tuple[FilmwebClient, list[flo
     return FilmwebClient(cache_path=tmp_path, min_interval=0, opener=opener, sleep=pauses.append), pauses
 
 
-def _http(code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("https://www.filmweb.pl/api/v1/x", code, "status", None, None)
+def _http(code: int, **headers: str) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://www.filmweb.pl/api/v1/x", code, "status", {name.replace("_", "-"): value for name, value in headers.items()}, None)
+
+
+@pytest.mark.parametrize("refusal", [_http(403), _http(451), _http(522), "<!doctype html>"])
+def test_a_refusal_to_us_stops_the_run_and_no_film_pays_for_it(monkeypatch, tmp_path: Path, refusal: Any) -> None:
+    """Blocked for an hour, Filmweb cost fifty films a month of waiting each."""
+    connection = _Connection()
+    _worker(monkeypatch, connection, [_lookup(number, f"Film {number}") for number in range(1, 8)])
+    client, _ = _client(tmp_path, [refusal] * 20)
+    report = run_title_worker(database=DATABASE, cache_path=tmp_path, limit=50, client=client)
+    assert (report["status"], report["claimed"], report["failed"]) == ("interrupted", 3, 3)
+
+
+def test_films_that_were_found_but_could_not_be_read_are_asked_about_again(tmp_path: Path) -> None:
+    from media_server.naming import SearchSubject
+
+    client, _ = _client(tmp_path, [{"searchHits": [{"id": 1, "type": "film", "matchedTitle": "Matrix"}]}, _http(404)])
+    with pytest.raises(FilmwebError):
+        client.lookup(SearchSubject(title="Matrix", year=1999, is_episode=False, group_key="matrix"))
+
+
+def test_a_wait_filmweb_asks_for_is_kept_when_it_is_short(tmp_path: Path) -> None:
+    client, pauses = _client(tmp_path, [_http(429, Retry_After="30"), {"searchHits": []}])
+    assert client.search("Matrix") == [] and pauses == [30]
+    client, pauses = _client(tmp_path / "long", [_http(429, Retry_After="3600")])
+    with pytest.raises(FilmwebUnavailable):
+        client.search("Matrix")
+    assert pauses == []
+
+
+def test_the_film_itself_is_read_though_it_stands_behind_its_sequels(tmp_path: Path) -> None:
+    from media_server.naming import SearchSubject
+
+    titles = ["Matrix Reaktywacja", "Matrix Rewolucje", "Matrix Zmartwychwstania", "Matrix: Fenomen", "Matrix"]
+    client, _ = _client(tmp_path, [
+        {"searchHits": [{"id": number, "type": "film", "matchedTitle": title} for number, title in enumerate(titles, 1)]},
+        {"title": {"title": "Matrix"}, "year": 1999, "duration": 136, "genres": [{"id": 28}]},
+        *({"title": {"title": title}, "year": 2003, "duration": 130, "genres": []} for title in titles[:3]),
+    ])
+    match = client.lookup(SearchSubject(title="Matrix", year=1999, is_episode=False, group_key="matrix"))
+    assert match.accepted and match.candidate.filmweb_id == 5
+
+
+def test_titles_in_other_alphabets_are_questions_of_their_own(tmp_path: Path) -> None:
+    """Their key was empty: the second one read the answer of the first."""
+    titles = ["Сталкер", "七人の侍", "기생충"]
+    client, _ = _client(tmp_path, [{"searchHits": [{"id": number, "type": "film", "matchedTitle": title}]} for number, title in enumerate(titles, 1)])
+    assert [client.search(title)[0]["id"] for title in titles * 2] == [1, 2, 3, 1, 2, 3]
+    assert client.requests_made == 3 and len(list(tmp_path.iterdir())) == 3
 
 
 def test_an_unreadable_record_fails_that_lookup_and_is_not_kept(tmp_path: Path) -> None:
@@ -291,13 +338,13 @@ def test_a_numbered_run_is_opened_as_its_series() -> None:
     """The sweep grouped Krasnale's episodes under the folder; the row asks about the folder too."""
     paths = ["Krasnale/1 - Astrokrasnal.avi", "Krasnale/15 - Niekrasnali Raj.avi", "Krasnale/98 - Magiczna Latarka.avi"]
     connection = _ScriptedConnection([
-        [{"subject_hash": b"s" * 32, "sample_path": paths[1], "item_count": 2, "duration_ms": None}],
+        [{"subject_hash": b"s" * 32, "sample_path": paths[1], "item_count": 2, "decided": 0, "duration_ms": None}],
         [{"relative_path": path} for path in paths],
     ])
 
     assert title_worker.enqueue_title_lookups(connection, root_id=3) == 1
 
-    (root_id, _hash, subject_key, is_episode, query_title, query_year, count), = connection.inserted
+    (root_id, _hash, subject_key, is_episode, query_title, query_year, count, _status, _source), = connection.inserted
     assert (root_id, subject_key, is_episode, query_title, query_year, count) == (3, "Krasnale", 1, "Krasnale", None, 2)
 
 

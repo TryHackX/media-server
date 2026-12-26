@@ -19,7 +19,7 @@ export function guestLinksPanel(): HTMLElement {
   const load = async (): Promise<void> => {
     status.textContent = t("Pobieranie…");
     try {
-      const { links, total } = await getGuestLinks();
+      const { links, total, limit } = await getGuestLinks();
       list.replaceChildren(...links.map((link) => {
         const revoke = el("button", { className: "button button--secondary", attrs: { type: "button" } }, t("Wycofaj"));
         revoke.addEventListener("click", () => {
@@ -39,11 +39,11 @@ export function guestLinksPanel(): HTMLElement {
             })),
           active ? revoke : el("span", { className: "status-pill", text: t("nieaktywny") }));
       }));
-      // The bridge lists the newest ones only; say so rather than pass them off as all.
+      // Of the closed ones the bridge lists only the newest; say so rather than pass them off as all.
       status.textContent = links.length === 0
         ? t("Nie masz żadnych linków gościnnych.")
         : total > links.length
-          ? t("Linków: {count} (pokazano {shown} najnowszych)", { count: formatCount(total), shown: formatCount(links.length) })
+          ? t("Linków: {count}. Widać wszystkie czynne i ostatnie {limit} nieczynnych.", { count: formatCount(total), limit: formatCount(limit) })
           : t("Linków: {count}", { count: formatCount(links.length) });
     } catch (error) {
       status.textContent = failureText(error, t("Nie udało się pobrać linków."));

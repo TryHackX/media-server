@@ -6,7 +6,8 @@
  * - C64: 8 × 8, a Commodore 64's characters as its screen shows them: every upright two pixels
  *   wide, capitals and small letters seven rows high, descenders on the eighth. Both of the C64's
  *   character sets in one: the capitals of the upper-case set are the same as the lower-case
- *   set's. Drawn by hand after screenshots of the programs.
+ *   set's. Drawn after screenshots of the programs; the shapes
+ *   are the Commodore 64's own, nearly pixel for pixel, and no work of this project's.
  * - VGA_669: what Composer 669's 80 × 50 screen draws differently from fonts.ts's VGA: the
  *   seven-pixel zero with its slash.
  */

@@ -6,7 +6,7 @@ downloads, keeps a play queue, ratings, favourites, collections and history for 
 plays music with Winamp-style visualisations.
 
 The interface is in Polish and English (*My account → Settings*; a new account starts in Polish).
-The installers speak both. The guides in `docs/` are in Polish, this README is in English.
+The installers speak both. The guides in `docs/` are in English.
 
 ## Support the project
 
@@ -44,13 +44,13 @@ source before you send.
   pack. [What a build includes](#what-the-interface-includes) is below.
 - **Accounts**: sign-up with e-mail activation or approval by an administrator, two-factor sign-in,
   protection against password guessing (reCAPTCHA, hCaptcha, Turnstile or a built-in one) and
-  temporary guest links to single folders.
+  guest links to one folder or playlist, with an end date.
 - **Permission groups**: who sees which library, who may download, rate, share or edit tags, with
   limits on downloads and simultaneous streams.
 - **Library**: a nightly scan finds new, changed and renamed files; ratings and history follow a file
   under its new name.
-- **Operations**: a graphical installer for Windows, an installer for Debian 13, updates that go back
-  by themselves when the new version does not answer, and an [encrypted backup](docs/BACKUP.md).
+- **Operations**: a graphical installer for Windows, an installer for Debian 13, updates that copy the
+  database first, and an [encrypted backup](docs/BACKUP.md).
 
 The media folders are only ever read. Everything the server makes itself lives in its own folder.
 
@@ -74,7 +74,7 @@ you confirm. Neither touches your router or DNS: they tell you the exact values 
 | Start | `Install.cmd` (Polish: `Zainstaluj.cmd`) | `sudo bash zainstaluj-debian.sh --lang en` |
 | Rehearsal, no changes | `Install.cmd -DryRun` | add `--dry-run` |
 | Media folders | anywhere on local disks | outside `/home` and `/root`, for example `/srv/media`, readable by `www-data` |
-| Full guide (Polish) | [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md) | [docs/INSTALL-DEBIAN.md](docs/INSTALL-DEBIAN.md) |
+| Full guide | [docs/INSTALL-WINDOWS.md](docs/INSTALL-WINDOWS.md) | [docs/INSTALL-DEBIAN.md](docs/INSTALL-DEBIAN.md) |
 
 Python, FFmpeg and Debian's packages are added by the installers when they are missing. On Windows,
 the account that approves the administrator prompt owns the installation.
@@ -89,7 +89,7 @@ the account that approves the administrator prompt owns the installation.
 | **Through a VPS** | everyone, at your domain; your home address stays hidden | a domain, a rented VPS with Debian or Ubuntu, port 443 forwarded on the home router |
 
 The installer prepares the VPS too: over SSH on Debian, or with a folder of files and one script. More
-in [docs/PUBLIC-EXPOSURE.md](docs/PUBLIC-EXPOSURE.md) (Polish).
+in [docs/PUBLIC-EXPOSURE.md](docs/PUBLIC-EXPOSURE.md).
 
 ### From a clone
 
@@ -111,15 +111,16 @@ update, repair or uninstall. On Debian add `--reconfigure`, `--uninstall` or `--
 lists the rest. Your films and music are never touched.
 
 - **Update**: start the installer from a newer archive, or `git pull` and start it from the clone. It
-  copies the database first, and returns to the previous version when the new one does not answer.
+  copies the database first. On Debian a release that does not answer is replaced by the previous one;
+  on Windows an update that was interrupted is finished by starting the wizard again.
 - **Forgotten password**: `media-server account-password --username NAME`. How to start such commands
   on each system: [docs/COMMANDS.md](docs/COMMANDS.md).
-- **Backup**: [docs/BACKUP.md](docs/BACKUP.md) (Polish). One command makes an encrypted copy of the
+- **Backup**: [docs/BACKUP.md](docs/BACKUP.md). One command makes an encrypted copy of the
   settings, the keys and the database.
 
 ### By hand
 
-Both guides describe the same steps as commands: *Instalacja ręczna*. Registration is off at first,
+Both guides describe the same steps as commands: *By hand*. Registration is off at first,
 so after an installation by hand create the first account yourself:
 
 | Windows, in the server's folder | Debian |
@@ -135,7 +136,7 @@ screens, VSG+ and the project's own versions of Cthugha). Favourites gather pres
 
 Collections that may not be passed on are not here: Winamp AVS packs, further MilkDrop packs and
 their textures, Shadertoy shaders, Font Awesome Pro. Put your own copies in `frontend/vendor/` before
-building; [docs/FRONTEND.md](docs/FRONTEND.md) describes the layout. *Shaders* appears only then, and
+building; [docs/VENDOR.md](docs/VENDOR.md) describes the layout. *Shaders* appears only then, and
 AVS gets its preset packs. Such files must never go into a public repository.
 
 ## How it works
@@ -145,7 +146,7 @@ long film never blocks a PHP worker. TypeScript draws the interface. Apache stan
 three. More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 **Requirements**: Python 3.11 to 3.14; PHP 8.1 or newer with `pdo_mysql`, `openssl`, `mbstring`,
-`curl` and SimpleXML; MySQL 8.0.19 or newer, or MariaDB 10.5.2 or newer; Apache 2.4. FFmpeg is needed
+`curl` and `xmlreader`; MySQL 8.0.19 or newer, or MariaDB 10.5.2 or newer; Apache 2.4. FFmpeg is needed
 for the compatibility mode, thumbnails and subtitles. The installers check all of this.
 
 ## Documentation
@@ -153,8 +154,8 @@ for the compatibility mode, thumbnails and subtitles. The installers check all o
 | | |
 |---|---|
 | Installing | [Windows](docs/INSTALL-WINDOWS.md), [Debian](docs/INSTALL-DEBIAN.md), [ways of access](docs/PUBLIC-EXPOSURE.md) |
-| Using and keeping it | [commands](docs/COMMANDS.md), [backup](docs/BACKUP.md), [changes](docs/CHANGELOG.md) |
-| Developing | [architecture](docs/ARCHITECTURE.md), [interface](docs/FRONTEND.md), [catalogue worker](docs/CATALOG-WORKER.md), [releasing](docs/RELEASE.md) (in the repository only) |
+| Using and keeping it | [commands](docs/COMMANDS.md), [backup](docs/BACKUP.md), [own presets, textures and icons](docs/VENDOR.md), [changes](docs/CHANGELOG.md) |
+| Developing | [start here](docs/DEVELOPMENT.md), [architecture](docs/ARCHITECTURE.md), [interface](docs/FRONTEND.md), [visualisers](docs/VISUALIZERS.md), [scanning](docs/CATALOG-WORKER.md), [subtitles](docs/SUBTITLES.md), [releasing](docs/RELEASE.md) (in the repository only) |
 | Security | [what protects the server and how to report a hole](SECURITY.md) |
 
 ## Licence

@@ -1,7 +1,7 @@
 import { el } from "../dom";
 import { formatBytes, formatClock } from "../format";
 import { icon } from "../icons";
-import { t, tn } from "../i18n";
+import { currentLocale, t, tn } from "../i18n";
 import { resolutionBadge } from "../library-labels";
 import { containerLabel } from "../media-labels";
 import type { MediaItem, MediaProbeDetails, MediaProbeTrack } from "../types";
@@ -19,7 +19,7 @@ function row(label: string, facts: Fact[], className = "viewer__technical-row"):
 
 const trackCount = (count: number): string => tn(count, { one: "{count} ścieżka", few: "{count} ścieżki", many: "{count} ścieżek" });
 const channelCount = (count: number): string => tn(count, { one: "{count} kanał", few: "{count} kanały", many: "{count} kanałów" });
-const megabits = (bits?: number): Fact => typeof bits === "number" && bits > 0 && `${(bits / 1_000_000).toFixed(1)} Mb/s`;
+const megabits = (bits?: number): Fact => typeof bits === "number" && bits > 0 && `${(bits / 1_000_000).toLocaleString(currentLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} Mb/s`;
 const languages = (tracks: MediaProbeTrack[]): string[] => [...new Set(tracks.flatMap(({ language }) => language ? [languageName(language)] : []))];
 
 /** What the catalogue knows about the file, from the ffprobe pass. */
@@ -27,6 +27,7 @@ export function technicalDetails(item: MediaItem): HTMLElement | null {
   const probe = item.probe;
   if (!probe) return null;
   const seconds = (item.duration_ms ?? 0) / 1000;
+  const average = seconds > 0 && megabits(((item.size_bytes ?? 0) * 8) / seconds);
   const sound = splitTracks(probe.audio_tracks, soundFallback(probe), t("Dźwięk"), true);
   const subtitles = splitTracks(probe.subtitle_tracks, subtitleFallback(probe), t("Napisy"), false);
   const open = [
@@ -35,7 +36,7 @@ export function technicalDetails(item: MediaItem): HTMLElement | null {
       item.size_bytes ? formatBytes(item.size_bytes) : null,
       seconds > 0 ? formatClock(seconds) : null,
       // The declared bitrate when the file carries one, otherwise the honest average from size and length.
-      megabits(probe.bitrate) || averageBitrate(item.size_bytes, seconds),
+      megabits(probe.bitrate) || (average && `~${average}`),
       item.mime_type
     ]),
     row(t("Obraz"), [
@@ -140,9 +141,4 @@ function aspectRatio(item: MediaItem): string | null {
   ];
   const match = named.find(([value]) => Math.abs(ratio - value) < 0.02);
   return match ? match[1] : `${ratio.toFixed(2)}:1`;
-}
-
-function averageBitrate(sizeBytes: number | null, seconds: number): string | null {
-  if (!sizeBytes || seconds <= 0) return null;
-  return `~${((sizeBytes * 8) / seconds / 1_000_000).toFixed(1)} Mb/s`;
 }

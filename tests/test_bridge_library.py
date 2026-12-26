@@ -7,6 +7,7 @@ an accent (the column's collation calls them equal).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import unicodedata
 
@@ -374,6 +375,18 @@ def test_search_finds_a_file_by_name_path_tags_and_corrected_tags(bridge_db, bri
         assert sorted(result[query]["items"]) == paths, query
         assert result[query]["queue"] == len(paths), query
     assert loose > 0
+
+
+def test_a_track_comes_with_how_loud_it_is(bridge_db, bridge_library, bridge_php) -> None:
+    """The file's own word stands before what was measured (loudness.py), and nothing is said of a track nobody knows it of."""
+    _library(bridge_db, bridge_library)
+    bridge_db.tag("Loose.mp3", metadata_json=json.dumps({"audio": {"gain": -7.5}}), loudness_gain=3)
+    bridge_db.tag("Cafe/01 - Plain.mp3", loudness_gain=-11.25)
+    result = bridge_php.run(SETUP + r"""
+    $gains = static fn (array $items): array => array_map(static fn (array $item): ?float => $item['gain'], $items);
+    out([$gains($browser->browse($me, 'music', null, 'loose')['items']), $gains($browser->queue($me, 'music', CAFE)['items']), $gains($browser->queue($me, 'music', CAFE2)['items'])]);
+    """.replace("CAFE2", str(bridge_db.directory_id("Café", "music"))).replace("CAFE", str(bridge_db.directory_id("Cafe", "music"))))
+    assert result == [[-7.5], [-11.25], [None]]
 
 
 def test_a_search_says_how_much_it_found_however_it_is_paged(bridge_db, bridge_library, bridge_php) -> None:
@@ -747,3 +760,24 @@ def test_one_title_is_found_by_its_number_in_its_own_library(bridge_db, bridge_l
     bridge_db.execute("UPDATE media_items SET deleted_at = CURRENT_TIMESTAMP(6) WHERE id = %s", (song,))
     gone = bridge_php.run(SETUP + f"out(attempt(static fn () => $browser->card($me, 'music', {song})));")
     assert gone["ok"] is False and gone["message"] == "Tej pozycji nie ma już w bibliotece."
+
+
+def test_an_archive_says_whether_there_is_nothing_or_too_much(bridge_db, bridge_library, bridge_php) -> None:
+    """Every refusal said "empty or over the limit", and a small folder was cut into parts because the server was away."""
+    _library(bridge_db, bridge_library)
+    empty = bridge_db.insert("media_directories", root_id=bridge_db.value("SELECT id FROM media_roots WHERE slug = 'music'"), relative_path="Empty", name="Empty",
+                             path_hash=hashlib.sha256(b"Empty").digest(), depth=1)
+    answers = bridge_php.run(SETUP + r"""
+    $actions = new CatalogActions($db);
+    $list = $actions->createCollection($me, ['name' => 'Empty', 'media_kind' => 'music'])['id'];
+    $smart = $actions->createCollection($me, ['name' => 'Whole', 'media_kind' => 'music', 'rules' => ['favorite' => 'no']])['id'];
+    $said = static fn (callable $ask): string => attempt($ask)['message'] ?? 'an archive';
+    out([
+        [$said(fn () => $browser->archiveItemIds('music', EMPTY)), $said(fn () => $browser->archiveSearchItemIds('music', TOP, 'nothing at all')),
+         $said(fn () => $browser->archiveSearchItemIds('music', TOP, '', ['format' => 'opus'])), $said(fn () => $actions->archiveCollectionItemIds($me, $list))],
+        [$said(fn () => $browser->archiveItemIds('music', TOP, 1)), $said(fn () => $browser->archiveSearchItemIds('music', TOP, 'mp3', [], 1)),
+         $said(fn () => $browser->archiveSearchItemIds('music', TOP, '', ['format' => 'mp3'], 1)), $said(fn () => $actions->archiveCollectionItemIds($me, $smart, 1))],
+    ]);
+    """.replace("EMPTY", str(empty)).replace("TOP", str(bridge_db.directory_id("", "music"))))
+    assert set(answers[0]) == {"Nie ma tu plików do pobrania."}
+    assert set(answers[1]) == {"Jedno archiwum mieści najwyżej 1000 plików. Pobierz mniejszą część."}

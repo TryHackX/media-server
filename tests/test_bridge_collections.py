@@ -7,9 +7,13 @@ mentions, so each rule is checked through all five.
 """
 from __future__ import annotations
 
+import base64
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from test_bridge_accounts import _png
 
 MUSIC = [
     "Abba/Arrival/01 - Dancing Queen.mp3",
@@ -143,12 +147,17 @@ RULES = {
 def test_a_rule_reads_the_same_through_every_door(catalogue, bridge_php, name: str) -> None:
     rules, expected = RULES[name]
     result = bridge_php.run(SETUP + r"""
-    $created = $actions->createCollection($me, ['name' => 'Smart', 'media_kind' => 'music',
-        'rules' => json_decode('RULES', true) ?: (object) []]);
-    out(readings($actions, $me, $created['id']));
-    """.replace("(object) []", "['favorite' => 'any']").replace("RULES", json.dumps(rules)))
+    $rules = json_decode('RULES', true) ?: ['favorite' => 'any'];
+    $created = $actions->createCollection($me, ['name' => 'Smart', 'media_kind' => 'music', 'rules' => $rules]);
+    $changed = $actions->createCollection($me, ['name' => 'Changed', 'media_kind' => 'music', 'rules' => ['query' => 'nothing like it']])['id'];
+    $actions->updateCollection($me, ['collection_id' => $changed, 'rules' => $rules]);
+    out(readings($actions, $me, $created['id']) + [
+        'counted' => $actions->countByRules($me, ['media_kind' => 'music', 'rules' => $rules]), 'changed' => readings($actions, $me, $changed)['paths'],
+    ]);
+    """.replace("RULES", json.dumps(rules)))
     assert sorted(result["paths"]) == sorted(expected)
     assert result["total"] == len(expected)
+    assert result["counted"] == {"count": len(expected)} and result["changed"] == result["paths"]
     assert result["listed_count"] == len(expected)
     assert result["guest_total"] == len(expected)
     expected_ids = sorted(catalogue.item_id(path) for path in expected)
@@ -156,6 +165,25 @@ def test_a_rule_reads_the_same_through_every_door(catalogue, bridge_php, name: s
     assert sorted(result["covers"]) == expected_ids[:16]
     plays = {"Abba/Arrival/01 - Dancing Queen.mp3": 3, "Abba/Arrival/02 - Money.mp3": 3, "Queen/02 - Radio Ga Ga.mp3": 5}
     assert result["plays"] == sum(plays.get(path, 0) for path in expected)
+
+
+def test_rules_are_changed_as_strictly_as_they_are_made(catalogue, bridge_php) -> None:
+    result = bridge_php.run(SETUP + r"""
+    $make = static fn (LegacyIdentity $who, string $name, ?array $rules): int => $actions->createCollection($who, ['name' => $name, 'media_kind' => 'music', 'rules' => $rules])['id'];
+    $change = static fn (int $list, mixed $rules): string => attempt(fn () => $actions->updateCollection($me, ['collection_id' => $list, 'rules' => $rules]))['message'];
+    $smart = $make($me, 'Smart', ['favorite' => 'yes']);
+    out([
+        'backwards' => $change($smart, ['min_rating' => 4, 'max_rating' => 2]),
+        'none' => $change($smart, null),
+        'by hand' => $change($make($me, 'Picked', null), ['favorite' => 'yes']),
+        'of others' => $change($make($other, 'Hers', ['favorite' => 'yes']), ['favorite' => 'no']),
+        'kept' => array_column($actions->collections($me, 'music'), 'rules', 'name')['Smart']['favorite'],
+    ]);
+    """)
+    assert result == {
+        "backwards": "Minimalna wartość nie może przekraczać maksymalnej.", "none": "Nieprawidłowe reguły playlisty.",
+        "by hand": "Nieprawidłowe reguły playlisty.", "of others": "Kolekcja nie istnieje.", "kept": "yes",
+    }
 
 
 def test_film_rules_by_year_and_genre(catalogue, bridge_php) -> None:
@@ -178,13 +206,13 @@ def test_a_hand_made_list_keeps_its_order_and_its_statistics(catalogue, bridge_p
                                                 "Cafe/01 - Plain.mp3")]
     result = bridge_php.run(SETUP + r"""
     $id = $actions->createCollection($me, ['name' => 'Mine', 'media_kind' => 'music'])['id'];
-    foreach (IDS as $item) { $actions->setCollectionItem($me, ['collection_id' => $id, 'media_item_id' => $item]); }
+    foreach (IDS as $item) { $actions->setCollectionItems($me, ['collection_id' => $id, 'media_item_id' => $item]); }
     $first = readings($actions, $me, $id);
-    $actions->setCollectionItem($me, ['collection_id' => $id, 'media_item_id' => IDS[1], 'included' => false]);
+    $actions->setCollectionItems($me, ['collection_id' => $id, 'media_item_id' => IDS[1], 'included' => false]);
     $by_added = array_column($actions->collectionPage($me, $id, 1, 100, '', 0, 'added_desc')['items'], 'id');
     out(['first' => $first, 'after_removal' => readings($actions, $me, $id)['paths'], 'by_added' => $by_added,
-         'film_refused' => attempt(fn () => $actions->setCollectionItem($me, ['collection_id' => $id, 'media_item_id' => FILM])),
-         'smart_refused' => attempt(fn () => $actions->setCollectionItem($me, [
+         'film_refused' => attempt(fn () => $actions->setCollectionItems($me, ['collection_id' => $id, 'media_item_id' => FILM])),
+         'smart_refused' => attempt(fn () => $actions->setCollectionItems($me, [
              'collection_id' => $actions->createCollection($me, ['name' => 'S', 'media_kind' => 'music', 'rules' => ['favorite' => 'yes']])['id'],
              'media_item_id' => IDS[0]]))]);
     """.replace("IDS", json.dumps(ids)).replace("FILM", str(catalogue.item_id("Alien (1979).mkv"))))
@@ -234,14 +262,14 @@ def test_who_may_read_and_change_a_list(catalogue, bridge_php) -> None:
         'other_lists_others' => $names($actions->collections($other, null, 'others')),
         'other_lists_mine' => $names($actions->collections($other, null, 'mine')),
         'other_changes_shared' => attempt(fn () => $actions->updateCollection($other, ['collection_id' => $shared, 'name' => 'Stolen'])),
-        'other_adds_to_shared' => attempt(fn () => $actions->setCollectionItem($other, ['collection_id' => $shared, 'media_item_id' => ITEM])),
+        'other_adds_to_shared' => attempt(fn () => $actions->setCollectionItems($other, ['collection_id' => $shared, 'media_item_id' => ITEM])),
         'other_deletes_shared' => attempt(fn () => $actions->deleteCollection($other, ['collection_id' => $shared])),
         'nolists_creates' => attempt(fn () => $actions->createCollection($nolists, ['name' => 'Nope', 'media_kind' => 'music'])),
         'nolists_browses_others' => attempt(fn () => $actions->collections($nolists, null, 'others')),
         'musiconly_lists_others' => $names($actions->collections($musiconly, null, 'others')),
         'musiconly_reads_films' => attempt(fn () => $actions->collectionPage($musiconly, $films)),
         'musiconly_film_archive' => attempt(fn () => $actions->archiveCollectionItemIds($musiconly, $films)),
-        'musiconly_makes_film_list' => attempt(fn () => $actions->createCollection($musiconly, ['name' => 'F', 'media_kind' => 'movies'])),
+        'musiconly_makes_film_list' => attempt(fn () => $actions->createCollection($musiconly, ['name' => 'Filmy', 'media_kind' => 'movies'])),
         'owner_lists' => $names($actions->collections($me, null, 'mine', 'all', true, 'name_asc')),
     ]);
     """.replace("ITEM", str(catalogue.item_id("Cafe/01 - Plain.mp3"))))
@@ -257,7 +285,149 @@ def test_who_may_read_and_change_a_list(catalogue, bridge_php) -> None:
     assert result["musiconly_lists_others"] == ["Shared"]
     assert result["musiconly_reads_films"]["error"] == "BridgeAuthorizationException"
     assert result["musiconly_film_archive"]["error"] == "BridgeAuthorizationException"
+    # Such a list was made, kept its name taken, and could be neither seen nor thrown away.
+    assert result["musiconly_makes_film_list"]["error"] == "BridgeAuthorizationException"
     assert result["owner_lists"] == ["Films", "Private", "Shared"]
+
+
+def test_a_rule_of_words_collects_what_a_search_for_them_finds(catalogue, bridge_library, bridge_php) -> None:
+    """The same words found a file in the search and nothing in a list: a dash between them was enough."""
+    bridge_library.scan("music", "music", ["Mix/104-atomic_kitten-you_are.mp3", "Mix/Queen - Bohemian Rhapsody.mp3", "Mix/Miłość.mp3"])
+    catalogue.tag("Queen/02 - Radio Ga Ga.mp3", artist="Freddie", metadata_json=json.dumps({"audio": {"genre": "Rock", "year": "1984"}}))
+    queries = ["Queen Bohemian", "bohemian queen", "104 atomic kitten", "Freddie radio", "rock 1984", "milosc", "nothing at all", "- _"]
+    result = bridge_php.run(SETUP + r"""
+    $browser = new LibraryBrowser($db);
+    $answers = [];
+    foreach (json_decode(QUERIES, true) as $place => $query) {
+        $list = $actions->createCollection($me, ['name' => "Words {$place}", 'media_kind' => 'music', 'rules' => ['query' => $query]])['id'];
+        $paths = static function (array $items): array { $paths = array_column($items, 'relative_path'); sort($paths); return $paths; };
+        $answers[] = [$paths($actions->collectionPage($me, $list)['items']), $paths($browser->browse($me, 'music', null, $query, 1, 100)['items'])];
+    }
+    out($answers);
+    """.replace("QUERIES", "'" + json.dumps(queries) + "'"))
+    for query, (listed, found) in zip(queries, result, strict=True):
+        assert listed == found and (listed != []) == (query != "nothing at all"), query
+
+
+@pytest.mark.parametrize(("name", "rules", "expected"), [
+    ("my rating", {"rating_scope": "own", "min_user_rating": 5}, ["Abba/Arrival/01 - Dancing Queen.mp3"]),
+    ("my hearts", {"favorite": "yes"}, ["Abba/Arrival/01 - Dancing Queen.mp3", "Queen/01 - Bohemian.mp3"]),
+    ("without my heart", {"favorite": "no"}, ["Abba/Arrival/02 - Money.mp3", "Abba/Gold/01 - Waterloo.mp3", "Cafe/01 - Plain.mp3", "Queen/02 - Radio Ga Ga.mp3"]),
+    ("rated by me", {"rating_status": "rated"}, ["Abba/Arrival/01 - Dancing Queen.mp3", "Abba/Gold/01 - Waterloo.mp3", "Cafe/01 - Plain.mp3"]),
+    ("not rated by me", {"rating_status": "unrated"}, ["Abba/Arrival/02 - Money.mp3", "Queen/01 - Bohemian.mp3", "Queen/02 - Radio Ga Ga.mp3"]),
+    ("my plays", {"play_scope": "own", "min_plays": 1}, ["Abba/Arrival/01 - Dancing Queen.mp3", "Abba/Arrival/02 - Money.mp3"]),
+    ("played by others", {"play_scope": "others", "min_plays": 1}, ["Abba/Arrival/02 - Money.mp3", "Queen/02 - Radio Ga Ga.mp3"]),
+    ("my dates", {"date_scope": "own", "played_from": "2026-10-02"}, ["Abba/Arrival/02 - Money.mp3"]),
+    ("dates of others", {"date_scope": "others", "played_from": "2026-11-06"}, ["Queen/02 - Radio Ga Ga.mp3"]),
+])
+def test_a_shared_list_shows_everybody_what_its_author_put_on_it(catalogue, bridge_php, name: str, rules: dict, expected: list[str]) -> None:
+    """Shared as "my best", it showed whoever opened it their own best under the author's name, and most of them nothing."""
+    result = bridge_php.run(SETUP + r"""
+    $list = $actions->createCollection($me, ['name' => 'Shared rules', 'media_kind' => 'music', 'rules' => json_decode(RULES, true)])['id'];
+    $actions->setCollectionShared($me, ['collection_id' => $list, 'shared' => true]);
+    $stars = static fn (LegacyIdentity $who): array => array_column($actions->collectionPage($who, $list)['items'], 'rating', 'relative_path');
+    out(['author' => readings($actions, $me, $list), 'reader' => readings($actions, $other, $list), 'stars' => $stars($other)]);
+    """.replace("RULES", "'" + json.dumps(rules) + "'"))
+    for who in ("author", "reader"):
+        read = result[who]
+        assert sorted(read["paths"]) == expected and read["paths"] == result["author"]["paths"], f"{name}: {who}"
+        assert read["total"] == read["listed_count"] == len(read["archive"]) == read["guest_total"] == len(expected), f"{name}: {who}"
+    # The stars on the cards stay the reader's own.
+    own = {"Abba/Arrival/01 - Dancing Queen.mp3": 4}
+    assert result["stars"] == {path: own.get(path) for path in expected}
+
+
+def test_an_item_moves_past_one_that_is_not_shown(catalogue, bridge_php) -> None:
+    """The file of the middle one was away: "up" changed places with it, the page showed a new order, and the next visit the old one."""
+    first, second, last = (catalogue.item_id(path) for path in ("Abba/Gold/01 - Waterloo.mp3", "Abba/Arrival/02 - Money.mp3", "Queen/01 - Bohemian.mp3"))
+    result = bridge_php.run(SETUP + r"""
+    $list = $actions->createCollection($me, ['name' => 'Four', 'media_kind' => 'music'])['id'];
+    foreach ([FIRST, SECOND, HIDDEN, LAST] as $item) { $actions->setCollectionItems($me, ['collection_id' => $list, 'media_item_id' => $item, 'included' => true]); }
+    $db->exec('UPDATE media_items SET deleted_at = CURRENT_TIMESTAMP(6) WHERE id = HIDDEN');
+    $order = static fn (): array => array_column($actions->collectionPage($me, $list)['items'], 'id');
+    $move = static fn (int $item, string $way): ?int => $actions->moveCollectionItem($me, ['collection_id' => $list, 'media_item_id' => $item, 'direction' => $way])['neighbour_id'];
+    out([$move(LAST, 'up'), $order(), $move(FIRST, 'up'), $move(SECOND, 'down'), $order(), $move(FIRST, 'down'), $order(),
+         attempt(fn () => $actions->moveCollectionItem($other, ['collection_id' => $list, 'media_item_id' => FIRST, 'direction' => 'up']))['error']]);
+    """.replace("FIRST", str(first)).replace("SECOND", str(second)).replace("HIDDEN", str(catalogue.item_id("Cafe/01 - Plain.mp3"))).replace("LAST", str(last)))
+    assert result == [second, [first, last, second], None, None, [first, last, second], last, [last, first, second], "CatalogItemNotFoundException"]
+
+
+def test_ones_own_list_can_always_be_hidden_and_thrown_away(catalogue, bridge_php) -> None:
+    """A group that lost the right to share left its members' lists in public, and gave them no way back."""
+    group = catalogue.group("sharers", can_access_music=1, can_create_collections=1, can_share=1)
+    catalogue.user("sharer", group=group)
+    result = bridge_php.run(SETUP + r"""
+    $list = $actions->createCollection(identity($db, 'sharer'), ['name' => 'Mine', 'media_kind' => 'music'])['id'];
+    $share = static fn (bool $shared): array => attempt(fn () => (new CatalogActions($db))->setCollectionShared(identity($db, 'sharer'), ['collection_id' => $list, 'shared' => $shared]));
+    $answers = [$share(true)['ok']];
+    $db->exec('UPDATE permission_groups SET can_share = 0, can_create_collections = 0 WHERE id = GROUP');
+    $answers[] = $share(true)['error'];
+    $answers[] = $share(false)['ok'];
+    $answers[] = (int) $db->query("SELECT is_shared FROM user_collections WHERE id = {$list}")->fetchColumn();
+    $answers[] = attempt(fn () => (new CatalogActions($db))->deleteCollection($other, ['collection_id' => $list]))['error'];
+    $answers[] = attempt(fn () => (new CatalogActions($db))->deleteCollection(identity($db, 'sharer'), ['collection_id' => $list]))['ok'];
+    out($answers);
+    """.replace("GROUP", str(group)))
+    assert result == [True, "BridgeAuthorizationException", True, 0, "CatalogItemNotFoundException", True]
+
+
+def test_a_list_that_changed_moves_up_and_one_that_did_not_stays(catalogue, bridge_php) -> None:
+    result = bridge_php.run(SETUP + r"""
+    $list = $actions->createCollection($me, ['name' => 'Dated', 'media_kind' => 'music'])['id'];
+    $changed = static function (callable $work) use ($db, $list): bool {
+        $db->exec("UPDATE user_collections SET updated_at = '2026-01-01 00:00:00' WHERE id = {$list}");
+        $work();
+        return $db->query("SELECT updated_at > '2026-01-02' FROM user_collections WHERE id = {$list}")->fetchColumn() == 1;
+    };
+    $set = static fn (bool $included) => $actions->setCollectionItems($me, ['collection_id' => $list, 'media_item_id' => ITEM, 'included' => $included]);
+    $picture = PICTURE;
+    out([$changed(fn () => $set(true)), $changed(fn () => $set(true)), $changed(fn () => $set(false)), $changed(fn () => $set(false)),
+         $changed(fn () => $actions->saveCollectionArtwork($me, ['collection_id' => $list, 'data_url' => $picture])),
+         $changed(fn () => $actions->saveCollectionArtwork($me, ['collection_id' => $list, 'data_url' => null]))]);
+    """.replace("ITEM", str(catalogue.item_id("Cafe/01 - Plain.mp3"))).replace("PICTURE", "'data:image/png;base64," + base64.b64encode(_png()).decode() + "'"))
+    assert result == [True, False, True, False, True, True]
+
+
+def test_lists_are_ordered_as_a_polish_reader_orders_them(catalogue, bridge_php) -> None:
+    names = ["Zimowe", "łagodne", "Lato", "Ściana", "Lista 10", "Lista 2", "Żaglowe", "Szanty", "Źródła", "Ćwiczenia", "Cisza", "Dom"]
+    result = bridge_php.run(SETUP + r"""
+    foreach (json_decode(NAMES, true) as $name) { $actions->createCollection($me, ['name' => $name, 'media_kind' => 'music']); }
+    $by = static fn (string $sort): array => array_column($actions->collections($me, null, 'mine', 'all', true, $sort, null, false), 'name');
+    out([$by('name_asc'), $by('name_desc')]);
+    """.replace("NAMES", "'" + json.dumps(names) + "'"))
+    expected = ["Cisza", "Ćwiczenia", "Dom", "Lato", "Lista 2", "Lista 10", "łagodne", "Szanty", "Ściana", "Zimowe", "Źródła", "Żaglowe"]
+    assert result == [expected, expected[::-1]]
+
+
+def test_two_presses_at_the_same_moment_are_both_kept(bridge_db, bridge_library, bridge_php) -> None:
+    """On a weak connection several presses arrive together; the database gave one of each pair up, and the page said it had failed."""
+    bridge_library.scan("music", "music", [f"Album/{number:03}.mp3" for number in range(100)])
+    bridge_db.user("listener")
+    bridge_db.user("other")
+    items = [int(row["id"]) for row in bridge_db.rows("SELECT id FROM media_items ORDER BY id")]
+    lists = bridge_php.run(SETUP + """
+    out(array_map(fn (int $n): int => $actions->createCollection($me, ['name' => "List {$n}", 'media_kind' => 'music'])['id'], range(1, 40)));
+    """)
+    start = time.time() + 1.5
+    script = SETUP + r"""
+    $items = ITEMS; $lists = LISTS;
+    $wait = static function (float $until): void { while (microtime(true) < $until) { usleep(50); } };
+    $failed = 0;
+    // A star and a heart for one track, then hearts for two neighbours, then two tracks for one list.
+    for ($i = 0; $i < 40; $i++) {
+        $wait(START + $i * 0.03);
+        try { $actions->rate($me, ['media_item_id' => $items[$i]] + (WHO === 0 ? ['rating' => 4] : ['favorite' => true])); } catch (Throwable) { $failed++; }
+        try { $actions->rate($me, ['media_item_id' => $items[50 + (($i * 2 + WHO) % 50)], 'favorite' => true]); } catch (Throwable) { $failed++; }
+        try { $actions->setCollectionItems($me, ['collection_id' => $lists[$i], 'media_item_id' => $items[WHO], 'included' => true]); } catch (Throwable) { $failed++; }
+    }
+    out($failed);
+    """.replace("ITEMS", json.dumps(items)).replace("LISTS", json.dumps(lists)).replace("START", repr(start))
+    with ThreadPoolExecutor(2) as two:
+        assert list(two.map(lambda who: bridge_php.run(script.replace("WHO", str(who))), (0, 1))) == [0, 0]
+    marks = bridge_db.rows("SELECT rating, favorite FROM user_ratings WHERE media_item_id <= %s ORDER BY media_item_id", (items[39],))
+    assert len(marks) == 40 and all((float(row["rating"] or 0), row["favorite"]) == (4.0, 1) for row in marks)
+    places = bridge_db.rows("SELECT collection_id, COUNT(*) AS n, COUNT(DISTINCT position) AS places FROM user_collection_items GROUP BY collection_id")
+    assert len(places) == 40 and all((row["n"], row["places"]) == (2, 2) for row in places)
 
 
 def test_a_second_list_of_the_same_name_is_refused_in_words(catalogue, bridge_php) -> None:
@@ -292,7 +462,7 @@ def test_a_film_on_a_playlist_carries_the_same_details_as_in_the_library(catalog
     result = bridge_php.run(SETUP + r"""
     $browser = new LibraryBrowser($db);
     $id = $actions->createCollection($me, ['name' => 'Films', 'media_kind' => 'movies'])['id'];
-    $actions->setCollectionItem($me, ['collection_id' => $id, 'media_item_id' => FILM]);
+    $actions->setCollectionItems($me, ['collection_id' => $id, 'media_item_id' => FILM]);
     $onList = $actions->collectionPage($me, $id)['items'][0];
     $inLibrary = array_values(array_filter($browser->browse($me, 'movies', null)['items'], static fn (array $i): bool => $i['id'] === FILM))[0];
     out(['same' => $onList === $inLibrary, 'probe' => $onList['probe']]);

@@ -1,6 +1,6 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import * as THREE from 'three';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 const vertexShader = `
@@ -115,7 +115,7 @@ function rotateAroundAxis(v: THREE.Vector3, angle: number): THREE.Vector3 {
   );
 }
 
-const Shambhala: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const Shambhala: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   let DPR = Math.min(dpr, 1.0) * 0.6;
 
   const renderer = createRenderer(container, w, h, DPR, { antialias: false });
@@ -159,6 +159,8 @@ const Shambhala: VisualizerFactory = ({ container, width: w, height: h, dpr }) =
   let smoothedMids = 0;
   let smoothedHighs = 0;
   let phaseDrift = 0;
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(width, height, d) {

@@ -126,8 +126,7 @@ function everyMap(sim: GeissSim, frame: number): void {
 
 // The expected values are what Ryan Geiss's own code gives for the same input: main.cpp,
 // proc_map.cpp (its self-modifying asm), Effects.h and video.h compiled with MSVC for 32-bit
-// x86, DirectDraw and Winamp replaced by a headless host, rand() seeded, the clock at 60 fps
-// (the reference harness and its comparison runs are described in docs/FRONTEND.md).
+// x86, DirectDraw and Winamp replaced by a headless host, rand() seeded, the clock at 60 fps.
 test("Geiss (Winamp) draws the original's frames bit for bit: every map, waveform and effect", () => {
   assert.deepEqual(run(384, 240, 5, 300, 60, everyMap), ["0x71c51c98", "0xd845b345", "0x461e1403", "0xde52fe13", "0x90424e1f"]);
 });

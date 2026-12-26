@@ -4,9 +4,9 @@
 # One entry per line: [key]='text'. %s is a place for a value (in the order the
 # code gives them), %% is a percent sign, \n is a new line. A text with an
 # apostrophe stands in double quotes - then it must not contain $ ` " or \ other
-# than \n. Every key must exist in pl.sh too (tests/test_debian_installer.py checks).
+# than \n. Every key must exist in pl.sh too (tests/test_debian_texts.py checks).
 MSG=(
-    [help.text]='TryHackX Media Server: the installer for Debian 13\n\n  sudo bash zainstaluj-debian.sh --lang en                      installation with questions; with a server already here: its settings\n       bash zainstaluj-debian.sh --lang en --dry-run            a rehearsal: the whole way, and nothing is changed\n  sudo bash zainstaluj-debian.sh --lang en --answers FILE       no questions, answers from a file (examples: installer/debian/examples)\n  sudo bash zainstaluj-debian.sh --lang en --reconfigure [WHAT] folders, access, admin, update, migrate or vps\n  sudo bash zainstaluj-debian.sh --lang en --rotate             a new certificate of the home server without a break (access through a VPS)\n  sudo bash zainstaluj-debian.sh --lang en --uninstall          removes what the installer set up; films and music are never touched\n  sudo bash zainstaluj-debian.sh --lang en --status             what is installed\n\n  --plain       questions without windows\n  --log FILE    where to keep the transcript\n\nStep by step (in Polish): docs/INSTALL-DEBIAN.md'
+    [help.text]='TryHackX Media Server: the installer for Debian 13\n\n  sudo bash zainstaluj-debian.sh --lang en                      installation with questions; with a server already here: its settings\n       bash zainstaluj-debian.sh --lang en --dry-run            a rehearsal: the whole way, and nothing is changed\n  sudo bash zainstaluj-debian.sh --lang en --answers FILE       no questions, answers from a file (examples: installer/debian/examples)\n  sudo bash zainstaluj-debian.sh --lang en --reconfigure [WHAT] folders, access, admin, update, migrate or vps\n  sudo bash zainstaluj-debian.sh --lang en --rotate             a new certificate of the home server without a break (access through a VPS)\n  sudo bash zainstaluj-debian.sh --lang en --uninstall          removes what the installer set up; films and music are never touched\n  sudo bash zainstaluj-debian.sh --lang en --status             what is installed\n\n  --plain       questions without windows\n  --log FILE    where to keep the transcript\n\nStep by step: docs/INSTALL-DEBIAN.md'
     [banner.title]='the Debian installer (version %s)'
     [banner.dry]='DRY RUN: nothing will be changed - every change is only described.'
     [banner.log]='Transcript: %s'
@@ -161,7 +161,7 @@ MSG=(
     [build.title]='Building the interface'
     [build.text]='This is a source clone (it has frontend/), not a release package. The interface is built from those sources at every installation and update, in the release folder - so it is the one of the code that was pulled, even when an older build lies in the clone.\n\nThe installer installs Node.js and npm from Debian packages (when they are missing) and builds the interface itself - it takes a few minutes and fetches dependencies from the internet.\n\n%s\n\nBuild it? (No = stop; download the release package.)'
     [build.packs]='The packs in frontend/vendor go into the interface: %s.'
-    [build.public]='frontend/vendor is empty: the public interface is built, without the private packs (docs/FRONTEND.md).'
+    [build.public]='frontend/vendor is empty: the public interface is built, without the private packs (docs/VENDOR.md).'
 
     [answers.invalid]='The answers file %s has errors:'
     [problems.title]='This cannot be done as given'

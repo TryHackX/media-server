@@ -1,28 +1,7 @@
-"""The answers of the Debian installer: read from a file or typed into the wizard, checked in one place.
+"""The answers of the Debian installer, typed or read from a file, checked in one place.
 
-``zainstaluj-debian.sh`` can be driven by a person (whiptail or plain prompts) or
-by a file (``--answers``). Either way the answers end up here as one nested
-structure, and this module is the only place that says what a valid one is — the
-interactive pages call the same check after every screen, so a file cannot
-describe an installation the wizard would refuse, and the other way round.
-
-A file is TOML (``*.toml``, the form the examples use, because it can carry
-comments) or JSON (``*.json``, the same keys — the form the Windows wizard's
-answer files use).
-
-Three rules a file has to live with:
-
-* **no passwords in it.** The administrator's password comes from
-  ``admin.password_file`` (a file only root can read) or from the environment
-  variable ``TRYHACKX_ADMIN_PASSWORD``; a literal ``password`` key is refused;
-* **unknown keys are errors**, not noise — a typo in ``vps_adresses`` must not
-  turn a private installation into a half-configured one;
-* **every problem is reported**, not only the first.
-
-Problems are data — ``{"code", "args"}`` — and are worded by the installer in the
-user's language (``installer/debian/lang/*.sh``, keys ``problem.<code>``).
-
-Standard library only.
+A file is TOML or JSON. It holds no password: that comes from ``admin.password_file`` or ``TRYHACKX_ADMIN_PASSWORD``.
+Unknown keys are errors, and every problem is reported at once, as ``{"code", "args"}`` worded by the installer.
 """
 from __future__ import annotations
 
@@ -46,8 +25,7 @@ VPS_RUN = ("manual", "ssh")
 LANGUAGES = ("pl", "en")
 ROLES = ("super_admin", "admin", "user")
 
-# How people write the four shapes. The canonical names are the ones the shared
-# Apache generator uses (``apacheconf.MODES``), so both installers mean the same.
+# How people write the four ways of access; the canonical names are ``apacheconf.MODES``.
 MODE_ALIASES: dict[str, str] = {
     "direct": "direct", "s": "direct", "standalone": "direct", "public": "direct",
     "samodzielny": "direct", "publiczny": "direct",
@@ -243,33 +221,8 @@ def _subnets(values: Sequence[Any], problems: list[Problem]) -> list[str]:
     return list(dict.fromkeys(result))
 
 
-def normalise(
-    raw: Mapping[str, Any],
-    *,
-    forbidden_folders: Mapping[str, Sequence[str]] | None = None,
-    interactive: bool = False,
-    password_in_environment: bool = False,
-) -> tuple[dict[str, Any], list[Problem]]:
-    """The answers with every field present and typed, and everything that is wrong with them.
-
-    ``interactive`` relaxes exactly two things a person settles on the spot: where
-    the administrator's password comes from (they type it), and the acceptance of
-    the Let's Encrypt terms (they are asked).
-    """
-    problems: list[Problem] = []
-    top = _Reader(raw, "", problems)
-
-    flow = top.text("flow", "install").lower()
-    if flow not in FLOWS:
-        problems.append(problem("answers.flow", flow))
-        flow = "install"
-    language = top.text("language", "pl").lower()
-    if language not in LANGUAGES:
-        problems.append(problem("answers.language", language))
-        language = "pl"
-
-    # ---- access -----------------------------------------------------------------------------
-    access_reader = _Reader(top.raw("access"), "access", problems)
+def _access(raw: Any, flow: str, interactive: bool, problems: list[Problem]) -> dict[str, Any]:
+    access_reader = _Reader(raw, "access", problems)
     mode_text = access_reader.text("mode", "local").lower()
     mode = MODE_ALIASES.get(mode_text)
     if mode is None or mode not in MODES:
@@ -335,9 +288,15 @@ def normalise(
                     problems.append(problem("answers.home_is_vps"))
     else:
         vps_addresses, home_address, allow_lan = [], "", False
+    return {
+        "mode": mode, "host_name": host_name, "certificate": certificate, "certificate_file": certificate_file, "key_file": key_file,
+        "acme_email": acme_email, "acme_agree_tos": acme_agree, "vps_addresses": vps_addresses, "home_address": home_address,
+        "allow_lan": allow_lan, "disable_existing_https": disable_existing_https, "regenerate_certificate": regenerate,
+    }
 
-    # ---- database ---------------------------------------------------------------------------
-    database_reader = _Reader(top.raw("database"), "database", problems)
+
+def _database(raw: Any, flow: str, problems: list[Problem]) -> dict[str, Any]:
+    database_reader = _Reader(raw, "database", problems)
     database_name = database_reader.text("name", "media_server")
     database_user = database_reader.text("user", "media_server")
     database_reader.done()
@@ -352,12 +311,12 @@ def normalise(
         problems.append(problem("answers.db_system", database_name))
     if flow == "install" and database_user.lower() in SYSTEM_ACCOUNTS:
         problems.append(problem("answers.db_account", database_user))
+    return {"name": database_name, "user": database_user}
 
-    # ---- folders ----------------------------------------------------------------------------
+
+def _folders(raw: Any, flow: str, forbidden: Mapping[str, Sequence[str]], problems: list[Problem]) -> list[dict[str, str]]:
     folders: list[dict[str, str]] = []
-    raw_folders = top.raw("folders")
-    if raw_folders is None or raw_folders == "":
-        raw_folders = []
+    raw_folders = [] if raw is None or raw == "" else raw
     if not isinstance(raw_folders, Sequence) or isinstance(raw_folders, str):
         problems.append(problem("answers.type", "folders", "list"))
         raw_folders = []
@@ -367,7 +326,7 @@ def normalise(
         kind = reader.text("kind").lower()
         identifier = reader.text("id").lower()
         reader.done()
-        clean, path_problems = check_folder_path(path, forbidden_folders or {})
+        clean, path_problems = check_folder_path(path, forbidden)
         problems.extend(path_problems)
         if kind not in naming.KINDS:
             problems.append(problem("answers.folder_kind", clean, kind or "?"))
@@ -382,9 +341,11 @@ def normalise(
         problems.append(problem("answers.folder_id_twice", identifier))
     if flow in {"install", "folders"} and not folders:
         problems.append(problem("answers.folders_required"))
+    return folders
 
-    # ---- administrator ----------------------------------------------------------------------
-    admin_reader = _Reader(top.raw("admin"), "admin", problems)
+
+def _admin(raw: Any, flow: str, needs_source: bool, problems: list[Problem]) -> dict[str, Any]:
+    admin_reader = _Reader(raw, "admin", problems)
     username = admin_reader.text("username")
     email = admin_reader.text("email")
     password_file = admin_reader.text("password_file")
@@ -396,7 +357,7 @@ def normalise(
     if flow in {"install", "admin"}:
         if _USERNAME.fullmatch(username) is None:
             problems.append(problem("answers.admin_username", username or "?"))
-        if not interactive and not password_file and not password_in_environment:
+        if needs_source and not password_file:
             problems.append(problem("answers.admin_password_source"))
     if email and (_EMAIL.fullmatch(email) is None or len(email) > 254):
         problems.append(problem("answers.admin_email", email))
@@ -406,9 +367,11 @@ def normalise(
         role = "super_admin"
     if password_file and not password_file.startswith("/"):
         problems.append(problem("answers.admin_password_file", password_file))
+    return {"username": username, "email": email, "password_file": password_file, "role": role}
 
-    # ---- firewall ---------------------------------------------------------------------------
-    firewall_reader = _Reader(top.raw("firewall"), "firewall", problems)
+
+def _firewall(raw: Any, problems: list[Problem]) -> dict[str, Any]:
+    firewall_reader = _Reader(raw, "firewall", problems)
     manage_firewall = firewall_reader.flag("manage", True)
     trust_lan = firewall_reader.flag("trust_lan", True)
     lan_subnets = _subnets(firewall_reader.items("lan_subnets"), problems)
@@ -420,9 +383,11 @@ def normalise(
         else:
             extra_ports.append(f"{int(match.group(1))}/{match.group(2)}")
     firewall_reader.done()
+    return {"manage": manage_firewall, "trust_lan": trust_lan, "lan_subnets": lan_subnets, "extra_ports": extra_ports}
 
-    # ---- options ----------------------------------------------------------------------------
-    options_reader = _Reader(top.raw("options"), "options", problems)
+
+def _options(raw: Any, mode: str, problems: list[Problem]) -> dict[str, Any]:
+    options_reader = _Reader(raw, "options", problems)
     options = {
         "fail2ban": options_reader.flag("fail2ban", mode == "direct"),
         "start_scan": options_reader.flag("start_scan", True),
@@ -433,12 +398,13 @@ def normalise(
     }
     options_reader.done()
     if mode != "direct":
-        # Behind a proxy every visitor arrives from the proxy's address: a ban on this
-        # machine would ban everybody at once. Without the internet there is nobody to ban.
+        # Behind a proxy every visitor arrives from the proxy's address: a ban here would ban everybody at once.
         options["fail2ban"] = False
+    return options
 
-    # ---- the VPS ----------------------------------------------------------------------------
-    vps_reader = _Reader(top.raw("vps"), "vps", problems)
+
+def _vps(raw: Any, flow: str, mode: str, interactive: bool, problems: list[Problem]) -> dict[str, Any]:
+    vps_reader = _Reader(raw, "vps", problems)
     run = vps_reader.text("run", "manual").lower()
     ssh_host = vps_reader.text("ssh_host")
     ssh_user = vps_reader.text("ssh_user", "root")
@@ -470,9 +436,14 @@ def normalise(
     if run == "ssh" and not interactive and not ssh_identity and mode == "vps" and flow in {"install", "access", "vps", "rotate"}:
         # Without a person there is nobody to type a password; a key is the only way in.
         problems.append(problem("answers.ssh_needs_key"))
+    return {
+        "run": run, "ssh_host": ssh_host, "ssh_user": ssh_user, "ssh_port": ssh_port,
+        "ssh_identity_file": ssh_identity, "ssh_host_fingerprint": ssh_fingerprint,
+    }
 
-    # ---- uninstall --------------------------------------------------------------------------
-    uninstall_reader = _Reader(top.raw("uninstall"), "uninstall", problems)
+
+def _uninstall(raw: Any, problems: list[Problem]) -> dict[str, Any]:
+    uninstall_reader = _Reader(raw, "uninstall", problems)
     uninstall = {
         "drop_database": uninstall_reader.flag("drop_database", False),
         "confirm_database": uninstall_reader.text("confirm_database"),
@@ -482,43 +453,44 @@ def normalise(
         "disable_firewall": uninstall_reader.flag("disable_firewall", False),
     }
     uninstall_reader.done()
+    return uninstall
 
-    top.done()
+
+def normalise(
+    raw: Mapping[str, Any],
+    *,
+    forbidden_folders: Mapping[str, Sequence[str]] | None = None,
+    interactive: bool = False,
+    password_in_environment: bool = False,
+) -> tuple[dict[str, Any], list[Problem]]:
+    """The answers with every field present and typed, and everything that is wrong with them.
+
+    ``interactive`` leaves the source of the password and the terms of Let's Encrypt to the person.
+    """
+    problems: list[Problem] = []
+    top = _Reader(raw, "", problems)
+
+    flow = top.text("flow", "install").lower()
+    if flow not in FLOWS:
+        problems.append(problem("answers.flow", flow))
+        flow = "install"
+    language = top.text("language", "pl").lower()
+    if language not in LANGUAGES:
+        problems.append(problem("answers.language", language))
+        language = "pl"
+
+    access = _access(top.raw("access"), flow, interactive, problems)
     answers = {
         "flow": flow,
         "language": language,
-        "access": {
-            "mode": mode,
-            "host_name": host_name,
-            "certificate": certificate,
-            "certificate_file": certificate_file,
-            "key_file": key_file,
-            "acme_email": acme_email,
-            "acme_agree_tos": acme_agree,
-            "vps_addresses": vps_addresses,
-            "home_address": home_address,
-            "allow_lan": allow_lan,
-            "disable_existing_https": disable_existing_https,
-            "regenerate_certificate": regenerate,
-        },
-        "database": {"name": database_name, "user": database_user},
-        "folders": folders,
-        "admin": {"username": username, "email": email, "password_file": password_file, "role": role},
-        "firewall": {
-            "manage": manage_firewall,
-            "trust_lan": trust_lan,
-            "lan_subnets": lan_subnets,
-            "extra_ports": extra_ports,
-        },
-        "options": options,
-        "vps": {
-            "run": run,
-            "ssh_host": ssh_host,
-            "ssh_user": ssh_user,
-            "ssh_port": ssh_port,
-            "ssh_identity_file": ssh_identity,
-            "ssh_host_fingerprint": ssh_fingerprint,
-        },
-        "uninstall": uninstall,
+        "access": access,
+        "database": _database(top.raw("database"), flow, problems),
+        "folders": _folders(top.raw("folders"), flow, forbidden_folders or {}, problems),
+        "admin": _admin(top.raw("admin"), flow, not interactive and not password_in_environment, problems),
+        "firewall": _firewall(top.raw("firewall"), problems),
+        "options": _options(top.raw("options"), access["mode"], problems),
+        "vps": _vps(top.raw("vps"), flow, access["mode"], interactive, problems),
+        "uninstall": _uninstall(top.raw("uninstall"), problems),
     }
+    top.done()
     return answers, problems

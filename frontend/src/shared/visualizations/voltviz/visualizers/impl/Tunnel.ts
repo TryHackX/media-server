@@ -1,6 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { mountCanvas2D } from '../lib/canvas2d';
 import type { VisualizerFactory } from '../runtime/types';
+import { strokeLit } from '../../../lights';
 
 const Tunnel: VisualizerFactory = ({ container }) => {
   const c = mountCanvas2D(container);
@@ -121,8 +122,7 @@ const Tunnel: VisualizerFactory = ({ container }) => {
 
         ctx.strokeStyle = `hsla(${hue}, 100%, 60%, ${alpha})`;
         ctx.lineWidth = Math.max(1, (2 + intensity * 8) * (fov / ring.z));
-        ctx.shadowBlur = (15 + intensity * 30) * (fov / ring.z);
-        ctx.shadowColor = `hsla(${hue}, 100%, 50%, ${alpha})`;
+        const glow = Math.min(160, (15 + intensity * 30) * (fov / ring.z));
 
         const points = [];
         const twist = ring.z * 0.002 * Math.sin(time * 0.5);
@@ -143,7 +143,7 @@ const Tunnel: VisualizerFactory = ({ container }) => {
             ctx.lineTo(points[s].x, points[s].y);
           }
           ctx.closePath();
-          ctx.stroke();
+          strokeLit(ctx, glow, alpha);
 
           // Draw connecting lines to the next ring (further away)
           if (i > 0) {
@@ -167,12 +167,11 @@ const Tunnel: VisualizerFactory = ({ container }) => {
                   ctx.lineTo(p2.x, p2.y);
                 }
               }
-              ctx.stroke();
+              strokeLit(ctx, glow, alpha);
             }
           }
         }
       }
-      ctx.shadowBlur = 0;
     },
     dispose() {
       canvas.remove();

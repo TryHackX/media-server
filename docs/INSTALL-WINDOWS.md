@@ -1,197 +1,184 @@
-# Instalacja na Windows
+# Installing on Windows
 
-Serwer działa w WampServerze: Apache pokazuje stronę i oddaje pliki, a obok pracuje własna usługa.
-Zwykle wystarczy **kreator**. Na końcu są te same kroki jako polecenia, dla kogoś, kto woli zrobić
-to sam.
+The server runs in WampServer: Apache shows the page and hands over files, and a service of its own works beside it. Usually the **wizard** is enough. At
+the end are the same steps as commands, for somebody who would rather do it by hand.
 
-## Instalacja kreatorem
+## With the wizard
 
-### Zanim zaczniesz
+### Before you begin
 
-1. **WampServer 64-bit** (Apache 2.4, PHP 8.1 lub nowszy, MySQL 8.0.19 albo MariaDB 10.5.2 lub
-   nowsze) razem z pakietami Visual C++, o które prosi. Uruchom go raz: ikona ma być zielona.
-2. **Python 3.11 do 3.14** i **FFmpeg** mogą poczekać: gdy ich nie ma, kreator pokaże przycisk
-   „Zainstaluj (winget)”, link do strony albo pozwoli wskazać `ffmpeg.exe`.
-3. **Program**, jedną z dwóch dróg:
-   - **Paczka wydania** `TryHackX-Media-Server-<wersja>-windows.zip` ze strony *Releases*. Przed
-     rozpakowaniem otwórz właściwości pliku i zaznacz „Odblokuj”. Strona jest już zbudowana.
-   - **Klon z GitHuba.** Kreator zbuduje stronę sam, przy każdej instalacji i aktualizacji. Potrzebny
-     jest Node.js (20.19 albo 22.12 lub nowszy), który kreator też zaproponuje. Własne paczki
-     (presety, tekstury, Font Awesome Pro) połóż wcześniej w `frontend\vendor`, jak opisuje
-     `FRONTEND.md`.
+1. **WampServer 64-bit** (Apache 2.4, PHP 8.1 or newer, MySQL 8.0.19 or MariaDB 10.5.2 or newer) with the Visual C++ packages it asks for. Start it once:
+   the icon should be green.
+2. **Python 3.11 to 3.14** and **FFmpeg** can wait: when they are missing, the wizard shows an “Install (winget)” button, a link to the page, or lets you
+   point at `ffmpeg.exe`.
+3. **The program**, one of two ways:
+   - **A release package**, `TryHackX-Media-Server-<version>-windows.zip`, from the *Releases* page. Before unpacking open the properties of the file and
+     tick “Unblock”. The page is built already.
+   - **A clone from GitHub.** The wizard builds the page itself, at every installation and update. It needs Node.js (20.19, or 22.12 and newer), which the
+     wizard offers too. Put packs of your own (presets, textures, Font Awesome Pro) into `frontend\vendor` first, as `VENDOR.md` describes.
 
-Bez gita zainstaluj go najpierw, a potem **otwórz nowe okno PowerShella**, bo stare go nie widzi:
+Without git install it first, and then **open a new PowerShell window**, because the old one does not see it:
 
 ```powershell
 winget install --id Git.Git -e
 ```
 
-W folderze, w którym ma leżeć klon:
+In the folder where the clone should lie:
 
 ```powershell
 git clone https://github.com/TryHackX/media-server.git
-.\media-server\Zainstaluj.cmd
+.\media-server\Install.cmd
 ```
 
-### Uruchomienie
+### Starting
 
-Kliknij dwa razy **`Zainstaluj.cmd`** i zatwierdź pytanie o uprawnienia administratora. **Konto, które
-je zatwierdza, staje się właścicielem instalacji:** na nim działają zadania w Harmonogramie i tylko
-ono, SYSTEM oraz administratorzy czytają prywatną konfigurację. Musi też widzieć foldery z mediami.
+Double-click **`Install.cmd`** and agree to the question about administrator rights. **The account that agrees becomes the owner of the installation:** the
+tasks in the Task Scheduler run on it, and only it, SYSTEM and administrators read the private configuration. It has to see the media folders too.
 
-| Polecenie | Co robi |
+| Command | What it does |
 |---|---|
-| `Zainstaluj.cmd` | instalacja, a gdy serwer już jest: zmiana ustawień |
-| `Install.cmd` | to samo po angielsku |
-| `Zainstaluj.cmd -DryRun` | próba: cała droga, ale każda zmiana jest tylko opisana |
-| `Zainstaluj.cmd -DryRun -AnswerFile installer\examples\answers-vps.json` | próba bez okna, z odpowiedziami z pliku |
+| `Install.cmd` | installs, and when the server is there already, changes its settings |
+| `Zainstaluj.cmd` | the same in Polish |
+| `Install.cmd -DryRun` | a trial: the whole way, but every change is only described |
+| `Install.cmd -DryRun -AnswerFile installer\examples\answers-vps.json` | a trial without a window, with answers from a file |
 
-### Strony kreatora
+### The wizard's pages
 
-| Strona | O co pyta |
+| Page | What it asks |
 |---|---|
-| Powitanie | język |
-| Wymagania | nic: pokazuje, czego brakuje, i proponuje naprawę |
-| Miejsce instalacji | nowy folder (domyślnie `C:\TryHackX\MediaServer`) albo praca z tego |
-| Baza danych | serwer z WampServera, konto administratora, nazwa bazy i konta programu |
-| Foldery z mediami | co najmniej jeden: muzyka, filmy albo mieszany |
-| Dostęp | jeden z czterech sposobów, niżej |
-| Administrator | nazwa, e-mail (niekonieczny), hasło (co najmniej 12 znaków) |
-| Podsumowanie | **każda zmiana**, zanim się stanie, i opcje do odznaczenia |
-| Wykonanie | kroki i dziennik na żywo; po błędzie „Spróbuj ponownie” |
-| Gotowe | adresy serwera |
+| Welcome | the language |
+| Requirements | nothing: it shows what is missing and offers to put it right |
+| Location | a new folder (`C:\TryHackX\MediaServer` unless you change it), or work from this one |
+| Database | the server from WampServer, its administrator, the names of the database and of the program's account |
+| Media folders | at least one: music, films or mixed |
+| Access | one of four ways, below |
+| Administrator | a name, an e-mail (not required), a password (12 characters or more) |
+| Summary | **every change** before it happens, and options to untick |
+| Working | the steps and a live log; after an error “Try again” |
+| Done | the server's addresses |
 
-### Cztery sposoby dostępu
+### Four ways of access
 
-| Sposób | Kto wejdzie | Co ustawia kreator |
+| Way | Who gets in | What the wizard sets |
 |---|---|---|
-| **Tylko ten komputer** | ta maszyna, `http://localhost/` | Apache odpowiada tylko sobie |
-| **Sieć domowa** | urządzenia w domu, `http://192.168.x.x/` | port 80 dla sieci lokalnej; hasło idzie bez szyfrowania |
-| **Własna domena** | internet, wprost | porty 80 i 443, Twój certyfikat (na początek może być tymczasowy) |
-| **Przez VPS** | internet, a adres domowy zostaje ukryty | port 443 tylko dla VPS, własny certyfikat domu i folder `runtime\vps-bundle` z plikami i instrukcją dla VPS |
+| **This computer only** | this machine, `http://localhost/` | Apache answers only itself |
+| **Home network** | devices at home, `http://192.168.x.x/` | port 80 for the local network; passwords go without encryption |
+| **Own domain** | the internet, directly | ports 80 and 443, your certificate (a temporary one will do at first) |
+| **Through a VPS** | the internet, and the home address stays hidden | port 443 for the VPS only, the house's own certificate, and the folder `runtime\vps-bundle` with files and instructions for the VPS |
 
-Pod `http://localhost/` jest odtąd ten serwer, więc strona startowa WampServera i projekty z `www`
-przestają się tam otwierać, dopóki go nie odinstalujesz. Routera, DNS ani VPS kreator nie ustawia,
-ale mówi, co wpisać. Co który sposób oznacza dla bezpieczeństwa, opisuje `PUBLIC-EXPOSURE.md`.
+From now on this server is at `http://localhost/`, so WampServer's start page and projects from `www` do not open there until you uninstall it. The wizard
+does not set up a router, DNS or a VPS, but says what to enter. `PUBLIC-EXPOSURE.md` describes what each way means for security.
 
-### Co kreator zmienia
+### What the wizard changes
 
-- **Folder instalacji**: kopia programu, dostępna tylko dla administratorów, SYSTEM i Twojego konta,
-  bo leży w nim kod, który Apache wykonuje z uprawnieniami systemu.
-- **`config\config.local.toml`**: prywatna konfiguracja z losowym kluczem i hasłem bazy.
-- **Baza**: nowa baza i konto, które może w niej tylko czytać i zapisywać. Tabele zakłada konto
-  administratora bazy; jego hasło nie jest nigdzie zapisywane.
-- **WampServer**: własny plik w `alias\`, `DocumentRoot` hosta `localhost` w `httpd-vhosts.conf`,
-  brakujące moduły w `httpd.conf`, a przy dostępie z internetu ukrycie wersji Apache i PHP. Każdy plik ma
-  kopię w `backups\installer\`, a gdy `httpd -t` je odrzuci, wszystkie wracają.
-- **Zapora**: reguły w grupie „TryHackX Media Server”. Ogólne reguły „Apache HTTP Server”, które
-  wpuszczają każdego, wyłącza za Twoją zgodą; wracają po odinstalowaniu.
-- **Harmonogram zadań**: `TryHackX Media Transfer Stage` pilnuje usługi, a `TryHackX Media Maintenance`
-  co noc o 4:15 szuka nowych plików.
-- **Usługi WampServera** (opcja): start razem z Windows. Inaczej po restarcie komputera serwer milczy,
-  dopóki ktoś nie włączy WampServera.
+- **The folder of the installation**: a copy of the program, open only to administrators, SYSTEM and your account, because it holds code that Apache runs
+  with the rights of the system.
+- **`config\config.local.toml`**: the private configuration with a random key and the password of the database.
+- **The database**: a new one, and an account that can only read and write in it. The database's administrator creates the tables; that password is not
+  saved anywhere.
+- **WampServer**: a file of its own in `alias\`, the `DocumentRoot` of the host `localhost` in `httpd-vhosts.conf`, missing modules in `httpd.conf`, and with
+  access from the internet the versions of Apache and PHP are hidden. Every file has a copy in `backups\installer\`, and when `httpd -t` turns them down,
+  all of them go back.
+- **The firewall**: rules in the group “TryHackX Media Server”. The general “Apache HTTP Server” rules, which let everybody in, are switched off if you
+  agree, and come back when you uninstall.
+- **The Task Scheduler**: `TryHackX Media Transfer Stage` keeps the service running, and `TryHackX Media Maintenance` looks for new files every night at
+  4:15.
+- **WampServer's services** (an option): they start with Windows. Otherwise the server is silent after a restart until somebody starts WampServer.
 
-Pierwsze indeksowanie rusza w tle zaraz po instalacji. Duża biblioteka może zająć godziny; postęp
-widać w `logs\maintenance.log` i w panelu, w dziale „Indeksowanie”.
+The first indexing starts in the background right after the installation. A large library can take hours; `logs\maintenance.log` and the panel, under
+“Indexing”, show the progress.
 
-### Zmiana ustawień, aktualizacja, odinstalowanie
+### Changing settings, updating, uninstalling
 
-Uruchom `Zainstaluj.cmd` jeszcze raz. Kreator pokaże stan serwera i działania:
+Start `Install.cmd` again. The wizard shows the state of the server and what can be done:
 
-- **Foldery z mediami.** „Zmień ścieżkę…” to ta sama biblioteka w nowym miejscu, z ocenami i historią.
-  Folder zdjęty z listy znika ze strony, a dodany ponownie wraca ze wszystkim. Z panelu w przeglądarce
-  folderów nie da się zmienić, żeby przejęte konto administratora nie wystawiło całego dysku.
-- **Sposób dostępu**, także wymiana certyfikatu domu.
-- **Dodaj administratora**: też wyjście, gdy ktoś zapomni hasła.
-- **Aktualizacja**: z nowej paczki albo z klona po `git pull`. Nowa wersja najpierw czyta obecne
-  ustawienia; gdy ich nie przyjmuje, kreator mówi, co poprawić, a serwer działa dalej. Przed zmianą bazy
-  powstaje jej kopia w `backups\database` (zostają trzy najnowsze). Do końca aktualizacji strona pokazuje
-  „Trwa aktualizacja serwera”.
-- **Napraw**: środowisko, zadania, uprawnienia, plik Apache i zapora od nowa.
-- **Odinstaluj**: cofa zmiany kreatora. O pamięć podręczną, konfigurację, kopie bazy i samą bazę pyta
-  osobno, a podsumowanie mówi, co zostaje. Filmów i muzyki nie dotyka nigdy.
+- **Media folders.** “Change path…” is the same library in a new place, with its ratings and history. A folder taken off the list disappears from the page,
+  and added again it comes back with everything. Folders cannot be changed from the panel in the browser, so that a stolen administrator account cannot
+  expose the whole disk.
+- **Access mode**, also to replace the house's certificate.
+- **Add an administrator**: also the way out when somebody forgets a password.
+- **Update**: from a new package, or from a clone after `git pull`. The new version reads the present settings first; when it does not accept them, the
+  wizard says what to correct, and the server goes on. Before the database is changed, a copy of it is made in `backups\database` (the three newest stay).
+  Until the update ends, the page says that the server is being updated.
+- **Repair**: the environment, tasks, permissions, the Apache file and the firewall anew.
+- **Go back to version …**: the button appears after an update from a new package. It brings back the previous files of the program, the page and Python. The
+  database and the settings stay as they are, and the older version works with them. The wizard keeps one previous version, in `backups\previous`.
+- **Uninstall**: takes the wizard's changes back. It asks separately about the cache, the configuration, copies of the database and the database itself, and
+  the summary says what stays. It never touches films and music.
 
-Instalację zrobioną poleceniami kreator też rozpozna i niczego w niej nie zmieni, dopóki nie wybierzesz
-działania.
+The wizard recognises an installation made with commands too, and changes nothing in it until you choose something.
 
-### Gdy coś pójdzie nie tak
+### When something goes wrong
 
-- **Dziennik** każdego uruchomienia: `%TEMP%\tryhackx-media-setup-<data>.log`, bez haseł.
-- **Instalacja stanęła w połowie:** uruchom `Zainstaluj.cmd` jeszcze raz z tej samej paczki, a kreator
-  zaproponuje dokończenie w tym samym folderze.
-- **Aktualizacja stanęła w połowie:** „Spróbuj ponownie” albo kreator jeszcze raz z folderu nowej
-  wersji. „Napraw” jej nie dokończy, bo nie zmienia bazy. Kopię bazy przywraca `BACKUP.md`.
-- **„Apache odrzucił nową konfigurację”:** pliki WampServera już wróciły. Komunikat cytuje `httpd -t`;
-  zwykle to błąd, który był w `httpd.conf` wcześniej.
-- **Port 80 zajęty:** kreator mówi, przez który program. Zajęty port 443 przeszkadza tylko własnej
-  domenie i VPS.
-- **Inne urządzenia się nie łączą:** „Anuluj” w dawnym pytaniu Windows o Apache założyło reguły, które go
-  blokują. Kreator pokazuje je na podsumowaniu i wyłącza za zgodą.
-- **Sieć domowa nie działa na laptopie:** reguła dotyczy sieci prywatnych. Gdy Windows uważa domową
-  sieć za publiczną, zmień jej profil w Ustawieniach.
-- **Dysk sieciowy:** litery takiej jak `Z:\` usługa w tle nie widzi. Folder `\\serwer\udział` zadziała
-  tylko wtedy, gdy otwiera się bez logowania; kreator to sprawdza.
-- **Usługa nie wstaje:** powód jest w `logs\supervisor.log`.
-- **Folder serwera skasowany ręcznie:** Apache może nie wstać. Uruchom kreator z dowolnej paczki,
-  a zaproponuje sprzątanie.
+- **The log** of every run: `%TEMP%\tryhackx-media-setup-<date>.log`, without passwords.
+- **The installation stopped half way:** start `Install.cmd` again from the same package, and the wizard offers to finish it in the same folder.
+- **An update stopped half way:** “Try again”, or the wizard once more from the folder of the new version. “Repair” does not finish it, because it does not
+  change the database. `BACKUP.md` says how to restore a copy of the database.
+- **“Apache rejected the new configuration”:** WampServer's files are back already. The message quotes `httpd -t`; usually it is an error that was in
+  `httpd.conf` before.
+- **Port 80 is taken:** the wizard says by which program. A taken port 443 matters only with your own domain and a VPS.
+- **Other devices do not connect:** “Cancel” in an old question of Windows about Apache made rules that block it. The wizard shows them on the summary and
+  switches them off if you agree.
+- **The home network does not work on a laptop:** the rule is for private networks. When Windows takes the home network for a public one, change its profile in
+  Settings.
+- **A network drive:** a service in the background does not see a letter such as `Z:\`. A folder `\\server\share` works only when it opens without signing
+  in; the wizard checks that.
+- **The service does not start:** the reason is in `logs\supervisor.log`.
+- **The server's folder was deleted by hand:** Apache may not start. Start the wizard from any package, and it offers to clean up.
 
-## Instalacja ręczna
+## By hand
 
-Te same kroki jako polecenia. Wklejaj je w **PowerShellu uruchomionym jako administrator**, w folderze
-programu, na przykład `C:\TryHackX\MediaServer` (nie w `C:\wamp64\www`). Zamiast `apache2.4.x`,
-`php8.x.y` i `mysql8.x.y` wpisz wersje, które masz w `C:\wamp64\bin`.
+The same steps as commands. Paste them into **PowerShell run as administrator**, in the folder of the program, for example `C:\TryHackX\MediaServer` (not
+in `C:\wamp64\www`). In place of `apache2.4.x`, `php8.x.y` and `mysql8.x.y` write the versions you have in `C:\wamp64\bin`.
 
-### 1. Wymagania
+### 1. Requirements
 
-WampServer, Python i FFmpeg jak wyżej, z klona także Node.js. W menu WampServera, w modułach Apache,
-włącz `proxy_module`, `proxy_http_module` i `headers_module`, a `deflate_module` i `filter_module`, żeby
-strona szła skompresowana.
+WampServer, Python and FFmpeg as above, and with a clone Node.js too. In WampServer's menu, among Apache's modules, switch on `proxy_module`,
+`proxy_http_module` and `headers_module`, and `deflate_module` and `filter_module` so that the page is sent compressed.
 
-Bez FFmpeg serwer działa, ale nie ma miniatur, czasu trwania filmów, napisów z pliku ani trybu
-zgodnego. Gdy nie ma go w `PATH`, w kroku 3 dopisz `--ffmpeg-path C:\...\ffmpeg.exe`.
+Without FFmpeg the server works, but there are no thumbnails, no lengths of films, no subtitles from files and no compatibility mode. When it is not in
+`PATH`, add `--ffmpeg-path C:\...\ffmpeg.exe` in step 3.
 
-### 2. Baza i jej konto
+### 2. The database and its account
 
-W phpMyAdmin (`http://localhost/phpmyadmin`), na zakładce SQL, z własnym hasłem w obu liniach:
+In phpMyAdmin (`http://localhost/phpmyadmin`), on the SQL tab, with a password of your own in both lines:
 
 ```sql
 CREATE DATABASE media_server CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER 'media_server'@'localhost' IDENTIFIED BY 'silne-osobne-haslo';
-CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY 'silne-osobne-haslo';
+CREATE USER 'media_server'@'localhost' IDENTIFIED BY 'a-strong-separate-password';
+CREATE USER 'media_server'@'127.0.0.1' IDENTIFIED BY 'a-strong-separate-password';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `media\_server`.* TO 'media_server'@'localhost', 'media_server'@'127.0.0.1';
 ```
 
-Ukośnik jest potrzebny tylko w `GRANT`: samo `_` znaczy tam dowolny znak, więc konto otwierałoby też
-bazę `media-server`.
+The backslash is needed in `GRANT` only: a bare `_` means any character there, so the account would open a database `media-server` too.
 
-### 3. Środowisko i konfiguracja
+### 3. The environment and the configuration
 
 ```powershell
-python scripts\install.py --music-root D:\Muzyka --movies-root D:\Filmy
+python scripts\install.py --music-root D:\Music --movies-root D:\Films
 ```
 
-Skrypt zapyta o hasło z kroku 2, utworzy `.venv` i prywatny `config\config.local.toml`. Z klona dodaj
-`--build-frontend`. Kto nie chce pytać Filmwebu o gatunki filmów, dodaje `--no-title-lookup`. Pliku, który
-już jest, skrypt nie nadpisuje.
+The script asks for the password from step 2 and makes `.venv` and the private `config\config.local.toml`. With a clone add `--build-frontend`. To keep
+the server from asking Filmweb about genres of films, add `--no-title-lookup`. A configuration that is there already is not overwritten.
 
-### 4. Tabele
+### 4. The tables
 
 ```powershell
 .venv\Scripts\media-server.exe migrate --as-user root
 ```
 
-Zakłada je konto administratora bazy, bo konto programu nie może zmieniać tabel. W świeżym WampServerze
-`root` nie ma hasła: naciśnij Enter.
+The database's administrator creates them, because the program's own account may not change tables. In a fresh WampServer `root` has no password: press
+Enter.
 
-### 5. Pierwsze konto
+### 5. The first account
 
 ```powershell
-.venv\Scripts\media-server.exe account-create --username twoja-nazwa --php C:\wamp64\bin\php\php8.x.y\php.exe
+.venv\Scripts\media-server.exe account-create --username your-name --php C:\wamp64\bin\php\php8.x.y\php.exe
 ```
 
-Bez tego nikt się nie zaloguje, bo rejestracja jest na początku wyłączona.
+Without it nobody can sign in, because signing up is switched off at first.
 
-### 6. Plik dla Apache
+### 6. The file for Apache
 
 ```powershell
 $text = [IO.File]::ReadAllText("$PWD\deploy\apache\media-next-stage-wamp.conf.example")
@@ -200,26 +187,24 @@ $text = $text -replace 'Require all granted', 'Require local'
 [IO.File]::WriteAllText('C:\wamp64\alias\media-server.conf', $text)
 ```
 
-Trzecia linia zostawia serwer tylko dla tego komputera. Dla innych sposobów dostępu zobacz
-`PUBLIC-EXPOSURE.md`.
+The third line keeps the server for this computer only. For other ways of access see `PUBLIC-EXPOSURE.md`.
 
-### 7. Strona główna
+### 7. The page at the root
 
-W `C:\wamp64\bin\apache\apache2.4.x\conf\extra\httpd-vhosts.conf`, w hoście z `ServerName localhost`,
-zmień jedną linię, z ukośnikami `/`:
+In `C:\wamp64\bin\apache\apache2.4.x\conf\extra\httpd-vhosts.conf`, in the host with `ServerName localhost`, change one line, with forward slashes:
 
 ```apache
 DocumentRoot "C:/TryHackX/MediaServer/public/assets/build"
 ```
 
-Potem sprawdź i przeładuj Apache:
+Then check Apache and restart it:
 
 ```powershell
 C:\wamp64\bin\apache\apache2.4.x\bin\httpd.exe -t
 Restart-Service wampapache64
 ```
 
-### 8. Usługa i zadania
+### 8. The service and the tasks
 
 ```powershell
 .venv\Scripts\media-server.exe roots sync --kind music=music --kind movies=movies
@@ -229,98 +214,89 @@ powershell -ExecutionPolicy Bypass -File scripts\start-stage-windows.ps1
 Start-ScheduledTask -TaskName 'TryHackX Media Maintenance'
 ```
 
-Pierwsze polecenie mówi, co jest w którym folderze (`music`, `movies` albo `mixed`); bez tego nocne
-zadanie pomija folder. Ostatnie zaczyna indeksowanie od razu.
+The first command says what each folder holds (`music`, `movies` or `mixed`); without it the nightly task skips the folder. The last one starts indexing
+right away.
 
-### 9. Sprawdzenie
+### 9. A check
 
-`http://localhost/` pokazuje logowanie, a konto z kroku 5 działa. Usługę sprawdza:
+`http://localhost/` shows the sign-in page, and the account from step 5 works. To check the service:
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8765/health/ready
 .venv\Scripts\media-server.exe check --database
 ```
 
-## Po instalacji
+## After the installation
 
-Polecenia `media-server …` uruchamia się w folderze programu: `.venv\Scripts\media-server.exe …`.
+Run `media-server …` commands in the folder of the program: `.venv\Scripts\media-server.exe …`.
 
-### Usługa
+### The service
 
 ```powershell
 scripts\start-stage-windows.bat
 scripts\stop-stage-windows.bat
 ```
 
-Skrypty rozpoznają usługę po folderze, więc nie zatrzymają cudzego programu ani drugiej instalacji.
-Nadzorca z Harmonogramu wznawia usługę po awarii w ciągu kilku sekund, a po pięciu szybkich awariach
-przestaje próbować i zostawia powód w `logs\supervisor.log`. Dziennik samej usługi to
-`logs\media-server.jsonl`.
+The scripts know the service by its folder, so they do not stop another program or a second installation. The supervisor in the Task Scheduler starts the
+service again within seconds of a failure. After five quick failures it stops trying and leaves the reason in `logs\supervisor.log`. The service's own log
+is `logs\media-server.jsonl`.
 
-Zadania usuwają `scripts\unregister-stage-task-windows.ps1`
-i `scripts\unregister-maintenance-task-windows.ps1`.
+`scripts\unregister-stage-task-windows.ps1` and `scripts\unregister-maintenance-task-windows.ps1` remove the tasks.
 
-### Nocny przebieg
+### The nightly run
 
-Codziennie o 4:15, a gdy komputer był wyłączony, zaraz po starcie: skan folderów, opisy nowych plików
-(najwyżej dwie godziny), gatunki filmów i raz w tygodniu przegląd nowości pocztą. Wynik jest
-w `logs\maintenance.log`. Skan, opisy i gatunki mają w bazie własne blokady, więc drugi przebieg w tym
-samym czasie tylko odmówi. Od ręki:
+Every day at 4:15, or right after the start when the computer was off: it scans the folders, reads new files (two hours at most), looks up genres of films
+and once a week mails the summary of new things. The result is in `logs\maintenance.log`. Scanning, reading and genres have locks of their own in the
+database, so a second run at the same time only refuses. To run it at once:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\run-maintenance-windows.ps1
 ```
 
-Raz w tygodniu przebieg czyści też pamięć podręczną po plikach, których już nie ma. Pierwszy raz tylko
-liczy. Ręcznie: `media-server cache-prune` pokazuje, co jest zbędne, a `cache-prune --apply` to usuwa.
+Once a week the run also cleans the cache of files that are gone. The first time it only counts. By hand: `media-server cache-prune` shows what is not
+needed, and `cache-prune --apply` deletes it.
 
-### Dostęp z internetu
+### Access from the internet
 
-Sposób dostępu najłatwiej zmienić kreatorem. Kto robi to sam, znajdzie wszystko
-w `PUBLIC-EXPOSURE.md`. Na Windows dochodzą cztery rzeczy:
+The wizard is the easiest way to change the access mode. `PUBLIC-EXPOSURE.md` has everything for somebody who does it by hand. On Windows there are four
+more things:
 
-- **zapora** wpuszcza domyślnie tylko sieć prywatną, więc potrzebuje reguł dla portów 80 i 443;
-- **router** ma je przekierować na ten komputer, a zmienny adres łącza wymaga dynamicznego DNS;
-- **certyfikat**: najprościej `win-acme`. Wybierz w nim zapis „PEM files”, jako folder strony podaj
-  `public\assets\build`, a jako skrypt po odnowieniu `Restart-Service wampapache64`, bo Apache czyta
-  certyfikat tylko przy starcie. Port 80 też musi być otwarty, inaczej odnowienie nie dojdzie;
-- **wersje**: `ServerTokens Prod` i `ServerSignature Off` w `httpd.conf` oraz `expose_php = Off`
-  w `php.ini` Apache'a.
+- **the firewall** lets in only the private network by default, so it needs rules for ports 80 and 443;
+- **the router** has to redirect them to this computer, and a line whose address changes needs dynamic DNS;
+- **the certificate**: `win-acme` is the simplest. Choose “PEM files” in it, give `public\assets\build` as the folder of the page, and
+  `Restart-Service wampapache64` as the script after renewal, because Apache reads the certificate only when it starts. Port 80 has to be open too, or
+  renewal does not get through;
+- **versions**: `ServerTokens Prod` and `ServerSignature Off` in `httpd.conf`, and `expose_php = Off` in Apache's `php.ini`.
 
-Ochrona przed botami działa jak na Debianie (`INSTALL-DEBIAN.md`), poza `fail2ban`, którego Windows nie
-ma: zostają blokady samego serwera, z listą w panelu. Limity powolnych żądań są
-w `deploy/apache/media-hardening-vhost.conf.example` (wymaga `reqtimeout_module`).
+Protection against bots works as on Debian (`INSTALL-DEBIAN.md`), except for `fail2ban`, which Windows does not have: the server's own blocks remain, with a
+list in the panel. Limits for slow requests are in `deploy/apache/media-hardening-vhost.conf.example` (it needs `reqtimeout_module`).
 
-### Długie nazwy plików
+### Long file names
 
-Windows domyślnie nie otwiera ścieżek dłuższych niż 260 znaków, więc części albumów nie widać albo nie
-grają. Kreator proponuje to zmienić na podsumowaniu, a `media-server check` podaje gotowe polecenie.
-Potem uruchom serwer ponownie.
+Windows by default does not open paths longer than 260 characters, so parts of albums are not seen or do not play. The wizard offers to change that on its
+summary, and `media-server check` gives a ready command. Restart the server afterwards.
 
-### Konta i klucze
+### Accounts and keys
 
-Zapomniane hasło ustawia `account-password` zamiast `account-create` z kroku 5. Konto jest wtedy
-wylogowane wszędzie, a wysłane do niego linki przestają działać.
+A forgotten password is set with `account-password` instead of `account-create` in step 5. The account is then signed out everywhere, and the links mailed to
+it stop working.
 
-**Zanim zmienisz `transfer_key`** w konfiguracji, zresetuj w panelu weryfikację dwuetapową kont, które
-jej używają: ich kody są zaszyfrowane starym kluczem. Gdy klucz jest już nowy i nie masz jak wejść,
-`account-create` z inną nazwą założy konto ratunkowe.
+**Before you change `transfer_key`** in the configuration, reset two-step verification in the panel for the accounts that use it: their codes are encrypted
+with the old key. When the key is new already and you cannot get in, `account-create` with another name makes a rescue account.
 
-### Aktualizacja bez kreatora
+### Updating without the wizard
 
-Zrób kopię bazy (`BACKUP.md`), zatrzymaj usługę, podmień pliki programu, a potem powtórz kroki 3, 4 i 6
-i uruchom usługę. Migrację przerwaną w połowie uruchom jeszcze raz: zacznie od miejsca, w którym
-stanęła.
+Copy the database (`BACKUP.md`), stop the service, replace the files of the program, then repeat steps 3, 4 and 6 and start the service. Run an interrupted
+migration again: it goes on from where it stopped.
 
-### Przeniesienie do innego folderu
+### Moving to another folder
 
-1. Zrób kopię folderu i bazy.
-2. Zatrzymaj usługę i jako administrator uruchom `scripts\unregister-stage-task-windows.ps1`.
-3. Przenieś wszystko poza środowiskiem Pythona:
-   `robocopy STARY NOWY /E /MOVE /XD STARY\.venv STARY\frontend\node_modules`.
-4. W nowym folderze uruchom `Zainstaluj.cmd` i wybierz „Napraw”.
-5. W instalacji zrobionej poleceniami popraw jeszcze folder w pliku `alias\` i w `httpd-vhosts.conf`.
+1. Copy the folder and the database.
+2. Stop the service, and as administrator run `scripts\unregister-stage-task-windows.ps1`.
+3. Move everything except the Python environment: `robocopy OLD NEW /E /MOVE /XD OLD\.venv OLD\frontend\node_modules`.
+4. In the new folder start `Install.cmd` and choose “Repair”.
+5. In an installation made with commands also correct the folder in the file in `alias\` and in `httpd-vhosts.conf`.
 
-### Kopia zapasowa
+### Backup
 
-Co zapisać i jak to przywrócić, opisuje `BACKUP.md`.
+`BACKUP.md` describes what to save and how to bring it back.

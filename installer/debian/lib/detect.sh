@@ -1,19 +1,12 @@
 # shellcheck shell=bash
-# TryHackX Media Server - instalator dla Debiana: co to za maszyna.
-#
-# Everything here only looks. The facts land in E (an associative array, keys as
-# the Python helper reads them under "env."), and preflight turns them into the
-# list a person sees before anything is asked: system, rights, disk, network,
-# ports. A dry run runs all of it for real - that is what makes its plan honest.
-#
-# Kept pure ASCII: translated text lives in installer/debian/lang/*.sh.
+# What is on this machine. Everything here only looks; the facts land in E, and preflight turns them into the list a person sees first.
+# Pure ASCII: translated text lives in installer/debian/lang/*.sh.
 
 detect_system() {
     local key value
     E[os_id]=""
     E[os_like]=""
     E[os_version]=""
-    E[os_codename]=""
     E[os_name]=""
     if [[ -r "$SYS/etc/os-release" ]]; then
         while IFS='=' read -r key value || [[ -n "$key" ]]; do
@@ -24,14 +17,12 @@ detect_system() {
                 ID) E[os_id]="$value" ;;
                 ID_LIKE) E[os_like]="$value" ;;
                 VERSION_ID) E[os_version]="$value" ;;
-                VERSION_CODENAME) E[os_codename]="$value" ;;
                 PRETTY_NAME) E[os_name]="$value" ;;
             esac
         done < "$SYS/etc/os-release"
     fi
     E[is_root]=0
-    # TRYHACKX_ASSUME_ROOT exists for the test harness, which runs every step against
-    # stand-ins inside a scratch directory and has no root to be.
+    # For the tests, which have no root to be.
     if [[ "${EUID:-$(id -u)}" -eq 0 || ( -n "$SYS" && "${TRYHACKX_ASSUME_ROOT:-0}" == "1" ) ]]; then E[is_root]=1; fi
     E[systemd]=0
     if [[ -d "$SYS/run/systemd/system" ]]; then E[systemd]=1; fi
@@ -40,13 +31,10 @@ detect_system() {
     E[version]="$(sed -n 's/^version = "\(.*\)".*/\1/p' "$THX_ROOT/pyproject.toml" 2>/dev/null | head -n 1)"
     E[has_build]=0
     if [[ -f "$THX_ROOT/public/assets/build/index.html" ]]; then E[has_build]=1; fi
-    # A clone of the repository has the interface's sources and is built from them every time:
-    # a build somebody left in it is the interface of an older pull. A release package carries
-    # the build and no sources.
+    # A clone is built from its sources every time: a build left in it is the interface of an older pull.
     E[has_sources]=0
     if [[ -f "$THX_ROOT/frontend/package-lock.json" ]]; then E[has_sources]=1; fi
-    # The tests run this installer out of the repository itself - a clone, built or not depending
-    # on the machine - and say which kind of tree it stands for.
+    # The tests run this installer out of the repository itself and say which kind of tree it stands for.
     case "${TRYHACKX_SOURCE_LAYOUT:-}" in
         package) E[has_build]=1; E[has_sources]=0 ;;
         clone) E[has_build]=0; E[has_sources]=1 ;;
@@ -54,8 +42,7 @@ detect_system() {
     esac
     E[has_node]=0
     if have npm && have node; then E[has_node]=1; fi
-    # The packs a clone of the private repository put in frontend/vendor: they go into an interface
-    # built here. Dot folders (a clone's .git) are no packs - the build does not read them.
+    # The packs in frontend/vendor go into an interface built here. Dot folders are no packs.
     E[vendor_packs]=""
     if [[ -d "$THX_ROOT/frontend/vendor" ]]; then
         local pack packs=()
@@ -116,8 +103,7 @@ detect_ssh() {
         # client-address client-port server-address server-port
         read -r client _ _ current <<< "$SSH_CONNECTION"
     fi
-    # The configuration alone is not enough: it may have been changed since sshd started, a second
-    # sshd may run on another port, and with ssh.socket it is systemd that listens.
+    # The configuration may have changed since sshd started, and with ssh.socket it is systemd that listens.
     while IFS= read -r port; do
         E[ssh_ports.$index]="$port"
         index=$((index + 1))
@@ -142,9 +128,7 @@ detect_ssh() {
 }
 
 detect_ssh_peers() {
-    # Who is connected over SSH right now. Without a terminal under sudo (`ssh host 'sudo bash ...'`)
-    # the session names no client at all - seen on a real Debian 13 - and the firewall must not shut
-    # out the person running this: their address is among these.
+    # Who is connected over SSH right now: without a terminal under sudo the session names no client, and the firewall must not shut out the person running this.
     local receive send local_address peer port number host index=0 seen=" "
     # With a state filter ss leaves the state column out: Recv-Q Send-Q Local:Port Peer:Port.
     while read -r receive send local_address peer _; do
@@ -183,8 +167,7 @@ detect_ports() {
     local port state receive send address rest index=0 seen=" " host number protocol
     E[port80_owner]="$(port_owner 80)"
     E[port443_owner]="$(port_owner 443)"
-    # What else answers the network on this machine: switching a firewall on closes it. UDP too:
-    # a WireGuard or a DNS server went unmentioned before ufw closed it (audit P3-2).
+    # What else answers the network here, UDP too: switching a firewall on closes it.
     for protocol in tcp udp; do
         while read -r state receive send address rest; do
             : "$state" "$receive" "$send" "$rest"
@@ -195,7 +178,7 @@ detect_ports() {
                 127.*|"[::1]"|::1|"[::ffff:127."*) continue ;;
             esac
             if [[ "$protocol" == "udp" ]]; then
-                # A DHCP client (dhclient on port 68 on a real Debian 13): ufw lets its replies in.
+                # A DHCP client: ufw lets its replies in.
                 case "$number" in
                     68|546) continue ;;
                 esac
@@ -232,13 +215,10 @@ free_service_port() {
 }
 
 detect_firewall() {
-    E[ufw_installed]=0
     E[ufw_active]=0
     E[ufw_open_443]=0
     if have ufw; then
-        E[ufw_installed]=1
-        # ufw is translated ("Stan: aktywny" on a Polish system); the question is put in the C
-        # locale, or a firewall that is already on would be taken for one that is off - and widened.
+        # ufw is translated: without the C locale a firewall that is on would be taken for one that is off, and widened.
         LC_ALL=C probe ufw status > "$WORK_DIR/ufw-status"
         LC_ALL=C probe ufw show added > "$WORK_DIR/ufw-added"
         if grep -q '^Status: active' "$WORK_DIR/ufw-status"; then E[ufw_active]=1; fi
@@ -250,7 +230,7 @@ detect_firewall() {
     if [[ -s "$WORK_DIR/ufw-status" ]]; then req ufw_status "$WORK_DIR/ufw-status"; fi
     if [[ -s "$WORK_DIR/ufw-added" ]]; then req ufw_added "$WORK_DIR/ufw-added"; fi
     ask_helper debian-firewall
-    # The guide for the VPS must not say that it is the only one let in when it is not (audit P3-3).
+    # The guide for the VPS must not say that it is the only one let in when it is not.
     E[ufw_open_443]="${R[open_443]}"
     E[docker]="${R[docker]}"
     copy_list R ufw_rules E ufw_rules
@@ -262,9 +242,7 @@ detect_firewall() {
 }
 
 other_firewall() {
-    # other_firewall FILTERS - a firewall that already filters this machine while ufw is off: firewalld,
-    # or an nftables rule set somebody wrote (seen on a real Debian 13 server: its own tables for the
-    # services it runs). ufw on top of it would be a second "drop the rest" every packet must pass.
+    # other_firewall FILTERS - a firewall that already filters this machine: firewalld or somebody's own nftables. ufw on top would be a second "drop the rest".
     if systemctl is-active --quiet firewalld >/dev/null 2>&1; then
         printf 'firewalld'
         return 0
@@ -279,8 +257,7 @@ detect_apache() {
     local file name index=0
     E[apache_installed]=0
     if have apache2ctl; then E[apache_installed]=1; fi
-    # Other sites that answer on 443: behind a VPS ours must be the one Apache reads first. And on
-    # 80: in D and C a site read before ours answers every request made by address (audit P3-19).
+    # Behind a VPS ours must be the first site on 443. On 80, a site read before ours answers every request made by address.
     local plain=0
     for file in "$SYS$SITES_ENABLED"/*.conf; do
         [[ -e "$file" ]] || continue
@@ -297,8 +274,7 @@ detect_apache() {
     done
     E[https_sites.count]="$index"
     E[http_sites.count]="$plain"
-    # An Apache that hands PHP to PHP-FPM (conf-enabled/php8.5-fpm.conf, no PHP module loaded) keeps
-    # doing so: the bridge runs there too, and libapache2-mod-php would switch the server to prefork.
+    # An Apache that hands PHP to PHP-FPM keeps doing so: libapache2-mod-php would switch the whole server to prefork.
     E[php_fpm]=""
     if ! compgen -G "$SYS/etc/apache2/mods-enabled/php*.load" > /dev/null; then
         for file in "$SYS/etc/apache2/conf-enabled"/php*-fpm.conf; do
@@ -318,8 +294,7 @@ detect_installation() {
     E[has_state]=0
     E[service_active]=0
     if [[ -f "$SYS$CONFIG" ]]; then E[existing]=1; fi
-    # The directory is root's and the service group's (0750): any other account sees that it is
-    # there and nothing inside it. "Nothing is installed" would then be a wrong answer.
+    # The directory is root's and the service group's: any other account sees that it is there and nothing inside it.
     E[unreadable]=0
     if [[ "${E[is_root]}" -ne 1 && -d "$SYS$CONFIG_DIR" && ! -r "$SYS$CONFIG_DIR" ]]; then E[unreadable]=1; fi
     if [[ -e "$SYS$CURRENT" || -L "$SYS$CURRENT" ]]; then E[has_release]=1; fi
@@ -362,8 +337,7 @@ preflight_row() {
 }
 
 preflight() {
-    # The checks that do not depend on any answer, as far as this run (FLOW) needs what they look at:
-    # only an installation and an update bring a whole release. Returns 1 when it cannot go on.
+    # The checks that depend on no answer, as far as this run (FLOW) needs them. Returns 1 when it cannot go on.
     local system="${E[os_name]:-${E[os_id]:-?}}" major minor
     PREFLIGHT_ERRORS=0
     PREFLIGHT_NEEDS_CONSENT=0
@@ -444,8 +418,7 @@ port_problems() {
     # The ports the chosen shape needs must be free or Apache's own. Prints one sentence per conflict.
     local mode="$1" port owner needed=()
     case "$mode" in
-        # P serves on 443 only, but Debian's Apache listens on 80 too (ports.conf, the default
-        # site): with 80 held by another program it does not start at all (audit P3-19).
+        # Debian's Apache listens on 80 too: with that port held by another program it does not start at all.
         direct|vps) needed=(80 443) ;;
         lan|local) needed=(80) ;;
     esac

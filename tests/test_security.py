@@ -1,17 +1,9 @@
 from __future__ import annotations
 
 import pytest
+from media_tools import opened
 
-from media_server.security import MAX_TTL_SECONDS, GrantItem, TokenError, open_grant, seal_grant
-
-
-def _open(token: str, key: bytes, now: int = 100) -> object:
-    return open_grant(
-        token,
-        key=key,
-        clock_skew_seconds=0,
-        now=now,
-    )
+from media_server.security import MAX_TTL_SECONDS, GrantItem, TokenError, seal_grant
 
 
 def test_round_trip_hides_plain_path(transfer_key: bytes) -> None:
@@ -27,7 +19,7 @@ def test_round_trip_hides_plain_path(transfer_key: bytes) -> None:
     )
 
     assert "Artist" not in token
-    grant = _open(token, transfer_key)
+    grant = opened(token, transfer_key)
     assert grant.kind == "file"
     assert grant.items[0].path == "Artist/Album/secret.flac"
     assert grant.disposition == "inline"
@@ -46,7 +38,7 @@ def test_stream_limit_claim_round_trips_and_defaults_to_zero(transfer_key: bytes
         purpose="compat",
         now=100,
     )
-    assert _open(limited, transfer_key).max_streams == 3
+    assert opened(limited, transfer_key).max_streams == 3
 
     unlimited = seal_grant(
         key=transfer_key,
@@ -55,7 +47,7 @@ def test_stream_limit_claim_round_trips_and_defaults_to_zero(transfer_key: bytes
         download_name="film.mkv",
         now=100,
     )
-    assert _open(unlimited, transfer_key).max_streams == 0
+    assert opened(unlimited, transfer_key).max_streams == 0
 
     with pytest.raises(ValueError):
         seal_grant(
@@ -80,7 +72,7 @@ def test_download_cap_claim_applies_to_attachments_only(transfer_key: bytes) -> 
         max_downloads=4,
         now=100,
     )
-    assert _open(capped, transfer_key).max_downloads == 4
+    assert opened(capped, transfer_key).max_downloads == 4
 
     inline = seal_grant(
         key=transfer_key,
@@ -93,7 +85,7 @@ def test_download_cap_claim_applies_to_attachments_only(transfer_key: bytes) -> 
         now=100,
     )
     # Playback never counts against the download cap, so the claim is not sealed.
-    assert _open(inline, transfer_key).max_downloads == 0
+    assert opened(inline, transfer_key).max_downloads == 0
 
     with pytest.raises(ValueError):
         seal_grant(
@@ -116,7 +108,7 @@ def test_tampered_token_is_rejected(transfer_key: bytes) -> None:
     )
     replacement = "A" if token[-1] != "A" else "B"
     with pytest.raises(TokenError):
-        _open(token[:-1] + replacement, transfer_key)
+        opened(token[:-1] + replacement, transfer_key)
 
 
 @pytest.mark.parametrize("purpose", sorted(MAX_TTL_SECONDS))
@@ -132,7 +124,7 @@ def test_expired_and_excessive_ttl_are_rejected(transfer_key: bytes, purpose: st
         now=100,
     )
     with pytest.raises(TokenError):
-        _open(expired, transfer_key, now=111)
+        opened(expired, transfer_key, now=111)
 
     long_lived = seal_grant(
         key=transfer_key,
@@ -145,7 +137,7 @@ def test_expired_and_excessive_ttl_are_rejected(transfer_key: bytes, purpose: st
         now=100,
     )
     with pytest.raises(TokenError):
-        _open(long_lived, transfer_key)
+        opened(long_lived, transfer_key)
 
 
 def test_file_grant_requires_exactly_one_item(transfer_key: bytes) -> None:

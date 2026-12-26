@@ -2,7 +2,7 @@
 # One stand-in for every system command the Debian installer runs.
 #
 # There is no Debian on the machine this installer was written on, so its tests
-# (tests/test_debian_installer.py) run it against these: the harness copies this
+# (tests/test_debian_runs.py) run it against these: the harness copies this
 # file under each command's name into a directory at the front of PATH, and the
 # stand-in behaves as that command would on a fresh Debian 13 - enough for the
 # installer to take every branch - while writing down how it was called.
@@ -46,7 +46,7 @@ case "$name" in
         fi
         exit 0 ;;
 
-    a2enmod|chown|chgrp|fail2ban-client|sleep|scp|python)
+    a2enmod|chown|fail2ban-client|sleep|scp|python)
         exit 0 ;;
 
     dpkg-query)
@@ -143,7 +143,7 @@ case "$name" in
         printf -- '-- stand-in dump of %s\n' "${!#}"
         exit "${THX_STUB_DUMP_FAILS:-0}" ;;
 
-    mariadb|mysql)
+    mariadb)
         query=""
         while [[ $# -gt 0 ]]; do
             if [[ "$1" == "-e" ]]; then query="${2:-}"; fi

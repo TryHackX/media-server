@@ -1,9 +1,6 @@
 ﻿<#
-    The answers. One hashtable holds everything the wizard has learned and been
-    told; pages write into it, the plan is built from it, and an unattended dry
-    run fills it from a JSON file instead of from a window.
-
-    Keep this file pure ASCII; translated text lives in installer\lang\*.psd1.
+    The answers: pages write into one hashtable, the plan is built from it, and an unattended dry run fills it from a JSON file.
+    Pure ASCII: translated text lives in installer\lang\*.psd1.
 #>
 
 function New-SetupState {
@@ -24,7 +21,7 @@ function New-SetupState {
         Access = @{ Mode = 'local'; HostName = ''; VpsAddresses = @(); HomeAddress = ''; AllowLan = $false; CertificateFile = ''; KeyFile = ''
             SelfSigned = $false; Regenerate = $false; DisableExistingHttps = $false }
         Admin = @{ Username = ''; Email = ''; Password = '' }
-        Options = @{ HardenFolder = $true; AutoStartServices = $true; StartScan = $true; DisableGenericRules = $true; UnblockApache = $true; BackupDatabase = $true; TitleLookup = $true; LongPaths = $true }
+        Options = @{ HardenFolder = $true; AutoStartServices = $true; StartScan = $true; DisableGenericRules = $true; UnblockApache = $true; BackupDatabase = $true; TitleLookup = $true; LongPaths = $true; KeepPrevious = $true }
         Names = @{ ServiceTask = $script:SetupNames.ServiceTask; MaintenanceTask = $script:SetupNames.MaintenanceTask }
         Uninstall = @{ DropDatabase = $false; RemoveData = $false; RemoveConfig = $false; RemoveCopies = $false; ConfirmText = '' }
         Results = @{}
@@ -97,8 +94,7 @@ function Initialize-SetupMaintainState {
         if ($saved.tasks.service) { $State.Names.ServiceTask = [string] $saved.tasks.service }
         if ($saved.tasks.maintenance) { $State.Names.MaintenanceTask = [string] $saved.tasks.maintenance }
     }
-    # The slow part (two processes, one of them asking the database) was read during detection,
-    # off the window's thread; only a caller that skipped detection reads it here.
+    # Read during detection, off the window's thread; only a caller that skipped detection reads it here.
     $details = $existing.Details
     if (-not $details) { $details = Get-SetupInstalledDetails $State.Env }
     $State.Summary = $details.Summary
@@ -243,11 +239,7 @@ function Test-SetupAccess {
 }
 
 function Import-SetupAnswers {
-    <#
-        An unattended dry run: the answers come from a JSON file instead of the pages.
-        Only ever used together with -DryRun; a password in a file is not how a real
-        installation should be given one.
-    #>
+    <# Answers from a JSON file, only together with -DryRun: a password in a file is no way to install. #>
     param([hashtable] $State, [string] $Path)
     $answers = ConvertTo-SetupHashtable (ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)))
     if ($answers.flow) { $State.Flow = [string] $answers.flow }

@@ -1,6 +1,8 @@
 import { PlayCounter } from "./play-counter";
-import { ApiError, createFileTransfer, createStereoTransfer, failureText, getUpNext, previewUrl, recordPlayback } from "./api";
+import { ApiError, createFileTransfer, createStereoTransfer, failureText, getUpNext, previewUrl, recordPlayback, rememberTracks } from "./api";
+import { isTelevision } from "./device-label";
 import { el } from "./dom";
+import { saveFile } from "./download";
 import { listenForFilmKeys, type FilmAction, type FilmControls } from "./film-keys";
 import { formatBytes, formatClock } from "./format";
 import { enterFullscreen } from "./fullscreen";
@@ -20,12 +22,13 @@ import { StreamRecovery } from "./stream-recovery";
 import { decodeText } from "./text-encoding";
 import { showToast } from "./toast";
 import type { MediaItem, SessionResponse } from "./types";
-import { compatibleCancelUrl, compatibleKeyframeUrl, compatibleUrl } from "./viewer/addresses";
-import { filmControls, SEEK_FAILED_EVENT, type SteeredFilm } from "./viewer/controls";
+import { compatibleCancelUrl, compatibleInfoUrl, compatibleKeyframeUrl, compatibleUrl } from "./viewer/addresses";
+import { FILM_BUTTON, filmControls, SEEK_FAILED_EVENT, type SteeredFilm } from "./viewer/controls";
 import { PlaybackState } from "./viewer/playback-state";
 import { ratingRow } from "./viewer/rating-row";
 import { FilmSubtitles } from "./viewer/subtitles";
 import { technicalDetails } from "./viewer/technical-details";
+import { anythingToChoose, startingTracks, wordsOf, type RememberedTracks } from "./viewer/track-choice";
 import type { CompatibleInfo } from "./viewer/tracks";
 import { UpNext } from "./viewer/up-next";
 
@@ -43,6 +46,8 @@ const PLACE_KEPT_SECONDS = 120;
 /** A film resumed from its first seconds says nothing about it. */
 const RESUME_NOTE_FROM_SECONDS = 10;
 const RESUME_NOTE_MS = 15_000;
+/** How long a film may wait to hear which tracks it has; it starts with the first ones then. */
+const TRACKS_WAIT_MS = 5000;
 
 /** The answer to a request for a stream when it was not a stream; null when there was no answer. */
 class StreamRefused extends Error {
@@ -62,6 +67,8 @@ interface RestartRequest {
   /** Milliseconds to wait before asking. */
   delay: number;
 }
+
+const folderOf = (item: MediaItem): string => item.relative_path.slice(0, item.relative_path.lastIndexOf("/") + 1);
 
 let viewerSequence = 0;
 
@@ -89,9 +96,9 @@ export class MediaViewer {
   private originalSource: RenewedSource | null = null;
   private compatibleInfo: CompatibleInfo | null = null;
   private audioTrack = 0;
+  /** The tracks chosen on this page, for the films that follow in the folder: also those of a shared account, which keeps none. */
+  private remembered: { folder: string; tracks: Partial<RememberedTracks> } | null = null;
   private lastProgressSent = 0;
-  /** The place was sent and not saved, so the next pause sends it again, however near it is. */
-  private progressLost = false;
   /** Writes about what is played, one after another: "complete" has to arrive last. */
   private playbackWrites: Promise<void> = Promise.resolve();
   /** How many of them the server has not confirmed: a page that leaves takes them with it. */
@@ -158,7 +165,6 @@ export class MediaViewer {
     this.title = el("h2", { text: t("Podgląd"), attrs: { id: titleId } });
     this.body = el("div", { className: "viewer__body" });
     this.content = el("div", { className: "viewer__content" }, this.body);
-    this.upNext = new UpNext({ content: this.content, stage: () => this.activeStage, open: (item) => void this.open(item) });
     const close = el("button", { className: "icon-button", attrs: { type: "button", "aria-label": t("Zamknij podgląd") } }, icon("close"));
     close.addEventListener("click", () => void this.close());
     // On a phone the words go and the icons stay (styles/viewer.css): the name
@@ -189,6 +195,10 @@ export class MediaViewer {
       )
     );
     this.root.querySelector(".viewer__backdrop")?.addEventListener("click", () => void this.close());
+    this.upNext = new UpNext({
+      root: this.root, content: this.content, stage: () => this.activeStage, open: (item) => void this.open(item),
+      asks: () => this.session.preferences?.still_watching !== false
+    });
     document.body.append(this.root);
   }
 
@@ -250,17 +260,13 @@ export class MediaViewer {
         if (wantsCompat && !compatAllowed) {
           this.compatDeniedNote = t("Ten format zwykle wymaga trybu zgodnego, który jest wyłączony dla Twojej grupy — odtwarzanie może się nie udać.");
         }
-        const transfer = mode === "compatible" ? await createStereoTransfer(item.id) : await createFileTransfer(item.id, true);
-        if (revision !== this.videoRevision) return;
         // Never resume within the last stretch of a film: a request past the end
         // yields an empty stream, and three minutes left is not worth resuming.
         const duration = (item.duration_ms ?? 0) / 1000;
         const resume = duration > 0 ? Math.min(Math.max(0, startSeconds), Math.max(0, duration - 5)) : Math.max(0, startSeconds);
-        const plan = mode === "compatible"
-          ? await this.resolveCompatiblePlan(transfer.url, resume)
-          : { seek: resume, start: resume };
-        if (revision !== this.videoRevision) return;
-        this.mountVideo(item, transfer.url, mode, plan.start, true, plan.seek, keptStage);
+        const film = await this.prepare(item, mode, resume);
+        if (!film) return;
+        this.mountVideo(item, film.url, mode, film.start, true, film.seek, keptStage);
         if (resume >= RESUME_NOTE_FROM_SECONDS) this.showResumeNote(item, resume);
         return;
       }
@@ -534,7 +540,7 @@ export class MediaViewer {
     if (mode === "compatible") {
       window.addEventListener("online", () => this.reconnectNow(), { signal: this.stageAbort.signal });
       stage.append(filmControls(this.steered(item, video), item, video, stage, this.stageAbort.signal));
-      const closeFullscreen = el("button", { className: "viewer__fullscreen-close icon-button", attrs: { type: "button", "aria-label": t("Zamknij pełny ekran") } }, icon("close"));
+      const closeFullscreen = el("button", { className: "viewer__fullscreen-close icon-button", attrs: { type: "button", "aria-label": t("Zamknij pełny ekran") }, dataset: { navDown: FILM_BUTTON } }, icon("close"));
       closeFullscreen.addEventListener("click", () => void document.exitFullscreen().catch(() => undefined));
       stage.append(closeFullscreen);
     }
@@ -557,6 +563,9 @@ export class MediaViewer {
         : stage.querySelector<HTMLElement>(".player-control--primary");
       focusTarget?.focus({ preventScroll: true });
     }
+    if (mode === "compatible" && this.subtitles.chosen >= 0) void this.subtitles.show(video);
+    // On a television a film is the whole screen, while the press that opened it still allows that.
+    if (autoplay && isTelevision() && !document.fullscreenElement) this.film.toggleFullscreen();
     if (autoplay) {
       // A browser that refuses autoplay leaves the button claiming the film is
       // running, and the next press would then try to pause a paused video.
@@ -566,10 +575,48 @@ export class MediaViewer {
     }
   }
 
+  /** What a film is mounted from: its address and where it begins there. Null when it is no longer wanted. */
+  private async prepare(item: MediaItem, mode: VideoMode, seconds: number): Promise<{ url: string; seek: number; start: number } | null> {
+    const revision = this.videoRevision;
+    if (mode === "original") {
+      const { url } = await createFileTransfer(item.id, true);
+      return revision === this.videoRevision ? { url, seek: seconds, start: seconds } : null;
+    }
+    const { transfer: { url }, tracks } = await createStereoTransfer(item.id);
+    if (revision !== this.videoRevision) return null;
+    const remembered = this.remembered?.folder === folderOf(item) ? { ...tracks, ...this.remembered.tracks } : tracks;
+    const languages = this.session.preferences?.tracks ?? { audio: "", subtitles: "" };
+    // Known before the film starts, so it starts with the right sound instead of starting twice.
+    const [plan, info] = await Promise.all([
+      this.resolveCompatiblePlan(url, seconds),
+      !this.compatibleInfo && anythingToChoose(remembered, languages) ? this.readTracks(url) : null
+    ]);
+    if (revision !== this.videoRevision) return null;
+    if (info) {
+      this.compatibleInfo = info;
+      ({ audio: this.audioTrack, subtitles: this.subtitles.chosen } = startingTracks(info, remembered, languages));
+    }
+    return { url, ...plan };
+  }
+
+  private async readTracks(source: string): Promise<CompatibleInfo | null> {
+    try {
+      const response = await fetch(compatibleInfoUrl(source), { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(TRACKS_WAIT_MS) });
+      return response.ok ? (await response.json()) as CompatibleInfo : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The next film of the folder starts the same: on this page at once, and wherever else the account watches it. */
+  private remember(item: MediaItem, chosen: Partial<RememberedTracks>): void {
+    const folder = folderOf(item);
+    this.remembered = { folder, tracks: { ...(this.remembered?.folder === folder ? this.remembered.tracks : {}), ...chosen } };
+    void rememberTracks(item.id, chosen).catch(() => undefined);
+  }
+
   private steered(item: MediaItem, video: HTMLVideoElement): SteeredFilm {
     return {
-      video,
-      subtitles: this.subtitles,
       position: () => this.globalVideoTime(video),
       goal: () => this.restartGoal,
       wanted: () => this.desiredVideoPlaying,
@@ -587,6 +634,15 @@ export class MediaViewer {
         this.audioTrack = track;
         this.scheduleCompatibleRestart(item, null, { fresh: true });
         this.setCompatibilityStatus("working", t("Zmiana ścieżki dźwiękowej…"));
+        const chosen = this.compatibleInfo?.audio_tracks.find(({ index }) => index === track);
+        if (chosen) this.remember(item, { audio: wordsOf(chosen) });
+      },
+      subtitles: () => this.subtitles.chosen,
+      chooseSubtitles: (track) => {
+        this.subtitles.chosen = track;
+        void this.subtitles.show(video);
+        const chosen = this.compatibleInfo?.subtitle_tracks.find(({ index }) => index === track);
+        this.remember(item, { subtitles: chosen ? wordsOf(chosen) : { off: true } });
       },
       setVolume: (level) => this.film?.setVolume(level),
       info: () => this.compatibleInfo,
@@ -603,7 +659,7 @@ export class MediaViewer {
     if (!item) return Promise.resolve();
     const revision = this.videoRevision;
     this.sourceRenewal ??= createStereoTransfer(item.id)
-      .then((transfer) => { if (revision === this.videoRevision) this.compatibleSource = transfer.url; })
+      .then(({ transfer }) => { if (revision === this.videoRevision) this.compatibleSource = transfer.url; })
       .finally(() => { this.sourceRenewal = null; });
     return this.sourceRenewal;
   }
@@ -815,7 +871,7 @@ export class MediaViewer {
     this.desiredVideoPlaying = this.desiredVideoPlaying || !video.paused;
     let goal = request.targetSeconds;
     try {
-      const transfer = await createStereoTransfer(request.item.id);
+      const { transfer } = await createStereoTransfer(request.item.id);
       if (revision !== this.videoRevision || this.activeVideo !== video) return;
       this.recovery.answered();
       const latest = this.pendingRestart ?? request;
@@ -950,12 +1006,8 @@ export class MediaViewer {
     this.compatibilityButton.disabled = true;
     this.compatibilityLabel.textContent = t("Przełączanie…");
     try {
-      const transfer = nextMode === "compatible" ? await createStereoTransfer(item.id) : await createFileTransfer(item.id, true);
-      if (revision !== this.videoRevision) return;
-      const plan = nextMode === "compatible"
-        ? await this.resolveCompatiblePlan(transfer.url, position)
-        : { seek: position, start: position };
-      if (revision !== this.videoRevision) return;
+      const film = await this.prepare(item, nextMode, position);
+      if (!film) return;
       this.suppressVideoErrors = true;
       this.captureFreezeFrame(video);
       this.releaseVideo(video);
@@ -964,7 +1016,7 @@ export class MediaViewer {
         if (revision !== this.videoRevision) return;
       }
       this.activeVideo = null;
-      this.mountVideo(item, transfer.url, nextMode, plan.start, playing, plan.seek);
+      this.mountVideo(item, film.url, nextMode, film.start, playing, film.seek);
     } catch (error) {
       if (revision === this.videoRevision) this.setCompatibilityStatus("error", failureText(error, t("Nie udało się uruchomić wybranego trybu.")));
     } finally {
@@ -997,7 +1049,7 @@ export class MediaViewer {
 
   private record(item: MediaItem, event: "start" | "progress" | "complete", seconds: number, leaving = false): void {
     const write = (): Promise<void> => recordPlayback(item.id, event, seconds * 1000, leaving)
-      .then(() => { if (event === "progress") this.progressLost = false; }, () => { if (event === "progress") this.progressLost = true; })
+      .catch(() => undefined)
       .finally(() => { this.unwritten -= 1; });
     this.unwritten += 1;
     // A page that is going away has no time to wait for its turn.
@@ -1010,7 +1062,7 @@ export class MediaViewer {
   private saveProgress(item: MediaItem, video: HTMLVideoElement, step: number, leaving = false): void {
     if (this.restartGoal !== null || video.ended || video.readyState === HTMLMediaElement.HAVE_NOTHING) return;
     const position = this.globalVideoTime(video);
-    if (Math.abs(position - this.lastProgressSent) < step && !(leaving && this.unwritten > 0) && !(this.progressLost && step < PROGRESS_SECONDS)) return;
+    if (Math.abs(position - this.lastProgressSent) < step && !(leaving && this.unwritten > 0)) return;
     if (this.placeKept) {
       if (position < this.placeKept.seconds && this.plays.seconds - this.placeKept.listened < PLACE_KEPT_SECONDS) return;
       this.placeKept = null;
@@ -1026,9 +1078,10 @@ export class MediaViewer {
     const restart = el("button", { className: "button button--secondary", attrs: { type: "button" } }, icon("seek-back"), el("span", { text: t("Od początku") }));
     restart.addEventListener("click", () => {
       this.clearResumeNote();
-      // Pressed by mistake, or for a look: the place is given up only for a film really watched anew.
-      this.placeKept = { seconds: resumedAt, listened: this.plays.seconds };
-      this.lastProgressSent = 0;
+      // Pressed by mistake, or for a look: the place is given up only for a film really watched anew. Until its
+      // beginning comes the film goes on from where it is, and that is no reason to give it up either.
+      this.lastProgressSent = this.globalVideoTime(video);
+      this.placeKept = { seconds: this.lastProgressSent, listened: this.plays.seconds };
       if (this.videoMode === "compatible") this.scheduleCompatibleRestart(item, 0, { delay: 0 });
       else video.currentTime = 0;
       if (video.paused) void video.play().catch(() => undefined);
@@ -1152,19 +1205,10 @@ export class MediaViewer {
 
   private async cancelCompatibleStream(source = this.compatibleSource, streamId = this.compatibleStreamId): Promise<void> {
     if (!source || !streamId) return;
-    const abort = new AbortController();
-    const timeout = window.setTimeout(() => abort.abort(), 4000);
     try {
-      await fetch(compatibleCancelUrl(source, streamId), {
-        method: "DELETE",
-        credentials: "same-origin",
-        cache: "no-store",
-        signal: abort.signal
-      });
+      await fetch(compatibleCancelUrl(source, streamId), { method: "DELETE", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(4000) });
     } catch {
       // A closed page or an already-ended stream needs no further client recovery.
-    } finally {
-      window.clearTimeout(timeout);
     }
   }
 
@@ -1207,12 +1251,9 @@ export class MediaViewer {
   private async download(): Promise<void> {
     if (!this.current || !this.canDownload()) return;
     try {
-      const transfer = await createFileTransfer(this.current.id, false);
-      window.location.assign(transfer.url);
+      await saveFile((await createFileTransfer(this.current.id, false)).url);
     } catch (error) {
-      showToast(error instanceof ApiError && (error.status === 429 || error.status === 403)
-        ? error.message
-        : t("Nie udało się przygotować pobierania."), "error");
+      showToast(failureText(error, t("Nie udało się przygotować pobierania.")), "error");
     }
   }
 

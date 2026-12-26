@@ -277,6 +277,7 @@ export default {
   "Autorzy": "Credits",
   "Dziękujemy!": "Thank you!",
   "patent USA nr 4 081 829": "US patent no. 4,081,829",
+  "według opisu i zrzutu ekranu": "after its description and a screenshot",
 
   // Sound Forms
   "Formy dźwięku": "Sound Forms",

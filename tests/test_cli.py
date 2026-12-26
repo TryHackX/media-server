@@ -14,8 +14,7 @@ from media_server.config import AppConfig, ThumbnailConfig
 
 
 class _LegacyConsole:
-    """A stream like the one Windows hands a fresh process: a code page that
-    cannot carry Polish, and — on stdout — no tolerance for what it cannot."""
+    """A stream like the one Windows hands a fresh process: a code page that cannot carry Polish."""
 
     encoding = "cp1252"
 
@@ -35,10 +34,7 @@ class _LegacyConsole:
 def test_the_streams_are_prepared_before_any_command_can_print(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Reports leave as JSON with ensure_ascii=False, so a single Polish file
-    name is enough to end a command with UnicodeEncodeError on a console still
-    using the system code page. The fix has to run before the first print, not
-    inside whichever command happens to produce one."""
+    """One Polish file name must not end a command on a console with the system code page."""
     out, err = _LegacyConsole(), _LegacyConsole()
     monkeypatch.setattr(sys, "stdout", out)
     monkeypatch.setattr(sys, "stderr", err)
@@ -63,13 +59,11 @@ def _build(tree: Path, app_base: str) -> None:
 @pytest.mark.parametrize(
     ("built", "configured", "agree"),
     [
-        # The default on both sides: the frontend builds at the root and the
-        # bridge, with no [app] section at all, sends links there too.
+        # The default on both sides: links go to the root.
         ("/", None, True),
         ("/", 'https://example.test/', True),
         ("/media-next/", 'https://example.test/media-next/', True),
-        # The failure this exists for: links in e-mail land beside the
-        # application, and nothing else about the installation looks wrong.
+        # Links in e-mail would land beside the application, and nothing else would look wrong.
         ("/", 'https://example.test/media-next/', False),
         ("/media-next/", None, False),
     ],
@@ -95,8 +89,7 @@ def test_the_frontend_and_the_links_in_mail_must_agree_on_where_the_application_
 def test_without_a_build_there_is_nothing_to_compare(
     tmp_path: Path, app_config: AppConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A release can ship prebuilt assets, and a fresh checkout has none at all;
-    neither is a misconfiguration, so neither may produce a warning."""
+    """A release ships the build and a fresh checkout has none: neither is a misconfiguration."""
     monkeypatch.setattr(cli, "PROJECT_ROOT", tmp_path / "empty")
     app_config.source_path.write_text("", encoding="utf-8")
 
@@ -128,7 +121,6 @@ def test_the_check_names_the_settings_that_do_nothing(app_config: AppConfig, cap
 
 
 def test_the_command_line_module_runs_as_a_script() -> None:
-    """`python -m media_server.cli` used to define main() and exit without running it."""
     import os
     import subprocess
 

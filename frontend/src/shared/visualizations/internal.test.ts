@@ -21,6 +21,7 @@ const { psychedelicVisualizers } = await import("./psychedelic.ts");
 
 const fable = fablePresetIds();
 const isFable = (id: string): boolean => fable.includes(id);
+const internal2d = (): string[] => INTERNAL_ORDER.filter((id) => !isFable(id));
 
 beforeEach(() => {
   forget();
@@ -176,4 +177,18 @@ test("Droste's copies turn over smoothly while there is no music", async () => {
   assert.ok(Math.min(...turns) < -0.05 && Math.max(...turns) > 0.05, `it does turn over: ${Math.min(...turns)}…${Math.max(...turns)}`);
   const largest = Math.max(...turns.slice(1).map((turn, index) => Math.abs(turn - turns[index]!)));
   assert.ok(largest < 0.01, `${largest} radians between two frames`);
+});
+
+test("on a 4K screen the flat pictures are drawn at 1440p, on a phone as sharp as its screen", async () => {
+  const [flat] = [...internal2d()];
+  const internal = await open(flat);
+  const largest = (): number => Math.max(...canvases.filter((canvas) => canvas.isConnected && !canvas.gl).map(({ width, height }) => width * height));
+  for (const [width, height, ratio, most, least] of [[3840, 2160, 1, 2560 * 1440, 3_500_000], [390, 844, 3, 780 * 1688, 780 * 1688]] as const) {
+    globalThis.devicePixelRatio = ratio;
+    internal.resize(width, height);
+    await play(internal, 100);
+    assert.ok(largest() <= most && largest() >= least * 0.99, `${width} × ${height}: ${largest()} pixels`);
+  }
+  globalThis.devicePixelRatio = 1;
+  internal.destroy();
 });

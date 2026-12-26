@@ -106,11 +106,6 @@ declare module "virtual:shader-visualizers" {
   export default info;
 }
 
-/**
- * Cthugha for "Klasyka retro": the port frontend/scripts/retro-cthugha.mjs found in
- * vendor/cthugha (never committed; Cthugha's licence allows no commercial use) — its presets and
- * a loader for its engine; null without it.
- */
 declare module "virtual:avs-apes" {
   /** Loads the owner's ports of AVS plug-ins (vendor/avs-apes), or null without them. */
   const load: (() => Promise<{
@@ -121,6 +116,11 @@ declare module "virtual:avs-apes" {
   export default load;
 }
 
+/**
+ * Cthugha for "Klasyka retro": the port frontend/scripts/retro-cthugha.mjs found in
+ * vendor/cthugha (never committed; Cthugha's licence allows no commercial use) — its presets and
+ * a loader for its engine; null without it.
+ */
 declare module "virtual:retro-cthugha" {
   const cthugha: {
     /** `group`: another heading than "Cthugha" (its own presets there then make way). */

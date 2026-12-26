@@ -1,7 +1,4 @@
-"""The music player in a real browser: the queue against the page it was started from, and two tabs of one browser.
-
-Run by hand before a release that touches the player or the library (see browser_harness.py).
-"""
+"""The music player in a real browser: the queue against the page it was started from, and two tabs of one browser."""
 from __future__ import annotations
 
 import re
@@ -137,3 +134,27 @@ def test_one_of_two_tabs_sounds(listener: Viewer) -> None:
     assert (_state(listener)["button"], _state(other)["button"]) == ("Pauza", "Odtwórz")
     other.page.locator(".audio-dock .player-control--primary").click()
     other.wait(lambda: _state(other)["button"] == "Pauza" and _state(listener)["button"] == "Odtwórz", "grają obie karty albo żadna")
+
+
+def test_a_file_that_is_gone_is_said_so_and_the_music_plays_on(listener: Viewer) -> None:
+    """The refusal took the place of the whole page, and the music went with it."""
+    listener.site.database.execute("UPDATE permission_groups SET can_download_file = 1 WHERE slug = 'sluchacze'")
+    page, album = listener.page, listener.site.media / "music" / "Album"
+    page.goto(f"{listener.site.url}/music/?directory={listener.site.database.directory_id('Album', 'music')}")
+    _press(listener, "Utwór 8")
+    card = page.locator(".media-card", has_text="Utwór 7")
+
+    def save() -> None:
+        card.locator(".media-card__more").click()
+        page.get_by_role("menuitem", name="Pobierz", exact=True).click()
+
+    with page.expect_download() as saved:
+        save()
+    assert saved.value.suggested_filename == "02 - Plik.mp3"
+    (album / "02 - Plik.mp3").rename(album / "zabrany")
+    try:
+        save()
+        page.locator(".toast", has_text="Tego pliku nie ma już na dysku serwera.").wait_for()
+        assert _state(listener)["button"] == "Pauza" and "/music/" in page.url
+    finally:
+        (album / "zabrany").rename(album / "02 - Plik.mp3")

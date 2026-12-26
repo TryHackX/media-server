@@ -20,7 +20,7 @@ test("a file nobody has read yet has no details, and one that was says what the 
   assert.equal(technicalDetails({ probe: null } as unknown as MediaItem), null);
   const { open } = rows({ video_codec: "hevc", bit_depth: 10, frame_rate: 24 }, { video_width: 3840, video_height: 1600, duration_ms: 3_600_000, size_bytes: 4_500_000_000 });
   assert.equal(open["Obraz"], "3840×1600 · 4K · 2.39:1 · HEVC · 10 bit · 24 kl/s");
-  assert.match(open["Plik"]!, /~10\.0 Mb\/s/);
+  assert.match(open["Plik"]!, /~10,0 Mb\/s/);
 });
 
 test("of a dozen dubs the household's languages stand open, and the others are counted and folded away", () => {

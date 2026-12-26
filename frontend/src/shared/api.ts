@@ -1,8 +1,9 @@
 import { apiBase, appUrl } from "./config";
 import { adoptIsoTimes } from "./datetime";
 import { hasTouchScreen } from "./device-label";
-import { ApiError, failureText, reach } from "./failure";
-import { t } from "./i18n";
+import { ApiError, failureText, isUnanswered, reach } from "./failure";
+import { currentLanguage, t } from "./i18n";
+import { Outbox } from "./outbox";
 import { askForPassword, askToSignIn } from "./password-dialogs";
 import type { RepeatMode, ShuffleMode } from "./player-state";
 import { runStepUp, type StepUpChallenge } from "./step-up";
@@ -32,6 +33,7 @@ import type {
   GuestLinkRow,
   HomeData,
   ImportStatus,
+  PendingImport,
   LibraryFilterOptions,
   LibraryFilters,
   LibraryKind,
@@ -58,6 +60,7 @@ import type {
   UserPreferences,
   UserRole
 } from "./types";
+import type { RememberedTracks } from "./viewer/track-choice";
 
 export { ApiError, failureText, isAborted } from "./failure";
 
@@ -71,6 +74,7 @@ interface Sending {
   background?: boolean;
   /** A 401 is about a wrong password, not about the session. */
   plain?: boolean;
+  signal?: AbortSignal;
 }
 
 interface Refusal {
@@ -111,8 +115,8 @@ function once(name: string, question: () => Promise<boolean>): Promise<boolean> 
   return asked;
 }
 
-function signInAgain(): Promise<boolean> {
-  return once("sign in", () => askToSignIn({
+async function signInAgain(): Promise<boolean> {
+  const signedIn = await once("sign in", () => askToSignIn({
     username: account?.username ?? "",
     async look() {
       const state = await getAuthState();
@@ -124,6 +128,8 @@ function signInAgain(): Promise<boolean> {
     password: (username, password, captchaToken) => signIn(username, password, captchaToken),
     code: (code) => signInSecondFactor(code)
   }, (error) => error instanceof ApiError && error.status === 401 ? t("Nieprawidłowy login lub hasło.") : failureText(error, t("Błąd komunikacji z serwerem"))));
+  if (signedIn) void outbox.flush();
+  return signedIn;
 }
 
 /** Each is used once for a request, or two answers that refuse each other would repeat it for ever. */
@@ -195,7 +201,38 @@ export async function getSession(): Promise<SessionResponse> {
   account = session.user;
   endSaid = false;
   if (account.is_guest) Object.assign(session.preferences ?? {}, guestPreferences());
+  void outbox.flush();
   return session;
+}
+
+/** What was done while the server could not be reached, told when it can be. */
+const outbox = new Outbox(() => `media-outbox-v1:${account?.id ?? 0}`, (action, body) =>
+  post(action, body, { background: true }).then(() => true, (error: unknown) => !isForLater(error, true)));
+window.addEventListener("online", () => void outbox.flush());
+
+/** Whether the same request may be taken another time: nobody answered, the server is out of order, or, unasked, nobody is signed in. */
+function isForLater(error: unknown, background: boolean): boolean {
+  return isUnanswered(error) || (error instanceof ApiError && (error.status >= 500 || (background && error.status === 401)));
+}
+
+/** Tell the server now or, when that cannot be, later: null then. A shared account has nothing to keep. */
+async function tell<T>(action: string, body: object, slot: string, sending: Sending = {}): Promise<T | null> {
+  const keeps = account?.is_guest === false;
+  // A page that is going away will not see the answer, so it is kept first, and let go when the answer comes after all.
+  const kept = keeps && sending.keepalive ? outbox.keep(action, body, slot) : null;
+  try {
+    const answer = await post<T>(action, body, sending);
+    if (kept) outbox.drop(kept);
+    void outbox.flush();
+    return answer;
+  } catch (error) {
+    if (!keeps || !isForLater(error, sending.background === true)) {
+      if (kept) outbox.drop(kept);
+      throw error;
+    }
+    if (!kept) outbox.keep(action, body, slot);
+    return null;
+  }
 }
 
 export interface AuthState {
@@ -400,7 +437,8 @@ async function post<T>(action: string, payload: unknown, sending: Sending = {}):
   return request<T>(`${apiBase}?action=${encodeURIComponent(action)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
+    signal: sending.signal
   }, sending);
 }
 
@@ -412,11 +450,14 @@ export async function createFileTransfer(mediaItemId: number, inline: boolean): 
   return response.transfer;
 }
 
-export async function createStereoTransfer(mediaItemId: number): Promise<FileTransfer> {
-  const response = await post<{ transfer: FileTransfer }>("stereo", {
-    media_item_id: mediaItemId
-  });
-  return response.transfer;
+/** A film's ticket for compatibility mode, and the tracks this account watches the film's folder with. */
+export function createStereoTransfer(mediaItemId: number): Promise<{ transfer: FileTransfer; tracks: RememberedTracks }> {
+  return post("stereo", { media_item_id: mediaItemId });
+}
+
+/** What the next film of the folder is to start with. */
+export async function rememberTracks(mediaItemId: number, tracks: Partial<RememberedTracks>): Promise<void> {
+  await post("track_choice", { media_item_id: mediaItemId, ...tracks }, { background: true });
 }
 
 export async function createArchiveTransfer(
@@ -457,15 +498,15 @@ export async function createDirectoryArchive(
   return response.transfer;
 }
 
-export async function updateRating(
-  mediaItemId: number,
-  changes: { rating?: number | null; favorite?: boolean }
-): Promise<RatingSummary> {
-  const response = await post<{ rating: RatingSummary }>("rating", {
-    media_item_id: mediaItemId,
-    ...changes
-  });
-  return response.rating;
+/** The account's stars or heart for a title. Without a connection they are taken as given, and told when it is back. */
+export async function updateRating(item: MediaItem, changes: { rating?: number | null; favorite?: boolean }): Promise<RatingSummary> {
+  const response = await tell<{ rating: RatingSummary }>("rating", { media_item_id: item.id, ...changes }, `${Object.keys(changes).join()} ${item.id}`);
+  if (response) return response.rating;
+  showToast(t("Brak połączenia. Zapisze się, gdy wróci."));
+  return {
+    user_rating: changes.rating === undefined ? item.rating : changes.rating, user_favorite: changes.favorite ?? item.favorite,
+    avg_rating: item.avg_rating, rating_count: item.rating_count, favorite_count: item.favorite_count
+  };
 }
 
 /**
@@ -497,16 +538,9 @@ export async function createGuestLink(request: {
   return response.link;
 }
 
-/** The newest links this account handed out; `total` says how many there are in all. */
-export async function getGuestLinks(): Promise<{ links: GuestLinkRow[]; total: number; truncated: boolean }> {
-  const response = await request<{ links: GuestLinkRow[]; total?: number; truncated?: boolean }>(
-    apiBase + "?action=guest_links"
-  );
-  return {
-    links: response.links,
-    total: response.total ?? response.links.length,
-    truncated: response.truncated ?? false
-  };
+/** The links this account handed out: every one that still opens something, and the last `limit` of the others. */
+export async function getGuestLinks(): Promise<{ links: GuestLinkRow[]; total: number; limit: number }> {
+  return request(apiBase + "?action=guest_links");
 }
 
 export async function revokeGuestLink(linkId: number): Promise<void> {
@@ -641,11 +675,9 @@ export async function recordPlayback(
   positionMs = 0,
   leaving = false
 ): Promise<void> {
-  await post<{ success: true }>("playback", {
-    media_item_id: mediaItemId,
-    event,
-    position_ms: Math.max(0, Math.round(positionMs))
-  }, { keepalive: leaving, background: true });
+  // Every beginning counts; of the places only the last one does.
+  const slot = event === "start" ? `start ${mediaItemId} ${Date.now()}` : `place ${mediaItemId}`;
+  await tell("playback", { media_item_id: mediaItemId, event, position_ms: Math.max(0, Math.round(positionMs)) }, slot, { keepalive: leaving, background: true });
 }
 
 export async function saveMetadata(
@@ -824,6 +856,11 @@ export async function createCollection(payload: {
   return response.id;
 }
 
+/** How many items the rules find for whoever asks; nothing is saved. */
+export async function countByRules(mediaKind: LibraryKind, rules: CollectionRules, signal: AbortSignal): Promise<number> {
+  return (await post<{ count: number }>("collection_count", { media_kind: mediaKind, rules }, { signal })).count;
+}
+
 export async function updateCollection(
   collectionId: number,
   changes: {
@@ -831,33 +868,55 @@ export async function updateCollection(
     description?: string;
     queue_rating?: CollectionQueueRating;
     queue_favorite?: CollectionQueueFavorite;
+    rules?: CollectionRules;
   }
 ): Promise<void> {
   await post<{ success: true }>("collection_update", { collection_id: collectionId, ...changes });
 }
 
 /** Swap one item with its neighbour — O(1) server-side, no full-list rewrite. */
+/** The item it changed places with, or null at the edge of the list. */
 export async function moveCollectionItem(
   collectionId: number,
   mediaItemId: number,
   direction: "up" | "down"
-): Promise<void> {
-  await post<{ success: true }>("collection_move", {
+): Promise<number | null> {
+  const response = await post<{ success: true; neighbour_id: number | null }>("collection_move", {
     collection_id: collectionId,
     media_item_id: mediaItemId,
     direction
   });
+  return response.neighbour_id;
 }
 
 export async function deleteCollection(collectionId: number): Promise<void> {
   await post<{ success: true }>("collection_delete", { collection_id: collectionId });
 }
 
-export async function setCollectionItem(collectionId: number, mediaItemId: number, included = true): Promise<void> {
-  await post<{ success: true }>("collection_item", {
-    collection_id: collectionId, media_item_id: mediaItemId, included
-  });
+/** Files picked one by one, in their order, or a whole folder. */
+export type PickedItems = { media_item_ids: number[] } | { kind: LibraryKind; directory_id: number };
+
+/** Puts files on a list, at its end, or takes them off; which of them really came or went, for taking it back. */
+export async function setCollectionItems(collectionId: number, what: PickedItems, included: boolean): Promise<number[]> {
+  return (await post<{ changed: number[] }>("collection_item", { collection_id: collectionId, ...what, included })).changed;
 }
+
+/** Gives files a heart or takes it away; which of them changed. */
+export async function setFavorites(mediaItemIds: number[], favorite: boolean): Promise<number[]> {
+  return (await post<{ changed: number[] }>("favorites", { media_item_ids: mediaItemIds, favorite })).changed;
+}
+
+/** Null is the genre the file itself names. */
+export interface GenreChange {
+  genre: string | null;
+  media_item_ids: number[];
+}
+
+/** Gives files a genre; the answer takes it back. */
+export async function setGenres(changes: GenreChange[]): Promise<GenreChange[]> {
+  return (await post<{ before: GenreChange[] }>("genres", { changes })).before;
+}
+
 export async function setCollectionShared(collectionId: number, shared: boolean): Promise<void> {
   await post<{ success: true }>("collection_share", { collection_id: collectionId, shared });
 }
@@ -889,8 +948,9 @@ export function collectionExportUrl(collectionId: number, format: "m3u" | "xspf"
   return `${apiBase}?action=collection_export&collection_id=${collectionId}&format=${format}`;
 }
 
+/** The CSV is written for the spreadsheet of whoever reads the page: a Polish one splits its columns at semicolons. */
 export function ratingsExportUrl(format: "csv" | "json" = "csv"): string {
-  return `${apiBase}?action=ratings_export&format=${format}`;
+  return `${apiBase}?action=ratings_export&format=${format}${currentLanguage() === "pl" ? "&separator=semicolon" : ""}`;
 }
 
 /** Hand an uploaded playlist or ratings file to the server. */
@@ -898,7 +958,8 @@ export async function startImport(
   file: File,
   mediaKind: LibraryKind
 ): Promise<ImportStatus> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const packed = typeof CompressionStream === "function";
+  const bytes = new Uint8Array(await (packed ? new Response(file.stream().pipeThrough(new CompressionStream("gzip"))) : file).arrayBuffer());
   let binary = "";
   // Chunked, because spreading a two-megabyte array into String.fromCharCode
   // overflows the argument list.
@@ -907,18 +968,28 @@ export async function startImport(
   }
   const response = await post<{ import: ImportStatus }>("import_start", {
     content: btoa(binary),
+    packed,
     source_name: file.name,
     media_kind: mediaKind
   });
   return response.import;
 }
 
+/** The uploads this account has not finished with, and the largest file the server takes. */
+export async function getImports(): Promise<{ pending: PendingImport[]; max_bytes: number }> {
+  return (await request<{ imports: { pending: PendingImport[]; max_bytes: number } }>(`${apiBase}?action=imports`)).imports;
+}
+
+export async function getImport(importId: number): Promise<ImportStatus> {
+  return (await request<{ imports: ImportStatus }>(`${apiBase}?action=imports&import_id=${importId}`)).imports;
+}
+
 export async function resolveImportEntry(
   entryId: number,
   decision: "choose" | "skip",
   mediaItemId?: number
-): Promise<{ success: boolean; state: string }> {
-  return post<{ success: boolean; state: string }>("import_resolve", {
+): Promise<{ success: boolean; state: "matched" | "skipped" }> {
+  return post("import_resolve", {
     entry_id: entryId,
     decision,
     ...(mediaItemId === undefined ? {} : { media_item_id: mediaItemId })
@@ -928,7 +999,7 @@ export async function resolveImportEntry(
 export async function applyImport(
   importId: number,
   name?: string
-): Promise<{ success: boolean; kind: string; collection_id?: number; written: number }> {
+): Promise<{ success: boolean; kind: string; collection_id?: number; written: number; duplicates: number }> {
   return post("import_apply", { import_id: importId, ...(name ? { name } : {}) });
 }
 
@@ -967,7 +1038,7 @@ export async function decideTitleFolder(payload: {
   year?: number | null;
   /** Years typed against individual works, keyed by lookup id. */
   years?: Record<number, number>;
-}): Promise<{ success: boolean; works: number; files: number }> {
+}): Promise<{ success: boolean; works: number; files: number; closed: boolean }> {
   return post("admin_title_folder_decide", payload);
 }
 
@@ -995,10 +1066,10 @@ export async function decideTitleLookup(payload: {
   filmweb_id?: number;
   genres?: number[];
   year?: number | null;
-}): Promise<{ success: boolean; status: string }> {
+}): Promise<{ success: boolean; status: string; closed: boolean }> {
   // Through post(), not request(): post() is what carries the CSRF header, and
   // a write that goes without it is refused with a 403.
-  return post<{ success: boolean; status: string }>("admin_title_lookup_decide", payload);
+  return post("admin_title_lookup_decide", payload);
 }
 
 export async function getAdmin(): Promise<AdminData> {
@@ -1174,6 +1245,22 @@ export async function changePassword(
 }
 
 /** Success only means the request was accepted; the address changes after the mailed link is opened. */
+/** Signing in with a phone, on the screen that shows the code: a new one, and what became of it. */
+export function askForDeviceCode(): Promise<{ code: string; expires_in: number }> {
+  return post("device_code", { touch: hasTouchScreen() }, { plain: true });
+}
+export function collectDeviceSignIn(): Promise<{ state: "waiting" | "expired" | "refused" | "signed_in" }> {
+  return post("device_code_state", { touch: hasTouchScreen() }, { plain: true });
+}
+
+/** The same on the phone: what the code belongs to, and the answer. */
+export function lookAtDevice(code: string): Promise<{ device: string; nearby: boolean }> {
+  return post("device_login", { code });
+}
+export async function answerDevice(code: string, allow: boolean): Promise<void> {
+  await post("device_login", { code, allow });
+}
+
 export async function requestEmailChange(
   email: string,
   currentPassword: string

@@ -166,10 +166,7 @@ def test_ffprobe_is_located_next_to_the_configured_ffmpeg(
 
 
 def test_a_bare_command_name_is_looked_up_on_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The installer's default is `ffmpeg` and Debian's system package wants the
-    same. Asking the filesystem for it resolved `ffprobe` against the current
-    directory, found nothing, and silently disabled every video probe on the
-    most common configuration there is."""
+    """`ffmpeg` alone is a name on PATH, and `ffprobe` has to be looked for there too."""
     asked: list[str] = []
     monkeypatch.setattr(probe.shutil, "which", lambda name: asked.append(name) or "/usr/bin/ffprobe")
 

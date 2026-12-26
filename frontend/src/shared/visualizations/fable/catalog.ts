@@ -23,6 +23,8 @@ export interface FableEntry {
   usesSource: boolean;
   /** Drawn in its flash-safe mode. */
   gentle: boolean;
+  /** Its shaders take seconds to compile: Auto leaves it out where the page would stand still for that long. */
+  heavy?: true;
   presets: readonly FablePreset[];
   load(): Promise<{ definition: FvDefinition }>;
 }
@@ -53,7 +55,7 @@ export const FABLE: readonly FableEntry[] = [
     load: () => import("./vis/03-nebula")
   },
   {
-    id: "crystal-cathedral", label: "Kryształowa katedra", usesSource: false, gentle: false,
+    id: "crystal-cathedral", label: "Kryształowa katedra", usesSource: false, gentle: false, heavy: true,
     presets: [
       { id: "amethyst", label: "Ametyst" }, { id: "emerald", label: "Szmaragd" },
       { id: "ice", label: "Lód" }, { id: "amber", label: "Bursztyn" }

@@ -1,8 +1,4 @@
-"""``scripts/*-windows.ps1`` run for real, on processes and a port of their own.
-
-Task Scheduler is replaced by functions that only write down what was asked of it: a test
-registers, starts and stops nothing on the machine it runs on.
-"""
+"""``scripts/*-windows.ps1`` run for real, on processes and a port of their own, with a Task Scheduler that only writes down."""
 from __future__ import annotations
 
 import json

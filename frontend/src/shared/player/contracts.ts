@@ -1,4 +1,5 @@
 import type { ShuffleMode } from "../player-state";
+import type { SleepChoice } from "./sleep-timer";
 import type { MediaItem, PlaybackQueueDevice, QueueDisplay, SessionResponse } from "../types";
 
 /** What the player's parts ask of each other. A surface draws and reports what was pressed; it holds no playback state of its own. */
@@ -27,6 +28,7 @@ export interface DockHandlers {
   seek(fraction: number): void;
   setShuffle(mode: ShuffleMode): void;
   cycleRepeat(): void;
+  setSleep(choice: SleepChoice | null): void;
   /** 0–1. */
   setVolume(level: number): void;
   toggleMute(): void;

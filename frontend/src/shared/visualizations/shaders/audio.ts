@@ -1,3 +1,4 @@
+import { giveAnalyser, takeAnalyser } from "../analysers";
 import { decimate, rateFactor, scaledFftSize, stereoTap, type StereoTap } from "../audio-rate";
 import type { AudioName, MvAudioOptions } from "./types";
 
@@ -95,10 +96,7 @@ export class ShaderAudio {
   }
 
   private tap(samples: number, smoothing: number): Tap {
-    const node = this.context.createAnalyser();
-    node.fftSize = scaledFftSize(samples, this.factor);
-    node.smoothingTimeConstant = smoothing;
-    this.source.connect(node);
+    const node = takeAnalyser(this.source, scaledFftSize(samples, this.factor), smoothing);
     return {
       node,
       rawFrequency: new Float32Array(new ArrayBuffer(node.frequencyBinCount * 4)),
@@ -192,11 +190,7 @@ export class ShaderAudio {
   }
 
   public destroy(): void {
-    for (const tap of [this.smoothed, this.raw]) {
-      try {
-        if (tap) this.source.disconnect(tap.node);
-      } catch { /* już odłączony */ }
-    }
+    for (const tap of [this.smoothed, this.raw]) if (tap) giveAnalyser(this.source, tap.node);
     this.stereo?.tap.disconnect();
     this.smoothed = null;
     this.raw = null;

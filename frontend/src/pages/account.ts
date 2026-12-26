@@ -9,8 +9,9 @@ import { t, tn } from "../shared/i18n";
 import { can } from "../shared/permissions";
 import { renamePlace } from "../shared/places";
 import { mountShell } from "../shared/shell";
+import { showToast } from "../shared/toast";
 import { type AccountData, type LibraryKind, type UserCollection } from "../shared/types";
-import { devicePanel, languagePanel, privacyPanel, queuePanel, themePanel } from "./account/preferences";
+import { devicePanel, filmsPanel, languagePanel, privacyPanel, queuePanel, themePanel, visualizerPanel } from "./account/preferences";
 import { newListForm } from "./account/smart-list-form";
 import { accountEntriesPanel } from "./account/entries";
 import { profileToolbar } from "./account/profile-toolbar";
@@ -19,6 +20,7 @@ import { securityPanel, twoFactorPanel } from "./account/security";
 import { guestLinksPanel } from "./account/sharing";
 import { digestPanel } from "./account/digest";
 import { sessionsPanel } from "./account/sessions";
+import { askAboutDevice, deviceSignInPanel } from "./account/device-sign-in";
 
 export async function mount(): Promise<void> {
   const shell = await mountShell("account", "Moje konto", "Profil, ulubione i kolekcje");
@@ -38,6 +40,8 @@ export async function mount(): Promise<void> {
   const arrivedAt = window.location.hash.slice(1);
   const accountTab = arrivedAt === "collection-builder" ? "collections" : arrivedAt || "overview";
   const openBuilder = arrivedAt === "collection-builder";
+  // From the QR code on a television's screen. The address loses it below, so a reload does not ask again.
+  const device = new URLSearchParams(window.location.search).get("device");
 
   let account: AccountData;
   try {
@@ -137,7 +141,7 @@ export async function mount(): Promise<void> {
     countCollections();
   };
 
-  const form = newListForm(reloadSummary);
+  const form = newListForm(shell.session, reloadSummary);
 
   const toolbar = profileToolbar(account, shell.session.user.username, can(shell.session, "can_browse_profiles"), !shell.session.user.is_guest);
   const collectionsSection = (): HTMLElement =>
@@ -198,13 +202,14 @@ export async function mount(): Promise<void> {
       themePanel(shell.session),
       languagePanel(shell.session),
       devicePanel(),
-      queuePanel(shell.session, () => shell.player.refreshQueueColumns()),
-      ...(shell.session.user.is_guest ? [] : [privacyPanel(shell.session)]),
+      filmsPanel(shell.session),
+      queuePanel(shell.session, () => shell.player.preferencesChanged()),
+      ...(shell.session.user.is_guest ? [] : [visualizerPanel(shell.session), privacyPanel(shell.session)]),
       digestPanel()
     )],
-    data: () => [el("div", { className: "account-grid" }, ratingsExportPanel(), importPanel(importApplied))],
+    data: () => [el("div", { className: "account-grid" }, ratingsExportPanel(), importPanel(shell.session, importApplied))],
     ...(shell.session.user.is_guest ? {} : {
-      security: () => [el("div", { className: "account-grid" }, securityPanel(shell.session), twoFactorPanel(), sessionsPanel(shell.session))]
+      security: () => [el("div", { className: "account-grid" }, securityPanel(shell.session), twoFactorPanel(), deviceSignInPanel(shell.session), sessionsPanel(shell.session))]
     }),
     ...(shell.session.settings.guest_links_enabled === true ? { sharing: () => [guestLinksPanel()] } : {})
   };
@@ -233,6 +238,7 @@ export async function mount(): Promise<void> {
   });
   host.replaceChildren(toolbar, sections.bar, stage);
   sections.open(panels[accountTab] ? accountTab : "overview");
+  if (device) askAboutDevice(device, shell.session).catch((error: unknown) => showToast(failureText(error, t("Nie udało się sprawdzić kodu.")), "error"));
   if (openBuilder) {
     const builder = document.getElementById("collection-builder");
     if (builder instanceof HTMLDetailsElement) {

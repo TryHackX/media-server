@@ -55,6 +55,9 @@ export interface Program {
   ready: boolean;
   /** With several outputs: the same stages again, one program per further output (see `Kit.program`). */
   others: Program[];
+  /** What it is made of, until it is looked at: for the error text. */
+  stages: Stage[] | null;
+  failure: Error | null;
 }
 
 interface Stage {
@@ -66,6 +69,14 @@ interface Stage {
 const kits = new WeakMap<WebGL2RenderingContext, Set<Kit>>();
 
 /**
+ * Every program of a context by its text; they go with the context. The presets of a visualization
+ * share theirs, and one that comes back finds it ready: Firefox, which compiles while the page waits,
+ * stood still for up to 18 seconds each time. So a draw must give a program all its uniforms: what
+ * is in them is whoever's drew last.
+ */
+const programs = new WeakMap<WebGL2RenderingContext, Map<string, Program>>();
+
+/**
  * Whether any program on this context is still being compiled. Where the browser compiles in
  * the background (KHR_parallel_shader_compile) a host draws the picture it has until this is
  * false, and a new preset costs no frame; elsewhere it is false at once and the first draw waits.
@@ -75,6 +86,17 @@ export function compiling(gl: WebGL2RenderingContext): boolean {
   let busy = false;
   for (const kit of kits.get(gl) ?? []) if (kit.compiling()) busy = true;
   return busy;
+}
+
+/** Whether the next draw would hold the page while it compiles: the browser cannot do it in the background. */
+export function mustWait(gl: WebGL2RenderingContext): boolean {
+  for (const kit of kits.get(gl) ?? []) if (kit.mustWait()) return true;
+  return false;
+}
+
+/** Compiles what is left now, however long it takes; throws what a program that failed to compile throws. */
+export function finishPrograms(gl: WebGL2RenderingContext): void {
+  for (const kit of kits.get(gl) ?? []) kit.finishAll();
 }
 
 export interface ProgramOptions {
@@ -123,9 +145,8 @@ export class Kit {
   private readonly timerExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
   private readonly parallel: { COMPLETION_STATUS_KHR: number } | null;
   private readonly empty: WebGLVertexArrayObject;
-  private readonly programs: Program[] = [];
-  /** Programs linked but not looked at yet, with their stages (kept for the error text). */
-  private readonly pending = new Map<Program, Stage[]>();
+  /** Programs this kit asked for that nobody has looked at yet. */
+  private readonly pending = new Set<Program>();
   private readonly targets = new Set<Target>();
   private readonly ownedTextures = new Set<WebGLTexture>();
   private pendingQueries: { query: WebGLQuery; resolve: (ms: number | null) => void }[] = [];
@@ -176,8 +197,16 @@ export class Kit {
   public program(fragment: string, options: ProgramOptions = {}): Program {
     const vertexSource = options.vertex ? VERTEX_HEADER + options.vertex : FULLSCREEN_VERTEX;
     const outputs = options.outputs ?? 1;
-    const compiled = this.link(vertexSource, fragmentHeader(outputs, 0) + fragment);
-    for (let only = 1; only < outputs; only += 1) compiled.others.push(this.link(vertexSource, fragmentHeader(outputs, only) + fragment));
+    let shared = programs.get(this.gl);
+    if (!shared) programs.set(this.gl, shared = new Map());
+    const key = `${outputs}\n${vertexSource}\n${fragment}`;
+    let compiled = shared.get(key);
+    if (!compiled) {
+      compiled = this.link(vertexSource, fragmentHeader(outputs, 0) + fragment);
+      for (let only = 1; only < outputs; only += 1) compiled.others.push(this.link(vertexSource, fragmentHeader(outputs, only) + fragment));
+      shared.set(key, compiled);
+    }
+    for (const each of [compiled, ...compiled.others]) if (!each.ready) this.pending.add(each);
     return compiled;
   }
 
@@ -193,17 +222,16 @@ export class Kit {
       return { shader, source };
     });
     gl.linkProgram(program);
-    const compiled: Program = { program, slots: new Map(), ready: false, others: [] };
-    this.pending.set(compiled, stages);
-    this.programs.push(compiled);
-    return compiled;
+    return { program, slots: new Map(), ready: false, others: [], stages, failure: null };
   }
 
   /** The link's outcome read (this waits for the driver if it is not done) and the uniforms listed. */
   private finish(compiled: Program): void {
-    const stages = this.pending.get(compiled);
-    if (!stages) return;
     this.pending.delete(compiled);
+    if (compiled.failure) throw compiled.failure;
+    const { stages } = compiled;
+    if (!stages) return;
+    compiled.stages = null;
     const gl = this.gl;
     const { program } = compiled;
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
@@ -211,7 +239,7 @@ export class Kit {
         ? "" : `${gl.getShaderInfoLog(shader) ?? ""}\n${numbered(source)}`)).filter(Boolean).join("\n");
       const message = logs || gl.getProgramInfoLog(program) || "link failed";
       for (const { shader } of stages) gl.deleteShader(shader);
-      throw new Error(`Shader failed: ${message}`);
+      throw compiled.failure = new Error(`Shader failed: ${message}`);
     }
     for (const { shader } of stages) {
       gl.detachShader(program, shader);
@@ -247,6 +275,14 @@ export class Kit {
     return true;
   }
 
+  public mustWait(): boolean {
+    return !this.parallel && [...this.pending].some(({ ready }) => !ready);
+  }
+
+  public finishAll(): void {
+    for (const compiled of [...this.pending]) this.finish(compiled);
+  }
+
   /**
    * Whether the driver still compiles one of this kit's programs; those it is done with are
    * finished here (a failure throws). Without KHR_parallel_shader_compile nothing can be asked
@@ -255,8 +291,8 @@ export class Kit {
   public compiling(): boolean {
     if (!this.pending.size || !this.parallel) return false;
     let busy = false;
-    for (const compiled of [...this.pending.keys()]) {
-      if (this.gl.getProgramParameter(compiled.program, this.parallel.COMPLETION_STATUS_KHR)) this.finish(compiled);
+    for (const compiled of [...this.pending]) {
+      if (compiled.ready || this.gl.getProgramParameter(compiled.program, this.parallel.COMPLETION_STATUS_KHR)) this.finish(compiled);
       else busy = true;
     }
     return busy;
@@ -579,10 +615,7 @@ export class Kit {
 
   public destroy(): void {
     const gl = this.gl;
-    for (const stages of this.pending.values()) for (const { shader } of stages) gl.deleteShader(shader);
     this.pending.clear();
-    for (const { program } of this.programs) gl.deleteProgram(program);
-    this.programs.length = 0;
     kits.get(gl)?.delete(this);
     for (const target of [...this.targets]) this.deleteTarget(target);
     for (const texture of [...this.ownedTextures]) this.deleteTexture(texture);

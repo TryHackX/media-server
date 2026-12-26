@@ -220,3 +220,11 @@ export function resolveQueueDisplay(
     favorite: listFavorite === "inherit" ? (account.favorite ? "viewer" : "none") : listFavorite
   };
 }
+
+/** Above ReplayGain's level by this many decibels: only the loud ones are turned down, and music as a whole stays about as loud as it was. */
+const LEVEL_ABOVE_DB = 2;
+
+/** The part of the volume a recording is played at to be no louder than the others. It is never turned up. */
+export function evenLoudness(gain: number | null | undefined): number {
+  return 10 ** (Math.min(0, (gain ?? 0) + LEVEL_ABOVE_DB) / 20);
+}

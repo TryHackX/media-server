@@ -1,7 +1,6 @@
 """How the visualizers flash, measured on the page's own picture (flash_meter.js), and who is asked about it.
 
-Run by hand before a release that touches a visualizer (see browser_harness.py). To measure presets of
-a pack of one's own, name them, commas between: ``MEDIA_SERVER_TEST_FLASHES=milkdrop:pack/preset,avs:...``.
+Presets of a pack of one's own: ``MEDIA_SERVER_TEST_FLASHES=milkdrop:pack/preset,avs:...``.
 """
 from __future__ import annotations
 
@@ -33,8 +32,8 @@ class Listener(Viewer):
     """Somebody with music on and the visualizer panel at hand."""
 
     def play(self) -> None:
-        self.page.goto(f"{self.site.url}/music/")
-        self.page.locator(".media-card__play").first.click()
+        # This track and no other: the cover the picture is made of would be that one's own.
+        self.page.goto(f"{self.site.url}/music/?play={self.site.database.item_id('Ton.mp3')}")
         self.page.locator(".audio-dock__visualizer").click()
 
     def showing(self) -> bool:
@@ -153,7 +152,7 @@ def test_escape_goes_one_step_back_at_a_time(listener: Listener) -> None:
 
 
 def test_a_preset_of_ones_own_is_removed_without_a_mouse(listener: Listener) -> None:
-    """The first press asked "sure?" and took the button away from under the keyboard (M08-14)."""
+    """The first press asked "sure?" and took the button away from under the keyboard."""
     page = listener.page
     _show(listener, "geiss-classic")
     page.locator(".geiss-presets__toggle").click()

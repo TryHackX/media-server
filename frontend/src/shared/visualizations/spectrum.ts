@@ -1,3 +1,4 @@
+import { drawnOnce } from "./lights";
 import type { VisualizerPlugin } from "./types";
 import { clear, frequencyAverage, frequencyValue, hsla, seeded, title } from "./utils";
 
@@ -16,8 +17,47 @@ interface Particle {
   snowflake: boolean; rotation: number; rotationSpeed: number; alpha: number;
 }
 
+const FLAKE_SIDE = 192;
+const FLAKE_FONT = 112;
+const DOT_SIDE = 48;
+const DOT_RADIUS = 10;
+
+/** A dot and a flake, each drawn once with the light around it. */
+interface Snow { dot: HTMLCanvasElement; flake: HTMLCanvasElement | null }
+
+/** The flake is a letter of the icon font: until that has come there is a dot in its place. */
+function snowPictures(light: number): Snow {
+  const lit = (context: CanvasRenderingContext2D, size: number): void => {
+    context.fillStyle = "#e8f7ff";
+    context.shadowColor = "rgb(174 224 255 / 60%)";
+    context.shadowBlur = size * light;
+  };
+  const snow: Snow = {
+    dot: drawnOnce(DOT_SIDE, (context) => {
+      lit(context, DOT_RADIUS * 4);
+      context.beginPath();
+      context.arc(0, 0, DOT_RADIUS, 0, Math.PI * 2);
+      context.fill();
+    }),
+    flake: null
+  };
+  const font = `900 ${FLAKE_FONT}px "Font Awesome 7 Free"`;
+  void document.fonts.load(font, "\uf2dc").then((faces) => {
+    if (!faces.length) return;
+    snow.flake = drawnOnce(FLAKE_SIDE, (context) => {
+      lit(context, FLAKE_FONT / 1.7);
+      context.font = font;
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText("\uf2dc", 0, 0);
+    });
+  }, () => undefined);
+  return snow;
+}
+
 function spectrum(options: SpectrumOptions): VisualizerPlugin {
   let particles: Particle[] = [];
+  let snow: { near: Snow; far: Snow };
   const ensureParticles = (count: number, width: number, height: number): void => {
     if (particles.length === count) return;
     particles = Array.from({ length: count }, (_, index) => ({
@@ -60,21 +100,15 @@ function spectrum(options: SpectrumOptions): VisualizerPlugin {
     context.save();
     context.translate(x, y);
     context.rotate(particle.rotation);
-    context.globalAlpha = alpha;
-    context.strokeStyle = "#e8f7ff";
-    context.fillStyle = "#e8f7ff";
-    context.lineWidth = Math.max(0.65, size * 0.12);
-    context.shadowColor = "rgb(174 224 255 / 70%)";
-    context.shadowBlur = foreground ? Math.min(22, size * 0.28) : Math.min(5, size * 0.16);
-    if (particle.snowflake && size > 3) {
-      context.font = `900 ${size * 1.7}px "Font Awesome 7 Free", "Font Awesome 6 Free"`;
-      context.textAlign = "center";
-      context.textBaseline = "middle";
-      context.fillText("\uf2dc", 0, 0);
+    // The light lies under the snow too, and shows through it.
+    context.globalAlpha = alpha * (1.6 - 0.6 * alpha);
+    const { dot, flake } = foreground ? snow.near : snow.far;
+    if (flake && particle.snowflake && size > 3) {
+      const side = size * 1.7 * FLAKE_SIDE / FLAKE_FONT;
+      context.drawImage(flake, -side / 2, -side / 2, side, side);
     } else {
-      context.beginPath();
-      context.arc(0, 0, Math.max(0.68, size * 0.25), 0, Math.PI * 2);
-      context.fill();
+      const side = Math.max(0.68, size * 0.25) * DOT_SIDE / DOT_RADIUS;
+      context.drawImage(dot, -side / 2, -side / 2, side, side);
     }
     context.restore();
   };
@@ -92,6 +126,8 @@ function spectrum(options: SpectrumOptions): VisualizerPlugin {
       const barWidth = width / count - gap;
       const bass = frequencyAverage(frame, 35, 180);
       if (options.snow) {
+        snow ??= { near: snowPictures(0.28), far: snowPictures(0.16) };
+        context.imageSmoothingQuality = "high";
         ensureParticles(options.snow, width, height);
         for (const particle of particles) updateSnow(particle, frame, bass);
         [...particles].sort((a, b) => b.z - a.z).forEach((particle) => drawSnow(particle, frame, false));

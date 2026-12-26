@@ -1,7 +1,4 @@
-"""The library page in a real browser: long folders, folders come back to, the keyboard, links to one title.
-
-Run by hand before a release that touches the library page (see browser_harness.py).
-"""
+"""The library page in a real browser: long folders, folders come back to, the keyboard, links to one title."""
 from __future__ import annotations
 
 import hashlib
@@ -85,14 +82,14 @@ def test_a_folder_come_back_to_is_drawn_as_it_would_be_now(listener: Viewer) -> 
     listener.wait(lambda: len(_shown(listener)) == 8, "folder się nie otworzył")
     for card in (0, 1):
         page.locator(".media-card").nth(card).locator(".media-check").click()
-    assert page.get_by_role("button", name="Pobierz wybrane").is_enabled()
+    assert page.locator(".selection-bar").is_visible()
     crumbs = page.locator(".breadcrumbs button")
     crumbs.first.click()
     listener.wait(lambda: "Album" in _shown(listener), "powrót się nie udał")
     folder.first.click()
     listener.wait(lambda: len(_shown(listener)) == 8, "folder się nie otworzył drugi raz")
     assert page.locator(".media-check input:checked").count() == 0
-    assert page.get_by_role("button", name="Pobierz wybrane").count() == 0
+    assert not page.locator(".selection-bar").is_visible()
     order = _shown(listener)
     crumbs.first.click()
     listener.wait(lambda: "Album" in _shown(listener), "powrót się nie udał")
@@ -180,7 +177,7 @@ def test_an_empty_library_says_what_it_waits_for_and_fills_by_itself(listener: V
 
 @pytest.mark.parametrize("viewer", [{"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True}], indirect=True)
 def test_the_menu_of_a_card_can_be_used_without_a_mouse(listener: Viewer) -> None:
-    """The entry stood on could not be seen, the stars moved into the menu could not be reached, and Tab went to the top of the page (M07-14)."""
+    """The entry stood on could not be seen, the stars moved into the menu could not be reached, and Tab went to the top of the page."""
     page = listener.page
     listener.site.database.execute("UPDATE permission_groups SET can_rate = 1 WHERE name = 'sluchacze'")
     _open(listener, "music/")

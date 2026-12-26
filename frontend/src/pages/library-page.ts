@@ -7,9 +7,10 @@ import {
   failureText,
   getCollections,
   getLibraryItem,
-  moveCollectionItem
+  moveCollectionItem,
+  setCollectionItems
 } from "../shared/api";
-import { openCollectionPicker } from "../shared/collection-picker";
+import { addToCollection, openCollectionPicker } from "../shared/collection-picker";
 import { appUrl } from "../shared/config";
 import { arrive, el } from "../shared/dom";
 import { formatCount } from "../shared/format";
@@ -23,13 +24,14 @@ import { playSource } from "../shared/queue-loaders";
 import { mountShell, openMetadataEditor } from "../shared/shell";
 import { showToast } from "../shared/toast";
 import type { ArchiveTransfer, CollectionPage, EmptyLibrary, LibraryDirectory, LibraryKind, LibraryPage, MediaItem, QueueSourceState as QueueSource, UserCollection } from "../shared/types";
-import { folderCard, itemCard, playlistCard, type CardContext } from "./library/cards";
+import { folderCard, itemCard, morePlaylistsCard, playlistCard, type CardContext } from "./library/cards";
 import { openCoverDialog } from "./library/cover-dialog";
 import { createLibraryFilters } from "./library/filters";
 import { createGridWindow, markCard } from "./library/grid-window";
 import { Listing } from "./library/listing";
 import { readAddress, recordPlace, standAt } from "./library/places";
 import { createPreviews } from "./library/previews";
+import { createSelectionBar, MOST_TICKED } from "./library/selection-bar";
 import { folderSource, playlistSource, shownSource, sourceName } from "./library/sources";
 import { createToolbar } from "./library/toolbar";
 import { submitArchive } from "./library/transfers";
@@ -56,6 +58,8 @@ interface KeptFolder {
 }
 /** Each holds its cards: a long visit would otherwise pin every folder's in memory for good. */
 const MOST_KEPT = 8;
+/** How many playlists of other people stand beside the folders; the rest is a step away. */
+const OTHERS_SHOWN = 6;
 
 export async function mountLibraryPage(options: PageOptions): Promise<void> {
   const shell = await mountShell(options.kind, options.title, options.eyebrow);
@@ -74,8 +78,10 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     collections: can(session, "can_create_collections"),
     share: can(session, "can_share"),
     editTags: canEditMetadata(session),
-    guestLinks: session.settings.guest_links_enabled === true
+    guestLinks: session.settings.guest_links_enabled === true,
+    select: false
   };
+  rights.select = rights.downloadSelection || rights.collections || rights.favorite || rights.editTags;
   const viewer = new MediaViewer(session, () => player.pause());
   let disposed = false;
   /** Everything this page hangs on the document; gone with the page. */
@@ -95,15 +101,16 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   /** This library's own address; history entries under it are the page's to answer (see the popstate handler). */
   const libraryPath = window.location.pathname;
   const arrived = readAddress(window.location.search);
-  const selected = new Set<number>();
+  const selected = new Map<number, MediaItem>();
 
   // --- The playlists shown beside the folders ---------------------------------------
   let playlists: UserCollection[] = [];
   let playlistsCounted = false;
+  const owner = can(session, "can_browse_collections") ? "all" : "mine";
   // The names travel with the first listing; what takes the server longer comes to the cards that show it (countPlaylists).
   const readPlaylists = async (): Promise<void> => {
-    if (!rights.collections && !can(session, "can_browse_collections")) return;
-    const list = await getCollections(options.kind, { namesOnly: true }).catch(() => null);
+    if (!rights.collections && owner === "mine") return;
+    const list = await getCollections(options.kind, { owner, namesOnly: true }).catch(() => null);
     if (!list) return;
     playlists = list;
     playlistsCounted = false;
@@ -147,7 +154,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     isGone: () => disposed
   });
   const toolbar = createToolbar({
-    kind: options.kind, listing, selected, rights, filterToggle: filterBar.toggle, signal,
+    kind: options.kind, listing, rights, filterToggle: filterBar.toggle, signal,
     reload: () => void load(false),
     play: () => {
       const source = shownSource(player, listing);
@@ -157,8 +164,6 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
       else void play(source);
     },
     archive: () => archive(),
-    archiveSelected: () => createArchiveTransfer([...selected], options.archiveName)
-      .then(reportArchive, (error: unknown) => showToast(failureText(error, t("Nie udało się przygotować archiwum wybranych plików.")), "error")),
     changeCover: () => {
       if (listing.playlistId !== null) openCoverDialog(listing.playlistId, listing.playlist?.has_artwork === true, async () => { await load(false); });
     }
@@ -166,7 +171,25 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   const breadcrumbs = el("nav", { className: "breadcrumbs", attrs: { "aria-label": t("Ścieżka folderu") } });
   const feedback = el("div", { className: "hidden", attrs: { role: "status", "aria-live": "polite" } });
   const grid = el("section", { className: `media-grid media-grid--${options.kind}`, attrs: { "aria-label": t(options.title) } });
-  shell.content.append(breadcrumbs, toolbar.element, filterBar.wrapper, feedback, grid);
+  /** The ticks of the cards that are not `on` yet. */
+  const ticks = (on: boolean): HTMLInputElement[] =>
+    gridWindow.cards.flatMap((card) => Array.from(card.querySelectorAll<HTMLInputElement>(".media-check input"))).filter((tick) => tick.checked !== on);
+  const selectionBar = createSelectionBar({
+    kind: options.kind, player, rights,
+    ticked: () => gridWindow.cards.flatMap((card) => {
+      const item = selected.get(Number(card.dataset.mediaId));
+      return item ? [{ item, card }] : [];
+    }),
+    more: () => selected.size < MOST_TICKED && ticks(true).length > 0,
+    tickAll: (on) => {
+      for (const tick of ticks(on).slice(0, on ? MOST_TICKED - selected.size : undefined)) {
+        tick.checked = on;
+        tick.dispatchEvent(new Event("change"));
+      }
+    },
+    download: async () => reportArchive(await createArchiveTransfer([...selected.keys()], options.archiveName))
+  });
+  shell.content.append(breadcrumbs, toolbar.element, filterBar.wrapper, feedback, grid, selectionBar.element);
 
   /** Show the controls that belong to the view being looked at: a playlist is read whole, so there is nothing to search or filter. */
   const syncControls = (): void => {
@@ -203,9 +226,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
         reportArchive(await createSearchArchive(options.kind, directory.id, searchText, listing.filters(), `${t("wyniki")}-${searchText || directory.name}.zip`));
       } else if (directory) reportArchive(await createDirectoryArchive(options.kind, directory.id, `${directory.name}.zip`));
     } catch (error) {
-      showToast(failureText(error, playlistId !== null
-        ? t("Playlista jest pusta albo przekracza limit 1000 plików ZIP.")
-        : t("Folder jest pusty albo przekracza limit 1000 plików ZIP.")), "error");
+      showToast(failureText(error, t("Nie udało się przygotować archiwum.")), "error");
     }
   };
 
@@ -281,10 +302,12 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     markPlaying(player.currentItem()?.id ?? null);
     gridWindow.draw();
     toolbar.summarise();
+    selectionBar.sync();
     window.requestAnimationFrame(() => window.scrollTo({ top: folder.scrollY, behavior: "auto" }));
   };
   const settleAt = async (fresh: boolean): Promise<void> => {
     selected.clear();
+    selectionBar.sync();
     newPlace = true;
     await load(false);
     if (!disposed) standAt(fresh);
@@ -367,11 +390,14 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   };
 
   // --- Playing ------------------------------------------------------------------------------------
-  /** Builds under way. The play button waits for all of them, not for whichever started last. */
+  /** Builds under way. The play button waits for all of them, not for whichever started last, and has nothing to do with an empty playlist. */
   let queueBuilds = 0;
+  const syncPlay = (): void => {
+    toolbar.playButton.disabled = queueBuilds > 0 || (listing.playlist !== null && listing.total === 0);
+  };
   const play = async (source: QueueSource, start: MediaItem | null = null): Promise<void> => {
     queueBuilds += 1;
-    toolbar.playButton.disabled = true;
+    syncPlay();
     try {
       const outcome = await playSource(player, source, { start, context: sourceName(source) });
       if (outcome === "empty") showToast(source.kind === "collection" ? t("Ta playlista jest pusta.") : t("Ten folder nie zawiera utworów."), "error");
@@ -379,7 +405,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
       showToast(failureText(error, source.kind === "collection" ? t("Nie udało się odtworzyć playlisty.") : t("Nie udało się pobrać kolejki.")), "error");
     } finally {
       queueBuilds -= 1;
-      toolbar.playButton.disabled = queueBuilds > 0;
+      syncPlay();
     }
   };
 
@@ -391,7 +417,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     previews,
     player,
     selected,
-    selectionChanged: () => toolbar.summarise(),
+    selectionChanged: selectionBar.sync,
     reportArchive,
     openFolder: (folder) => void goToFolder(folder.id),
     playFolder: (folder) => void play(folderSource(player, listing, folder)),
@@ -402,9 +428,11 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
       if (source) void play(source, item);
       else void viewer.open(item);
     },
-    addToCollection: openCollectionPicker,
+    addToCollection,
+    addFolder: (folder) => openCollectionPicker(options.kind, { kind: options.kind, directory_id: folder.id }),
     editTags: openMetadataEditor,
-    moveItem: (item, delta) => void moveItem(item.id, delta)
+    moveItem: (item, delta) => void moveItem(item.id, delta),
+    removeItem: (item) => void removeItem(item)
   };
   const gridWindow = createGridWindow({
     grid,
@@ -434,13 +462,26 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
       drawBreadcrumbs();
     }
     syncControls();
-    gridWindow.draw();
-    if (!append) {
-      grid.removeAttribute("aria-busy");
-      if (newPlace) arrive(grid);
-      newPlace = false;
+    redraw();
+    if (append) return;
+    grid.removeAttribute("aria-busy");
+    if (newPlace) arrive(grid);
+    newPlace = false;
+  };
+  /** Draw what is listed after a change made to it here. The arrows at the two ends of a playlist lead nowhere. */
+  const redraw = (): void => {
+    const last = listing.items.length - 1;
+    if (listing.playlistId !== null) {
+      gridWindow.cards.forEach((card, index) => {
+        const [up, down] = [".media-reorder__up", ".media-reorder__down"].map((way) => card.querySelector<HTMLButtonElement>(way));
+        if (up) up.disabled = index === 0;
+        if (down) down.disabled = index === last && !listing.hasMore;
+      });
     }
+    gridWindow.draw();
     toolbar.summarise();
+    selectionBar.sync();
+    syncPlay();
   };
   const drawFolder = (data: LibraryPage, append: boolean): void => {
     const drawn: HTMLElement[] = [];
@@ -448,9 +489,12 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     const top = options.kind === "music" && data.directory.relative_path === "" && data.page === 1 && !listing.narrowed();
     if (top) {
       drawn.push(markCard(folderCard(cards, { ...data.directory, name: t("Wszystkie utwory") }, true), `all:${data.directory.id}`));
-      for (const list of [...playlists].sort((left, right) => left.name.localeCompare(right.name, "pl"))) {
+      const byName = [...playlists].sort((left, right) => left.name.localeCompare(right.name, "pl"));
+      const others = byName.filter((list) => !list.is_owned);
+      for (const list of [...byName.filter((list) => list.is_owned), ...others.slice(0, OTHERS_SHOWN)]) {
         drawn.push(markCard(playlistCard(cards, list), `playlist:${list.id}`));
       }
+      if (others.length > OTHERS_SHOWN) drawn.push(markCard(morePlaylistsCard(cards, others.length - OTHERS_SHOWN), "more-playlists"));
     }
     for (const folder of data.directories) drawn.push(markCard(folderCard(cards, folder), `folder:${folder.id}`));
     const cover = { folderPreview: data.directory.preview_media_item_id, folderPreviewKind: data.directory.preview_kind };
@@ -459,16 +503,17 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     if (top) void countPlaylists();
   };
   const drawPlaylist = ({ collection }: CollectionPage, items: MediaItem[], append: boolean): void => {
-    // In the caller's own hand-arranged list every card can be moved up and down, while that order is on screen.
-    const reorder = collection.is_owned && !collection.is_smart && rights.collections && listing.playlistSort === "position";
-    drawCards(items.map((item) => markCard(itemCard(cards, item, { folderPreview: null, folderPreviewKind: null, reorder }), `item:${item.id}`)), append);
+    // A card of one's own hand-made list can be taken off it, and moved while the order made by hand is on screen.
+    const removable = collection.is_owned && !collection.is_smart && rights.collections;
+    const reorder = removable && listing.playlistSort === "position";
+    drawCards(items.map((item) => markCard(itemCard(cards, item, { folderPreview: null, folderPreviewKind: null, reorder, removable }), `item:${item.id}`)), append);
   };
   /** The covers, stars and sizes of the playlists on screen, once a visit. */
   const countPlaylists = async (): Promise<void> => {
     if (playlistsCounted || playlists.length === 0) return;
     playlistsCounted = true;
     try {
-      playlists = await getCollections(options.kind);
+      playlists = await getCollections(options.kind, { owner });
       gridWindow.cards = gridWindow.cards.map((card) => {
         const list = playlists.find(({ id }) => String(id) === card.dataset.collectionId);
         return list && !card.contains(document.activeElement) ? markCard(playlistCard(cards, list), `playlist:${list.id}`) : card;
@@ -478,24 +523,51 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
       playlistsCounted = false;
     }
   };
-  let moving = false;
-  const moveItem = async (id: number, delta: -1 | 1): Promise<void> => {
-    const { items, playlistId } = listing;
-    const index = items.findIndex((item) => item.id === id), target = index + delta;
-    if (playlistId === null || moving || index < 0 || target < 0 || target >= items.length) return;
-    moving = true;
+  /** One change of the open playlist at a time; `work` is told which list it is and asks whether that one is still on screen. */
+  let changing = false;
+  const change = async (failed: string, work: (playlist: number, open: () => boolean) => Promise<void>): Promise<void> => {
+    const { playlistId } = listing;
+    if (playlistId === null || changing) return;
+    changing = true;
     try {
-      await moveCollectionItem(playlistId, id, delta < 0 ? "up" : "down");
-      const drawn = gridWindow.cards;
-      [items[index], items[target]] = [items[target]!, items[index]!];
-      [drawn[index], drawn[target]] = [drawn[target]!, drawn[index]!];
-      gridWindow.draw();
+      await work(playlistId, () => listing.playlistId === playlistId);
     } catch (error) {
-      showToast(failureText(error, t("Nie udało się zmienić kolejności playlisty.")), "error");
+      showToast(failureText(error, failed), "error");
     } finally {
-      moving = false;
+      changing = false;
     }
   };
+  const moveItem = (id: number, delta: -1 | 1): Promise<void> => change(t("Nie udało się zmienić kolejności playlisty."), async (playlist, open) => {
+    // The one below the last card has not been asked for yet.
+    if (delta === 1 && listing.place(id) === listing.items.length - 1 && listing.hasMore) await load(true);
+    const neighbour = await moveCollectionItem(playlist, id, delta < 0 ? "up" : "down");
+    if (!open() || neighbour === null) return;
+    const { items } = listing, drawn = gridWindow.cards;
+    const [from, to] = [listing.place(id), listing.place(neighbour)];
+    if (from < 0 || to < 0) {
+      await load(false);
+      return;
+    }
+    [items[from], items[to]] = [items[to]!, items[from]!];
+    [drawn[from], drawn[to]] = [drawn[to]!, drawn[from]!];
+    redraw();
+  });
+  const removeItem = (item: MediaItem): Promise<void> => change(t("Nie udało się usunąć z playlisty."), async (playlist, open) => {
+    await setCollectionItems(playlist, { media_item_ids: [item.id] }, false);
+    showToast(t("Usunięto z playlisty: {title}. „Cofnij” doda tę pozycję na koniec listy.", { title: item.title }), "success", {
+      label: t("Cofnij"),
+      run: () => void setCollectionItems(playlist, { media_item_ids: [item.id] }, true).then(
+        () => { if (!disposed && open()) void load(false); },
+        (error: unknown) => showToast(failureText(error, t("Nie udało się dodać do kolekcji.")), "error"))
+    });
+    const at = listing.place(item.id);
+    if (!open() || at < 0) return;
+    listing.items.splice(at, 1);
+    gridWindow.cards.splice(at, 1);
+    listing.total -= 1;
+    selected.delete(item.id);
+    redraw();
+  });
 
   /** The listing as it is asked for now, or its next part; false when it did not come. */
   const load = async (append: boolean): Promise<boolean> => {

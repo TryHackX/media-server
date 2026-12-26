@@ -1,26 +1,12 @@
 # shellcheck shell=bash
-# TryHackX Media Server - instalator dla Debiana: wspolne narzedzia.
-#
-# Sourced by zainstaluj-debian.sh. Messages, the log, running commands (or, in a
-# dry run, describing them), putting files into the system, and the bridge to the
-# Python helper where every decision is made (installer/setup_helper).
-#
-# Two conventions hold everywhere in installer/debian/lib:
-#
-#   * a path variable holds the path as it is on a Debian machine (/etc/...). Every
-#     access to the disk goes through "$SYS$path": SYS is empty on a real machine
-#     and names a scratch directory in the tests (TRYHACKX_SYSROOT), where nothing
-#     is root's and nothing is real;
-#   * nothing mutates the machine except through run / run_tty / install_file /
-#     remove_file, so --dry-run is the same code path with the last step replaced
-#     by a line of text.
-#
-# Kept pure ASCII: translated text lives in installer/debian/lang/*.sh.
+# The log, running commands (or describing them in a dry run), putting files into the system, and the bridge to the Python helper.
+# A path variable holds the path as it is on Debian; every access to the disk goes through "$SYS$path", where SYS names a scratch directory in the tests.
+# Nothing changes the machine except through run, run_tty, install_file and remove_file, so --dry-run is the same code path.
+# Pure ASCII: translated text lives in installer/debian/lang/*.sh.
 
 MARKER_TEXT="TRYHACKX-MEDIA-SERVER-MANAGED v1"
 
-# The layout - the same paths scripts/release-debian.sh and deploy/systemd/* spell
-# (tests/test_debian_installer.py compares them with installer/setup_helper/debian.py).
+# The same paths as in scripts/release-debian.sh, deploy/systemd/* and installer/setup_helper/debian/layout.py; a test compares them.
 PREFIX="/opt/tryhackx-media-server"
 CURRENT="$PREFIX/current"
 VENV_PYTHON="$CURRENT/.venv/bin/python"
@@ -71,8 +57,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 TEXT=""
 
 text_of() {
-    # text_of KEY [ARG...] - the sentence for KEY in the chosen language, with its %s
-    # filled in, left in TEXT. (No subshell: this is called for every line that is said.)
+    # text_of KEY [ARG...] - the sentence for KEY with its %s filled in, left in TEXT. No subshell: it is called for every line that is said.
     local key="$1" template without places
     shift
     template="${MSG[$key]-}"
@@ -80,8 +65,7 @@ text_of() {
         TEXT="$key${*:+ $*}"
         return 0
     fi
-    # printf repeats its whole format for every argument it has no place for, so a
-    # sentence is given exactly as many values as it has places - never more.
+    # printf repeats its whole format for arguments it has no place for, so a sentence gets exactly as many as it has places.
     without="${template//%s/}"
     places=$(((${#template} - ${#without}) / 2))
     # shellcheck disable=SC2059  # the format is one of our own sentences, never something typed
@@ -214,8 +198,7 @@ log_stream() {
 }
 
 run() {
-    # run COMMAND [ARG...] - a command that changes the machine: logged and run, or
-    # in a dry run only described. Its output goes to the screen and to the log.
+    # run COMMAND [ARG...] - a command that changes the machine: logged and run, in a dry run only described.
     local shown status
     shown="$(quote_command "$@")"
     if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -243,8 +226,7 @@ run_tty() {
 }
 
 run_described() {
-    # run_described TEXT COMMAND [ARG...] - like run, but the log shows TEXT instead of
-    # the command line (used where the real line would be noise, never to hide a change).
+    # run_described TEXT COMMAND [ARG...] - like run, but the log shows TEXT, where the real line would be noise.
     local shown="$1" status
     shift
     if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -269,9 +251,7 @@ have() {
 }
 
 native_path() {
-    # The Python helper is handed paths in its requests. On Debian a path is a path;
-    # under Git Bash on Windows (where the dry run can be tried) /tmp/x means
-    # something only to the shell, so it is rewritten into a form both understand.
+    # Under Git Bash on Windows, where a dry run can be tried, /tmp/x means something only to the shell; Python gets a form both understand.
     if have cygpath; then
         cygpath -m -- "$1"
     else
@@ -286,8 +266,7 @@ req_new() {
 }
 
 req() {
-    # req KEY VALUE - one line of the request being put together. A value is one line: a line
-    # break from something a command printed would otherwise start a line the helper refuses.
+    # req KEY VALUE - one line of the request. A line break in a value would start a line the helper refuses.
     local value="${2//$'\r'/ }"
     printf '%s=%s\n' "$1" "${value//$'\n'/ }" >> "$REQUEST"
 }
@@ -304,8 +283,7 @@ req_table() {
 }
 
 helper() {
-    # helper COMMAND - send the request, read the answer into R. Returns 1 on a
-    # refusal, with the reason in R[error].
+    # helper COMMAND - send the request, read the answer into R; 1 on a refusal, with the reason in R[error].
     local command="$1" line
     R=()
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -313,8 +291,7 @@ helper() {
         if [[ "$line" == *=* ]]; then
             R["${line%%=*}"]="${line#*=}"
         fi
-    # -B: no __pycache__ written as root into the unpacked package - a dry run included (seen on a
-    # real Debian 13); -I ignores PYTHONDONTWRITEBYTECODE, so it is said on the command line.
+    # -B: no __pycache__ written as root into the unpacked package. -I ignores PYTHONDONTWRITEBYTECODE, so it is said here.
     done < <("$PYTHON" -I -B -X utf8 "$THX_INSTALLER/helper.py" --shell "$command" < "$REQUEST" 2>> "${LOG_FILE:-/dev/null}")
     if [[ "${R[ok]:-0}" != "1" ]]; then
         if [[ -z "${R[error]:-}" ]]; then R[error]="$(t error.helper "$command")"; fi
@@ -375,8 +352,7 @@ backup_file() {
     local path="$1" target
     [[ "$DRY_RUN" -eq 0 && -f "$SYS$path" ]] || return 0
     target="$SYS$BACKUP_ROOT/$STAMP${path}"
-    # The first copy of a run is the original: a file written twice in one run (the port-80 site
-    # with Let's Encrypt) would otherwise leave this run's own first version as "the backup" (audit P3-6).
+    # The first copy of a run is the original: a file written twice in one run would otherwise leave this run's own version as the backup.
     [[ -e "$target" ]] && return 0
     mkdir -p "$(dirname -- "$target")"
     cp -p "$SYS$path" "$target"
@@ -400,8 +376,7 @@ remember_file() {
 }
 
 restore_files() {
-    # restore_files [PATH...] - these files, or every remembered one, as they were before this run;
-    # one that was not there goes away.
+    # restore_files [PATH...] - these files, or every remembered one, as they were before this run; one that was not there goes away.
     local path paths=("$@") left=()
     if [[ $# -eq 0 ]]; then paths=("${CHANGED_FILES[@]}"); fi
     for path in "${CHANGED_FILES[@]}"; do
@@ -484,8 +459,7 @@ file_sum() {
 }
 
 edited_by_hand() {
-    # edited_by_hand PATH - whether a file of ours was changed since this installer wrote it. Nothing
-    # is known about one written before the sums were kept.
+    # edited_by_hand PATH - whether a file of ours was changed since this installer wrote it.
     local position count="${ST[sums.count]:-0}"
     for ((position = 0; position < count; position++)); do
         if [[ "${ST[sums.$position.path]}" == "$1" ]]; then
@@ -511,7 +485,7 @@ start_log() {
             LOG_FILE="${TMPDIR:-/tmp}/tryhackx-media-setup-$STAMP.log"
         fi
     fi
-    # Appended to, never emptied: `--log FILE` may name a file somebody keeps (audit P3-13).
+    # Appended to, never emptied: `--log FILE` may name a file somebody keeps.
     if [[ -e "$LOG_FILE" ]]; then
         printf '\n==== %s\n' "$STAMP" >> "$LOG_FILE" 2>/dev/null || LOG_FILE=""
     else
@@ -522,9 +496,7 @@ start_log() {
 }
 
 take_lock() {
-    # One run at a time: two at once would write the same files and state from both sides (audit P3-13).
-    # Root's alone, and in /run: in /run/lock (1777) the kernel keeps root out of a file an ordinary
-    # account made there (fs.protected_regular), so one run without sudo locked every later one out.
+    # One run at a time, with a lock in /run: in /run/lock the kernel keeps root out of a file an ordinary account made there.
     local lock="$SYS/run/tryhackx-media-setup.lock"
     if [[ "$DRY_RUN" -eq 1 || "${E[is_root]:-0}" -ne 1 ]] || ! have flock; then return 0; fi
     { exec 9> "$lock"; } 2>/dev/null || stop_t error.lock "$lock"

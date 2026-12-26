@@ -1,23 +1,8 @@
-"""A stand-in Debian machine for the installer's tests.
+"""A stand-in Debian machine for the installer's tests, on Windows (Git Bash) and Linux alike.
 
-There is no Debian on the machine this installer was written on — no WSL, no
-virtual machine — so it cannot be run for real there. What can be done instead,
-on Windows (Git Bash) and on Linux alike:
-
-* a directory that stands for ``/`` (``TRYHACKX_SYSROOT``): the installer puts
-  every file it writes under it;
-* a directory of stand-ins at the front of ``PATH``
-  (``tests/debian_stubs/system-command.sh`` copied under each command's name):
-  ``apt-get``, ``systemctl``, ``a2ensite``, ``ufw``, ``mariadb``, ``certbot``…
-  answer as a fresh Debian 13 would and write down how they were called;
-* ``scripts/install.py`` and ``scripts/release-debian.sh`` replaced by stand-ins
-  that leave behind what the next steps look for.
-
-So every line of the shell code runs — the real path, not only ``--dry-run`` —
-and a test reads three things: the transcript, the list of commands, and the
-files under the stand-in root. What this cannot show is whether Debian itself
-agrees (packages, Apache's parser, systemd, ufw): that list is in
-``docs/TESTING.md``.
+The installer writes under a directory that stands for ``/`` (``TRYHACKX_SYSROOT``), and the system's commands are stand-ins
+(``tests/debian_stubs/system-command.sh``) that answer as a fresh Debian 13 would and write down how they were called. A test reads
+the transcript, the commands and the files. Whether Debian itself agrees, only an installation on it shows.
 """
 from __future__ import annotations
 
@@ -30,17 +15,18 @@ from pathlib import Path
 
 import pytest
 
+from installer.setup_helper import answers, debian, vpsbundle
+from installer.setup_helper import cli as helper_cli
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STUBS = PROJECT_ROOT / "tests" / "debian_stubs"
 ENTRY = PROJECT_ROOT / "zainstaluj-debian.sh"
 
-# Every system command the installer or vps-setup.sh runs gets a stand-in. Missing one
-# would mean the real program of the test machine is run — on a developer's laptop
-# that could be a real `ssh` or a real `curl`.
+# Every system command the installer or vps-setup.sh runs, or the real program of this machine would be run.
 COMMANDS = (
     "apt-get", "dpkg-query", "systemctl", "a2query", "a2enmod", "a2ensite", "a2dissite", "apache2ctl", "ufw",
     "mariadb", "certbot", "runuser", "curl", "ss", "ip", "df", "getent", "sshd", "who", "php", "ssh-keyscan",
-    "ssh-keygen", "ssh", "scp", "chown", "chgrp", "fail2ban-client", "sleep", "hostname", "mariadb-dump", "php8.4",
+    "ssh-keygen", "ssh", "scp", "chown", "fail2ban-client", "sleep", "hostname", "mariadb-dump", "php8.4",
     "a2enconf", "a2disconf", "nft", "flock",
 )
 # Calls that change a machine. A dry run must make none of them.
@@ -124,9 +110,7 @@ class Machine:
                 "TRYHACKX_PYTHON": Path(sys.executable).as_posix(),
                 "TRYHACKX_INSTALL_PY": (STUBS / "install_stub.py").as_posix(),
                 "TRYHACKX_RELEASE_SCRIPT": (STUBS / "release-stub.sh").as_posix(),
-                # The installer runs out of this repository - a clone, built or not depending on
-                # the machine (CI's checkout never is). It stands for a release package unless a
-                # test says otherwise ("clone", "built-clone").
+                # It stands for a release package unless a test says "clone" or "built-clone".
                 "TRYHACKX_SOURCE_LAYOUT": "package",
                 "THX_STUB_LOG": self.log.as_posix(),
                 "TMPDIR": self.tmp.as_posix(),
@@ -146,8 +130,7 @@ class Machine:
         # PATH is set inside bash: Git Bash puts its own directories in front of whatever it inherits.
         launcher = 'export PATH="$THX_BIN:$PATH"; exec bash "$@"'
         command = [self.bash, "-c", launcher, "_", script.as_posix(), *arguments]
-        # Bytes in, bytes out: in text mode Python on Windows would end every typed line
-        # with CR LF, and what a person types into a terminal ends with LF.
+        # In text mode Python on Windows would end every typed line with CR LF.
         result = subprocess.run(
             command, input=stdin.encode("utf-8"), capture_output=True,
             env=self.environment(env), timeout=timeout, check=False, cwd=self.base,
@@ -160,11 +143,7 @@ class Machine:
 
     def install(self, *arguments: str, env: dict[str, str] | None = None, stdin: str = "") -> subprocess.CompletedProcess[str]:
         """Run ``zainstaluj-debian.sh``."""
-        # Git Bash rewrites arguments that look like POSIX paths when it starts a Windows
-        # program (here: Python); `--root muzyka=/srv/media/muzyka` must arrive as written.
-        # The installer hands such programs paths in a form they understand by itself
-        # (native_path). vps-setup.sh, which only ever runs on the VPS, does not - so for
-        # it the rewriting stays on.
+        # Git Bash rewrites arguments that look like paths when it starts Python; the installer sees to that itself, vps-setup.sh does not.
         literal = {"MSYS_NO_PATHCONV": "1", "MSYS2_ARG_CONV_EXCL": "*"}
         return self.script(ENTRY, *arguments, env={**literal, **(env or {})}, stdin=stdin)
 
@@ -207,3 +186,129 @@ class Machine:
             if fragment in line:
                 return index
         raise AssertionError(f"polecenie zawierające {fragment!r} nie zostało wykonane:\n" + "\n".join(self.commands))
+
+
+# -- shared by the test files of the installer --------------------------------------------------
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+INSTALLER = PROJECT_ROOT / "installer"
+EXAMPLES = INSTALLER / "debian" / "examples"
+VPS_TEMPLATES = INSTALLER / "templates" / "vps"
+
+
+def _normalise(raw: dict, **options: object) -> tuple[dict, list[str]]:
+    result, problems = answers.normalise(raw, forbidden_folders=debian.FORBIDDEN_FOLDERS, **options)  # type: ignore[arg-type]
+    return result, [entry["code"] for entry in problems]
+
+
+def _openssl(machine: Machine, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [machine.bash, "-c", 'exec openssl "$@"', "_", *arguments], capture_output=True, text=True, check=False,
+        env={**machine.environment()}, cwd=machine.base,
+    )
+
+
+def _make_certificate(machine: Machine, name: str, config: str) -> Path:
+    folder = machine.base / "certificates"
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}.cnf").write_text(config, encoding="ascii", newline="\n")
+    made = _openssl(
+        machine, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256",
+        "-days", "3650", "-config", (folder / f"{name}.cnf").as_posix(), "-keyout", (folder / f"{name}.key").as_posix(),
+        "-out", (folder / f"{name}.crt").as_posix(),
+    )
+    if made.returncode != 0:
+        pytest.skip(f"openssl nie jest dostępny albo odmówił: {made.stderr.strip()[:200]}")
+    return folder / f"{name}.crt"
+
+
+MACHINE = {"lan_cidrs": ["192.168.1.20/24"], "lan_address": "192.168.1.20", "ssh_ports": ["22"], "ssh_client": "192.168.1.5",
+           "ufw_active": "0", "has_build": "1", "https_sites": [], "listeners": ["445/tcp"]}
+
+
+def _plan(access: dict, environment: dict | None = None, **sections: dict) -> tuple[dict, list[str], list[str]]:
+    raw = {"flow": "install", "access": access, "folders": [{"path": "/srv/media/filmy", "kind": "movies"}],
+           "admin": {"username": "jan", "password_file": "/root/haslo"}, **sections}
+    answer = helper_cli.run("debian-plan", {"answers": raw, "env": {**MACHINE, **(environment or {})}})
+    assert answer["ok"], answer
+    return answer["plan"], [entry["code"] for entry in answer["problems"]], [entry["code"] for entry in answer["warnings"]]
+
+
+VPS_ACCESS = {"mode": "vps", "host_name": "media.example.org", "vps_addresses": ["203.0.113.10"], "home_address": "198.51.100.7"}
+NFT_DOCKER = """table ip nat {
+	chain DOCKER {
+		iifname "docker0" counter packets 0 bytes 0 return
+		iifname != "docker0" tcp dport 8080 counter packets 0 bytes 0 dnat to 172.17.0.2:80
+	}
+
+	chain PREROUTING {
+		type nat hook prerouting priority dstnat; policy accept;
+		fib daddr type local counter packets 9 bytes 540 jump DOCKER
+	}
+}
+table ip raw {
+	chain PREROUTING {
+		type filter hook prerouting priority raw; policy accept;
+		iifname != "docker0" ip daddr 172.17.0.2 counter packets 0 bytes 0 drop
+	}
+}
+table ip filter {
+	chain DOCKER-USER {
+		counter packets 0 bytes 0 return
+	}
+
+	chain FORWARD {
+		type filter hook forward priority filter; policy drop;
+		counter packets 0 bytes 0 jump DOCKER-USER
+	}
+}"""
+
+
+def _bundle(certificate: str, platform: str = "debian", **overrides: object) -> dict[str, str]:
+    options: dict[str, object] = {
+        "host_name": "media.example.org", "home_address": "198.51.100.7", "vps_addresses": ["203.0.113.10"],
+        "lan_address": "192.168.1.20", "bundle_dir": debian.BUNDLE_DIR, "certificate_pem": certificate,
+        "certificate_not_after": "2036-11-10", "generated": "2026-11-12", "platform": platform,
+        "acme_email": "admin@example.org", "acme_agree": True,
+    }
+    options.update(overrides)
+    return vpsbundle.render_bundle(VPS_TEMPLATES, vpsbundle.build_values(**options), certificate)  # type: ignore[arg-type]
+
+
+def _setup_script(machine: Machine, certificate_pem: str, **overrides: object) -> Path:
+    files = _bundle(certificate_pem, **overrides)
+    vpsbundle.write_bundle(machine.base / "bundle", files)
+    return machine.base / "bundle" / "vps-setup.sh"
+
+
+def _real_certificate(machine: Machine, name: str = "origin") -> str:
+    return _make_certificate(machine, name, debian.certificate_config("origin")).read_text(encoding="ascii")
+
+
+PASSWORD = "stand-in-administrator-password"
+ANSWERS = {
+    "S": EXAMPLES / "answers-standalone.toml",
+    "P": EXAMPLES / "answers-private-vps.toml",
+    "D": EXAMPLES / "answers-lan.toml",
+    "C": EXAMPLES / "answers-localhost.toml",
+}
+
+
+def _answers(machine: Machine, name: str, text: str) -> str:
+    path = machine.base / name
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path.as_posix()
+
+
+NFT_OWN_RULES = ("table inet thx_fw {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n"
+                 "\t\tct state established,related accept\n\t\tudp dport 6969 accept\n\t}\n}")
+NFT_STOCK = ("table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter;\n\t}\n"
+             "\tchain forward {\n\t\ttype filter hook forward priority filter;\n\t}\n"
+             "\tchain output {\n\t\ttype filter hook output priority filter;\n\t}\n}")
+NFT_FAIL2BAN = ("table inet f2b-table {\n\tset addr-set-sshd {\n\t\ttype ipv4_addr\n\t\telements = { 198.51.100.9 }\n\t}\n"
+                "\tchain f2b-chain {\n\t\ttype filter hook input priority filter - 1; policy accept;\n"
+                "\t\ttcp dport 22 ip saddr @addr-set-sshd reject\n\t}\n}")
+
+
+def _said(result: subprocess.CompletedProcess[str]) -> str:
+    return result.stdout + result.stderr

@@ -1,117 +1,106 @@
-# Wydanie wersji
+# Releasing a version
 
-Dla osoby, która wydaje program. Kopia zapasowa serwera i jej odtworzenie: `BACKUP.md`.
+For somebody who releases the program. Backing up a server and restoring it: `BACKUP.md`.
 
-**Kod jest publiczny, wartości są prywatne, sekrety są zaszyfrowane.** Nic, co jest hasłem albo
-kluczem, nie trafia do żadnego repozytorium gita w czystej postaci, także prywatnego.
+**The code is public, the values are private, the secrets are encrypted.** Nothing that is a password or a key goes into any git repository in the clear, not
+even a private one.
 
-## Co jest wydaniem
+## What a release is
 
-- tag `vX.Y.Z` w publicznym repozytorium;
-- **GitHub Release** z czterema plikami: `TryHackX-Media-Server-X.Y.Z-windows.zip` (to, co użytkownik
-  rozpakowuje i uruchamia przez `Zainstaluj.cmd`), `TryHackX-Media-Server-X.Y.Z-debian.tar.gz`
-  (to samo dla Debiana: `sudo bash zainstaluj-debian.sh`) i ich sumy kontrolne (`….sha256`);
-- rozdział wydania w `CHANGELOG.md`.
+- a tag `vX.Y.Z` in the public repository;
+- a **GitHub Release** with four files: `TryHackX-Media-Server-X.Y.Z-windows.zip` (what a user unpacks and starts with `Install.cmd`),
+  `TryHackX-Media-Server-X.Y.Z-debian.tar.gz` (the same for Debian: `sudo bash zainstaluj-debian.sh`) and their checksums (`….sha256`);
+- a chapter of the release in `CHANGELOG.md`.
 
-Paczka dla Debiana niesie zbudowany front, więc na serwerze nie trzeba Node.js. Wdrażanie z klona
-(`git clone` i `scripts/release-debian.sh --build-frontend`) zostaje jako ścieżka ręczna
-z `INSTALL-DEBIAN.md`.
+The Debian package carries the built page, so the server needs no Node.js. Installing from a clone (`git clone` and `scripts/release-debian.sh --build-frontend`)
+stays as the way by hand in `INSTALL-DEBIAN.md`.
 
-## Wydanie krok po kroku
+## A release step by step
 
-**1. Numer wersji — cztery miejsca, jedna liczba.**
+**1. The number of the version: four places, one number.**
 
 ```powershell
 # pyproject.toml:               version = "X.Y.Z"
 # src/media_server/__init__.py: __version__ = "X.Y.Z"
 cd frontend
-npm version X.Y.Z --no-git-tag-version      # package.json i oba wpisy w package-lock.json
+npm version X.Y.Z --no-git-tag-version      # package.json and both entries in package-lock.json
 cd ..
 .venv\Scripts\python.exe -m pytest tests\test_version.py -q
 ```
 
-`tests/test_version.py` nie przepuści wydania, w którym te miejsca się różnią (tak wyszło `v0.1.1`).
+`tests/test_version.py` does not let a release through in which these places differ.
 
-**2. `docs/CHANGELOG.md`** — rozdział „Niewydane” dostaje numer i datę: najwyżej kilkanaście linii o tym, co
-zauważy użytkownik i co ma zrobić przy aktualizacji. Ten sam tekst jest opisem wydania (`--notes-file`).
+**2. `docs/CHANGELOG.md`:** the chapter “Unreleased” gets the number and the date: a dozen lines or so about what a user will notice and has to do when updating.
+The same text is the description of the release (`--notes-file`).
 
-**3. Bramka z audytem zależności:**
+**3. The gate, with the audit of dependencies:**
 
 ```powershell
 .venv\Scripts\python.exe scripts\check.py --audit
 ```
 
-**4. Commit i push** (robi je właściciel), potem **zielone CI** na tym commicie. Wydaje się
-commit, który CI widziało, a nie stan katalogu roboczego.
+**4. Commit and push**, then a **green CI** on that commit. What is released is a commit CI has seen, and not the state of a working folder.
 
-**5. Czysty klon i build frontu.** To jest krok, którego nie wolno skrócić:
+**5. A clean clone and a build of the page.** This step must not be shortened:
 
 ```powershell
-git clone https://github.com/<konto>/media-server.git C:\wydanie\media-server
-cd C:\wydanie\media-server
-git checkout <commit z kroku 4>
+git clone https://github.com/<account>/media-server.git C:\release\media-server
+cd C:\release\media-server
+git checkout <the commit from step 4>
 cd frontend
 npm ci
 npm run build
 cd ..
 ```
 
-**Dlaczego nie z katalogu roboczego.** Build frontu bierze wszystko, co leży w
-`frontend/vendor/`: licencjonowaną kopię Font Awesome Pro, paczki presetów i shadery na
-licencjach niekomercyjnych, własne logo. Na własnym serwerze to jest w porządku; w publicznej
-paczce byłoby naruszeniem licencji — a `public/assets/build` jest ignorowane przez gita, więc
-żaden skan repozytorium tego nie zobaczy. W czystym klonie `frontend/vendor/` nie istnieje,
-więc build zawiera wyłącznie to, co jest w repozytorium. `package-release.py` pilnuje tego sam:
-**odmawia**, gdy w drzewie jest niepusty `frontend/vendor/` albo gdy w buildzie są czcionki
-Pro (`assets/iconpacks/`).
+**Why not from the working folder.** The build takes everything that lies in `frontend/vendor/`: a licensed copy of Font Awesome Pro, packs of presets and shaders
+under non-commercial licences, logos of your own. On your own server that is fine; in a public package it would break the licences. And since git ignores
+`public/assets/build`, no scan of the repository would see it. In a clean clone there is no `frontend/vendor/`, so the build holds only what is in the repository.
+`package-release.py` watches over it too: it **refuses** when `frontend/vendor/` is not empty, or when the build has Pro fonts (`assets/iconpacks/`).
 
-**6. Paczka:**
+**6. The packages:**
 
 ```powershell
-python scripts\package-release.py --platform all --list   # co wchodzi (+), co zostaje (-) i dlaczego, dla obu systemów
-python scripts\package-release.py --platform all          # dist\…-windows.zip i dist\…-debian.tar.gz, każda z .sha256
+python scripts\package-release.py --platform all --list   # what goes in (+), what stays out (-) and why, for both systems
+python scripts\package-release.py --platform all          # dist\…-windows.zip and dist\…-debian.tar.gz, each with .sha256
 ```
 
-Bez `--platform` powstaje sama paczka dla Windows; `--platform debian` — sama dla Debiana. Obie
-są sprawdzane w całości (wymagane pliki, sekrety), zanim powstanie pierwsza.
+Without `--platform` only the Windows package is made; `--platform debian` makes only the Debian one. Both are checked whole (required files, secrets) before the
+first one is made.
 
-Skrypt potrzebuje tylko biblioteki standardowej, więc w czystym klonie wystarczy systemowy
-Python. Paczka jest powtarzalna: z tego samego commita i tego samego buildu frontu powstaje ten
-sam plik i ta sama suma, niezależnie od ustawień gita (wpisy są posortowane i noszą datę commita;
-skrypty Windows mają końce linii CRLF, każdy inny plik tekstowy LF, a w paczce dla Debiana skrypty
-`.sh` są wykonywalne i wszystko należy do roota).
+The script needs only the standard library, so in a clean clone the system's Python is enough. A package can be repeated: the same commit and the same build of the
+page give the same file and the same checksum, whatever git's settings (entries are sorted and carry the date of the commit; Windows scripts have CRLF line ends and
+every other text file LF, and in the Debian package `.sh` scripts are executable and everything belongs to root).
 
-**7. Sprawdzenie paczki — z rozpakowanego ZIP-a, nie z klona:**
+**7. Check the package: from the unpacked ZIP, not from the clone.**
 
 ```powershell
-Expand-Archive dist\TryHackX-Media-Server-X.Y.Z-windows.zip C:\wydanie\proba
-cd C:\wydanie\proba\TryHackX-Media-Server-X.Y.Z
-.\Zainstaluj.cmd -Preview -ScreenshotDir C:\wydanie\zrzuty      # wszystkie strony kreatora jako PNG
-.\Zainstaluj.cmd -DryRun                                        # cała ścieżka bez żadnej zmiany
+Expand-Archive dist\TryHackX-Media-Server-X.Y.Z-windows.zip C:\release\trial
+cd C:\release\trial\TryHackX-Media-Server-X.Y.Z
+.\Install.cmd -Preview -ScreenshotDir C:\release\pictures       # every page of the wizard as PNG
+.\Install.cmd -DryRun                                           # the whole way without any change
 certutil -hashfile ..\..\media-server\dist\TryHackX-Media-Server-X.Y.Z-windows.zip SHA256
 ```
 
-Przed większym wydaniem: pełna instalacja kreatorem na czystej maszynie (albo maszynie
-wirtualnej) z WampServerem — to jedyny test, który przechodzi przez UAC, pobieranie zależności
-i prawdziwy restart Apache.
+Before a larger release: a full installation with the wizard on a clean machine, or a virtual one, with WampServer. It is the only test that goes through UAC,
+downloads of dependencies and a real restart of Apache.
 
-Paczka dla Debiana — na maszynie (wirtualnej) z Debianem 13, też z rozpakowanego archiwum:
+The Debian package: on a machine with Debian 13, a virtual one will do, also from the unpacked archive:
 
 ```bash
 sha256sum -c TryHackX-Media-Server-X.Y.Z-debian.tar.gz.sha256
 tar xzf TryHackX-Media-Server-X.Y.Z-debian.tar.gz && cd TryHackX-Media-Server-X.Y.Z
-bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-standalone.toml   # nic nie zmienia, bez roota
-sudo bash zainstaluj-debian.sh                                                                     # pełna instalacja
+bash zainstaluj-debian.sh --dry-run --answers installer/debian/examples/answers-standalone.toml   # changes nothing, no root
+sudo bash zainstaluj-debian.sh                                                                     # a full installation
 ```
 
-Na Windowsie tej paczki uruchomić się nie da; to, co da się sprawdzić bez Debiana (generatory,
-tryb próbny na atrapach poleceń systemu), robi `tests/test_debian_installer.py`.
+This package does not run on Windows; `tests/test_debian_runs.py` does what can be checked without Debian (the generators, and dry runs on stand-ins for the
+system's commands).
 
-**8. Tag i wydanie** — w klonie repozytorium z kroku 5 (`C:\wydanie\media-server`), nie w folderze
-rozpakowanej paczki z kroku 7 (tam nie ma `.git`):
+**8. The tag and the release:** in the clone from step 5 (`C:\release\media-server`), not in the folder of the unpacked package from step 7, which has no `.git`:
 
 ```powershell
-cd C:\wydanie\media-server
+cd C:\release\media-server
 git tag -a vX.Y.Z -m "TryHackX Media Server X.Y.Z"
 git push origin vX.Y.Z
 gh release create vX.Y.Z `
@@ -119,45 +108,37 @@ gh release create vX.Y.Z `
     dist\TryHackX-Media-Server-X.Y.Z-windows.zip.sha256 `
     dist\TryHackX-Media-Server-X.Y.Z-debian.tar.gz `
     dist\TryHackX-Media-Server-X.Y.Z-debian.tar.gz.sha256 `
-    --title "TryHackX Media Server X.Y.Z" --notes-file notatki-wydania.md
+    --title "TryHackX Media Server X.Y.Z" --notes-file release-notes.md
 ```
 
-Bez `gh`: strona repozytorium → Releases → „Draft a new release”, wybrać tag, przeciągnąć
-wszystkie cztery pliki. W notatkach wydania warto podać sumę SHA-256 także tekstem.
+Without `gh`: the page of the repository → Releases → “Draft a new release”, choose the tag, drag in all four files. It is worth giving the SHA-256 sums as text in
+the notes too.
 
-**9. Po wydaniu:** pobrać ZIP ze strony wydania na inną maszynę, porównać sumę
-(`certutil -hashfile … SHA256`), usunąć `C:\wydanie`.
+**9. After the release:** download the ZIP from the release page to another machine, compare the sum (`certutil -hashfile … SHA256`), delete `C:\release`.
 
-**Suma to nie podpis.** Plik `.sha256` leży obok archiwum, więc ktoś, kto podmieni archiwum na
-stronie wydania, podmieni i sumę — chroni przed uszkodzeniem, nie przed podmianą. Gdy wydania
-mają trafiać do obcych: podpisany tag (`git tag -s`, klucz GPG albo SSH podpięty do konta GitHub
-— strona tagu pokaże „Verified”) i podpis samej sumy, np. `ssh-keygen -Y sign -n file -f
-~/.ssh/klucz-wydan …sha256` albo `minisign -S -m …sha256`, z kluczem publicznym opublikowanym
-w README. Do tej pory sumę warto podawać także w notatkach wydania (krok 8): podmiana obu miejsc
-naraz jest trudniejsza.
+**A checksum is not a signature.** The `.sha256` file lies beside the archive, so whoever replaces the archive on the release page replaces the sum too. It protects
+against damage, not against a swap. When releases go to strangers: a signed tag (`git tag -s`, with a GPG or SSH key added to the GitHub account; the page of the tag
+then says “Verified”) and a signature of the sum itself, for example `ssh-keygen -Y sign -n file -f ~/.ssh/release-key …sha256` or `minisign -S -m …sha256`, with the
+public key in the README. Without that, give the sum in the release notes too (step 8): replacing both places at once is harder.
 
-### Co trafia do paczki
+### What goes into a package
 
-To, co pokazałby git (`git ls-files --cached --others --exclude-standard`), **plus** zbudowany
-front (`public/assets/build`), **minus**:
+What git would show (`git ls-files --cached --others --exclude-standard`), **plus** the built page (`public/assets/build`), **minus**:
 
-| Pominięte | Powód |
+| Left out | Why |
 |---|---|
-| `frontend/` | źródła frontu — w paczce jest gotowy build |
-| `tests/`, `installer/tests/`, `.github/` | testy i CI |
-| `docs/RELEASE.md` | ten opis: dla osoby, która wydaje program |
-| `scripts/check.py`, `scripts/lock-deps.py`, `scripts/package-release.py`, `requirements-dev.*`, `requirements-build.txt`, `.editorconfig`, `.gitattributes`, `.gitignore` | narzędzia programisty |
-| `scripts/*-debian.sh`, `deploy/systemd/`, `deploy/fail2ban/`, `zainstaluj-debian.sh`, `installer/debian/` | należą do Debiana — są tylko w paczce `-debian.tar.gz` |
-| `Zainstaluj.cmd`, `Install.cmd`, `installer/Setup.ps1`, `installer/lib/`, `installer/lang/`, `installer/examples/`, `scripts/*-windows.ps1`, `scripts/*-windows.bat`, przykład dla WAMP-a | należą do Windows — są tylko w paczce `-windows.zip` |
+| `frontend/` | the sources of the page; the package has it built |
+| `tests/`, `installer/tests/`, `.github/` | tests and CI |
+| `docs/RELEASE.md` | this description, for somebody who releases the program |
+| `scripts/check.py`, `scripts/lock-deps.py`, `scripts/package-release.py`, `requirements-dev.*`, `requirements-build.txt`, `.editorconfig`, `.gitattributes`, `.gitignore` | a programmer's tools |
+| `scripts/*-debian.sh`, `deploy/systemd/`, `deploy/fail2ban/`, `zainstaluj-debian.sh`, `installer/debian/` | belong to Debian and are only in the `-debian.tar.gz` package |
+| `Zainstaluj.cmd`, `Install.cmd`, `installer/Setup.ps1`, `installer/lib/`, `installer/lang/`, `installer/examples/`, `scripts/*-windows.ps1`, `scripts/*-windows.bat`, the example for WAMP | belong to Windows and are only in the `-windows.zip` package |
 
-Części wspólne — sam serwer, pomocnik obu instalatorów (`installer/helper.py`,
-`installer/setup_helper/`) i szablony paczki dla VPS (`installer/templates/vps/`) — są w obu
-paczkach: ten sam commit daje ten sam serwer na obu systemach.
+The shared parts (the server itself, the helper of both installers in `installer/helper.py` and `installer/setup_helper/`, and the templates of the VPS bundle in
+`installer/templates/vps/`) are in both packages: the same commit gives the same server on both systems.
 
-Prywatna konfiguracja, klucze, dzienniki, pamięć podręczna i notatki robocze są ignorowane
-przez gita, więc nie wchodzą z definicji — a skrypt i tak sprawdza: odmawia zbudowania paczki,
-gdy wybrany plik wygląda na sekret po nazwie (`*.local.toml`, `*.pem`, `*.key`…) albo po treści
-(te same wzorce, co krok `secrets` bramki), albo zawiera wartość skopiowaną z
-`config/config.local.toml` tej maszyny. **W czystym klonie z kroku 5 tego pliku nie ma**, więc
-porównanie wartości nie ma z czym porównać i działają tylko wzorce. Dlatego krok 3 (bramka
-z `secrets`) idzie w katalogu roboczym, gdzie prywatna konfiguracja jest — przed commitem.
+The private configuration, keys, logs, the cache and working notes are ignored by git, so they do not go in. The script checks all the same: it refuses to make a
+package when a chosen file looks like a secret by its name (`*.local.toml`, `*.pem`, `*.key`…) or by its content (the same patterns as the `secrets` step of the
+gate), or holds a value copied from this machine's `config/config.local.toml`. **In the clean clone from step 5 that file does not exist**, so there is nothing to
+compare values with and only the patterns work. That is why step 3 (the gate with `secrets`) runs in the working folder, where the private configuration is, before
+the commit.

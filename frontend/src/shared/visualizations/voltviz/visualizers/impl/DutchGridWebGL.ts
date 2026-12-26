@@ -1,9 +1,10 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import * as THREE from 'three';
-import { geoMercator, geoContains } from 'd3-geo';
+import { geoMercator } from 'd3-geo';
 import netherlandsGeoJson from '../../data/Netherlands_gemeentes.json';
+import points from '../../data/dutch-grid-points.json';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import { t } from '../../../../i18n';
-import { createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 interface GridNode {
@@ -121,17 +122,8 @@ const DutchGridWebGL: VisualizerFactory = async ({ container, width: w, height: 
     nodes.push({ id: i, lon: city.lon, lat: city.lat, isMajor: true, energy: 0 });
   });
 
-  const numMinorNodes = 250;
-  let attempts = 0;
-  while (nodes.length < numMinorNodes + majorCities.length && attempts < 3000) {
-    attempts++;
-    const lon = 3.3 + Math.random() * (7.2 - 3.3);
-    const lat = 50.7 + Math.random() * (53.5 - 50.7);
-
-    if (geojson.features.some((f: any) => geoContains(f, [lon, lat]))) {
-      nodes.push({ id: nodes.length, lon, lat, isMajor: false, energy: 0 });
-    }
-  }
+  // Fork: the points in the country are a list; finding them among 342 outlines took half a second.
+  for (const [lon, lat] of points) nodes.push({ id: nodes.length, lon, lat, isMajor: false, energy: 0 });
 
   // Connect major nodes (High Voltage)
   for (let i = 0; i < majorCities.length; i++) {
@@ -205,7 +197,7 @@ const DutchGridWebGL: VisualizerFactory = async ({ container, width: w, height: 
 
   // 1. Draw Map Borders
   const linePoints: number[] = [];
-  geojson.features.forEach((f: any) => {
+  geojson.geometries.forEach((geometry: any) => {
     const processRing = (ring: any[]) => {
       for(let i=0; i<ring.length-1; i++) {
         const p1 = getPos(ring[i][0], ring[i][1]);
@@ -214,10 +206,10 @@ const DutchGridWebGL: VisualizerFactory = async ({ container, width: w, height: 
         linePoints.push(p2.x, p2.y, 0);
       }
     };
-    if (f.geometry.type === 'Polygon') {
-      f.geometry.coordinates.forEach(processRing);
-    } else if (f.geometry.type === 'MultiPolygon') {
-      f.geometry.coordinates.forEach((poly: any[]) => poly.forEach(processRing));
+    if (geometry.type === 'Polygon') {
+      geometry.coordinates.forEach(processRing);
+    } else if (geometry.type === 'MultiPolygon') {
+      geometry.coordinates.forEach((poly: any[]) => poly.forEach(processRing));
     }
   });
 
@@ -313,6 +305,8 @@ const DutchGridWebGL: VisualizerFactory = async ({ container, width: w, height: 
   root.appendChild(hud);
 
   let time = 0;
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(width, height, pr) {

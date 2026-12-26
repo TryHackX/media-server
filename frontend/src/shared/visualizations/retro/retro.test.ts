@@ -178,9 +178,10 @@ test("the credits name every tracker's authors, Cthugha's always, and translate 
   for (const preset of TRACKER_PRESETS) assert.ok(credited.has(preset.id), `${preset.id} has no credit`);
   const programs = CREDITS.flatMap((section) => section.entries.map((entry) => entry.program));
   // Credits are facts: the Cthugha lines are part of the list itself, not of the port in vendor/.
-  for (const program of ["Cthugha", "Cthugha-L", "Cthugha98", "Cthugha-4-Winamp", "Atari Video Music (1977)", "VSG"]) {
+  for (const program of ["Cthugha", "Cthugha-L", "Cthugha98", "Cthugha-4-Winamp", "Atari Video Music (1977)", "VSG", "VSG+"]) {
     assert.ok(programs.includes(program), `${program} missing`);
   }
+  assert.ok(!programs.includes("Geiss"), "it is another visualizer");
   for (const section of CREDITS) for (const entry of section.entries) assert.ok(entry.lines.length > 0, entry.program);
   // Headings and notes are Polish source text with English entries; names stay as they are.
   setLanguage("en");

@@ -251,8 +251,7 @@ def _fake_audio(monkeypatch: pytest.MonkeyPatch, tags: dict[str, list[str]]) -> 
 @pytest.mark.parametrize(
     "tag, stored",
     [
-        # Vorbis comments — most of this FLAC library — carry the full date under
-        # `date`, and the card next to genre and format has room for a year.
+        # Vorbis comments carry the full date, and the card has room for a year.
         ("1940-03-25", "1940"),
         ("1957-03", "1957"),
         ("1904-01-01 00:00:00", "1904"),

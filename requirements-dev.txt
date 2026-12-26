@@ -1,13 +1,14 @@
 # Generowane przez scripts/lock-deps.py z requirements-dev.lock: te same wersje, bez sum kontrolnych.
 # Czyta je GitHub (Dependabot). Instalator bierze plik .lock.
 -r requirements.txt
+colorama==0.4.6 ; sys_platform == 'win32'
 httpcore2==2.18.2 ; sys_platform != 'emscripten'
 httpx2==2.18.2
 httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
-iniconfig==2.3.0
-packaging==26.3
-pluggy==1.6.0
-pygments==2.20.0
-pytest==9.1.1
-ruff==0.16.3
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pygments==2.21.1
+pytest==9.2.0
+ruff==0.17.8
 truststore==0.10.5 ; sys_platform != 'emscripten'

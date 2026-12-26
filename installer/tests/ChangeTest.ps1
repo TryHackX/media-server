@@ -22,7 +22,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $InstallerDir = Split-Path -Parent $PSScriptRoot
 $Repo = Split-Path -Parent $InstallerDir
-foreach ($library in @('Common.ps1', 'Detect.ps1', 'Steps.ps1', 'State.ps1', 'Preview.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
+. (Join-Path $InstallerDir 'lib\Load.ps1') -Part 'steps', 'state', 'preview'
 . (Join-Path $PSScriptRoot 'Imitation.ps1')
 $script:Lines = New-Object System.Collections.ArrayList
 $script:Failures = New-Object System.Collections.ArrayList
@@ -128,8 +128,7 @@ if (-not $Work) { $Work = Join-Path ([System.IO.Path]::GetTempPath()) ('thx-chan
 New-Item -ItemType Directory -Path $Work -Force | Out-Null
 New-ImitationWamp $Work
 
-# One program under several names: it writes down how it was called, does the one thing the wizard
-# expects of it, and fails when a file named after it says so.
+# One program under several names: it writes down how it was called and fails when a file named after it says so.
 $stub = Join-Path $Work 'stub.exe'
 Add-Type -OutputType ConsoleApplication -OutputAssembly $stub -TypeDefinition @'
 using System;
@@ -177,7 +176,7 @@ $write = { param($path, $lines) [System.IO.File]::WriteAllText($path, ((@($lines
 Copy-Item -LiteralPath (Join-Path $Repo 'deploy\apache\media-next-stage-wamp.conf.example') -Destination (Join-Path $package 'deploy\apache')
 Copy-Item -LiteralPath (Join-Path $Repo 'requirements.lock') -Destination $package
 & $write (Join-Path $package 'scripts\install.py') @(
-    'import importlib.util, pathlib, sys',
+    'import importlib.util, pathlib, sys, time',
     "spec = importlib.util.spec_from_file_location('real', r'$(Join-Path $Repo 'scripts\install.py')')",
     'real = importlib.util.module_from_spec(spec); spec.loader.exec_module(real)',
     '_write_private_config = real._write_private_config',
@@ -187,7 +186,7 @@ Copy-Item -LiteralPath (Join-Path $Repo 'requirements.lock') -Destination $packa
     '    if "--check-config" in sys.argv: sys.exit((work / "settings-fails").read_text() if (work / "settings-fails").exists() else 0)',
     '    config = pathlib.Path(__file__).resolve().parents[1] / "config" / "config.local.toml"',
     '    if not config.exists(): _write_private_config(config, "[server]\nport = 8339\n\n[session]\nrequire_https = false\n\n[roots.muzyka]\npath = \"C:/x\"\n")',
-    '    if (work / "install-fails").exists(): print("pip: a long story"); sys.exit((work / "install-fails").read_text() or 1)')
+    '    if (work / "install-fails").exists(): print((work / "install-fails").read_text(), file=sys.stderr, flush=True); time.sleep(0.3); print("pip: a long story"); sys.exit(1)')
 foreach ($name in @('stop-stage', 'start-stage', 'register-stage-task', 'register-maintenance-task', 'unregister-stage-task', 'unregister-maintenance-task')) {
     & $write (Join-Path $package "scripts\$name-windows.ps1") @(
         "[System.IO.File]::AppendAllText('$Work\programs.log', '$name ' + (`$args -join ' ') + [char] 10)",
@@ -203,6 +202,7 @@ New-Item -ItemType Directory -Path $module -Force | Out-Null
     "work = pathlib.Path(r'$Work')",
     'with open(work / "programs.log", "a") as log: log.write("media_server " + " ".join(sys.argv[3:]) + "\n")',
     'sys.exit(1 if (work / (sys.argv[3] + "-fails")).exists() else 0)')
+& $write (Join-Path $package 'scripts\say-windows.ps1') '# the words of the scripts'
 $env:PYTHONPATH = Split-Path -Parent $module
 
 function New-Installed {
@@ -599,6 +599,50 @@ Check 'check at the end: open internal routes are an error, not a note' (@($stat
 $script:Machine.Internal = 403
 $run = Invoke-Action $state 'folders' -Again
 Check 'check at the end: what the last attempt said is not repeated' (@($state.Results.Errors).Count -eq 0)
+
+# -- the way back to the version before an update ----------------------------------------------------------
+$state = New-Installed 'back' 'lan'
+$root = $state.TargetRoot; $kept = Join-Path $root 'backups\previous'
+New-Item -ItemType Directory -Path (Join-Path $root '.venv\Scripts'), (Join-Path $root '.venv\Lib\runtime') -Force | Out-Null
+& $write (Join-Path $root '.venv\Scripts\python.exe') 'old python'
+& $write (Join-Path $root '.venv\Lib\runtime\module.py') 'a folder of a package, called like one of ours'
+& $write (Join-Path $root 'public\assets\build\old.js') 'old'
+& $write (Join-Path $root 'notes.txt') 'mine'
+$packages = ${function:Step-DownloadPackages}
+function Step-DownloadPackages { param([hashtable] $State) }
+$run = Invoke-Action $state 'update'
+$previous = Get-SetupPrevious $root
+Check 'update keeps the version it replaces' ($run.Result.Ok -and $previous -and $previous.Version -eq '1.0.0' -and (Test-Path -LiteralPath (Join-Path $previous.Program '.venv\Lib\runtime\module.py'))) ([string] $run.Result.Error)
+Check 'what is kept holds no secret' (@(Get-ChildItem -LiteralPath $kept -Recurse -File -Force | Where-Object { $_.Name -like '*.local.*' -or $_.Extension -eq '.pem' }).Count -eq 0)
+& $write (Join-Path $root '.venv\Scripts\python.exe') 'new python'
+& $write (Join-Path $root 'later.txt') 'made after the update'
+$settings = [System.IO.File]::ReadAllText((Join-Path $root 'config\config.local.toml'))
+$state.Env.Existing.Previous = $previous; $state.Env.Existing.Version = '1.1.0'
+$script:Machine.Internal = 200
+$run = Invoke-Action $state 'back'
+Check 'back: a last look that finds something wrong leaves the kept version there' ($run.Result.Ok -and (Get-SetupPrevious $root))
+$script:Machine.Internal = 403
+$run = Invoke-Action $state 'back'
+$file = { param($relative) [System.IO.File]::ReadAllText((Join-Path $root $relative)).Trim() }
+Check 'back: the former version serves, whole' ($run.Result.Ok -and (Test-Path -LiteralPath $up) -and (& $file 'src\media_server\cli.py') -eq 'old' -and (& $file 'src\media_server\dropped.py') -eq 'old' -and
+    (& $file '.venv\Scripts\python.exe') -eq 'old python' -and (& $file 'public\assets\build\old.js') -eq 'old' -and (Get-SetupVersion $root) -eq '1.0.0') ([string] $run.Result.Error)
+Check 'back: the settings and what somebody added stay' ((& $file 'config\config.local.toml') -eq $settings.Trim() -and (& $file 'notes.txt') -eq 'mine' -and (& $file 'later.txt') -eq 'made after the update')
+Check 'back: the tasks are written again by the scripts of the former version' ($run.Programs -match 'register-stage-task' -and $run.Programs -match 'register-maintenance-task')
+Check 'back: the database is not touched' (-not $run.Sql.Trim() -and $run.Programs -notmatch 'migrate')
+Check 'back: the record names the former version, and there is nothing to go back to any more' ((Read-Json (Join-Path $root 'config\installer.local.json')).product_version -eq '1.0.0' -and -not (Test-Path -LiteralPath $kept) -and -not (Test-Path -LiteralPath (Join-Path $root 'config\installer.update.json')))
+$state = New-Installed 'no-way-back' 'lan'
+$state.Options.KeepPrevious = $false
+$run = Invoke-Action $state 'update'
+Check 'update: unticked, nothing is kept' ($run.Result.Ok -and -not (Test-Path -LiteralPath (Join-Path $state.TargetRoot 'backups\previous')))
+$state = New-Installed 'no-room' 'lan'
+New-Item -ItemType Directory -Path (Join-Path $state.TargetRoot '.venv\Scripts') -Force | Out-Null
+& $write (Join-Path $state.TargetRoot '.venv\Scripts\python.exe') 'old python'
+$disk = ${function:Get-SetupDisk}
+function Get-SetupDisk { param([string] $Path) @{ Drive = 'C:\'; FreeBytes = [long] 5MB; Ready = $true; Type = 'Fixed' } }
+$run = Invoke-Action $state 'update'
+Check 'update without room for the former version: it says so and goes on' ($run.Result.Ok -and @($state.Results.Warnings).Count -ge 1 -and -not (Test-Path -LiteralPath (Join-Path $state.TargetRoot 'backups\previous\previous.json')))
+Set-Item -Path function:Get-SetupDisk -Value $disk
+Set-Item -Path function:Step-DownloadPackages -Value $packages
 
 # -- 7. an environment whose creation was interrupted ----------------------------------------------------------
 $state = New-Installed 'venv' -ByHand

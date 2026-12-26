@@ -1,19 +1,11 @@
 """A whole installation for a real browser: the built pages, the bridge, the transfer service and films.
 
-    cd frontend && npm run build && cd ..
-    python -m pip install playwright
-    python -m pytest tests/test_browser_film.py --browser
-
-Run by hand before a release that touches the player or the pages; without
-``--browser`` every one of these tests is skipped. Besides what the bridge tests
-need (PHP, a database server) it takes FFmpeg on PATH and Chrome or Edge
-(``MEDIA_SERVER_TEST_BROWSER=msedge``): H.264 and AAC are not in Playwright's own
-Chromium.
-
-The films say what a viewer sees and hears: the brightness of the picture is the
-number of the second, every sound track is one tone, and the subtitles name the
-second they belong to. ``Site`` stands in front of it all the way Apache does and
-can do to a connection what a real evening does: cut it, refuse it, let a ticket expire.
+cd frontend && npm run build && cd ..
+python -m pip install playwright
+python -m pytest tests/test_browser_film.py --browser
+Needs PHP, a database server, FFmpeg on PATH and Chrome or Edge (``MEDIA_SERVER_TEST_BROWSER=msedge``): Playwright's own Chromium
+has no H.264 or AAC. The brightness of a film is the number of the second, every sound track is one tone, and the subtitles name
+their second. ``Site`` stands in front the way Apache does and can cut a connection, refuse it or let a ticket expire.
 """
 from __future__ import annotations
 
@@ -105,11 +97,7 @@ def make_film(
     rate: int = 25,
     megabits: int = 0,
 ) -> Path:
-    """A film whose picture, sound and subtitles all say which second it is.
-
-    A flat picture compresses to nothing; ``megabits`` pads it to what a real film weighs,
-    without which a whole film sits in the browser's network buffers a moment after it starts.
-    """
+    """A film whose picture, sound and subtitles all say which second it is; ``megabits`` pads it to the weight of a real one."""
     target.parent.mkdir(parents=True, exist_ok=True)
     tones = tuple(tones)
     command = [ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -342,7 +330,7 @@ class Site:
     def kill_encoder(self) -> int:
         """FFmpeg of this installation dies in the middle of its work."""
         listing = ["powershell", "-NoProfile", "-Command",
-                   'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }'
+                   'Get-CimInstance Win32_Process -Filter "Name LIKE \'ffmpeg%\' OR Name LIKE \'python%\'" | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }'
                    ] if os.name == "nt" else ["ps", "-eo", "pid=,ppid=,comm="]
         rows = [line.split(None, 2) for line in subprocess.run(listing, capture_output=True, text=True, check=True).stdout.splitlines()]
         ours = {self.service.pid}
@@ -412,6 +400,8 @@ class Viewer:
 
     def sign_in(self, username: str) -> None:
         self.page.goto(f"{self.site.url}/login/")
+        if "SMART-TV" in self.page.evaluate("navigator.userAgent"):
+            self.page.get_by_role("button", name="Zaloguj hasłem").click()
         self.page.fill("input[name=username]", username)
         self.page.fill("input[name=password]", TEST_PASSWORD)
         self.page.press("input[name=password]", "Enter")

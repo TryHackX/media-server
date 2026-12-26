@@ -1,7 +1,7 @@
 /**
  * GLSL the visualizations share, as text to put at the top of a fragment body.
- * Everything here is this project's own writing of textbook constructions (hashes, value and
- * simplex noise, cosine palettes, thin-film interference).
+ * The hashes are David Hoskins's and the simplex noise follows Inigo Quilez and Nikita Miropolskiy, all
+ * MIT (../../LICENSE-noise.txt); the rest is this project's own.
  */
 
 export const MATH = /* glsl */ `

@@ -106,7 +106,7 @@ def _catalogue(config: AppConfig) -> list[tuple[str, str, str]]:
             cursor.execute(
                 "SELECT mr.slug, mi.relative_path, mi.media_kind FROM media_items mi "
                 "INNER JOIN media_roots mr ON mr.id = mi.root_id "
-                "WHERE mi.deleted_at IS NULL AND mr.is_enabled = 1 AND mi.media_kind IN ('audio', 'video') ORDER BY mi.id"
+                "WHERE mi.deleted_at IS NULL AND mr.is_enabled = 1 AND mi.media_kind IN ('audio', 'video', 'image') ORDER BY mi.id"
             )
             return [(str(row["slug"]), str(row["relative_path"]), str(row["media_kind"])) for row in cursor.fetchall()]
 

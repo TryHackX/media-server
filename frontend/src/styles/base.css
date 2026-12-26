@@ -52,8 +52,25 @@
   }
 
   :focus-visible {
-    outline: 0.1875rem solid var(--color-focus);
+    outline: var(--focus-width) solid var(--color-focus);
     outline-offset: 0.1875rem;
+  }
+
+  /* Looked at from a sofa and steered with arrows (shared/spatial-nav.ts): everything a quarter larger, and where
+     one stands cannot be missed. */
+  html.is-television {
+    --focus-width: 0.3rem;
+  }
+
+  @media (min-width: 80rem) {
+    html.is-television {
+      font-size: 125%;
+    }
+  }
+
+  /* The remote control has the volume. */
+  html.is-television :is(.audio-dock__volume-group, .viewer-controls__mute, .viewer-controls__volume) {
+    display: none !important;
   }
 
   ::selection {

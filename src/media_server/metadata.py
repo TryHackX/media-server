@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,7 +59,7 @@ def _text(value: Any) -> str | None:
     if value is None:
         return None
     # APEv2 joins its values with a zero byte, and ffprobe marks what it could not decode.
-    text = unicodedata.normalize("NFC", str(value).split("\0")[0].strip())
+    text = unicodedata.normalize("NFC", re.sub(r"[\x01-\x1f\x7f]+", " ", str(value).split("\0")[0]).strip())
     return text[:_TEXT_LIMIT] if text and "\ufffd" not in text else None
 
 

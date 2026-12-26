@@ -18,7 +18,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $InstallerDir = Split-Path -Parent $PSScriptRoot
 $Repo = Split-Path -Parent $InstallerDir
-foreach ($library in @('Common.ps1', 'Detect.ps1', 'Steps.ps1', 'State.ps1', 'Ui.ps1', 'PagesInstall.ps1', 'PagesMaintain.ps1', 'Preview.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
+. (Join-Path $InstallerDir 'lib\Load.ps1') -Part 'steps', 'state', 'window', 'preview'
 . (Join-Path $PSScriptRoot 'Imitation.ps1')
 $script:Failures = New-Object System.Collections.ArrayList
 $script:Checks = 0
@@ -199,6 +199,13 @@ Check 'actions: Cancel returns too, and the state is the one of the server' ((Ge
 $state.Access.Mode = 'local'; $state.Access.HostName = 'media.example.org'
 Check 'status: no public address for a server of this computer only' (-not ((@(Get-MaintainStatusRows $state) | ForEach-Object { $_.Detail }) -join ' ').Contains('https://'))
 
+$state = Open-Page 'status' 'status' { param($s) & $installed $s; $s.Env.Existing.MaintenanceTask.UsesScript = $false }
+Check 'status: a task that runs somebody else''s script is named' (@(Get-MaintainStatusRows $state | Where-Object { $_.Status -eq 'warn' -and $_.Detail.Contains($state.Env.Existing.MaintenanceTask.Name) }).Count -eq 1)
+$null = Open-Page 'status' 'status' { param($s) & $installed $s; $s.Env.Existing.Previous = @{ Version = '1.0.0'; DatabaseCopy = '' } }
+$back = @($script:Ui.Content.Controls | Where-Object { $_.Text -and $_.Text.Contains('1.0.0') -and $_ -is [System.Windows.Forms.Control] -and $_.GetType().Name -match 'Button' })
+Check 'status: the version before the update is one button away' ($back.Count -eq 1)
+Start-MaintainFlow 'back'
+Check 'back: a summary first, and Cancel returns' ((Get-Here) -eq 'summary' -and $script:Ui.Next.Text -eq 'Restore 1.0.0')
 $state = Open-Page 'status' 'status' { param($s) & $installed $s; $s.Env.Existing.State.uninstalled = '2026-12-20T18:30:00' }
 $tiles = @($script:Ui.Content.Controls | Where-Object { $_ -is [TryHackX.Setup.TileSurface] } | ForEach-Object { $_.AccessibleName })
 Check 'status: an uninstalled server can be brought back or removed for good, nothing else' (($tiles -join ',') -eq 'Repair,Uninstall' -and $script:Ui.Title.Text -match 'uninstalled') ($tiles -join ',')

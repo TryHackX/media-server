@@ -19,7 +19,8 @@ from urllib.parse import parse_qs
 import anyio
 import pymysql
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -36,6 +37,7 @@ from .observability import RuntimeMetrics, sanitize_route
 from .paths import PathAccessError, ResolvedItem, resolve_available, resolve_grant
 from .probe import ffprobe_for
 from .ranges import ByteRangeError, if_range_matches, make_etag, parse_single_range
+from .refusals import refusal_page
 from .security import MAX_TOKEN_BYTES, TokenError, TransferGrant, manifest_items, open_grant
 from .stats import StatsSampler, summarise, thinned
 from .stereo import (
@@ -58,9 +60,9 @@ from .subtitle_pictures import (
     picture_frame_file,
     render_subtitle_pictures,
 )
-from .thumbnails import cached_thumbnail, generate_thumbnail, is_image
+from .thumbnails import SMALL_IMAGE_BYTES, cached_thumbnail, generate_thumbnail, is_image
 from .title_worker import lookups_stopped, run_title_lookups
-from .zipstream import async_zip_chunks, missing_note
+from .zipstream import async_zip_chunks
 
 LOGGER = logging.getLogger("media_server.transfer")
 _SECURITY_HEADERS = (
@@ -210,15 +212,18 @@ class _TransferLease:
         self._semaphore = semaphore
         self._on_release = on_release
         self._released = False
-        self._lock = asyncio.Lock()
+
+    def give_back(self) -> None:
+        """Only the first call does anything."""
+        if self._released:
+            return
+        self._released = True
+        self._semaphore.release()
+        if self._on_release is not None:
+            self._on_release()
 
     async def release(self) -> None:
-        async with self._lock:
-            if not self._released:
-                self._released = True
-                self._semaphore.release()
-                if self._on_release is not None:
-                    self._on_release()
+        self.give_back()
 
 
 async def _lease(
@@ -228,25 +233,33 @@ async def _lease(
 ) -> _TransferLease:
     try:
         await asyncio.wait_for(semaphore.acquire(), timeout=timeout)
-    except TimeoutError as exc:
+    except BaseException as exc:
         if on_release is not None:
             on_release()
-        raise HTTPException(status_code=503, detail="Serwer transferowy jest zajęty") from exc
+        if isinstance(exc, TimeoutError):
+            raise HTTPException(status_code=503, detail="Serwer transferowy jest zajęty") from exc
+        raise
     return _TransferLease(semaphore, on_release)
 
 
+def _counted_as(subject: str) -> str:
+    """Whoever came by a guest link is counted with every other guest, whichever link it was: together they are one account."""
+    return "link:" if subject.startswith("link:") else subject
+
+
 def _download_slot(
-    registry: _SubjectDownloadRegistry, grant: TransferGrant
+    registry: _SubjectDownloadRegistry, grant: TransferGrant, limit: int
 ) -> Callable[[], None] | None:
     """Claim a per-subject download slot for an attachment grant, or raise 429.
 
-    Returns the release callback to attach to the transfer lease, or None when the
-    grant carries no cap (inline playback, uncapped groups, diagnostic tokens).
+    Returns the release callback to attach to the transfer lease, or None when
+    there is nobody to count (inline playback, diagnostic tokens). A group with
+    no cap of its own has ``limit``.
     """
-    if grant.disposition != "attachment" or grant.max_downloads <= 0 or not grant.subject:
+    if grant.disposition != "attachment" or not grant.subject:
         return None
-    subject = grant.subject
-    if not registry.try_acquire(subject, grant.max_downloads):
+    subject = _counted_as(grant.subject)
+    if not registry.try_acquire(subject, grant.max_downloads or limit):
         raise HTTPException(
             status_code=429,
             detail="Przekroczono limit równoczesnych pobrań dla tego konta",
@@ -269,7 +282,7 @@ def _inline_slot(
     """
     if grant.disposition != "inline" or not grant.subject:
         return None
-    subject = grant.subject
+    subject = _counted_as(grant.subject)
     if not registry.try_acquire(subject, limit):
         raise HTTPException(
             status_code=429,
@@ -321,15 +334,25 @@ def _internal_api_key(config: AppConfig) -> str:
     return hashlib.sha256(b"tryhackx-internal-api:" + config.security.transfer_key).hexdigest()
 
 
-def _open_token(token: str, config: AppConfig) -> TransferGrant:
+def _open_token(token: str, config: AppConfig, *, resuming: bool = False) -> TransferGrant:
     try:
         return open_grant(
             token,
             key=config.security.transfer_key,
             clock_skew_seconds=config.security.clock_skew_seconds,
+            resuming=resuming,
         )
     except TokenError as exc:
         raise HTTPException(status_code=403, detail="Nieprawidłowe lub wygasłe uprawnienie") from exc
+
+
+def _goes_on(request: Request, etag: str, size: int) -> bool:
+    """Whether a browser takes up a download where it broke: nobody else knows the mark of the file it was given."""
+    try:
+        wanted = parse_single_range(request.headers.get("range"), size)
+    except ByteRangeError:
+        return False
+    return wanted is not None and wanted[0] > 0 and request.headers.get("if-range") == etag
 
 
 def _require_use(grant: TransferGrant, kind: str, *uses: str, detail: str = "Invalid grant type") -> None:
@@ -471,13 +494,13 @@ async def _leased_zip_body(
     entries: tuple[ResolvedItem, ...],
     lease: _TransferLease,
     metrics: RuntimeMetrics,
-    note: tuple[str, str] | None = None,
+    missing: tuple[str, ...] = (),
 ):
     outcome = "cancelled"
     bytes_streamed = 0
     metrics.start_transfer()
     try:
-        async for chunk in async_zip_chunks(entries, note):
+        async for chunk in async_zip_chunks(entries, missing):
             bytes_streamed += len(chunk)
             metrics.add_bytes(len(chunk))
             yield chunk
@@ -657,6 +680,8 @@ def create_app(config: AppConfig) -> FastAPI:
     )
     app.state.disks = disk_pools(config.roots)
     app.state.transfer_semaphore = asyncio.Semaphore(config.transfer.max_concurrent_transfers)
+    # Files being saved, single or as an archive: whoever watches always has two places left.
+    app.state.download_semaphore = asyncio.Semaphore(max(1, config.transfer.max_concurrent_transfers - 2))
     app.state.stereo_semaphore = asyncio.Semaphore(config.stereo.max_concurrent_jobs)
     # Two holds on subtitle work, never shared. Viewers asking for subtitles get
     # their own; the background pass that warms the whole cache — hours of it —
@@ -709,9 +734,17 @@ def create_app(config: AppConfig) -> FastAPI:
 
     app.add_middleware(_SecurityAndMetricsMiddleware, metrics=app.state.metrics)
 
+    @app.exception_handler(HTTPException)
+    async def refused(request: Request, error: HTTPException) -> Response:
+        # A download opens in the browser's own window: whoever is refused one reads a sentence there, not a line of JSON.
+        if request.url.path.startswith(("/v1/files/", "/v1/archives")) and "text/html" in request.headers.get("accept", ""):
+            page = refusal_page(error.status_code, request.headers.get("accept-language", ""))
+            return HTMLResponse(page, status_code=error.status_code, headers=error.headers)
+        return await http_exception_handler(request, error)
+
     @app.exception_handler(DiskSilentError)
-    async def disk_silent(_request: Request, _error: DiskSilentError) -> Response:
-        return JSONResponse({"detail": "Dysk z tym plikiem nie odpowiada"}, status_code=503, headers={"Retry-After": "10"})
+    async def disk_silent(request: Request, _error: DiskSilentError) -> Response:
+        return await refused(request, HTTPException(503, "Dysk z tym plikiem nie odpowiada", {"Retry-After": "10"}))
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:
@@ -1026,6 +1059,24 @@ def create_app(config: AppConfig) -> FastAPI:
 
 
 
+    def download_slot(grant: TransferGrant | None) -> Callable[[], None] | None:
+        return None if grant is None else _download_slot(
+            app.state.subject_downloads, grant, _inline_ceiling(config.transfer.max_concurrent_transfers))
+
+    def ask_for_download(grant: TransferGrant | None) -> None:
+        """Refuse now what would be refused in a moment: a page asks (HEAD) before it hands the address to the browser."""
+        if slot := download_slot(grant):
+            slot()
+        if app.state.download_semaphore.locked():
+            raise HTTPException(status_code=503, detail="Serwer transferowy jest zajęty")
+
+    async def download_lease(grant: TransferGrant | None) -> _TransferLease:
+        """A place among the downloads, then one among everything that is being sent."""
+        timeout = config.transfer.queue_timeout_seconds
+        # The account's own limit first: whoever is over it is refused at once instead of queueing.
+        place = await _lease(app.state.download_semaphore, timeout, download_slot(grant))
+        return await _lease(app.state.transfer_semaphore, timeout, place.give_back)
+
     async def resolved_file_response(
         item: ResolvedItem,
         request: Request,
@@ -1037,6 +1088,8 @@ def create_app(config: AppConfig) -> FastAPI:
         semaphore: asyncio.Semaphore | None = None,
     ) -> Response:
         etag = await on_disk(item.disk, make_etag, item.path, item.size, item.mtime_ns)
+        if grant is not None and grant.expired and not _goes_on(request, etag, item.size):
+            raise HTTPException(status_code=403, detail="Nieprawidłowe lub wygasłe uprawnienie")
         headers = {
             "Accept-Ranges": "bytes",
             "Cache-Control": cache_control,
@@ -1063,19 +1116,21 @@ def create_app(config: AppConfig) -> FastAPI:
         # From the server's own table, not the machine's: the registry of one
         # host and /etc/mime.types of another disagreed about the same file.
         media_type = mime_type_for(item.path.suffix) or "application/octet-stream"
+        saved = disposition == "attachment"
         if request.method == "HEAD":
+            if saved:
+                ask_for_download(grant)
             return Response(status_code=status, headers=headers, media_type=media_type)
 
-        # The per-account download slot is claimed before the global semaphore, so a
-        # caller over its own cap is refused at once instead of queueing for a slot.
-        release_slot = None if grant is None else _download_slot(app.state.subject_downloads, grant)
-        if release_slot is None and grant is not None:
-            release_slot = _inline_slot(
+        if saved:
+            lease = await download_lease(grant)
+        else:
+            release_slot = None if grant is None else _inline_slot(
                 app.state.subject_inline, grant, _inline_ceiling(config.transfer.max_concurrent_transfers)
             )
-        lease = await _lease(
-            semaphore or app.state.transfer_semaphore, config.transfer.queue_timeout_seconds, release_slot
-        )
+            lease = await _lease(
+                semaphore or app.state.transfer_semaphore, config.transfer.queue_timeout_seconds, release_slot
+            )
         return StreamingResponse(
             _leased_file_body(
                 item, start, end, config.transfer.chunk_size, lease, app.state.metrics,
@@ -1088,7 +1143,7 @@ def create_app(config: AppConfig) -> FastAPI:
         )
 
     async def file_response(token: str, request: Request) -> Response:
-        grant = _open_token(token, config)
+        grant = _open_token(token, config, resuming=True)
         # The disposition already matches the purpose (security._purpose_fits),
         # so a download grant is served as an attachment and a playback grant inline.
         _require_use(grant, "file", "download", "play")
@@ -1125,7 +1180,8 @@ def create_app(config: AppConfig) -> FastAPI:
         grant = _open_token(token, config)
         _require_use(grant, "file", "thumb")
         source = await _resolve(grant, config, app.state.disks)
-        target = source if is_image(source) else await on_disk(source.disk, cached_thumbnail, source, config.thumbnails)
+        small = is_image(source) and source.size <= SMALL_IMAGE_BYTES
+        target = source if small else await on_disk(source.disk, cached_thumbnail, source, config.thumbnails)
         if target is None and request.method != "HEAD":
             target = await generate_thumbnail(
                 source,
@@ -1133,6 +1189,8 @@ def create_app(config: AppConfig) -> FastAPI:
                 config.stereo.ffmpeg_path,
                 app.state.thumbnail_semaphore,
             )
+        if target is None and is_image(source):
+            target = source
         if target is None:
             return Response(
                 status_code=204,
@@ -1527,11 +1585,11 @@ def create_app(config: AppConfig) -> FastAPI:
             # for the person who opens it.
             headers["X-Archive-Missing"] = str(len(missing))
         if request.method == "HEAD":
+            ask_for_download(grant)
             return Response(status_code=200, headers=headers, media_type="application/zip")
-        release_slot = _download_slot(app.state.subject_downloads, grant)
-        lease = await _lease(app.state.transfer_semaphore, config.transfer.queue_timeout_seconds, release_slot)
+        lease = await download_lease(grant)
         return StreamingResponse(
-            _leased_zip_body(entries, lease, app.state.metrics, missing_note(missing)),
+            _leased_zip_body(entries, lease, app.state.metrics, missing),
             headers=headers,
             media_type="application/zip",
             background=BackgroundTask(lease.release),

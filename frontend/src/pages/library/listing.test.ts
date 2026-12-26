@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
 import { clock, forget, network, settled } from "../../../scripts/test-fakes.mjs";
-import { FakeTab } from "../../../scripts/test-history.mjs";
 
-Object.assign(window, { history: new FakeTab().history });
 const { apiBase } = await import("../../shared/config.ts");
 const { Listing } = await import("./listing.ts");
 const { readAddress } = await import("./places.ts");
@@ -60,13 +58,24 @@ test("a part that did not come is asked for again, not skipped", async () => {
 });
 
 test("a playlist that changed between two parts names no title twice", async () => {
-  answer((query) => playlist(query.get("page") === "1" ? [1, 2] : [2, 3]));
+  answer((query) => playlist(query.get("offset") === "0" ? [1, 2] : [2, 3]));
   const list = listing();
   list.openPlaylist(7, null);
   await list.load(false);
   const next = await list.load(true);
   assert.deepEqual(next.came === "playlist" && next.added.map(({ id }) => id), [3]);
   assert.deepEqual([list.items.map(({ id }) => id), list.total, list.about().name], [[1, 2, 3], 4, "Lista"]);
+});
+
+test("the next part of a playlist begins after what is here, also when something was taken off", async () => {
+  answer((query) => playlist([1, 2, 3, 4, 5].slice(Number(query.get("offset"))).slice(0, 3)));
+  const list = listing();
+  list.openPlaylist(7, null);
+  await list.load(false);
+  list.items.splice(list.place(2), 1);
+  await list.load(true);
+  assert.deepEqual(network.asked.map((url) => [action(url).get("page"), action(url).get("offset")]), [["1", "0"], ["1", "2"]]);
+  assert.deepEqual(list.items.map(({ id }) => id), [1, 3, 4, 5]);
 });
 
 test("a list made of rules has no order of its own, also when only its address was known", async () => {
@@ -76,6 +85,9 @@ test("a list made of rules has no order of its own, also when only its address w
   assert.equal(list.playlistSort, "position");
   await list.load(false);
   assert.deepEqual([list.playlistSort, list.about().is_smart], ["title_asc", true]);
+  // What was chosen stays chosen for the lists that do have one.
+  list.leavePlaylist();
+  assert.equal(list.playlistSort, "position");
 });
 
 test("the view changes with the order and the filters, and with the seed only while the order is random", () => {

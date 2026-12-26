@@ -1,7 +1,4 @@
-// Controls of the TryHackX Media Server wizard. C# 5 only (Windows PowerShell 5.1 / CodeDom).
-//
-// Everything here paints itself, so Control.DrawToBitmap captures exactly what a
-// person sees: the -Preview mode renders every page to PNG without showing a window.
+// C# 5 only: Windows PowerShell 5.1 compiles this. Everything paints itself, so DrawToBitmap captures what a person sees.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -44,7 +41,6 @@ namespace TryHackX.Setup
         // Characters of the "Segoe MDL2 Assets" icon font (Windows 10 and 11).
         public static readonly string GlyphCheck = ((char)0xE73E).ToString();
         public static readonly string GlyphCross = ((char)0xE711).ToString();
-        public static readonly string GlyphMinus = ((char)0xE738).ToString();
 
         public static int S(float value)
         {
@@ -145,10 +141,7 @@ namespace TryHackX.Setup
         }
     }
 
-    /// <summary>
-    /// A surface that is a button: reached with Tab, pressed with Enter or Space, announced as a
-    /// button with its title. The status page's tiles were mouse-only (audit P2-8).
-    /// </summary>
+    /// <summary>A surface that is a button: Tab, Enter, Space, and a name for a screen reader.</summary>
     public class TileSurface : Surface
     {
         /// <summary>The border at rest, and the one shown under the mouse or with the focus.</summary>
@@ -451,7 +444,7 @@ namespace TryHackX.Setup
         }
     }
 
-    public enum StatusKind { Ok, Warning, Error, Info, Pending, Running, Skipped }
+    public enum StatusKind { Ok, Warning, Error, Info, Pending, Running }
 
     /// <summary>A small round status mark: a tick, an exclamation mark, a cross, a ring that turns.</summary>
     public class StatusGlyph : Control
@@ -473,7 +466,7 @@ namespace TryHackX.Setup
             NameKind();
         }
 
-        /// <summary>A screen reader hears what the mark says, not nothing (audit P2-8).</summary>
+        /// <summary>A screen reader hears what the mark says, not nothing.</summary>
         private void NameKind()
         {
             int index = (int) kind;
@@ -533,7 +526,6 @@ namespace TryHackX.Setup
                 case StatusKind.Warning: fill = Theme.Warning; glyph = ""; break;
                 case StatusKind.Error: fill = Theme.Danger; glyph = Theme.GlyphCross; break;
                 case StatusKind.Info: fill = Theme.Accent; glyph = ""; break;
-                case StatusKind.Skipped: fill = Theme.Disabled; glyph = Theme.GlyphMinus; break;
                 default: fill = Color.Empty; glyph = ""; break;
             }
             if (kind == StatusKind.Pending || kind == StatusKind.Running)
@@ -554,8 +546,7 @@ namespace TryHackX.Setup
             using (SolidBrush brush = new SolidBrush(fill)) { g.FillEllipse(brush, circle); }
             if (kind == StatusKind.Warning || kind == StatusKind.Info)
             {
-                // An exclamation mark, or the same turned over for "i": the icon font
-                // only has them already circled.
+                // An exclamation mark, or the same turned over for "i".
                 float cx = circle.X + circle.Width / 2f;
                 float w = Math.Max(1.6f, size / 8.5f);
                 float top = circle.Y + size * 0.24f, bottom = circle.Y + size * 0.76f;
@@ -657,8 +648,7 @@ namespace TryHackX.Setup
             }
         }
 
-        // A screen reader hears a radio button named after the card, with its description and
-        // its checked state - it used to hear an unnamed client area (audit P2-8).
+        // A radio button named after the card, with its description and state.
         protected override AccessibleObject CreateAccessibilityInstance() { return new CardAccessibility(this); }
 
         private class CardAccessibility : ControlAccessibleObject

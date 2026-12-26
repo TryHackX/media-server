@@ -112,3 +112,25 @@ test("a load that came and went for minutes leaves no lasting mistrust", () => {
   for (let wave = 0; wave < 18; wave += 1) run(adaptive, 10, BUDGET, (scale) => (wave % 2 ? 40 : 6) * scale * scale);
   assert.equal(run(adaptive, 30, BUDGET, (scale) => 3 * scale * scale), 1);
 });
+
+test("where a change of size costs something there are only a few of them", () => {
+  const sizes = [0.5, 0.7, 0.85, 1];
+  let cost = 60;
+  const adaptive = new AdaptiveScale(BUDGET, 0.5, 1, sizes);
+  const seen = new Set([adaptive.scale]);
+  let changes = 0;
+  let [settled, all] = [0, 0];
+  for (let elapsed = 0; elapsed < 180_000; elapsed += BUDGET) {
+    if (elapsed > 60_000) cost = 4;
+    const before = adaptive.scale;
+    seen.add(adaptive.update(Math.max(BUDGET, cost * before * before), null));
+    if (adaptive.scale !== before) changes += 1;
+    if (elapsed < 20_000 || elapsed > 60_000) continue;
+    all += 1;
+    if (adaptive.scale === 0.5) settled += 1;
+  }
+  // The rest are its tries whether a larger one fits yet, further and further apart.
+  assert.ok(settled > all * 0.9, `${settled} of ${all} frames at the size that fits`);
+  assert.equal(adaptive.scale, 1);
+  assert.ok([...seen].every((scale) => sizes.includes(scale)) && changes < 14, `${[...seen]} in ${changes} changes`);
+});

@@ -30,6 +30,8 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("email_change_confirm", "POST", {"token": "x"}, "422 422 422 422 422"),
     ("register", "POST", {"username": "new", "email": "new@example.test", "password": "a long password"}, "422 422 422 422 422"),
     ("login_2fa", "POST", {"code": "000000"}, "422 422 422 422 422"),
+    ("device_code", "POST", {}, "201 201 201 201 201"),
+    ("device_code_state", "POST", {}, "200 200 200 200 200"),
     ("guest", "POST", {"token": "x"}, "404 404 404 404 404"),
     ("guest_file", "POST", {"token": "x", "media_item_id": "@song"}, "404 404 404 404 404"),
     # -- the session and the account
@@ -42,6 +44,7 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("account_entries", "GET", {"section": "recent"}, "200 200 200 200 200"),
     ("profile_search", "GET", {"query": "keep"}, "403 403 200 200 200"),
     ("confirm_password", "POST", {"password": "wrong"}, "422 422 422 422 422"),
+    ("device_login", "POST", {"code": "ABCDEF"}, "404 404 404 404 404"),
     ("profile_visibility", "POST", {"public": False}, "403 422 422 422 422"),
     ("account_preferences", "POST", {"preferences": {"language": "pl"}}, "200 200 200 200 200"),
     ("account_password", "POST", {"current_password": "wrong", "new_password": "a long password", "new_password_confirm": "a long password"}, "403 422 422 422 422"),
@@ -69,9 +72,11 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("preview", "GET", {"media_item_id": "@song"}, "302 302 302 302 302"),
     ("rating", "POST", {"media_item_id": "@song", "rating": 4}, "403 403 200 200 200"),
     ("rating", "POST", {"media_item_id": "@film", "favorite": True}, "403 403 200 200 200"),
+    ("favorites", "POST", {"media_item_ids": ["@song", "@film"], "favorite": True}, "403 403 200 200 200"),
     ("ratings_export", "GET", {}, "200 200 200 200 200"),
     ("playback", "POST", {"media_item_id": "@song", "event": "start"}, "200 200 200 200 200"),
     ("playback", "POST", {"media_item_id": "@film", "event": "start"}, "200 403 200 200 200"),
+    ("track_choice", "POST", {"media_item_id": "@film", "subtitles": {"off": True}}, "200 403 200 200 200"),
     ("playback_queues", "GET", {}, "200 200 200 200 200"),
     ("playback_queue_save", "POST", {}, "422 422 422 422 422"),
     ("playback_queue_claim", "POST", {"device_id": "device-1234567890"}, "422 422 422 422 422"),
@@ -79,6 +84,7 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("visualizer_favorites", "GET", {}, "200 200 200 200 200"),
     ("visualizer_favorites_save", "POST", {"visualizer_id": "unknown", "presets": []}, "403 422 422 422 422"),
     ("metadata", "POST", {"media_item_id": "@gone", "title": "New"}, "403 403 403 404 404"),
+    ("genres", "POST", {"changes": [{"genre": "Rock", "media_item_ids": ["@gone"]}]}, "403 403 403 404 404"),
     ("artwork", "POST", {"media_item_id": "@gone", "action": "remove"}, "403 403 403 404 404"),
     # -- what is taken away
     ("file", "POST", {"media_item_id": "@song", "inline": True}, "200 200 200 200 200"),
@@ -98,8 +104,9 @@ TABLE: list[tuple[str, str, dict[str, Any], str]] = [
     ("collection_preview", "GET", {"collection_id": "@open"}, "403 403 404 404 404"),
     ("collection_export", "GET", {"collection_id": "@open"}, "403 403 200 200 200"),
     ("collection_create", "POST", {"name": "x", "media_kind": "music"}, "403 403 422 422 422"),
+    ("collection_count", "POST", {"media_kind": "music", "rules": {"favorite": "yes"}}, "403 403 200 200 200"),
     ("collection_update", "POST", {"collection_id": "@open", "name": "Mine now"}, "403 403 404 404 404"),
-    ("collection_delete", "POST", {"collection_id": "@open"}, "403 403 404 404 404"),
+    ("collection_delete", "POST", {"collection_id": "@open"}, "404 404 404 404 404"),
     ("collection_share", "POST", {"collection_id": "@open", "shared": True}, "403 403 404 404 404"),
     ("collection_item", "POST", {"collection_id": "@open", "media_item_id": "@song"}, "403 403 404 404 404"),
     ("collection_move", "POST", {"collection_id": "@open", "media_item_id": "@song", "position": 1}, "403 403 422 422 422"),
@@ -182,6 +189,7 @@ def _fill(value: Any, things: dict[str, int]) -> Any:
 @pytest.mark.parametrize("account", ACCOUNTS)
 def test_every_action_answers_each_kind_of_account_as_the_table_says(bridge_http, bridge_db, bridge_library, account: str) -> None:
     things = world(bridge_db, bridge_library)
+    said_before = len(bridge_http.errors())
     client = bridge_http.client()
     assert client.sign_in(account).status == 200 and client.confirm().status == 200
     column = ACCOUNTS.index(account)
@@ -193,6 +201,7 @@ def test_every_action_answers_each_kind_of_account_as_the_table_says(bridge_http
             wrong.append(f"{action} {sent}: {answer.status} {answer.json}, not {statuses.split()[column]}")
     assert wrong == []
     assert client.post("logout").status == 200
+    assert "Warning" not in bridge_http.errors()[said_before:]
 
 
 def test_the_table_has_a_line_for_every_action() -> None:
@@ -310,7 +319,7 @@ def test_a_hidden_profile_is_nobody_elses_and_a_public_one_is_everybodys(bridge_
 
 def test_nothing_but_signing_in_answers_a_stranger(bridge_http, bridge_db, bridge_library) -> None:
     things = world(bridge_db, bridge_library)
-    open_to_all = {action for action, *_rest in TABLE[:10]}
+    open_to_all = {action for action, *_rest in TABLE[:12]}
     stranger = bridge_http.client()
     assert stranger.get("auth_state").status == 200
     for action, method, sent, _statuses in TABLE:

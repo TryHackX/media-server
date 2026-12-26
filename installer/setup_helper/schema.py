@@ -1,7 +1,4 @@
-"""Which migrations of an installation its database has not had yet. Reads only.
-
-Unlike the rest of the helper this needs PyMySQL, so it runs in the installation's own environment.
-"""
+"""Which migrations the database of an installation has not had yet. Needs PyMySQL, so it runs in the installation's own environment."""
 from __future__ import annotations
 
 import re

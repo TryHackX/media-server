@@ -1,21 +1,7 @@
 """Change a few values in ``config.local.toml`` and leave everything else exactly as it was.
 
-The private configuration holds the transfer key, the database password and
-whatever the owner added by hand since the day it was generated: a mail server, a
-session name, a comment explaining a choice. A wizard that rewrites the file from
-what *it* knows would quietly drop all of that, so nothing here regenerates
-anything. The file is edited line by line, and before a single byte is written
-the result is parsed and compared with the original: every table and every key
-the request did not name must still be there with the same value, or the edit is
-refused and the file stays untouched.
-
-A line editor is enough because the bridge's own TOML reader accepts only the
-plain subset (tables, one ``key = value`` per line; no arrays, inline tables or
-multi-line strings) — a configuration that the server can read at all is one
-this module can edit safely, and the comparison catches the rest.
-
-Standard library only: the wizard calls this with the system Python, before the
-project's own environment exists.
+The file is edited line by line, and the result is parsed and compared with the original: a table or a key the request did not
+name must still be there with the same value, or the edit is refused and the file stays untouched.
 """
 from __future__ import annotations
 
@@ -37,8 +23,7 @@ _KEY = re.compile(r"^\s*([A-Za-z0-9_\-]+)\s*=")
 _ROOT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 KEPT_BACKUPS = 5
 
-# What gets written above a table this module creates, so a person opening the
-# file later sees why the section is there. Existing tables keep their own comments.
+# Written above a table this module creates; existing tables keep their own comments.
 _TABLE_COMMENTS: dict[str, tuple[str, ...]] = {
     "app": (
         "# Publiczny adres aplikacji — stąd biorą się linki aktywacyjne, gościnne",
@@ -107,11 +92,7 @@ def _headers(lines: Sequence[str]) -> list[tuple[int, str]]:
 
 
 def _body_end(lines: Sequence[str], start: int, next_header: int) -> int:
-    """One past the last ``key = value`` line of the table that starts at ``start``.
-
-    Blank lines and comments between that line and the next header are not the
-    table's: by every convention in this file they introduce what follows.
-    """
+    """One past the last ``key = value`` line of the table that starts at ``start``: comments below it belong to the next one."""
     end = start + 1
     for index in range(start + 1, next_header):
         if _KEY.match(lines[index]):
@@ -181,8 +162,7 @@ def set_values(text: str, table: str, values: Mapping[str, object | None]) -> st
         if any(_KEY.match(line) for line in body):
             lines[start + 1:end] = body
         else:
-            # Nothing left in the table: an empty header would only raise questions.
-            # The comment block directly above it described the table and goes with it.
+            # Nothing left in the table: the header goes, with the comment directly above it.
             while start > 0 and lines[start - 1].lstrip().startswith("#"):
                 start -= 1
             del lines[start:end]
@@ -342,8 +322,7 @@ def apply_edit(
         raise TomlEditError(say("Nie można odczytać konfiguracji: {exc}", exc=exc)) from exc
     after = edit(before)
     changes = describe_change(before, after)
-    # Text that differs but means the same (the same folders, their tables merely moved) is not
-    # a change: no copy, no rewrite, "changed: false" - it used to rewrite the live file silently (audit P3-1).
+    # Text that differs but means the same is not a change: no copy, no rewrite.
     report: dict[str, Any] = {
         "changed": after != before and bool(changes),
         "changes": changes,
@@ -353,8 +332,7 @@ def apply_edit(
     if not report["changed"] or dry_run:
         return report
     stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
-    # `*.local.toml` is git-ignored, and the copy is created as private as the
-    # original: it holds the same password and the same key.
+    # The copy is as private as the original: it holds the same password and key.
     backup = config_path.with_name(f"config.backup-{stamp}.local.toml")
     counter = 1
     while backup.exists():

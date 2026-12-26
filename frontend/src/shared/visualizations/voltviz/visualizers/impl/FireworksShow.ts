@@ -1,7 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import * as THREE from 'three';
 import { beatStrength, STRONG_BEAT } from '../lib/audio';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 function createGlowTexture() {
@@ -21,7 +21,7 @@ function createGlowTexture() {
   return new THREE.CanvasTexture(canvas);
 }
 
-const FireworksShow: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const FireworksShow: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   // --- Three.js Setup ---
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x000002);
@@ -145,6 +145,8 @@ const FireworksShow: VisualizerFactory = ({ container, width: w, height: h, dpr 
 
   let beatTimer = 0;
   let autoSpawnTimer = 0;
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(width, height, pr) {

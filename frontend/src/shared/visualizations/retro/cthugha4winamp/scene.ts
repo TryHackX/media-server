@@ -2,11 +2,13 @@ import { CthughaEngine, type Effect } from "../cthughalike/engine";
 import type { DisplayKind } from "../cthughalike/display";
 import type { FlameKernel, FlameRule, FlameSpec } from "../cthughalike/flames";
 import { spellTitle } from "../cthughalike/font-block";
-import { drawBlockLetter, TEXT_FACES, textUnits, writeText, type LetterStyle, type TextFace } from "../cthughalike/lettering";
+import { drawBlockLetter, TEXT_FACES, textMask, textUnits, type LetterStyle, type TextMask } from "../cthughalike/lettering";
 import { blackFloor, inventPalette, PALETTES, type Palette } from "../cthughalike/palettes";
 import { between, freshSeed, pick, seeded, weighted, whole, type Random } from "../cthughalike/random";
+import { stamp } from "../cthughalike/raster";
 import type { TableKind, TableSpec } from "../cthughalike/translate";
 import type { WaveKind } from "../cthughalike/waves";
+import { STEP, Steps } from "../cthughalike/steps";
 import type { PixelImage, RetroFrame, RetroScene } from "../types";
 
 /**
@@ -32,7 +34,6 @@ export interface C4wSettings {
 
 const WIDTH = 640;
 const HEIGHT = 480;
-const STEP = 1 / 30;
 /** Seconds each letter turns, the most letters a title is spelt with, and the longest an intro takes. */
 const LETTER_SECONDS = 1.05;
 const MOST_LETTERS = 14;
@@ -169,7 +170,8 @@ function inventEffect(random: Random, settings: C4wSettings): Effect {
 
 /** The title written into the picture: where, how big, in which face, for how long. */
 interface Writing {
-  lines: { text: string; face: TextFace; cap: number; x: number; y: number }[];
+  /** Each line drawn once, and where it is laid: its left end and its middle. */
+  lines: { mask: TextMask; x: number; y: number }[];
   until: number;
 }
 
@@ -192,7 +194,7 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
   const screenBytes = new Uint8ClampedArray(screen.buffer);
   let effect = inventEffect(random, settings);
   engine.apply(effect, true);
-  let pending = 0;
+  const steps = new Steps();
   let clock = 0;
   let title = "";
   let name = "";
@@ -234,9 +236,7 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
         const width = (units * cap) / 10;
         if (index > 0) y += cap * 1.9;
         lines.push({
-          text,
-          face,
-          cap,
+          mask: textMask(text, face, cap),
           x: area.x0 + between(random, 0.03, Math.max(0.04, 0.97 - width / areaWidth)) * areaWidth,
           y: Math.min(area.y1 - cap, y)
         });
@@ -307,7 +307,7 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
       writing = null;
       return;
     }
-    for (const line of writing.lines) writeText(engine.picture, line.text, line.face, line.cap, line.x, line.y, engine.hot);
+    for (const { mask, x, y } of writing.lines) stamp(engine.picture, mask.mask, mask.width, mask.height, x, y - mask.height / 2, engine.hot);
   };
 
   const stepOnce = (frame: RetroFrame): void => {
@@ -353,15 +353,7 @@ export function createCthugha4Winamp(settings: C4wSettings): RetroScene & { desc
     crt: "none",
     render(frame: RetroFrame, image: PixelImage): void {
       engine.hear(frame.audio, frame.dt);
-      pending = Math.min(pending + frame.dt, STEP * 3);
-      let stepped = false;
-      while (pending >= STEP) {
-        pending -= STEP;
-        stepOnce(frame);
-        stepped = true;
-      }
-      if (stepped || clock === 0) engine.show(screen);
-      image.data.set(screenBytes);
+      if (steps.run(frame.dt, () => stepOnce(frame), () => engine.show(screen), clock === 0)) image.data.set(screenBytes);
     },
     describe(): string {
       const e = effect;

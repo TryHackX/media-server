@@ -4,7 +4,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { beatStrength } from '../lib/audio';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 const vertexShader = `
@@ -203,7 +203,7 @@ const ChromaticAberrationShader = {
   `,
 };
 
-const FractalOrb: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const FractalOrb: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   // Kick state (driven by predicted beats)
   let kickEnergy = 0;
 
@@ -294,6 +294,8 @@ const FractalOrb: VisualizerFactory = ({ container, width: w, height: h, dpr }) 
   let smoothedBass = 0;
   let smoothedMids = 0;
   let smoothedHighs = 0;
+
+  await compiled(renderer, scene, camera, composer);
 
   return {
     resize(width, height, pr) {

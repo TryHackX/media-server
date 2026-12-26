@@ -25,7 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $InstallerDir = Split-Path -Parent $PSScriptRoot
 $Repo = Split-Path -Parent $InstallerDir
-foreach ($library in @('Common.ps1', 'Detect.ps1', 'Steps.ps1', 'State.ps1', 'Preview.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
+. (Join-Path $InstallerDir 'lib\Load.ps1') -Part 'steps', 'state', 'preview'
 . (Join-Path $PSScriptRoot 'Imitation.ps1')
 # The tasks of this machine are nobody's business here, not even to look at; the same goes for what its registry says.
 function Get-ScheduledTask { }
@@ -449,8 +449,7 @@ $state.Mode = 'maintain'
 $state.ExistingRoots = @(@{ id = 'muzyka'; path = $mediaA })
 $state.Env.Wamp.Apache.Modules = @($state.Env.Wamp.Apache.Modules + @('ssl_module', 'socache_shmcb_module'))
 $state.Env.Firewall.Ours = @(@{ Name = 'TryHackX-Media-HTTPS-VPS'; DisplayName = 'TryHackX Media Server - HTTPS from the VPS only'; Enabled = $true })
-# What an earlier version left: its list of files, one file the new version dropped, one kept, one
-# somebody added by hand, and a copy of the configuration the folders flow made.
+# What an earlier version left: its list, a file the new one dropped, one kept, one added by hand and a copy of the configuration.
 New-Item -ItemType Directory -Path (Join-Path $installed 'runtime'), (Join-Path $installed 'src\media_server') -Force | Out-Null
 [System.IO.File]::WriteAllText((Join-Path $installed 'runtime\installer-files.txt'), "src\media_server\cli.py`r`nsrc\media_server\gone_module.py`r`n..\outside-the-tree.txt`r`n", $ascii)
 [System.IO.File]::WriteAllText((Join-Path $installed 'src\media_server\gone_module.py'), "# dropped`n", $ascii)

@@ -1,15 +1,6 @@
-"""The Windows wizard (``Zainstaluj.cmd`` → ``installer/Setup.ps1``) as far as a test can reach it.
+"""The Windows wizard (``Zainstaluj.cmd``, ``installer/Setup.ps1``): the bytes of its files, its texts in both languages and, on Windows,
 
-Three kinds of check, from the cheapest up:
-
-* **bytes** — Windows PowerShell 5.1 reads a script without a byte-order mark in the
-  system code page, so one Polish letter in a file saved "as UTF-8" arrives as two
-  wrong ones and the wizard greets its user with garbage. That is checked on every
-  platform, because it is a property of the file;
-* **texts** — every sentence exists in both languages and takes the same arguments;
-* **behaviour** (Windows only) — the scripts parse, and the wizard's own self-test
-  runs every plan as a dry run against an imitation of WampServer and reads the
-  transcript: the right commands, no secrets, nothing written.
+its own self-tests on an imitation of WampServer.
 """
 from __future__ import annotations
 
@@ -44,9 +35,7 @@ def _powershell() -> str:
 
 
 def _run(arguments: list[str], timeout: int = 300) -> subprocess.CompletedProcess[bytes]:
-    # Without PSModulePath, as Zainstaluj.cmd starts it: inherited from PowerShell 7 (the default shell
-    # of CI's Windows runners) it lists 7's modules first, and Windows PowerShell 5.1 then picks 7's
-    # Microsoft.PowerShell.Utility, which it cannot load - Get-FileHash and its kind are "not recognized".
+    # Without PSModulePath, as Zainstaluj.cmd starts it: inherited from PowerShell 7 it would make 5.1 load modules it cannot.
     environment = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
     return subprocess.run(
         [_powershell(), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", *arguments],
@@ -63,7 +52,12 @@ def _text(result: subprocess.CompletedProcess[bytes]) -> str:
 
 def test_there_is_something_to_check() -> None:
     names = {path.name for path in POWERSHELL_FILES}
-    assert {"Setup.ps1", "Common.ps1", "Steps.ps1", "Ui.ps1", "pl.psd1", "en.psd1"} <= names
+    assert {"Setup.ps1", "Common.ps1", "Plan.ps1", "Ui.ps1", "pl.psd1", "en.psd1"} <= names
+
+
+def test_every_library_is_on_the_one_list_that_loads_them() -> None:
+    listed = re.findall(r"'([A-Z]\w+)'", (INSTALLER / "lib" / "Load.ps1").read_text(encoding="utf-8-sig").split("$SetupParts = ", 1)[1])
+    assert sorted(listed) == sorted(path.stem for path in (INSTALLER / "lib").glob("*.ps1") if path.stem != "Load")
 
 
 @pytest.mark.parametrize("path", POWERSHELL_FILES, ids=lambda p: p.relative_to(PROJECT_ROOT).as_posix())
@@ -79,15 +73,14 @@ def test_wizard_code_is_ascii_and_all_translated_text_lives_in_the_language_file
     body = path.read_bytes()[3:].decode("utf-8")
     foreign = sorted({ch for ch in body if ord(ch) > 127})
     assert not foreign, f"{path.name}: znaki spoza ASCII {foreign!r} — teksty należą do installer/lang/*.psd1"
-    # A control character in a script is a typo that survived (a tab where "\t" was meant).
+    # A tab where "\t" was meant.
     stray = sorted({hex(ord(ch)) for ch in body if ord(ch) < 32 and ch not in "\r\n"})
     assert not stray, f"{path.name}: znaki sterujące {stray}"
 
 
 @pytest.mark.parametrize("path", [p for p in POWERSHELL_FILES if p.suffix == ".ps1"], ids=lambda p: p.name)
 def test_wizard_scripts_have_windows_line_endings(path: Path) -> None:
-    # `.gitattributes` gives every *.ps1 CRLF on checkout; a bare LF here means the file was
-    # written around git and will show up as changed on the next checkout.
+    # `.gitattributes` gives every *.ps1 CRLF.
     raw = path.read_bytes()
     assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""), f"{path.name}: mieszane albo uniksowe końce linii"
 
@@ -171,7 +164,7 @@ def test_every_text_the_code_asks_for_is_there() -> None:
     for source in sources.values():
         asked.update(re.findall(r"\bT '([A-Za-z0-9_.-]+)'", source))
     # Keys put together at run time: pages, plan steps, access modes, folder kinds, flows.
-    steps = sources[INSTALLER / "lib" / "Steps.ps1"]
+    steps = sources[INSTALLER / "lib" / "Plan.ps1"]
     pages = sources[INSTALLER / "lib" / "PagesInstall.ps1"]
     for step in set(re.findall(r"New-SetupStep '([a-z-]+)'", steps)):
         asked.add(f"step.{step}")
@@ -181,7 +174,7 @@ def test_every_text_the_code_asks_for_is_there() -> None:
         asked.update({f"access.mode.{mode}.name", f"access.mode.{mode}.text"})
     for kind in ("music", "movies", "mixed"):
         asked.add(f"media.kind.{kind}")
-    for flow in ("install", "folders", "access", "admin", "update", "repair", "uninstall", "cleanup"):
+    for flow in ("install", "folders", "access", "admin", "update", "back", "repair", "uninstall", "cleanup"):
         asked.update({f"summary.go.{flow}", f"finish.headline.{flow}"})
     for check in ("page", "bridge", "internal"):
         asked.update({f"log.verify.{check}", f"log.verify.{check}.failed"})

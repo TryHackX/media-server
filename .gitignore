@@ -16,7 +16,7 @@ htmlcov/
 npm-debug.log*
 yarn-error.log*
 
-# Prywatna konfiguracja i sekrety — nic z tego nie należy do repozytorium
+# Prywatna konfiguracja i sekrety
 config/config.local.toml
 integrations/php/stage/config.local.php
 *.local.toml
@@ -35,20 +35,14 @@ integrations/php/stage/config.local.php
 secrets.*
 *credentials*
 *.htpasswd
-# Znaczniki instalacji i aktualizacji przerwanej w połowie (kreator Windows): ścieżki tej maszyny.
 config/installer.pending.json
 config/installer.update.json
 
-# Prawdziwe konfiguracje serwera. W repozytorium są **wyłącznie** pliki
-# `.example`; działający host wirtualny niesie nazwę serwera, ścieżki
-# certyfikatu i adresy proxy — czyli dokładnie to, czego nie publikujemy.
-# Wzorzec łapie tylko nazwy kończące się na `.conf`, więc `*.conf.example`
-# zostają śledzone.
+# Prawdziwe konfiguracje serwera; w repozytorium są tylko pliki .example
 deploy/apache/*.conf
 
-# Dane działającego serwera: cache, dzienniki, kopie, zrzuty bazy — tylko te
-# w katalogu głównym. Bez ukośnika na początku `runtime/` łapało każdy folder
-# o tej nazwie, także kod (frontend/src/.../voltviz/visualizers/runtime/), który
+# Dane działającego serwera. Z ukośnikiem na początku, żeby nie objęły folderów z kodem o tej samej nazwie
+/runtime/), który
 # przez to nie trafił do repozytorium i czysty klon się nie budował.
 /runtime/
 /logs/
@@ -63,26 +57,21 @@ deploy/apache/*.conf
 *.rej
 *.tmp
 *~
-# Ślady po uruchomieniach — dzienniki i identyfikatory procesów potrafią powstać
-# także poza `logs/` (np. przy sprawdzaniu konfiguracji osobnym `httpd`).
 *.log
 *.pid
 
-# Font Awesome Pro — licencjonowana kopia właściciela. Licencja komercyjna
-# pozwala używać jej na własnym serwerze, ale nie publikować: repozytorium jest
-# publiczne, więc paczka nigdy do niego nie trafia. Build bierze ją, jeśli leży
-# na miejscu (frontend/scripts/icon-packs.mjs); bez niej działa Font Awesome Free.
+# Własne paczki, których nie wolno publikować: docs/VENDOR.md
 frontend/vendor/
 
-# Wynik budowania frontu — powstaje z kodu, więc nie jest kodem
+# Wynik budowania
 public/assets/build/
 public/assets/build.next/
 public/assets/build.old/
 frontend/.cache/
-dist/
-build/
+/dist/
+/build/
 
-# Materiały multimedialne nigdy nie trafiają do repozytorium, nawet przez pomyłkę
+# Filmy, muzyka, napisy i archiwa. Bez .ts, bo tu to TypeScript
 *.mp3
 *.flac
 *.m4a
@@ -94,8 +83,6 @@ build/
 *.avi
 *.mov
 *.m2ts
-# .ts celowo NIE jest tu wymienione: w tym repozytorium to TypeScript,
-# a nie strumień MPEG-TS.
 *.srt
 *.ass
 *.sub
@@ -107,16 +94,13 @@ build/
 *.tar
 *.tar.*
 
-# Notatki robocze i instrukcje wdrożeniowe właściciela — przydatne tu,
-# niepotrzebne nikomu, kto sklonuje repozytorium
+# Prywatne notatki
 docs/GIT.md
-docs/NEXT-SESSION.md
 docs/TESTING.md
-docs/PROMPT-NEXT.md
 NOTES.md
 TODO.md
-scratch/
-tmp/
+/scratch/
+/tmp/
 
 # Narzędzia, edytory, system
 .idea/

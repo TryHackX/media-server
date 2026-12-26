@@ -1,13 +1,6 @@
-"""The Debian deployment: one directory per version behind a ``current`` symlink,
-plus the units and timers that run beside it.
+"""The Debian deployment: one directory per version behind a ``current`` symlink, plus the units and timers beside it.
 
-Two kinds of check live here. The static ones run everywhere and guard the seam
-that has no other reader: the systemd units, the release script and the install
-document each spell the same paths, and nothing but agreement makes them true —
-together with plain hygiene on every deployment script, in both shells. The
-functional ones actually deploy, switch and roll back inside ``tmp_path``; they
-need symlinks and POSIX tools, so on Windows they are skipped rather than faked
-— a copy pretending to be a symlink would test the wrong thing.
+The static checks run everywhere; the ones that deploy need symlinks and POSIX tools, so on Windows they are skipped.
 """
 from __future__ import annotations
 
@@ -75,8 +68,7 @@ def test_shell_scripts_parse_and_fail_loudly(script: Path) -> None:
 
 @pytest.mark.parametrize("script", POWERSHELL_SCRIPTS, ids=lambda path: path.name)
 def test_powershell_scripts_parse(script: Path) -> None:
-    # These run unattended from Task Scheduler, where a syntax error is a task
-    # that silently never worked. Parsing is the one check available off-Windows.
+    # A syntax error here is a scheduled task that silently never works.
     probe = (
         "$e = $null; "
         f"[void][System.Management.Automation.Language.Parser]::ParseFile('{script}', [ref]$null, [ref]$e); "
@@ -110,10 +102,7 @@ def test_unit_grants_write_access_exactly_where_the_release_links_state() -> Non
     defaults = _script_defaults()
     unit = _unit_directives()
 
-    # StateDirectory/LogsDirectory are relative to /var/lib and /var/log, and
-    # systemd adds both to ReadWritePaths — which is the only reason writing
-    # through the release's runtime/ and logs/ symlinks works under
-    # ProtectSystem=strict.
+    # systemd adds both directories to ReadWritePaths, which is why writing works under ProtectSystem=strict.
     assert defaults["STATE_DIR"] == f"/var/lib/{unit['StateDirectory'][0]}"
     assert defaults["LOG_DIR"] == f"/var/log/{unit['LogsDirectory'][0]}"
     assert unit["ProtectSystem"] == ["strict"]
@@ -136,8 +125,7 @@ def test_every_unit_runs_out_of_the_active_release(unit: Path) -> None:
     prefix = _script_defaults()["PREFIX"]
     directives = _unit_directives(unit)
 
-    # `current` and nothing else: a unit pinned to a version directory would
-    # keep running the release the operator just rolled back from.
+    # A unit pinned to a version directory would keep running the release somebody just left.
     assert directives["WorkingDirectory"] == [f"{prefix}/current"]
     for command in directives["ExecStart"]:
         assert f"{prefix}/current/" in command, command
@@ -149,8 +137,7 @@ def test_every_unit_runs_out_of_the_active_release(unit: Path) -> None:
 def test_every_timer_survives_a_machine_that_was_switched_off(timer: Path) -> None:
     directives = _unit_directives(timer)
 
-    # A home server is off at night more often than a rack is, so a missed run
-    # has to be caught up rather than skipped.
+    # A home server is off at night, so a missed run has to be caught up.
     assert directives["Persistent"] == ["true"]
     unit = directives["Unit"][0]
     assert (SYSTEMD / unit).is_file(), unit
@@ -158,8 +145,7 @@ def test_every_timer_survives_a_machine_that_was_switched_off(timer: Path) -> No
 
 
 def test_the_scheduled_run_is_not_killed_by_the_oneshot_default() -> None:
-    # Type=oneshot gives up after 90 s by default; one catalogue scan here takes
-    # minutes, so without this the nightly run would be killed halfway, forever.
+    # Type=oneshot gives up after 90 s by default, and a scan takes minutes.
     directives = _unit_directives(SYSTEMD / "tryhackx-media-maintenance.service")
     assert directives["Type"] == ["oneshot"]
     assert directives["TimeoutStartSec"] == ["6h"]
@@ -183,9 +169,7 @@ def test_the_digest_has_its_own_unit_so_one_failure_cannot_hide_the_other() -> N
     ids=["octal-looking-8", "octal-looking-10", "two", "one", "zero", "not-a-number"],
 )
 def test_keep_is_read_as_a_decimal_number(value: str, expected: int) -> None:
-    # `[[ ]]` evaluates its operands arithmetically, where a leading zero means
-    # base 8: --keep 08 used to abort with "value too great for base" and the
-    # wrong diagnosis, and --timeout 060 silently meant 48 seconds.
+    # In `[[ ]]` a leading zero means base 8: 08 is an error and 060 is 48.
     result = subprocess.run(
         [find_bash(), str(RELEASE_SCRIPT), "--keep", value, "--list"],
         capture_output=True,
@@ -193,8 +177,7 @@ def test_keep_is_read_as_a_decimal_number(value: str, expected: int) -> None:
     )
     assert result.returncode == expected, result.stderr
     if expected:
-        # Only ASCII is compared: this test also runs on Windows, where the
-        # script's UTF-8 diagnostics come back through the console code page.
+        # Only ASCII is compared: on Windows the script's UTF-8 comes back through the console code page.
         assert "--keep" in result.stderr
 
 
@@ -289,8 +272,7 @@ def test_release_copies_the_code_and_leaves_the_private_files_behind(deploy) -> 
     assert (release / "src" / "media_server" / "app.py").is_file()
     assert (release / "config" / "config.example.toml").is_file()
     assert (release / "public" / "assets" / "build" / "index.html").is_file()
-    # Without --build-frontend the interface comes built: the sources, and the private packs in
-    # frontend/vendor with them (hundreds of MB), stay out of every kept release.
+    # Without --build-frontend the interface comes built, and its sources stay out of every kept release.
     for excluded in (
         ".git", ".venv", "config/config.local.toml",
         "frontend", "src/media_server/__pycache__",
@@ -305,8 +287,7 @@ def test_state_and_logs_live_outside_the_release(deploy) -> None:
 
     assert (release / "runtime").is_symlink()
     assert (release / "logs").is_symlink()
-    # A cache written through the release must survive it, so the write has to
-    # land in the shared directory, not in the version that gets pruned.
+    # A cache written through the release must land in the shared directory.
     (release / "runtime" / "thumbnails" / "written.bin").write_bytes(b"1")
     assert (deploy.state_dir / "thumbnails" / "written.bin").is_file()
     assert (release / "runtime").resolve() == deploy.state_dir.resolve()
@@ -315,9 +296,7 @@ def test_state_and_logs_live_outside_the_release(deploy) -> None:
 
 @posix_only
 def test_a_release_without_an_interpreter_says_so_instead_of_going_quiet(deploy) -> None:
-    # The copy step drops .venv on purpose, so --no-venv leaves a tree the unit's
-    # ExecStart cannot run. Caught here, it is one sentence; caught by the smoke
-    # test it is only "the release does not answer".
+    # --no-venv leaves a tree the unit cannot run; caught here it is one clear sentence.
     result = deploy("--no-health")
 
     assert result.returncode == 0, result.stderr
@@ -382,8 +361,7 @@ def test_rollback_returns_to_the_previous_release(deploy) -> None:
     result = deploy("--no-health", "--rollback")
     assert result.returncode == 0, result.stderr
     assert Path(os.readlink(deploy.prefix / "current")) == first
-    # Rolling back again returns forward: `previous` follows the switch, so the
-    # operator is never stuck with one usable direction.
+    # Rolling back again returns forward: `previous` follows the switch.
     assert Path(os.readlink(deploy.prefix / "previous")) == second
 
 
@@ -410,10 +388,7 @@ def test_pruning_keeps_exactly_the_requested_number_of_releases(deploy) -> None:
 
 @posix_only
 def test_without_a_restart_nothing_claims_the_release_was_verified(deploy) -> None:
-    """`--no-service` restarts nothing, so the port is still held by the previous
-    release's process — it would answer /health/ready instantly and hand a green
-    smoke test to a release that never started. Checking has to be off unless the
-    operator restarts by hand and says so with an explicit --health-url."""
+    """With `--no-service` the previous release still holds the port and would answer for the new one."""
     result = deploy()
 
     assert result.returncode == 0, result.stderr
@@ -426,9 +401,7 @@ def test_without_a_restart_nothing_claims_the_release_was_verified(deploy) -> No
 
 @posix_only
 def test_switching_by_path_still_writes_a_canonical_symlink(deploy) -> None:
-    """A symlink spelled `…/opt/./releases/X` passes every check and then fails
-    the byte-compare that protects it from pruning. Whatever the operator types,
-    the link has to come out as `<releases>/<name>`."""
+    """Whatever is typed, the link has to come out as `<releases>/<name>`, or the comparison that protects it from pruning fails."""
     assert deploy("--no-health").returncode == 0
     first = Path(os.readlink(deploy.prefix / "current"))
     assert deploy("--no-health").returncode == 0
@@ -437,9 +410,7 @@ def test_switching_by_path_still_writes_a_canonical_symlink(deploy) -> None:
     assert Path(os.readlink(deploy.prefix / "current")) == deploy.prefix / "releases" / first.name
     assert Path(os.readlink(deploy.prefix / "previous")).parent == deploy.prefix / "releases"
 
-    # And whatever --rollback points at after the next prune must still be there:
-    # a link written in another spelling used to slip past the byte-compare that
-    # protects it and be removed.
+    # And what --rollback points at must survive the next prune.
     assert deploy("--no-health", "--keep", "2").returncode == 0
     previous = Path(os.readlink(deploy.prefix / "previous"))
     assert previous.is_dir(), f"cel rollbacku skasowany: {previous}"
@@ -462,11 +433,7 @@ def test_a_directory_where_the_symlink_belongs_is_named_not_guessed(deploy) -> N
 
 @posix_only
 def test_a_pruned_name_is_never_handed_to_a_later_release(deploy) -> None:
-    """Also found on the real box. Releases inside one second get a numeric
-    suffix, and the newest release must always sort last — pruning, `previous`
-    and the spare all read that order. Taking the first free name broke it: once
-    the unsuffixed directory was pruned, the next release in the same second
-    inherited a name that sorts oldest."""
+    """Releases inside one second get a numeric suffix, and the newest must always sort last: pruning and `previous` read that order."""
     for _ in range(5):
         assert deploy("--no-health", "--keep", "2").returncode == 0
         names = sorted(p.name for p in (deploy.prefix / "releases").iterdir())

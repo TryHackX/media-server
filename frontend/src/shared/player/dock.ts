@@ -12,6 +12,7 @@ import { queueSourceView, shuffleChoices, type QueueSourceKind, type RepeatMode,
 import { seekByKey } from "../seek-keys";
 import type { MediaItem, QueueSourceState, SessionResponse } from "../types";
 import { DOCK_TWO_ROWS_REM, PHONE_PLAYER, type DockHandlers } from "./contracts";
+import type { SleepChoice } from "./sleep-timer";
 
 /** How far along a range input stands, for the stylesheet that draws its filled part (`--fill`). */
 function paintRange(input: HTMLInputElement): void {
@@ -28,6 +29,14 @@ function shuffleName(mode: ShuffleMode): { label: string; hint?: string } {
   if (mode === "mixed") return { label: t("Losowo bez końca"), hint: t("Po ostatnim utworze losuje od nowa") };
   if (mode === "folders") return { label: t("Losowe albumy po kolei"), hint: t("W albumie utwory grają w swojej kolejności") };
   return { label: t("Cała biblioteka losowo") };
+}
+
+const SLEEP_CHOICES = [null, 15, 30, 60, "track"] as const;
+
+function sleepName(choice: SleepChoice | null): string {
+  if (choice === null) return t("Wyłączony");
+  if (choice === "track") return t("Po tym utworze");
+  return choice === 60 ? t("Za godzinę") : tn(choice, { one: "Za {count} minutę", few: "Za {count} minuty", many: "Za {count} minut" });
 }
 
 /**
@@ -58,6 +67,8 @@ export class PlayerDock {
   private readonly playButton: HTMLButtonElement;
   private readonly shuffleButton: HTMLButtonElement;
   private readonly repeatButton: HTMLButtonElement;
+  private readonly sleepButton: HTMLButtonElement;
+  private sleep: SleepChoice | null = null;
   private readonly progress: HTMLInputElement;
   private position = 0;
   private duration = 0;
@@ -153,6 +164,11 @@ export class PlayerDock {
     }));
     this.repeatButton = this.control("repeat", t("Powtarzanie"), () => this.handlers.cycleRepeat());
     this.repeatButton.classList.add("audio-dock__repeat");
+    this.sleepButton = el("button", { className: "player-control audio-dock__sleep", attrs: { type: "button" } }, icon("moon"));
+    attachActionMenu(this.sleepButton, () => ({
+      label: t("Wyłącznik czasowy"),
+      actions: SLEEP_CHOICES.map((choice) => ({ label: sleepName(choice), checked: choice === this.sleep, run: () => this.handlers.setSleep(choice) }))
+    }));
     this.volume = el("input", {
       className: "audio-dock__volume range",
       attrs: { type: "range", min: "0", max: "1", step: "0.01", value: "0.8", "aria-label": t("Głośność") }
@@ -184,7 +200,7 @@ export class PlayerDock {
     this.visualizerControl.disabled = session.settings.visualizer_enabled.length === 0;
     const queueControl = this.control("list", t("Kolejka"), () => this.handlers.toggleQueue());
     queueControl.classList.add("audio-dock__queue");
-    tools.append(this.visualizerControl, queueControl);
+    tools.append(this.sleepButton, this.visualizerControl, queueControl);
 
     const storedCollapsed = localStorage.getItem("media-dock-collapsed");
     // A tablet starts folded (the second row is a fifth of its screen), a desktop
@@ -262,6 +278,7 @@ export class PlayerDock {
     }
     this.setShuffle("current");
     this.setRepeat("off");
+    this.setSleep(null, null);
     this.restartTechnicalRotation();
   }
 
@@ -400,6 +417,19 @@ export class PlayerDock {
     button.classList.toggle("is-active", mode !== "off");
     button.dataset.badge = mode === "mixed" ? "∞" : "";
     const label = t("Losowanie: {mode}", { mode: shuffleName(mode).label });
+    button.setAttribute("aria-label", label);
+    button.dataset.tooltip = label;
+  }
+
+  /** `minutes`: how many are left, where it is a matter of minutes. */
+  public setSleep(choice: SleepChoice | null, minutes: number | null): void {
+    this.sleep = choice;
+    const button = this.sleepButton;
+    button.classList.toggle("is-active", choice !== null);
+    button.dataset.badge = minutes === null ? "" : String(minutes);
+    const label = minutes !== null
+      ? tn(minutes, { one: "Muzyka wyłączy się za {count} minutę", few: "Muzyka wyłączy się za {count} minuty", many: "Muzyka wyłączy się za {count} minut" })
+      : choice === null ? t("Wyłącznik czasowy") : t("Muzyka wyłączy się po tym utworze");
     button.setAttribute("aria-label", label);
     button.dataset.tooltip = label;
   }

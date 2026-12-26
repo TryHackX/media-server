@@ -1,5 +1,5 @@
 import { t } from "../../i18n";
-import { AdaptiveScale } from "../adaptive";
+import { AdaptiveScale, pixelRatio } from "../adaptive";
 import { PresetChoice } from "../choice";
 import { failedPresets } from "../failed-presets";
 import { fetchJson, FILE_LIMIT_MS, Unavailable } from "../fetching";
@@ -37,8 +37,6 @@ const AUTO_SECONDS = 30;
 const STORAGE_KEY = "media-visualizer-preset:shaders";
 const POOL_KEY = "media-visualizer-pack:shaders";
 const ALL_POOL = "all";
-const MAX_PIXEL_RATIO = 2;
-const MAX_PIXELS = 2560 * 1440;
 /** How long the picture may stay black while music plays before Auto moves on. */
 const DARK_SECONDS = 6;
 /** The frame time (ms) a preset's picture is made smaller for (adaptive.ts, which allows some more). */
@@ -411,8 +409,7 @@ export async function createShaders(
       for (const layer of [base, incoming]) layer?.graph?.pause();
     },
     resize(width: number, height: number): void {
-      const nextRatio = Math.max(0.5, Math.min(MAX_PIXEL_RATIO, window.devicePixelRatio || 1,
-        Math.sqrt(MAX_PIXELS / Math.max(1, width * height))));
+      const nextRatio = pixelRatio(width, height);
       if (width === cssWidth && height === cssHeight && nextRatio === ratio) return;
       cssWidth = width;
       cssHeight = height;

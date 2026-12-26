@@ -1,7 +1,4 @@
-﻿<#
-    What SelfTest.ps1 and ChangeTest.ps1 share: the counter of checks and an imitation of
-    WampServer, enough for the text work. Keep this file pure ASCII.
-#>
+﻿<# Shared by SelfTest.ps1 and ChangeTest.ps1: the counter of checks and an imitation of WampServer. Pure ASCII. #>
 
 function Check {
     param([string] $Name, [bool] $Condition, [string] $Detail = '')
@@ -42,7 +39,6 @@ function New-TestState {
     $apache.Conf = Join-Path $apacheDir 'conf\httpd.conf'
     $apache.VhostsConf = Join-Path $apacheDir 'conf\extra\httpd-vhosts.conf'
     $apache.OpenSsl = Join-Path $apacheDir 'bin\openssl.exe'
-    $apache.OpenSslConf = Join-Path $apacheDir 'conf\openssl.cnf'
     $state.Env.Wamp.InstallDir = $wampRoot
     $state.Env.Wamp.AliasDir = Join-Path $wampRoot 'alias'
     $state.Env.Python = @{ Found = $true; Ok = $true; Exe = $Python; Version = '3.x' }

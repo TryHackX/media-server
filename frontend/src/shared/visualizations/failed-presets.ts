@@ -1,4 +1,5 @@
 import { version } from "../../../package.json";
+import { isHidden } from "./rude-names";
 import { readStored, writeStored } from "./storage";
 
 /**
@@ -9,6 +10,7 @@ import { readStored, writeStored } from "./storage";
  */
 export interface FailedPresets {
   readonly size: number;
+  /** Whether a preset is left out: it failed, or its name is hidden (rude-names.ts). */
   has(id: string): boolean;
   /**
    * `doubtful`: a browser short of memory fails the same way. The preset is passed over on this
@@ -61,7 +63,7 @@ export function failedPresets(visualizer: string): FailedPresets {
     get size() {
       return failed.size;
     },
-    has: (id) => failed.has(id),
+    has: (id) => failed.has(id) || isHidden(id),
     add(id, doubtful = false) {
       if (failed.has(id)) return;
       failed.add(id);

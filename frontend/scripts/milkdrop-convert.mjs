@@ -477,7 +477,7 @@ export function extraShapesAndWaves(text, utils) {
     for (const [kind, list, prefixes] of [["shape", shapes, ["shapecode", "shape"]], ["wave", waves, ["wavecode", "wave"]]]) {
       const pattern = new RegExp(`^(${prefixes.join("|")})_${index}_`, "i");
       const lines = text.split("\n").filter((line) => pattern.test(line)).map((line) => line.replace(pattern, "$1_0_"));
-      list[index] = lines.length ? utils.splitPreset(`${lines.join("\n")}\n`)[`${kind}s`][0] : null;
+      list[index] = lines.length ? utils.splitPreset(`[preset00]\n${lines.join("\n")}\n`)[`${kind}s`][0] : null;
     }
   }
   return { shapes, waves };
@@ -927,7 +927,7 @@ export async function convertPreset(text, tools, notes = [], { engine, md3 = fal
   // (SpriteX=…, code_1=…) are no preset values.
   const spriteBlocks = [...source.matchAll(SPRITE_BLOCK)];
   const body = source.slice(start + "[preset00]".length).replace(SPRITE_BLOCK, "");
-  const parts = utils.splitPreset(body);
+  const parts = utils.splitPreset(`[preset00]${body}`);
   const extra = extraShapesAndWaves(body, utils);
   const allShapes = [...parts.shapes, ...extra.shapes.slice(4)];
   const allWaves = [...parts.waves, ...extra.waves.slice(4)];

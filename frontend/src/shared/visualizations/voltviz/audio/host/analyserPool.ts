@@ -1,6 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 // Fork: a context faster than 48 kHz is read as if it ran at 44.1/48 kHz (see ./rate).
 import type { FftSize } from '../types';
+import { giveAnalyser, takeAnalyser } from '../../../analysers';
 import { stereoTap, type StereoTap } from '../../../audio-rate';
 import { rateFactor } from './rate';
 
@@ -27,7 +28,6 @@ interface Entry {
  * but all layers share one audio graph and each analyser is read at most once per frame.
  */
 export class AnalyserPool {
-  private readonly ctx: AudioContext;
   private readonly input: AudioNode;
   private readonly entries = new Map<string, Entry>();
   private frame = 0;
@@ -39,7 +39,6 @@ export class AnalyserPool {
   private stereoOut: [Float32Array, Float32Array] | null = null;
 
   constructor(ctx: AudioContext, input: AudioNode) {
-    this.ctx = ctx;
     this.input = input;
     this.factor = rateFactor(ctx.sampleRate);
   }
@@ -51,7 +50,7 @@ export class AnalyserPool {
     if (this.frame % 600 === 0) {
       for (const [k, e] of this.entries) {
         if (this.frame - e.lastUsed > 600) {
-          e.node.disconnect();
+          giveAnalyser(this.input, e.node); // Fork: for the next one, see ../../../analysers
           this.entries.delete(k);
         }
       }
@@ -62,10 +61,7 @@ export class AnalyserPool {
     const key = `${fftSize}:${smoothing}`;
     let e = this.entries.get(key);
     if (!e) {
-      const node = this.ctx.createAnalyser();
-      node.fftSize = Math.min(32768, fftSize * this.factor);
-      node.smoothingTimeConstant = smoothing;
-      this.input.connect(node);
+      const node = takeAnalyser(this.input, Math.min(32768, fftSize * this.factor), smoothing);
       const k = node.fftSize / fftSize;
       const freq = new Uint8Array(node.frequencyBinCount);
       const time = new Uint8Array(node.fftSize);
@@ -136,7 +132,7 @@ export class AnalyserPool {
   }
 
   dispose(): void {
-    for (const e of this.entries.values()) e.node.disconnect();
+    for (const e of this.entries.values()) giveAnalyser(this.input, e.node);
     this.entries.clear();
     this.stereoTap?.disconnect();
   }

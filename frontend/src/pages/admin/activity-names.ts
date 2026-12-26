@@ -6,6 +6,8 @@ import type { ActivityEntry, AdminUser, PermissionGroup } from "../../shared/typ
 export function eventNames(): Record<string, string> {
   return {
     "media.rating": t("Ocena lub ulubione"),
+    "media.favorites": t("Ulubione dla wielu plików"),
+    "media.genre": t("Gatunek dla wielu plików"),
     "media.metadata_override": t("Edycja tagów"),
     "media.artwork_override": t("Zmiana okładki utworu"),
     "media.artwork_remove": t("Usunięcie okładki utworu"),
@@ -33,6 +35,7 @@ export function eventNames(): Record<string, string> {
     "user.email_request": t("Prośba o zmianę adresu e-mail"),
     "user.email_change": t("Zmiana adresu e-mail"),
     "user.twofa_enable": t("Włączenie weryfikacji dwuetapowej"),
+    "user.device_login": t("Logowanie kodem z telefonu"),
     "user.twofa_disable": t("Wyłączenie weryfikacji dwuetapowej"),
     "user.twofa_recovery": t("Nowe kody odzyskiwania"),
     "user.twofa_recovery_used": t("Logowanie kodem odzyskiwania"),
@@ -55,7 +58,7 @@ function detailNames(): Record<string, string> {
   return {
     username: t("nazwa"), name: t("nazwa"), description: t("opis"), role: t("rola"), permission_group_id: t("grupa"), is_active: t("aktywne"),
     disabled: t("zablokowane"), password_changed: t("nowe hasło"), was_pending: t("czekało na aktywację"), was_disabled: t("było zablokowane"),
-    rating: t("ocena"), favorite: t("ulubione"), public: t("publiczny"), shared: t("udostępniona"), smart: t("inteligentna"), items: t("pozycje"),
+    rating: t("ocena"), favorite: t("ulubione"), public: t("publiczny"), shared: t("udostępniona"), smart: t("inteligentna"), rules: t("reguły"), items: t("pozycje"),
     entries: t("pozycje"), format: t("format"), included: t("dodano"), title: t("tytuł"), artist: t("wykonawca"), album: t("album"), genre: t("gatunek"),
     year: t("rok"), folder: t("folder"), works: t("tytuły"), files: t("pliki"), jobs: t("pliki"), bytes: t("rozmiar"), days: t("dni"),
     media_item_id: t("plik"), media_kind: t("rodzaj"), status: t("stan"), context: t("co"), count: t("ile razy"), max_downloads: t("limit pobrań"), members_moved: t("przeniesione konta"), closed: t("zamknięte sesje"), minutes: t("minuty"), left: t("zostało kodów")

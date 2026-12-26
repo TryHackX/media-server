@@ -30,9 +30,14 @@ final class EpisodeOrder
     /** Bare numbering: needs more files and a clear majority before we believe it. */
     private const BARE_MINIMUM = 3;
     private const BARE_MAJORITY = 0.6;
+    /** Numbered files with a year of their own are films of one shelf, not episodes: at most this share of a series may have one. */
+    private const BARE_MAX_DATED_SHARE = 0.2;
 
     /**
      * The season and episode a file name claims.
+     *
+     * `src/media_server/naming.py` reads the same names by the same patterns
+     * (tests/test_episode_rules_agree.py): change both together.
      *
      * @return array{season:int,episode:int,scheme:string}|null
      */
@@ -40,15 +45,16 @@ final class EpisodeOrder
     {
         $name = self::withoutExtension(self::baseName($fileName));
         // "S01E02", "s1.e2", "[S03E03]" — a season and an episode in one token.
-        if (preg_match('/(?<![A-Za-z0-9])s\s*(\d{1,2})\s*[._\- ]?\s*e\s*(\d{1,3})(?![0-9])/i', $name, $match) === 1) {
+        if (preg_match('/(?<![A-Za-z0-9])s\s*(\d{1,2})\s*[._\- ]?\s*e\s*(\d{1,4})(?![0-9])/i', $name, $match) === 1) {
             return ['season' => (int) $match[1], 'episode' => (int) $match[2], 'scheme' => 'explicit'];
         }
         // "1x02". The lookarounds keep "1920x1080" and "x264" out of it.
         if (preg_match('/(?<![A-Za-z0-9])(\d{1,2})\s*x\s*(\d{1,3})(?![0-9])/i', $name, $match) === 1) {
             return ['season' => (int) $match[1], 'episode' => (int) $match[2], 'scheme' => 'explicit'];
         }
-        // "E02" / "Ep02" / "Episode 2" with the season living in the folder name.
-        if (preg_match('/(?<![A-Za-z0-9])e(?:p|pisode)?\s*[._\- ]?(\d{1,3})(?![0-9])/i', $name, $match) === 1) {
+        // "E02" / "Ep02" / "Episode 2" / "odc02" / "Odcinek 2" with the season living in the folder name.
+        // Four digits after a lone "e", or a year after "ep", are part of a title ("HALL-E 2008").
+        if (preg_match('/(?<![A-Za-z0-9])(?|odc(?:inek)?\s*[._\-]?\s*(\d{1,4})|ep(?:isode)?\s*[._\-]?\s*((?!(?:19|20)\d{2})\d{1,4})|e\s*[._\- ]?(\d{1,3}))(?![0-9])/i', $name, $match) === 1) {
             return ['season' => 0, 'episode' => (int) $match[1], 'scheme' => 'explicit'];
         }
         $bare = self::bareNumber($name);
@@ -65,6 +71,8 @@ final class EpisodeOrder
     {
         $explicit = [];
         $bare = [];
+        $numbered = 0;
+        $dated = 0;
         foreach ($fileNames as $fileName) {
             $parsed = self::parse($fileName);
             if ($parsed === null) {
@@ -75,6 +83,8 @@ final class EpisodeOrder
                 $explicit[$key] = true;
             } else {
                 $bare[$key] = true;
+                $numbered++;
+                $dated += self::hasOwnYear(self::withoutExtension(self::baseName($fileName)), $parsed['episode']) ? 1 : 0;
             }
         }
         if (count($explicit) >= self::EXPLICIT_MINIMUM) {
@@ -83,7 +93,8 @@ final class EpisodeOrder
         // A bare number is only believable when it is the folder's habit rather
         // than a coincidence in one or two names.
         $total = count($fileNames);
-        if (count($bare) >= self::BARE_MINIMUM && $total > 0 && count($bare) >= $total * self::BARE_MAJORITY) {
+        if (count($bare) >= self::BARE_MINIMUM && count($bare) >= $total * self::BARE_MAJORITY
+            && $dated <= $numbered * self::BARE_MAX_DATED_SHARE) {
             return 'bare';
         }
         return null;
@@ -96,7 +107,40 @@ final class EpisodeOrder
      */
     public static function rank(array $parsed): int
     {
-        return $parsed['season'] * 1000 + $parsed['episode'];
+        return $parsed['season'] * 10000 + $parsed['episode'];
+    }
+
+    /**
+     * Which of these files is watched after one of them: not the same episode
+     * in another version, but the second half of one that is cut in two.
+     *
+     * @param list<array<string, mixed>> $ordered rows carrying `relative_path`, in running order
+     */
+    public static function after(array $ordered, int $position): ?int
+    {
+        $path = (string) $ordered[$position]['relative_path'];
+        $current = self::parse($path);
+        $part = self::part($path);
+        for ($index = $position + 1, $count = count($ordered); $index < $count; $index++) {
+            $path = (string) $ordered[$index]['relative_path'];
+            $next = self::parse($path);
+            if ($current === null || $next === null || self::rank($next) > self::rank($current) || ($part > 0 && self::part($path) > $part)) {
+                return $index;
+            }
+        }
+        return null;
+    }
+
+    /** "cz. 2", "CD2", "part 2" in a name; 0 when it is whole. */
+    private static function part(string $path): int
+    {
+        return preg_match('/(?<![A-Za-z0-9])(?:cz(?:ęść|esc)?|part|pt|cd)\s*[._\- ]?(\d{1,2})(?![0-9])/iu', self::baseName($path), $match) === 1 ? (int) $match[1] : 0;
+    }
+
+    /** Whether a name states a year after its number, the way a film's does ("Tin Harbour 2 (1999)"). A show's own stands before ("Show (2012) - 03"). */
+    private static function hasOwnYear(string $name, int $number): bool
+    {
+        return preg_match('/(?<![A-Za-z0-9])0*' . $number . '(?![0-9]).*(?<![A-Za-z0-9])(?:18[89]\d|19\d{2}|20[0-4]\d)(?![0-9xp])/is', $name) === 1;
     }
 
     private static function baseName(string $path): string
@@ -122,6 +166,7 @@ final class EpisodeOrder
     {
         $patterns = [
             '/\[[^\]]*\]|\([^)]*\)|\{[^}]*\}/u',                 // bracketed technical tags and years
+            '/(?<![A-Za-z0-9])\d{3,4}\s?x\s?\d{3,4}(?![0-9])/i',   // 1920x1080
             '/(?<![A-Za-z0-9])(?:19|20)\d{2}(?![0-9])/',          // a bare release year
             '/(?<![A-Za-z0-9])\d{3,4}[pi](?![A-Za-z0-9])/i',      // 1080p, 2160p, 576i
             '/(?<![A-Za-z0-9])[xh]\s?26[45](?![0-9])/i',          // x264, h265
@@ -133,11 +178,8 @@ final class EpisodeOrder
         foreach ($patterns as $pattern) {
             $stripped = (string) preg_replace($pattern, ' ', $stripped);
         }
-        if (preg_match_all('/(?<![A-Za-z0-9])(\d{1,3})(?![0-9])/', $stripped, $matches) < 1) {
-            return null;
-        }
         // The episode number is normally the first number a reader meets
         // ("03 - Jurodiwyj"); anything after it tends to be part of the title.
-        return (int) $matches[1][0];
+        return preg_match('/(?<![A-Za-z0-9])(\d{1,3}|(?!1080|1440|2160)\d{4})(?![0-9])/', $stripped, $match) === 1 ? (int) $match[1] : null;
     }
 }

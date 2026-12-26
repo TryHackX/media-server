@@ -78,7 +78,6 @@ def ffmpeg(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Path]:
     ("a.aiff", ("-write_id3v2", "1")), ("a.aif", ("-write_id3v2", "1", "-f", "aiff")),
 ])
 def test_every_kind_of_track_gives_its_words(ffmpeg: Callable[..., Path], name: str, options: tuple[str, ...]) -> None:
-    """WMA came without an artist, WAV and AIFF without a word, and MKA was said to be damaged."""
     probe = shutil.which("ffprobe")
     with _MetadataReader(30) as reader:
         outcome, value = _read_audio(reader, ffmpeg(name, *options), Path(probe) if probe else None, 30)
@@ -96,7 +95,7 @@ def test_the_words_of_other_taggers_are_known_too(ffmpeg: Callable[..., Path], t
 
     track = ASF(ffmpeg("plain.wma", "-map_metadata", "-1"))
     track.tags.clear()
-    track.update({"Title": WORDS["title"], "Author": [WORDS["artist"], "Drugi"], "WM/AlbumTitle": WORDS["album"], "WM/Year": "1987", "WM/Genre": "Jazz"})
+    track.update({"Title": WORDS["title"].replace(" ", "\x0b\n"), "Author": [WORDS["artist"], "Drugi"], "WM/AlbumTitle": WORDS["album"], "WM/Year": "1987", "WM/Genre": "Jazz"})
     track.save()
     files = [Path(track.filename), _tone(tmp_path / "a.wav", TIT2=WORDS["title"], TPE1=WORDS["artist"], TALB=WORDS["album"], TDRC="1987-02-03", TCON="Jazz")]
     with _MetadataReader(30) as reader:
@@ -116,7 +115,6 @@ def test_how_loud_a_track_asks_to_be_played(ffmpeg: Callable[..., Path], name: s
 
 
 def test_one_file_the_database_refuses_fails_alone(bridge_db, bridge_library, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The run ended at such a file, every night at the same one, and what stood behind it was never read."""
     for number in range(1, 6):
         _tone(bridge_library.root_path("music") / f"{number}.wav", TIT2="t" * 600 if number == 4 else f"Track {number}")
     bridge_library.scan("music", "music", metadata_enabled=True)
@@ -139,7 +137,6 @@ def test_one_file_the_database_refuses_fails_alone(bridge_db, bridge_library, mo
 
 
 def test_a_file_that_could_not_be_read_is_tried_again_later_and_later(bridge_db, bridge_library) -> None:
-    """Three films read while FFmpeg was missing stayed without a size until somebody found the button."""
     file = bridge_library.root_path("music") / "a.wav"
     file.parent.mkdir(parents=True)
     file.write_bytes(b"not a sound")

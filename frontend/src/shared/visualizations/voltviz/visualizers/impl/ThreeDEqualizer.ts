@@ -1,9 +1,9 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import * as THREE from 'three';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
-const ThreeDEqualizer: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const ThreeDEqualizer: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   // --- Three.js Setup ---
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x050014, 0.015);
@@ -52,6 +52,8 @@ const ThreeDEqualizer: VisualizerFactory = ({ container, width: w, height: h, dp
 
 
   let time = 0;
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(width, height, pr) {

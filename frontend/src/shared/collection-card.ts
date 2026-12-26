@@ -1,5 +1,6 @@
-import { collectionPreviewUrl, deleteCollection, failureText, setCollectionShared, updateCollection } from "./api";
-import { copyText } from "./clipboard";
+import { collectionPreviewUrl, deleteCollection, failureText, getCollections, setCollectionShared, updateCollection } from "./api";
+import { copyAddress } from "./clipboard";
+import { aboutItsAuthor, isAboutItsAuthor } from "./collection-rules";
 import { appUrl } from "./config";
 import { confirmDialog } from "./confirm";
 import { el } from "./dom";
@@ -8,6 +9,8 @@ import { formatCount, formatRating } from "./format";
 import { openGuestLinkDialog } from "./guest-links";
 import { t, tn } from "./i18n";
 import { icon, type IconName } from "./icons";
+import { openRulesDialog } from "./smart-rules";
+import { showToast } from "./toast";
 import type { CollectionQueueFavorite, CollectionQueueRating, UserCollection } from "./types";
 
 export interface CollectionCard {
@@ -18,7 +21,7 @@ export interface CollectionCard {
 }
 
 interface CollectionCardOptions {
-  /** Change it and throw it away. */
+  /** Change it. One's own can be hidden and thrown away without that. */
   manage: boolean;
   /** Hand it to other accounts, and with `guestLinks` to people without one. */
   share: boolean;
@@ -57,13 +60,23 @@ function collectionLink(collection: UserCollection): string {
   return link.href;
 }
 
-/** The address of a playlist, copied. One's own is published first: a private one opens for nobody else. */
-export async function shareCollection(collection: UserCollection): Promise<void> {
-  if (collection.is_owned && !collection.is_shared) {
-    await setCollectionShared(collection.id, true);
+/** The address of a playlist, copied; true when the list is there for others. One's own is published first: a private one opens for nobody else. */
+export async function shareCollection(collection: UserCollection): Promise<boolean> {
+  const publish = collection.is_owned && !collection.is_shared;
+  if (publish) {
+    if (isAboutItsAuthor(collection.rules) && !await confirmDialog({
+      title: t("Udostępnić listę?"), message: aboutItsAuthor(), confirmLabel: t("Udostępnij")
+    })) return false;
+    try {
+      await setCollectionShared(collection.id, true);
+    } catch (error) {
+      showToast(failureText(error, t("Nie udało się udostępnić playlisty.")), "error");
+      return false;
+    }
     collection.is_shared = true;
   }
-  await copyText(collectionLink(collection));
+  await copyAddress(collectionLink(collection), publish);
+  return true;
 }
 
 /** One playlist and everything done to it, in place: the page around it is left alone. */
@@ -79,13 +92,17 @@ export function collectionCard(collection: UserCollection, options: CollectionCa
   };
   const share = async (button: HTMLButtonElement): Promise<void> => {
     button.disabled = true;
+    if (await shareCollection(collection)) show();
+    else button.disabled = false;
+  };
+  const hide = async (button: HTMLButtonElement): Promise<void> => {
+    button.disabled = true;
     try {
-      await shareCollection(collection);
+      await setCollectionShared(collection.id, false);
+      collection.is_shared = false;
       show();
-      outcome.textContent = t("Link skopiowany");
     } catch (error) {
-      outcome.textContent = failureText(error, t("Nie udało się udostępnić kolekcji."));
-    } finally {
+      outcome.textContent = failureText(error, t("Nie udało się zapisać zmian."));
       button.disabled = false;
     }
   };
@@ -107,19 +124,39 @@ export function collectionCard(collection: UserCollection, options: CollectionCa
     }
   };
 
+  const recount = async (): Promise<void> => {
+    const fresh = (await getCollections(collection.media_kind, { owner: "mine" })).find(({ id }) => id === collection.id);
+    if (fresh) counted(fresh);
+  };
+  const counted = (fresh: UserCollection): void => {
+    if (editing) return;
+    Object.assign(collection, fresh);
+    show();
+  };
+
   const show = (focusEdit = false): void => {
     editing = false;
+    // Drawn again, it gives the keyboard back to the button it was on.
+    const held = element.contains(document.activeElement) ? document.activeElement?.getAttribute("aria-label") : null;
     const edit = options.manage
       ? action("edit", t("Edytuj {name}", { name: collection.name }), t("Zmień nazwę, opis, widoczność lub wygląd kolejki"), openForm) : null;
+    const rules = options.manage && collection.is_smart
+      ? action("filter", t("Reguły listy {name}", { name: collection.name }), t("Zmień reguły"), () => openRulesDialog(collection, () => {
+          show();
+          recount().catch(() => undefined);
+        })) : null;
     const actions = [
       edit,
+      rules,
       // One button copies an address only accounts can open, the other makes a link that needs no account.
       options.manage && options.guestLinks
         ? action("link", t("Link gościnny do {name}", { name: collection.name }), t("Link dla osoby bez konta"), () =>
             openGuestLinkDialog({ kind: "collection", id: collection.id, name: collection.name })) : null,
       options.share && (collection.is_owned || collection.is_shared)
         ? action("share", t("Udostępnij {name}", { name: collection.name }), collection.is_shared ? t("Kopiuj link publiczny") : t("Udostępnij i skopiuj link"), (button) => void share(button)) : null,
-      options.manage ? action("trash", t("Usuń kolekcję {name}", { name: collection.name }), t("Usuń kolekcję"), (button) => void remove(button)) : null
+      !options.manage && collection.is_owned && collection.is_shared
+        ? action("lock", t("Przestań udostępniać {name}", { name: collection.name }), t("Przestań udostępniać"), (button) => void hide(button)) : null,
+      collection.is_owned ? action("trash", t("Usuń kolekcję {name}", { name: collection.name }), t("Usuń kolekcję"), (button) => void remove(button)) : null
     ].filter((button) => button !== null);
     const size = [
       collection.is_smart ? t("Inteligentna") : "",
@@ -149,6 +186,7 @@ export function collectionCard(collection: UserCollection, options: CollectionCa
       ...(actions.length > 0 ? [el("div", { className: "collection-card__actions" }, ...actions)] : []),
       outcome);
     if (focusEdit) edit?.focus();
+    else if (held) actions.find((button) => button.getAttribute("aria-label") === held)?.focus();
   };
 
   const openForm = (): void => {
@@ -156,12 +194,15 @@ export function collectionCard(collection: UserCollection, options: CollectionCa
     const name = el("input", { className: "input", attrs: { type: "text", minlength: 2, maxlength: 191, required: true, value: collection.name } });
     const description = el("input", { className: "input", attrs: { type: "text", maxlength: 500, value: collection.description, placeholder: t("Krótki opis (opcjonalnie)") } });
     const shared = checkbox(collection.is_shared);
+    // Whoever may not share may still take back what was shared before.
+    const sharing = options.share || collection.is_shared
+      ? [toggle(shared, t("Udostępniona innym")), ...(isAboutItsAuthor(collection.rules) ? [el("p", { className: "field__hint", text: aboutItsAuthor() })] : [])] : [];
     const queue = queueFields(collection);
     const submit = el("button", { className: "button button--primary", attrs: { type: "submit" } }, icon("check"), t("Zapisz"));
     const cancel = el("button", { className: "button button--ghost", attrs: { type: "button" } }, t("Anuluj"));
     const status = el("span", { className: "form-status", attrs: { role: "status" } });
     const form = el("form", { className: "collection-card__edit" },
-      field(t("Nazwa"), name), field(t("Opis"), description), toggle(shared, t("Udostępniona innym")), queue?.element,
+      field(t("Nazwa"), name), field(t("Opis"), description), ...sharing, queue?.element,
       el("div", { className: "collection-card__edit-actions" }, submit, cancel, status));
     cancel.addEventListener("click", () => show(true));
     form.addEventListener("submit", (event) => {
@@ -190,10 +231,6 @@ export function collectionCard(collection: UserCollection, options: CollectionCa
   return {
     element,
     editing: () => editing,
-    counted(fresh) {
-      if (editing) return;
-      Object.assign(collection, fresh);
-      show();
-    }
+    counted
   };
 }

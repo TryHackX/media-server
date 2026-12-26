@@ -40,6 +40,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
     monkeypatch.setattr(maintenance, "scan_catalog", scan)
     monkeypatch.setattr(maintenance, "run_metadata_worker", metadata)
     monkeypatch.setattr(maintenance, "run_title_lookups", titles)
+    monkeypatch.setattr(maintenance, "measure_loudness", lambda config, minutes: {"measured": 0, "minutes": minutes})
     monkeypatch.setattr(maintenance, "ffprobe_for", lambda path: "ffprobe")
     monkeypatch.setattr(maintenance, "lookups_stopped", lambda config: None)
     monkeypatch.setattr(maintenance, "forget_old_traces", lambda database: {"auth_attempts": 0})

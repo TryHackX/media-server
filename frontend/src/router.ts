@@ -7,6 +7,7 @@ import { t } from "./shared/i18n";
 import { pageRise, startTransition } from "./shared/motion";
 import { goTo, keptScroll } from "./shared/places";
 import { installOfflineShell, serverAnswers } from "./shared/pwa";
+import { walkWithArrows } from "./shared/spatial-nav";
 import { showToast } from "./shared/toast";
 import { showUnreachable } from "./shared/unreachable";
 
@@ -219,3 +220,4 @@ await render(new URL(window.location.href), "first");
 
 // After the first page is on screen, never before it.
 installOfflineShell();
+walkWithArrows();

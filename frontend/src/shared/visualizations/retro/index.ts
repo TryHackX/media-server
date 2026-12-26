@@ -77,17 +77,22 @@ export async function createRetro(analyser: AnalyserNode, options: ExternalOptio
         throw new Unavailable(String(error));
       });
       const scene = await make();
-      scene.resize?.(width, height);
+      try {
+        scene.resize?.(width, height);
+      } catch (error) {
+        scene.dispose?.();
+        throw error;
+      }
       return { scene, presenter };
     };
     stage.enter(startedLayer(id, presenter.canvas, start(), {
-      paint({ scene }, time): void {
+      paint({ scene }, time): true | "same" {
         const dt = previous ? Math.min(0.1, Math.max(0, (time - previous) / 1000)) : 1 / 60;
         previous = time;
         clock += dt;
         const image = presenter.frame(scene.width, scene.height);
         scene.render({ audio: feed.analysis, track: track(), time: clock, dt }, image);
-        presenter.present(scene);
+        return presenter.present(scene) || "same";
       },
       close({ scene }): void {
         presenter.dispose();

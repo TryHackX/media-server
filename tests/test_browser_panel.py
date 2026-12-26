@@ -1,7 +1,4 @@
-"""The administrator's panel and the account page in a real browser: nothing typed is lost, and every outcome is said.
-
-Run by hand before a release that touches them (see browser_harness.py).
-"""
+"""The administrator's panel and the account page in a real browser: nothing typed is lost, and every outcome is said."""
 from __future__ import annotations
 
 import json
@@ -186,7 +183,7 @@ def test_a_saved_setting_works_at_once_and_a_field_out_of_sight_stops_nothing(op
     page.get_by_text("Ustawienia zapisane.").wait_for()
     page.locator(".sidebar a[href$='/music/']").click()
     page.wait_for_selector(".media-card:not(.media-card--skeleton)")
-    page.locator(".media-card .action-menu__button, .media-card [aria-haspopup=menu]").first.click()
+    page.locator(".media-card", has_text="Album").locator("[aria-haspopup=menu]").click()
     page.get_by_text("Link dla osoby bez konta").first.wait_for()
 
 
@@ -202,6 +199,47 @@ def test_the_outcome_of_saving_the_library_settings_is_on_the_screen(operator: V
     page.unroute_all()
     save.click()
     page.get_by_text("Ustawienia zapisane.").wait_for()
+
+
+def test_every_film_waiting_for_a_decision_is_shown(operator: Viewer) -> None:
+    """Twenty decided, and the next page began twenty further on: half of the queue was never seen."""
+    page, database = operator.page, operator.site.database
+    root = database.value("SELECT id FROM media_roots WHERE slug = 'movies'")
+    for number in range(45):
+        database.execute("INSERT INTO media_title_lookups (root_id, subject_hash, subject_key, query_title, status, confidence, candidates_json, external_url, matched_title, matched_year)"
+                         " VALUES (%s, UNHEX(SHA2(%s, 256)), %s, %s, IF(%s = 44, 'matched', 'review'), 50, NULL, 'https://www.filmweb.pl/film/-0-1', 'Trafiony', 1999)",
+                         (root, number, f"Film {number}", f"Film {number:02}", number))
+    genre = database.insert("media_genres", slug="proba", name_pl="Próba", name_en="Trial")
+    _panel(operator, "genres")
+    cards = page.locator(".admin-lookup")
+    operator.wait(lambda: cards.count() == 20, "nie ma pierwszej strony")
+    for card in cards.all():
+        card.get_by_role("button", name="Żadne z tych").click()
+    page.get_by_text("Zapisano dla:").nth(19).wait_for()
+    more = page.get_by_role("button", name="Pokaż więcej")
+    for count in (40, 44):
+        more.click()
+        operator.wait(lambda: cards.count() == count, "nie doszła następna strona")  # noqa: B023 - waited for before the next turn
+    assert not more.is_visible()
+
+    # A form with nothing in it is not a decision, and a year alone leaves the question open.
+    last = cards.last
+    last.get_by_text("Ustaw ręcznie").click()
+    last.get_by_role("button", name="Zapisz ręcznie").click()
+    last.get_by_text("Wybierz gatunek albo podaj rok.").wait_for()
+    last.get_by_label("Rok", exact=True).last.fill("1987")
+    last.get_by_role("button", name="Zapisz ręcznie").click()
+    last.get_by_text("Pozycja czeka dalej na gatunek.").wait_for()
+    last.get_by_label("Próba").check()
+    last.get_by_role("button", name="Zapisz ręcznie").click()
+    last.get_by_text("Zapisano dla:").wait_for()
+    assert database.value("SELECT COUNT(*) FROM media_title_lookups WHERE source = 'manual' AND status = 'matched'") == 1 and genre
+
+    page.get_by_label("Stan dopasowania").select_option("matched")
+    operator.wait(lambda: cards.count() == 2, "nie ma dopasowanych")
+    settled = page.locator(".admin-lookup", has_text="Film 44")
+    assert "Dopasowano: Trafiony (1999) · zdecydował program" in settled.inner_text() and settled.get_by_role("button", name="Usuń dopasowanie").count() == 1
+    assert "zdecydowało konto szef" in page.locator(".admin-lookup", has_text="ustawione ręcznie").inner_text()
 
 
 def test_a_playlist_being_edited_stays_open_while_the_list_is_searched(operator: Viewer) -> None:

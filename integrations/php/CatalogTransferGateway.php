@@ -48,13 +48,14 @@ final class CatalogTransferGateway
      *
      * @return array{method:string,url:string,token:string,name:string,media_kind:string}
      */
-    public function file(LegacyIdentity $identity, int $mediaItemId, bool $inline): array
+    public function file(LegacyIdentity $identity, int $mediaItemId, bool $inline, ?string $subject = null): array
     {
         return $this->issue(
             $identity,
             $mediaItemId,
             $inline ? TransferToken::PURPOSE_PLAY : TransferToken::PURPOSE_DOWNLOAD,
-            '/v1/files/'
+            '/v1/files/',
+            subject: $subject
         );
     }
 
@@ -84,7 +85,8 @@ final class CatalogTransferGateway
         int $mediaItemId,
         string $purpose,
         string $route,
-        int $maxStreams = 0
+        int $maxStreams = 0,
+        ?string $subject = null
     ): array {
         if ($mediaItemId < 1) {
             throw new BridgeRequestException();
@@ -116,7 +118,7 @@ final class CatalogTransferGateway
                 $name,
                 $inline,
                 $ttlSeconds,
-                $identity->subject(),
+                $subject ?? $identity->subject(),
                 $maxStreams,
                 $maxDownloads,
                 $purpose

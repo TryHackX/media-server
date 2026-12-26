@@ -1,7 +1,4 @@
-"""A session that ends in the middle of something, two tabs, and the password asked for once more, in a real browser.
-
-Run by hand before a release that touches signing in or the way requests are sent (see browser_harness.py).
-"""
+"""A session that ends in the middle of something, two tabs, and the password asked for once more, in a real browser."""
 from __future__ import annotations
 
 import re
@@ -94,7 +91,6 @@ def test_somebody_else_signing_in_repeats_nothing(site: Site, viewer: Viewer) ->
 
 
 def test_a_tab_from_before_another_sign_in_goes_on_working(site: Site, viewer: Viewer) -> None:
-    """Every save of it was refused as a forgery until the page was loaded again."""
     site.database.user("ola")
     viewer.sign_in("ola")
     _new_list(viewer, "Z pierwszej karty")
@@ -138,10 +134,36 @@ def test_a_film_goes_on_when_its_session_has_ended(film: None, site: Site, viewe
     viewer.wait_until(lambda: place() > saved, "miejsce się nie zapisuje")
 
 
+def test_stars_given_without_a_network_reach_the_server_when_it_is_back(site: Site, viewer: Viewer) -> None:
+    for name in ("01 - Utwór.mp3", "02 - Drugi.mp3"):
+        (site.media / "music" / "Album").mkdir(parents=True, exist_ok=True)
+        (site.media / "music" / "Album" / name).write_bytes(name.encode())
+    site.catalogue()
+    site.database.user("ola")
+    viewer.sign_in("ola")
+    viewer.page.goto(f"{site.url}/music/?directory={site.database.directory_id('Album', 'music')}")
+    cards = viewer.page.locator(".media-card")
+    cards.first.wait_for()
+    viewer.page.context.set_offline(True)
+    cards.nth(0).get_by_role("button", name="Ulubione").click()
+    viewer.page.get_by_text("Brak połączenia. Zapisze się, gdy wróci.").first.wait_for()
+    cards.nth(1).get_by_role("button", name="Ulubione").click()
+    viewer.page.wait_for_timeout(500)
+
+    def hearts() -> list[str]:
+        return [row["relative_path"] for row in site.database.rows(
+            "SELECT mi.relative_path FROM user_ratings ur INNER JOIN media_items mi ON mi.id = ur.media_item_id WHERE ur.favorite = 1 ORDER BY mi.relative_path")]
+    assert hearts() == [] and cards.nth(1).get_by_role("button", name="Ulubione").get_attribute("aria-pressed") == "true"
+    viewer.page.context.set_offline(False)
+    viewer.wait_until(lambda: len(hearts()) == 2, "serca nie doszły po powrocie sieci")
+
+
 def test_an_account_switched_off_ends_at_the_sign_in_page_and_another_one_gets_in(site: Site, viewer: Viewer) -> None:
     user = site.database.user("ola")
     site.database.user("jan")
     viewer.sign_in("ola")
+    # The start page still asking would be sent to sign in by itself, across the visit below.
+    viewer.page.wait_for_load_state("networkidle")
     site.database.execute("UPDATE users SET is_active = 0, disabled_at = CURRENT_TIMESTAMP(6) WHERE id = %s", (user,))
     loads: list[str] = []
     viewer.page.on("request", lambda request: loads.append(request.url) if request.is_navigation_request() else None)

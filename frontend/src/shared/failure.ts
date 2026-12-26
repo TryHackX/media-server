@@ -40,6 +40,10 @@ export async function reach(url: string, init: RequestInit): Promise<Response> {
   }
 }
 
+export function isUnanswered(error: unknown): boolean {
+  return error instanceof NoAnswerError;
+}
+
 /**
  * What to tell somebody after a request failed: the bridge's own reason when it gave one, otherwise the caller's
  * sentence for "this did not work", and before it that nobody answered, when nobody did.

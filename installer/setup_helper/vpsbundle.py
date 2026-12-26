@@ -1,25 +1,7 @@
-"""The folder a home-server owner carries to the VPS: two Apache sites, one certificate, a guide.
+"""The folder a home-server owner carries to the VPS: two Apache sites, one certificate, a guide and ``vps-setup.sh``.
 
-"Przez VPS" of ``docs/PUBLIC-EXPOSURE.md`` — a VPS in front of the home machine, so
-that the home address appears nowhere — is a dozen decisions that are easy to get
-subtly wrong by hand: which headers the proxy must set and which it must delete,
-where the long timeout belongs, how the proxy knows the machine it reaches is
-really the home server. The wizard asks four questions and writes the answers
-down as files that only need copying.
-
-The templates live in ``installer/templates/vps``. Rendering is plain substitution
-of ``{{NAME}}`` placeholders, and a placeholder left unfilled is an error rather
-than a line of nonsense in somebody's Apache configuration.
-
-Both installers produce this bundle from the same templates: the Windows wizard
-(``Zainstaluj.cmd``) and the Debian installer (``zainstaluj-debian.sh``). What the
-VPS is told to do is identical; what differs is the handful of sentences about
-the *home* machine (which firewall was set, where the key lies, how to copy the
-folder), kept in ``PLATFORM_TEXT``. A Debian home server additionally gets
-``vps-setup.sh``: the same files and the same steps as the guide, in one script
-that checks its own result and undoes itself when it fails.
-
-Standard library only.
+Made from the templates in ``installer/templates/vps``; a placeholder left unfilled is an error. Both installers use the same ones,
+and what differs is the handful of sentences about the home machine (``PLATFORM_TEXT``).
 """
 from __future__ import annotations
 
@@ -54,10 +36,7 @@ FILES: tuple[tuple[str, str], ...] = (
     ("VPS-GUIDE.md.tmpl", "VPS-GUIDE.md"),
 )
 
-# The sentences about the home machine. Each may use the placeholders of the bundle
-# itself ({{BUNDLE_DIR}}, {{VPS_PRIMARY}}, {{VPS_ADDRESSES}}); they are filled in
-# before the sentence goes into a guide. The Windows texts are the ones the guides
-# carried before a second platform existed, to the letter.
+# The sentences about the home machine. Placeholders of the bundle in them are filled in before they go into a guide.
 PLATFORM_TEXT: dict[str, dict[str, str]] = {
     "windows": {
         "GENERATOR": "the Windows wizard",
@@ -73,8 +52,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
             "The wizard has already set Windows Firewall: port 443 accepts connections **only from the VPS**\n"
             "({{VPS_ADDRESSES}}). To the rest of the internet your home address looks as if nothing ran on it."
         ),
-        # When the general "Apache HTTP Server" rules stayed on, or Windows Firewall is off, the
-        # sentence above would promise what is not true (audit P2-6).
+        # When the general "Apache HTTP Server" rules stayed on, or Windows Firewall is off.
         "HOME_FIREWALL_UNMANAGED_PL": (
             "Zapora Windows **nie** wpuszcza tylko VPS: zostały włączone ogólne reguły „Apache HTTP Server”\n"
             "albo zapora jest wyłączona, więc port 443 przyjmuje połączenia od każdego i skaner internetu połączy\n"
@@ -87,8 +65,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
             "your home address to this site. Switch the firewall on and run the wizard → \"Access mode\", leaving\n"
             "switching off the general rules ticked: then only the VPS gets in ({{VPS_ADDRESSES}})."
         ),
-        # The old copy goes first: `scp -r` into a folder that already exists nests the new bundle
-        # inside the old one, and the old origin.crt would be installed again (audit P3-19).
+        # The old copy goes first: `scp -r` into an existing folder nests the new bundle inside the old one.
         "COPY_STEP_PL": (
             "Na komputerze domowym, w PowerShellu (Windows 10/11 ma `ssh` i `scp` wbudowane). Pierwsze\n"
             "polecenie usuwa poprzednią kopię paczki — bez niego nowa trafiłaby do środka starej:\n\n"
@@ -107,7 +84,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
         "STOP_HOME_EN": "WampServer icon → Stop All Services",
         "NEW_BUNDLE_HINT_PL": "po każdym „Wygeneruj certyfikat od nowa” w kreatorze paczka jest nowa",
         "NEW_BUNDLE_HINT_EN": 'every "Generate a new certificate" in the wizard produces a new bundle',
-        # The tile's own name: there is no "Change settings" button (audit P3-18).
+        # The tile's own name: there is no "Change settings" button.
         "FIX_VPS_ADDRESS_PL": "uruchom `Zainstaluj.cmd` → „Sposób dostępu” i popraw adres VPS",
         "FIX_VPS_ADDRESS_EN": 'run `Install.cmd` → "Access mode" and correct the VPS address',
         "VPS_CHANGED_PL": (
@@ -150,8 +127,7 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
             "The installer has already set the firewall (`ufw`): port 443 accepts connections **only from the VPS**\n"
             "({{VPS_ADDRESSES}}). To the rest of the internet your home address looks as if nothing ran on it."
         ),
-        # Also when ufw was on already with a rule of somebody else's for 443 ("Apache Full"): the
-        # installer's narrow rule is then not the only one letting anybody in (audit P3-3).
+        # Also when a rule of somebody else's lets anybody reach 443.
         "HOME_FIREWALL_UNMANAGED_PL": (
             "Zapora **nie wpuszcza tylko VPS-a**: instalator jej nie zmieniał (tak wybrano) albo była już włączona\n"
             "z regułą otwierającą port 443 dla wszystkich (np. `Apache Full`). Zadbaj, żeby port 443 przyjmował\n"
@@ -230,14 +206,12 @@ PLATFORM_TEXT: dict[str, dict[str, str]] = {
     },
 }
 
-# The Windows bundle carries vps-setup.sh too (audit P3-22): its row in the file table and the
-# "one script" way of step 4 read the same on both systems - nothing in them is Debian-at-home.
+# The Windows bundle carries vps-setup.sh too, so its row and the "one script" way read the same on both systems.
 for _key in ("EXTRA_ROWS_PL", "EXTRA_ROWS_EN", "STEP4_INTRO_PL", "STEP4_INTRO_EN"):
     PLATFORM_TEXT["windows"][_key] = PLATFORM_TEXT["debian"][_key]
 del _key
 
-# What ``vps-setup.sh`` carries inside itself: placeholder in the script, file of
-# the bundle, the here-document delimiter that closes it.
+# Placeholder in the script, file of the bundle, the here-document delimiter that closes it.
 _PAYLOADS: tuple[tuple[str, str, str], ...] = (
     ("PAYLOAD_HTTP_SITE", f"{SITE_NAME}.conf", "__TRYHACKX_PAYLOAD_HTTP_SITE__"),
     ("PAYLOAD_HTTPS_SITE", f"{SITE_NAME}-ssl.conf", "__TRYHACKX_PAYLOAD_HTTPS_SITE__"),
@@ -253,11 +227,7 @@ class BundleError(ValueError):
 
 
 def home_target(address: str) -> tuple[str, str]:
-    """How the home machine is written inside a ``https://…/`` URL, and what kind of address it is.
-
-    An IPv4 address is what almost everybody has; a host name means dynamic DNS;
-    an IPv6 address needs brackets.
-    """
+    """The home machine inside a ``https://.../`` URL, and what kind of address it is. IPv6 needs brackets."""
     candidate = address.strip()
     try:
         parsed = ipaddress.ip_address(candidate.strip("[]"))
@@ -276,8 +246,7 @@ def home_target(address: str) -> tuple[str, str]:
 
 
 def home_reach(address: str) -> str:
-    """Why the VPS will hardly find this address: ``private`` (a home or VPN network), ``cgnat`` (the
-    operator's own pool, a line without a public address), or nothing."""
+    """Why the VPS will hardly find this address: ``private`` (a home network), ``cgnat`` (the operator's own pool), or nothing."""
     try:
         parsed = ipaddress.ip_address(address.strip().strip("[]"))
     except ValueError:
@@ -432,11 +401,7 @@ def build_values(
 
 
 def render_setup_script(template: str, values: Mapping[str, str], files: Mapping[str, str]) -> str:
-    """``vps-setup.sh``: the guide's fourth step as one script, carrying the bundle's files inside itself.
-
-    The script must not be able to say anything the files do not, so what it
-    writes on the VPS is the text of the bundle's own files, embedded verbatim.
-    """
+    """``vps-setup.sh``: the guide's fourth step as one script, with the bundle's own files embedded as they are."""
     for key in _QUOTED_IN_SCRIPT:
         if any(ch in values[key] for ch in "'\\\n\r"):
             raise BundleError(say("Wartości {key} nie da się bezpiecznie zapisać w skrypcie dla VPS", key=key))
@@ -452,17 +417,6 @@ def render_setup_script(template: str, values: Mapping[str, str], files: Mapping
     return render(template.replace("\r\n", "\n"), {**values, **payloads}, SETUP_SCRIPT_TEMPLATE)
 
 
-def embedded_payloads(script: str) -> dict[str, str]:
-    """The files a rendered ``vps-setup.sh`` carries, as it would write them — for tests and for doubt."""
-    found: dict[str, str] = {}
-    for _placeholder, name, delimiter in _PAYLOADS:
-        match = re.search(rf"<<'{delimiter}'\n(.*?)\n{delimiter}\n", script, re.DOTALL)
-        if match is None:
-            raise BundleError(say("Skrypt dla VPS nie zawiera pliku {name}", name=name))
-        found[name] = match.group(1) + "\n"
-    return found
-
-
 def render_bundle(template_dir: Path, values: Mapping[str, str], certificate_pem: str) -> dict[str, str]:
     """Every file of the bundle as ``name → text``; nothing is written here."""
     files: dict[str, str] = {}
@@ -471,8 +425,7 @@ def render_bundle(template_dir: Path, values: Mapping[str, str], certificate_pem
         files[target_name] = render(template, values, template_name)
     # Only the certificate itself — a file that also held a key would be caught here.
     files["origin.crt"] = _first_certificate(certificate_pem)
-    # Both platforms: the VPS is Debian or Ubuntu whatever the home runs, and the script's checks and
-    # rollback are what a Windows user needs as much (audit P3-22).
+    # The VPS is Debian or Ubuntu whatever the home runs.
     script = (template_dir / SETUP_SCRIPT_TEMPLATE).read_text(encoding="utf-8")
     files[SETUP_SCRIPT] = render_setup_script(script, values, files)
     return files

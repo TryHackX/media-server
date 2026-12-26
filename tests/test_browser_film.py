@@ -1,8 +1,7 @@
-"""A film in a real browser: what the clock says, what the picture shows, what is heard and written.
-
-Run by hand before every release that touches the player (see browser_harness.py).
-"""
+"""A film in a real browser: what the clock says, what the picture shows, what is heard and written."""
 from __future__ import annotations
+
+import time
 
 import pytest
 from browser_harness import Site, Viewer, make_film
@@ -26,8 +25,8 @@ def films(_site_session: Site) -> None:
     make_film(movies / WINDOWS, seconds=60, codec="wmv2", tones=["pol"], embedded_subtitles=False)
     # An mp4 like any other by its name, with a picture no browser decodes.
     make_film(movies / FOREIGN, seconds=60, codec="mpeg4", tones=["pol"], embedded_subtitles=False)
-    make_film(movies / "Serial" / "Serial.S01E01.mkv", seconds=150, megabits=8, embedded_subtitles=False)
-    make_film(movies / "Serial" / "Serial.S01E02.mkv", seconds=20, megabits=2, keyframe_every=2, embedded_subtitles=False)
+    make_film(movies / "Serial" / "Serial.S01E01.mkv", seconds=150, megabits=8)
+    make_film(movies / "Serial" / "Serial.S01E02.mkv", seconds=20, megabits=2, keyframe_every=2)
 
 
 @pytest.fixture
@@ -98,6 +97,8 @@ def test_a_film_pressed_in_the_library_goes_on_where_it_was_left(household: View
     assert "Wznowiono od 1:17" in note(household)
     household.assert_in_step()
 
+    # A server further away than this one: the film goes on for a while after the press.
+    household.page.route("**/*action=stereo*", lambda route: (time.sleep(1), route.continue_()))
     household.page.get_by_role("button", name="Od początku").click()
     household.wait(lambda: household.clock() < 20, "film nie zaczął od początku")
     household.wait_for_picture()
@@ -119,9 +120,10 @@ def test_a_step_back_and_a_closed_page_are_remembered(household: Viewer) -> None
     household.page.wait_for_timeout(2500)
     # At its own speed again: on a busy machine the page takes a moment to close, and the film runs on.
     household.hurry(1)
-    left = household.clock()
+    left, since = household.clock(), time.monotonic()
     household.page.goto("about:blank")
-    household.wait_until(lambda: abs(place(household, LONG) - left) < 7, "zamknięta strona nie zapisała miejsca")
+    ran_on = time.monotonic() - since
+    household.wait_until(lambda: -7 < place(household, LONG) - left < 7 + ran_on, "zamknięta strona nie zapisała miejsca")
 
 
 def test_a_film_seen_to_the_end_can_be_seen_again(household: Viewer) -> None:
@@ -213,6 +215,19 @@ def test_an_episode_ends_and_the_next_one_is_offered(household: Viewer) -> None:
     household.hurry(8)
     household.wait(lambda: household.page.locator(".viewer__up-next").count() > 0, "nie ma „Co dalej” po końcu odcinka", 40)
     assert household.page.locator(".viewer__up-next-card.is-primary").inner_text().find("S01E02") >= 0
+
+
+def test_a_series_goes_on_with_the_sound_and_the_subtitles_chosen_once(household: Viewer) -> None:
+    household.open_film("Serial/Serial.S01E01.mkv")
+    household.page.get_by_role("combobox", name="Napisy").select_option(index=1)
+    household.page.get_by_role("combobox", name="Ścieżka dźwiękowa").select_option(index=1)
+    household.wait(lambda: household.tone() == "eng" and household.caption() >= 0, "wybrane ścieżki nie zadziałały")
+    before = len(household.site.streams())
+    # Another device of the same account would open it just so.
+    household.open_film("Serial/Serial.S01E02.mkv")
+    household.wait(lambda: household.tone() == "eng" and household.caption() >= 0, "następny odcinek zaczął od nowa")
+    assert [query for _method, _path, query, _status in household.site.streams()[before:] if "audio_track=0" in query] == [], "film ruszył dwa razy"
+    household.assert_in_step(captions=True)
 
 
 def test_a_dead_encoder_is_not_the_end_of_the_film(household: Viewer) -> None:
@@ -391,7 +406,6 @@ def test_the_controls_are_always_on_the_screen(household: Viewer) -> None:
 
 
 def test_the_loudness_set_in_the_browsers_own_player_is_kept(household: Viewer) -> None:
-    """Only the page's own slider was remembered: an mp4 started at the old loudness every time (M06-33)."""
     page = household.page
     household.open_film(PLAIN)
     page.evaluate("document.querySelector('video.viewer__video').volume = 0.3")

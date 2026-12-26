@@ -1,25 +1,10 @@
 """The installers' back room: one request on stdin, one answer on stdout.
 
-The Windows wizard is PowerShell and the Debian installer is a shell script: both
-are good at services and firewall rules and poor at being tested. Everything that
-is *text* — the private TOML, the Apache files, the VPS bundle, folder
-identifiers, the Debian installer's whole plan — is therefore done here, where
-``pytest`` covers it, and the installers only ask.
-
-    python -I -X utf8 installer\\helper.py <command>            < request.json
-    python3 -I -X utf8 installer/helper.py --shell <command>    < request.lines
-
-The second form is for the shell script: request and answer are ``key=value``
-lines instead of JSON (``flat.py``), because bash has no JSON and must never
-assemble one by hand.
-
-``-I`` on purpose: the helper runs elevated, and an isolated interpreter does not
-pick up modules from the current directory or from environment variables.
-
-Answers are ``{"ok": true, …}`` or ``{"ok": false, "error": "…"}``. A refusal the
-user can act on (a bad address, a file that cannot be edited safely) is an answer,
-not a crash; only a bug ends with a traceback and a non-zero exit code. Nothing
-printed here ever contains a password or a key.
+python -I -X utf8 installer\\helper.py <command>            < request.json
+python3 -I -X utf8 installer/helper.py --shell <command>    < request.lines
+The second form speaks ``key=value`` lines (``flat.py``), because bash has no JSON. ``-I``: the helper runs elevated
+and must not pick up modules from the current directory. A refusal is an answer, ``{"ok": false, "error": "..."}``;
+only a bug ends with a traceback. Nothing printed here holds a password or a key.
 """
 from __future__ import annotations
 
@@ -49,13 +34,6 @@ def _need(request: dict[str, Any], key: str, kind: type | tuple[type, ...] = str
     return value
 
 
-def _flag(value: object) -> bool:
-    """A yes/no field. The shell sends ``1``/``0`` as text, and ``bool("0")`` is not what it means."""
-    if isinstance(value, str):
-        return value.strip().lower() in {"1", "true", "yes", "tak"}
-    return bool(value)
-
-
 def _is_false(value: object) -> bool:
     return value is False or (isinstance(value, str) and value.strip().lower() in {"0", "false", "no", "nie"})
 
@@ -66,13 +44,7 @@ def _read(path: str) -> str:
 
 
 def _read_server_file(path: str) -> str:
-    """WAMP's own configuration files, byte for byte.
-
-    Nobody promises their encoding (the stock files carry comments in whatever
-    code page their author used), so they are read as Latin-1 — every byte maps to
-    one character and back — and written the same way. What this helper inserts
-    into them is ASCII.
-    """
+    """WAMP's own configuration files, byte for byte: read and written as Latin-1, because nobody promises their encoding."""
     with open(path, encoding="latin-1", newline="") as handle:
         return handle.read()
 
@@ -114,7 +86,7 @@ def schema_state(request: dict[str, Any]) -> dict[str, Any]:
 
 def config_roots(request: dict[str, Any]) -> dict[str, Any]:
     roots = [(str(root["id"]), str(root["path"])) for root in _need(request, "roots", list)]
-    dry_run = _flag(request.get("dry_run"))
+    dry_run = flat.flag(request.get("dry_run"))
 
     def edit(text: str) -> str:
         text = tomledit.replace_roots(text, roots)
@@ -139,7 +111,7 @@ def config_access(request: dict[str, Any]) -> dict[str, Any]:
         raise tomledit.TomlEditError(say("base_url musi być pełnym adresem albo ścieżką zaczynającą się od /"))
     # `true` is the default and is not written: only the deliberate exception is.
     require_https = False if _is_false(request.get("require_https")) else None
-    dry_run = _flag(request.get("dry_run"))
+    dry_run = flat.flag(request.get("dry_run"))
 
     def edit(text: str) -> str:
         text = tomledit.set_values(text, "app", {"base_url": base_url})
@@ -160,7 +132,7 @@ def assign_ids(request: dict[str, Any]) -> dict[str, Any]:
         "roots": naming.assign_root_ids(
             folders,
             request.get("existing") or [],
-            case_sensitive=_flag(request.get("case_sensitive")),
+            case_sensitive=flat.flag(request.get("case_sensitive")),
             # Every root the catalogue knows (`media-server roots list`), switched-off ones too, and where it was.
             recorded=[{"id": str(old["id"]), "path": str(old.get("path") or "")} for old in (request.get("recorded") or [])],
         )
@@ -213,8 +185,7 @@ def apache_vhosts_set(request: dict[str, Any]) -> dict[str, Any]:
     if request.get("disable_port"):
         text, disabled = apacheconf.comment_out_hosts(text, int(request["disable_port"]))
     document_root = _need(request, "document_root")
-    # The file is written back byte for byte as Latin-1, so "ó" would arrive as the single byte
-    # F3 - invalid UTF-8, which Apache reads as a different path. What is inserted must be ASCII (audit P3-9).
+    # Written back as Latin-1, "ó" would become invalid UTF-8, so what is inserted must be ASCII.
     if not str(document_root).isascii():
         raise apacheconf.ApacheConfError(
             say("Ścieżka instalacji zawiera znaki spoza ASCII — Apache z WAMP-a nie przeczyta jej pewnie")
@@ -277,8 +248,7 @@ def apache_inspect(request: dict[str, Any]) -> dict[str, Any]:
     alias_dir = request.get("alias_dir")
     if alias_dir and Path(alias_dir).is_dir():
         for file in sorted(Path(alias_dir).iterdir()):
-            # Only what WampServer's httpd.conf includes ("alias/*.conf"): a .bak beside it is
-            # never loaded and must not become "the wizard's file" (audit P3-10).
+            # Only what httpd.conf includes: a .bak beside it is never loaded.
             if not file.is_file() or file.suffix.lower() != ".conf":
                 continue
             try:
@@ -325,16 +295,15 @@ def vps_bundle(request: dict[str, Any]) -> dict[str, Any]:
         certificate_pem=certificate_pem,
         certificate_not_after=str(request.get("certificate_not_after") or ""),
         generated=str(request.get("generated") or ""),
-        # The home machine's platform changes a few sentences of the guide and, on
-        # Debian, adds vps-setup.sh. Left out, the bundle is the Windows wizard's.
+        # On Debian the guide has a few other sentences and vps-setup.sh is added.
         platform=str(request.get("platform") or "windows"),
         language=language(),
         acme_email=str(request.get("acme_email") or ""),
-        acme_agree=_flag(request.get("acme_agree")),
+        acme_agree=flat.flag(request.get("acme_agree")),
         firewall_managed=not _is_false(request.get("firewall_managed")),
     )
     files = vpsbundle.render_bundle(Path(_need(request, "template_dir")), values, certificate_pem)
-    written = [] if _flag(request.get("dry_run")) else vpsbundle.write_bundle(output, files)
+    written = [] if flat.flag(request.get("dry_run")) else vpsbundle.write_bundle(output, files)
     return {"files": sorted(files), "written": written, "fingerprint": values["CERT_SHA256"]}
 
 
@@ -353,18 +322,12 @@ def validate_access(request: dict[str, Any]) -> dict[str, Any]:
 
 
 # -- the Debian installer ----------------------------------------------------------------------
-#
-# Called by zainstaluj-debian.sh with --shell. Nothing here runs a system command:
-# the script does that; these functions decide and write text.
+# Called by zainstaluj-debian.sh with --shell. Nothing here runs a system command.
 
 
 def _password_settled(request: dict[str, Any]) -> bool:
-    """Whether the administrator's password has a source other than the answers themselves.
-
-    The environment variable is one; a dry run is another — it creates no account,
-    so it must not demand a password it would never use.
-    """
-    return bool(os.environ.get("TRYHACKX_ADMIN_PASSWORD")) or _flag(request.get("password_optional"))
+    """Whether the administrator's password has a source other than the answers: the environment, or a dry run that needs none."""
+    return bool(os.environ.get("TRYHACKX_ADMIN_PASSWORD")) or flat.flag(request.get("password_optional"))
 
 
 def _given(raw: dict[str, Any], prefix: str = "") -> list[str]:
@@ -375,12 +338,18 @@ def _given(raw: dict[str, Any], prefix: str = "") -> list[str]:
     return names
 
 
-# What only an installation has to say in full. A file for a change is completed from the installation
-# that is there, and the plan of that change asks for these again.
+# What only an installation has to say in full; the plan of a change asks for these again.
 _COMPLETED_LATER = frozenset({
     "answers.host_required", "answers.vps_required", "answers.home_required", "answers.acme_tos", "answers.folders_required",
     "answers.admin_username", "answers.admin_password_source", "answers.ssh_needs_key",
 })
+
+
+def debian_defaults(_request: dict[str, Any]) -> dict[str, Any]:
+    """What the installer assumes before anybody answered, with the certificate and fail2ban of a domain."""
+    normal, _problems = answers.normalise({"access": {"mode": "direct"}}, interactive=True)
+    normal["access"]["mode"] = "local"
+    return {"answers": normal}
 
 
 def debian_answers(request: dict[str, Any]) -> dict[str, Any]:
@@ -416,19 +385,17 @@ def debian_firewall(request: dict[str, Any]) -> dict[str, Any]:
 def debian_plan(request: dict[str, Any]) -> dict[str, Any]:
     """The answers checked once more, and what they mean on this machine.
 
-    What stands in the way depends on what is being done: a taken port or a clone without a built
-    interface stops an installation, never a new administrator. ``existing`` holds the folders the
-    configuration already has.
+    What stands in the way depends on what is being done: a taken port stops an installation, never a new administrator.
     """
     normal, problems = answers.normalise(
         request.get("answers") or {},
         forbidden_folders=debian.FORBIDDEN_FOLDERS,
-        interactive=_flag(request.get("interactive")),
+        interactive=flat.flag(request.get("interactive")),
         password_in_environment=_password_settled(request),
     )
     flow = normal["flow"]
     warnings: list[answers.Problem] = []
-    if _flag(request.get("check_folders")):
+    if flat.flag(request.get("check_folders")):
         sysroot = str(request.get("sysroot") or "")
         known = {str(folder.get("path")) for folder in request.get("existing") or []}
         present = [folder["path"] for folder in normal["folders"] if folder["path"].startswith("/") and os.path.isdir(sysroot + folder["path"])]
@@ -476,7 +443,7 @@ def debian_kinds(request: dict[str, Any]) -> dict[str, Any]:
             report = json.loads(_read(str(request["json_file"])))
             for entry in report.get("roots", []):
                 if entry.get("id"):
-                    # Switched-off roots too: their identifiers stay taken (audit P3-2).
+                    # Switched-off roots too: their identifiers stay taken.
                     catalog[str(entry["id"])] = str(entry.get("recorded_path") or "")
                 if entry.get("kind") in naming.KINDS:
                     recorded[str(entry["id"])] = str(entry["kind"])
@@ -491,8 +458,7 @@ def debian_kinds(request: dict[str, Any]) -> dict[str, Any]:
             "kind": recorded[identifier] if known else debian.guess_kind(path, identifier),
             "known": known,
         })
-    # Every identifier the catalogue knows, and where it was: a new folder must not inherit a
-    # removed library's rows, and the same folder added again must (assign-ids takes this list).
+    # Every identifier the catalogue knows, and where it was (assign-ids takes this list).
     return {"roots": roots, "recorded": [{"id": old, "path": catalog[old]} for old in sorted(catalog)]}
 
 
@@ -502,7 +468,7 @@ def debian_sites(request: dict[str, Any]) -> dict[str, Any]:
         mode=_need(raw, "mode"),
         host_name=raw.get("host_name") or None,
         vps_addresses=tuple(raw.get("vps_addresses") or ()),
-        allow_lan=_flag(raw.get("allow_lan")),
+        allow_lan=flat.flag(raw.get("allow_lan")),
         service_port=int(raw.get("service_port") or 8765),
         certificate_file=raw.get("certificate_file") or None,
         certificate_key_file=raw.get("certificate_key_file") or None,
@@ -546,38 +512,34 @@ def debian_migrate_config(request: dict[str, Any]) -> dict[str, Any]:
         _read(str(config)), previous_text=previous, new_password=debian.new_password
     )
     changed = previous != text
-    if changed and not _flag(request.get("dry_run")):
+    if changed and not flat.flag(request.get("dry_run")):
         debian.write_private(target, text)
     return {"written": str(target), "changed": changed, "fresh_password": fresh}
 
 
 def debian_sql(request: dict[str, Any]) -> dict[str, Any]:
-    """The statements that create (or drop) the database and its accounts, into a file only root reads.
-
-    Names and passwords are read from the two configuration files themselves, so
-    no password ever passes through the shell.
-    """
+    """The statements that create or drop the database and its accounts, into a file only root reads: no password passes through the shell."""
     action = str(request.get("action") or "create")
     if action == "drop" and request.get("name"):
         # The configuration is gone; the record of the installation still knows the names.
         name, user = str(request["name"]), str(request.get("user") or "")
         ddl_user = str(request.get("ddl_user") or debian.migrate_user(user))
     else:
-        database = debian._database_of(_read(_need(request, "config")), say("Konfiguracja"))
+        database = debian.database_of(_read(_need(request, "config")), say("Konfiguracja"))
         name, user = str(database.get("name", "")), str(database.get("user", ""))
         ddl_user = debian.migrate_user(user)
     if action == "drop":
-        sql = debian.drop_sql(name=name, user=user, ddl_user=ddl_user, keep_user=debian._flag(request.get("keep_user")))
+        sql = debian.drop_sql(name=name, user=user, ddl_user=ddl_user, keep_user=flat.flag(request.get("keep_user")))
     elif action == "rights":
-        sql = debian.rights_sql(name=name, user=user, ddl_user=ddl_user, back=debian._flag(request.get("back")))
+        sql = debian.rights_sql(name=name, user=user, ddl_user=ddl_user, back=flat.flag(request.get("back")))
     else:
-        migration = debian._database_of(_read(_need(request, "migrate_config")), say("Konfiguracja migracji"))
+        migration = debian.database_of(_read(_need(request, "migrate_config")), say("Konfiguracja migracji"))
         if migration.get("user") != ddl_user or migration.get("name") != name:
             raise tomledit.TomlEditError(say("Konfiguracja migracji nie pasuje do konfiguracji usługi — odtwórz ją instalatorem"))
         sql = debian.database_sql(
             name=name, user=user, password=str(database.get("password", "")),
             ddl_user=ddl_user, ddl_password=str(migration.get("password", "")),
-            literal=debian._flag(request.get("literal")),
+            literal=flat.flag(request.get("literal")),
         )
     target = Path(_need(request, "output"))
     debian.write_private(target, sql)
@@ -602,23 +564,6 @@ def debian_renew_hook(request: dict[str, Any]) -> dict[str, Any]:
     return {"written": str(target)}
 
 
-def debian_marked(request: dict[str, Any]) -> dict[str, Any]:
-    """Which of the given files are the installer's own (carry its marker), which are not, which are gone."""
-    report: dict[str, list[str]] = {"ours": [], "foreign": [], "missing": []}
-    for item in request.get("paths") or []:
-        path = Path(str(item))
-        if not path.is_file():
-            report["missing"].append(str(path))
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            report["foreign"].append(str(path))
-            continue
-        report["ours" if debian.is_marked(text) else "foreign"].append(str(path))
-    return report
-
-
 _STATE_FLAGS = frozenset({
     "managed", "manage", "enabled_by_installer", "allow_lan", "trust_lan", "created_by_installer", "account_by_installer",
     "installed", "inferred",
@@ -634,7 +579,7 @@ def _typed_state(value: Any, key: str = "") -> Any:
     if isinstance(value, list):
         return [_typed_state(item) for item in value]
     if isinstance(value, str) and key in _STATE_FLAGS:
-        return _flag(value)
+        return flat.flag(value)
     if isinstance(value, str) and key in _STATE_NUMBERS and value.isdigit():
         return int(value)
     return value
@@ -645,7 +590,7 @@ def debian_state(request: dict[str, Any]) -> dict[str, Any]:
     update = _typed_state(request.get("update") or {})
     now = str(request.get("now") or datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
     state = debian.merge_state(debian.read_state(target), update, now=now)
-    if not _flag(request.get("dry_run")):
+    if not flat.flag(request.get("dry_run")):
         debian.write_private(target, json.dumps(state, ensure_ascii=False, indent=2) + "\n", 0o640)
     return {"written": str(target), "state": state}
 
@@ -680,6 +625,7 @@ COMMANDS: dict[str, Handler] = {
     "vps-bundle": vps_bundle,
     "validate-access": validate_access,
     "debian-answers": debian_answers,
+    "debian-defaults": debian_defaults,
     "debian-firewall": debian_firewall,
     "debian-plan": debian_plan,
     "debian-folder": debian_folder,
@@ -690,7 +636,6 @@ COMMANDS: dict[str, Handler] = {
     "debian-sql": debian_sql,
     "debian-mark": debian_mark,
     "debian-renew-hook": debian_renew_hook,
-    "debian-marked": debian_marked,
     "debian-state": debian_state,
     "debian-state-read": debian_state_read,
     "debian-installed": debian_installed,
@@ -738,8 +683,7 @@ def _main_shell(command: str) -> int:
         answer = run(command, request)
     if isinstance(answer.get("error"), str):
         answer["error"] = " ".join(answer["error"].split())
-    # Bytes, with bare line feeds: a text stream on Windows would end every line with CR LF,
-    # and the shell would read that CR as part of the value.
+    # Bytes, with bare line feeds: on Windows a text stream would end every line with CR LF.
     sys.stdout.flush()
     sys.stdout.buffer.write(("\n".join(_answer_lines(answer)) + "\n").encode("utf-8"))
     sys.stdout.buffer.flush()

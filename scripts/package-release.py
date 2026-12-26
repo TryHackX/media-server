@@ -382,7 +382,7 @@ def write_tarball(root: Path, files: Sequence[str], target: Path, *, folder: str
 REQUIRED: dict[str, tuple[str, ...]] = {
     "windows": (
         "Zainstaluj.cmd", "installer/Setup.ps1", "installer/helper.py", "installer/lang/pl.psd1", "scripts/install.py",
-        "requirements.lock", "pyproject.toml", "README.md", "LICENSE", "src/media_server/__init__.py",
+        "requirements.lock", "pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "src/media_server/__init__.py",
         "integrations/php/stage/bridge.php", "deploy/apache/media-next-stage-wamp.conf.example",
         "config/config.example.toml", f"{BUILD_DIR}/index.html", "migrations/001_foundation.sql",
     ),
@@ -392,7 +392,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
         "scripts/release-debian.sh", "deploy/systemd/tryhackx-media-transfer.service",
         "deploy/apache/media-next.conf.example", "deploy/apache/media-transfer.conf.example",
         "deploy/fail2ban/jail.d/tryhackx-media.conf.example", "requirements.lock", "pyproject.toml", "README.md",
-        "LICENSE", "src/media_server/__init__.py", "integrations/php/stage/bridge.php", "config/config.example.toml",
+        "LICENSE", "NOTICE.md", "src/media_server/__init__.py", "integrations/php/stage/bridge.php", "config/config.example.toml",
         f"{BUILD_DIR}/index.html", "migrations/001_foundation.sql",
     ),
 }
@@ -402,6 +402,12 @@ def required_files(files: Sequence[str], platform: str = "windows") -> list[str]
     """What a release cannot work without: if one of these is missing, the selection rules broke."""
     present = set(files)
     return [path for path in REQUIRED[platform] if path not in present]
+
+
+def missing_licences(tracked: Sequence[str], built: Sequence[str]) -> list[str]:
+    """Texts of other people's licences the build has not taken along (frontend/scripts/licenses.mjs)."""
+    texts = {Path(path).name for path in tracked if re.fullmatch(r"frontend/(?:src|scripts)/(?:.*/)?(?:LICENSE|NOTICE)-[^/]+\.txt", path)}
+    return sorted({f"{BUILD_DIR}/licenses/{name}" for name in (*texts, "npm.md")} - set(built))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -425,6 +431,9 @@ def main(argv: list[str] | None = None) -> int:
         built = build_files(root)
         check_no_vendor_content(root, built)
         check_frontend_build(root, tracked, allow_stale=args.allow_stale_build)
+        unlicensed = missing_licences(tracked, built)
+        if unlicensed:
+            raise PackagingError("W zbudowanym froncie brakuje tekstów cudzych licencji (zbuduj go od nowa): " + ", ".join(unlicensed))
         folder = ARCHIVE_NAME.format(version=version).removesuffix("-windows")
         selections = {}
         # Everything is checked for every requested system before the first archive is written:

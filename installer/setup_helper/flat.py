@@ -1,30 +1,10 @@
-"""Requests and answers as plain ``key=value`` lines, for a caller that cannot speak JSON.
+"""Requests and answers as plain ``key=value`` lines, for a shell script: bash has no JSON.
 
-The Debian installer is a shell script. Bash has no JSON, and building it by
-gluing strings together is how a folder called ``Filmy "stare"`` ends an
-installation — so towards the shell the helper speaks the one format bash reads
-natively: one ``path=value`` per line, the path naming the place in a nested
-structure.
-
-    access.mode=vps
-    access.vps_addresses.count=1
-    access.vps_addresses.0=203.0.113.10
-    folders.count=2
-    folders.0.path=/srv/media/Filmy "stare"
-    folders.0.kind=movies
-
-* a path is split on dots; a part made of digits is a position in a list;
-* ``….count`` beside numbered parts is the list's length (what a shell loop needs)
-  and is dropped again when the lines are read back;
-* values are text, taken literally up to the end of the line: nothing is quoted,
-  nothing is escaped. A value therefore cannot contain a line break — which is
-  checked rather than hoped for. Anything longer than a line (a configuration
-  file, SQL) is written to a file and its *path* travels here.
-
-Booleans leave as ``1``/``0`` and ``None`` as an empty value. Coming back in,
-everything is text; the code that knows what a field means converts it.
-
-Standard library only.
+access.vps_addresses.count=1
+access.vps_addresses.0=203.0.113.10
+folders.0.path=/srv/media/Filmy "stare"
+A path is split on dots, a number is a position in a list and ``count`` its length. A value is taken literally up to the end of
+the line, so it cannot hold a line break. Booleans leave as ``1``/``0`` and ``None`` as an empty value.
 """
 from __future__ import annotations
 
@@ -129,3 +109,10 @@ def decode(lines: Iterable[str]) -> dict[str, Any]:
     if not isinstance(result, dict):
         raise FlatError("Żądanie musi być obiektem")
     return result
+
+
+def flag(value: object) -> bool:
+    """A yes/no field: text from the shell, where ``bool("0")`` would be true."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "tak"}
+    return bool(value)

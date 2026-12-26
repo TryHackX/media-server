@@ -66,8 +66,7 @@ def test_colon_and_backslash_are_ordinary_characters_on_posix(monkeypatch: pytes
     from media_server import paths
 
     monkeypatch.setattr(paths, "_WINDOWS", False)
-    # Catalogued and listed on Debian, then refused on every play: the colon rule
-    # is a Windows drive-letter guard and has no business on Linux.
+    # The colon rule guards Windows drive letters only.
     assert paths._relative_parts("Mission: Impossible (1996)/film.mkv") == ("Mission: Impossible (1996)", "film.mkv")
     assert paths._relative_parts(r"AC\DC/Back In Black.flac") == (r"AC\DC", "Back In Black.flac")
 

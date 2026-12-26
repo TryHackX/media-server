@@ -1,5 +1,6 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { mountCanvas2D } from '../lib/canvas2d';
+import { rotation } from '../lib/rotation';
 import type { VisualizerFactory } from '../runtime/types';
 
 const PolySphere: VisualizerFactory = ({ container }) => {
@@ -106,19 +107,7 @@ const PolySphere: VisualizerFactory = ({ container }) => {
       const baseRadius = Math.min(w, h) * 0.25 * currentSettings.scale;
       const radius = baseRadius * (1 + (bass / 255) * 0.3 * currentSettings.sensitivity);
 
-      // Rotation matrices
-      const rotX = time * 0.5;
-      const rotY = time * 0.7;
-
-      const rotate = (x: number, y: number, z: number) => {
-        // Rotate X
-        let y1 = y * Math.cos(rotX) - z * Math.sin(rotX);
-        let z1 = y * Math.sin(rotX) + z * Math.cos(rotX);
-        // Rotate Y
-        let x2 = x * Math.cos(rotY) + z1 * Math.sin(rotY);
-        let z2 = -x * Math.sin(rotY) + z1 * Math.cos(rotY);
-        return [x2, y1, z2];
-      };
+      const rotate = rotation(time * 0.5, time * 0.7);
 
       // Spawn particles
       if (treble * currentSettings.sensitivity > 80 && Math.random() > 0.3) {

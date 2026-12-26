@@ -21,10 +21,14 @@ import { el, requireRoot } from "../shared/dom";
 import { loadLanguage, t, visitorLanguage } from "../shared/i18n";
 import { icon, primeIconFont } from "../shared/icons";
 import { StreamRecovery } from "../shared/stream-recovery";
+import { walkWithArrows } from "../shared/spatial-nav";
+import { isTelevision } from "../shared/device-label";
+import { deviceCode } from "./login/device-code";
 
 type Mode = "login" | "register";
 
 primeIconFont();
+walkWithArrows();
 
 // Signing in happens before there is an account to read a preference from, so this one page follows the browser instead.
 document.documentElement.lang = await loadLanguage(visitorLanguage());
@@ -80,8 +84,27 @@ function explain(error: unknown, fallback: string): string {
   return error.status < 500 ? fallback : t("Usługa jest chwilowo niedostępna.");
 }
 
+/** The code on screen, while it is the way in. */
+let phone: ReturnType<typeof deviceCode> | null = null;
+
+/** Nobody types a long password with a remote: a code for a phone stands in its place. */
+function renderPhone(): void {
+  clearNotice();
+  phone?.stop();
+  phone = deviceCode(() => void getSession().then(() => window.location.assign(landingUrl())));
+  const back = el("button", { className: "button button--ghost", attrs: { type: "button" } }, t("Zaloguj hasłem"));
+  back.addEventListener("click", () => {
+    render("login");
+    card.querySelector<HTMLInputElement>("#username")?.focus();
+  });
+  document.title = `${t("Logowanie")} · TryHackX Media`;
+  card.replaceChildren(el("div", { className: "stack" }, el("h2", { text: t("Zaloguj telefonem"), attrs: { id: "login-title" } })), notice, phone.element, el("div", { className: "login-card__footer" }, back));
+}
+
 function render(mode: Mode): void {
   clearNotice();
+  phone?.stop();
+  phone = null;
   const registering = mode === "register";
   const heading = registering ? t("Załóż konto") : t("Zaloguj się");
   const lead = registering
@@ -134,7 +157,11 @@ function render(mode: Mode): void {
     });
     footer.append(swap);
   }
-  if (!registering) footer.append(activationResend());
+  if (!registering) {
+    const byPhone = el("button", { className: "link-button", attrs: { type: "button" } }, t("Zaloguj telefonem"));
+    byPhone.addEventListener("click", renderPhone);
+    footer.append(activationResend(), byPhone);
+  }
 
   card.replaceChildren(
     el("div", { className: "stack" },
@@ -371,13 +398,15 @@ root.replaceChildren(
 );
 
 void (async () => {
-  // The form first. It needs nothing from the server to be drawn; what the server adds — the anti-bot widget, the
-  // link to registration — is laid in when the answer comes.
-  render("login");
   // A mailed link must be consumed even when a session is already open, so the
   // signed-in redirect waits until we know no token is in the address bar.
   const params = new URLSearchParams(window.location.search);
   const hasMailToken = params.has("activate") || params.has("email_change");
+  const byPhone = isTelevision() && !hasMailToken;
+  // The form first. It needs nothing from the server to be drawn; what the server adds — the anti-bot widget, the
+  // link to registration — is laid in when the answer comes.
+  if (byPhone) card.replaceChildren(notice);
+  else render("login");
   if (params.has("logged_out")) say(t("Wylogowano."), "success");
   // One question answers both "is somebody signed in" and "what does the form need": asking for the session would
   // be a 401 in the console on every ordinary visit.
@@ -396,6 +425,7 @@ void (async () => {
   } else {
     authState = state;
     redrawKeepingInput();
+    if (byPhone) renderPhone();
   }
   await consumeActivation();
   await consumeEmailChange();

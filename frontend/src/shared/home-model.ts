@@ -133,12 +133,13 @@ export function hoursAndMinutes(milliseconds: number): { hours: number; minutes:
   return { hours: Math.floor(total / 60), minutes: total % 60 };
 }
 
-/** Whole days between an instant and now; 0 for today, null when the instant cannot be read. */
+/** How many days ago in the calendar something happened, where the reader is; 0 for today, null when the instant cannot be read. */
 export function daysSince(iso: string | undefined, now: number): number | null {
-  if (!iso) return null;
-  const then = Date.parse(iso);
+  const then = Date.parse(iso ?? "");
   if (!Number.isFinite(then)) return null;
-  return Math.max(0, Math.floor((now - then) / 86400000));
+  const midnight = (moment: number): number => new Date(moment).setHours(0, 0, 0, 0);
+  // Rounded, for the two days a year that are an hour shorter or longer.
+  return Math.max(0, Math.round((midnight(now) - midnight(then)) / 86400000));
 }
 
 /** How many cards one row of a grid with this many columns shows. */
@@ -174,22 +175,7 @@ export function withShelf(home: HomeData, id: string, shelf: HomeShelf): HomeDat
   return { ...home, shelves: { ...(home.shelves ?? {}), [id]: shelf } };
 }
 
-/** What of the answer the page shows, as one string: two answers with the same signature draw the same page. */
+/** The answer as one string, but for the moment it was made: two answers with the same signature draw the same page. */
 export function homeSignature(home: HomeData): string {
-  const card = (entry: HomeCard | null | undefined): string => entry
-    ? [entry.key, entry.progress ?? "", entry.added_count ?? "", entry.listeners ?? "", entry.because?.label ?? "", entry.series?.start ?? "", entry.item.favorite ? 1 : 0, entry.item.rating ?? ""].join(":")
-    : "-";
-  const parts: string[] = [
-    `d${home.can_dismiss ? 1 : 0}`,
-    `n${home.dismissed_count}`,
-    `h${card(home.hero)}`,
-    ...(home.libraries ?? []).map((library) => `l${library.kind}:${library.item_count}:${library.folder_count}:${library.recent_count}:${library.series_count}`)
-  ];
-  for (const definition of SHELVES) {
-    const shelf = home.shelves?.[definition.id];
-    if (!shelf) continue;
-    parts.push(`${definition.id}[${shelf.has_more ? "+" : ""}${shelf.seed ?? ""}]${shelf.cards.map(card).join(",")}`);
-  }
-  parts.push(`s${home.surprise?.seed ?? ""}:${card(home.surprise?.album)}:${card(home.surprise?.film)}`);
-  return parts.join("|");
+  return JSON.stringify({ ...home, generated_at: "" });
 }

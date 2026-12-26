@@ -8,6 +8,7 @@ import type { ParticleScene } from "../cthughalike/particles";
 import { between, freshSeed, pick, seeded, weighted, whole, type Random } from "../cthughalike/random";
 import type { TableKind, TableSpec } from "../cthughalike/translate";
 import type { WaveKind } from "../cthughalike/waves";
+import { STEP, Steps } from "../cthughalike/steps";
 import type { PixelImage, RetroFrame, RetroScene } from "../types";
 
 /**
@@ -44,13 +45,14 @@ export interface Cthugha98Settings {
 const WIDTH = 640;
 const HEIGHT = 480;
 /** The program's rate: it ran its effects at 30 frames a second. */
-const STEP = 1 / 30;
 /**
  * The 3dfx build's picture: smaller than the screen, as the card's textures were (256 wide at
  * most); the field samples it into a grid of vertices.
  */
 const FIELD_PICTURE: readonly [number, number] = [320, 240];
 const FIELD_GRID: readonly [number, number] = [96, 72];
+/** Where the machine cannot keep up (steps.ts). */
+const COARSE_GRID: readonly [number, number] = [64, 48];
 
 const KERNELS: readonly (readonly [FlameKernel, number])[] = [
   ["rise", 6], ["riseFast", 2], ["glow", 3], ["haze", 2], ["fall", 1.5], ["left", 1], ["right", 1],
@@ -244,7 +246,8 @@ export function createCthugha98(settings: Cthugha98Settings): RetroScene & { des
   const is3d = settings.build === "3dfx";
   const [pictureWidth, pictureHeight] = is3d ? FIELD_PICTURE : [WIDTH, HEIGHT];
   const engine = new CthughaEngine(pictureWidth, pictureHeight, random);
-  const field = is3d ? new FieldRenderer(FIELD_GRID[0], FIELD_GRID[1]) : null;
+  let field = is3d ? new FieldRenderer(FIELD_GRID[0], FIELD_GRID[1]) : null;
+  let coarse = false;
   const folded = is3d ? new Uint8Array(pictureWidth * pictureHeight) : null;
   const screen = new Int32Array(WIDTH * HEIGHT);
   const screenBytes = new Uint8ClampedArray(screen.buffer);
@@ -253,7 +256,7 @@ export function createCthugha98(settings: Cthugha98Settings): RetroScene & { des
   let effect = inventEffect(random, settings);
   engine.apply(effect, true);
   field?.setPalette(engine.rgb);
-  let pending = 0;
+  const steps = new Steps();
   let clock = 0;
   let sinceChange = 0;
   let nextChange = between(random, 6, 14);
@@ -331,18 +334,13 @@ export function createCthugha98(settings: Cthugha98Settings): RetroScene & { des
     crt: "none",
     render(frame: RetroFrame, image: PixelImage): void {
       engine.hear(frame.audio, frame.dt);
-      pending = Math.min(pending + frame.dt, STEP * 3);
-      let stepped = false;
-      while (pending >= STEP) {
-        pending -= STEP;
-        stepOnce();
-        stepped = true;
+      if (is3d && coarse !== steps.slow) {
+        coarse = steps.slow;
+        const [across, down] = coarse ? COARSE_GRID : FIELD_GRID;
+        field = new FieldRenderer(across, down);
+        shadedVersion = -1;
       }
-      if (stepped || clock === 0) {
-        if (is3d) draw3d();
-        else engine.show(screen);
-      }
-      image.data.set(screenBytes);
+      if (steps.run(frame.dt, stepOnce, is3d ? draw3d : () => engine.show(screen), clock === 0)) image.data.set(screenBytes);
     },
     describe(): string {
       const e = effect;

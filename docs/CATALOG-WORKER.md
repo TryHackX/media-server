@@ -1,139 +1,114 @@
-# Worker katalogu mediów
+# Scanning the library
 
-Worker działa jako osobne polecenie Pythona, poza obsługą HTTP, Apache i PHP. Jego zadaniem jest
-przyrostowe wykrywanie plików oraz zapis gotowego katalogu do wspólnej bazy MySQL/MariaDB. Nie
-modyfikuje plików multimedialnych.
+The worker is a command of its own in Python, outside HTTP, Apache and PHP. It finds what changed in the media folders and saves a ready
+catalogue in the shared database. It never changes a media file, and it must never be started from PHP or inside a visitor's request.
 
-## Skan krok po kroku
+## A scan, step by step
 
-Zwykle robi to nocny przebieg. Ręcznie (jak uruchamiać polecenia na każdym systemie: `COMMANDS.md`):
+Usually the nightly run does it. By hand (`COMMANDS.md` says how to run commands on each system):
 
 ```text
-media-server scan --root music --kind music                        co się zmieniło, bez zapisu
-media-server scan --root music --kind music --metadata --apply     zapis i kolejka odczytu
-media-server metadata-worker --limit 500                           odczyt plików z kolejki, muzyki i filmów
+media-server scan --root music --kind music                        what changed, saving nothing
+media-server scan --root music --kind music --metadata --apply     save it, and queue files for reading
+media-server metadata-worker --limit 500                           read files from the queue, music and films
 ```
 
-Bez `--apply` wynik JSON pokazuje tylko, ile plików jest nowych, zmienionych, niezmienionych,
-przeniesionych, brakujących i pominiętych.
+Without `--apply` the JSON only says how many files are new, changed, unchanged, moved, missing and skipped.
 
-## Co czyta worker
+## What the worker reads
 
-| Rodzaj | Czytnik | Zapisuje |
+| Kind | Reader | Saves |
 |---|---|---|
-| audio | Mutagen (tagi), a czego nie zna on, to `ffprobe` | `title`, `artist`, `album`, `duration_ms`, `audio_codec`, `release_year`, `metadata_json.audio` |
-| wideo | `ffprobe` | `duration_ms`, `video_width`, `video_height`, `video_codec`, `audio_codec`, `frame_rate`, `is_hdr`, `metadata_json.video` |
+| audio | Mutagen (tags), and `ffprobe` for what it does not know | `title`, `artist`, `album`, `duration_ms`, `audio_codec`, `release_year`, `metadata_json.audio` |
+| video | `ffprobe` | `duration_ms`, `video_width`, `video_height`, `video_codec`, `audio_codec`, `frame_rate`, `is_hdr`, `metadata_json.video` |
 
-`ffprobe` jest brany z katalogu skonfigurowanego FFmpeg (`stereo.ffmpeg_path`); bez niego zadania
-wideo czekają, a kolejka audio pracuje dalej. Mutagen czyta w jednym procesie potomnym, wymienianym
-po awarii i co 2000 plików, a `ffprobe` jest osobnym procesem z natury: uszkodzony kontener nie
-zatrzymuje workera, a przekroczony czas kończy tylko to jedno zadanie.
+- `ffprobe` is taken from the folder of the configured FFmpeg (`stereo.ffmpeg_path`). Without it films wait and music goes on.
+- Mutagen reads in one child process, replaced after a failure and every 2000 files, and `ffprobe` is a process of its own. A damaged file
+  does not stop the worker, and a time limit ends only that one job.
+- A tag removed from a file leaves the library at the next reading, and the title goes back to the file's name. This concerns only values that
+  came from tags before (`metadata_json.audio.tagged`); data from elsewhere, such as an old import, stays.
+- HDR is recognised by the transfer curve (`smpte2084`, `arib-std-b67`); `bt2020` alone counts only with 10 or 12 bits. A cover inside a file
+  is a video stream too, and is known by `disposition.attached_pic`, not by its codec, because old cameras filmed in Motion JPEG.
+- A scan compares `size + mtime` and opens only files without a fingerprint of their content (`fingerprint.py`, two short reads).
+- **To read everything again after a change of what is taken from a file,** raise `PROBE_SCHEMA` in `probe.py`. Both parts carry a version
+  (`metadata_json.audio.schema`, `metadata_json.video.schema`), so the next scan with `--metadata` queues the files although they did not
+  change.
 
-Tag usunięty z pliku znika z biblioteki przy następnym odczycie, a tytuł wraca do nazwy pliku.
-Dotyczy to tylko wartości, które wcześniej przyszły z tagów (`metadata_json.audio.tagged`); dane
-z innego źródła, na przykład z dawnego importu, zostają.
+## What a scan never does
 
-HDR rozpoznajemy po krzywej przenoszenia (`smpte2084`, `arib-std-b67`); samo `bt2020`
-liczy się dopiero razem z głębią 10/12 bitów. Okładka osadzona w pliku też jest strumieniem wideo;
-poznaje się ją po `disposition.attached_pic`, a nie po kodeku, bo w Motion JPEG kręciły dawne aparaty.
+- It does not follow links, junctions or other reparse points inside a source.
+- It sees only the configured sources; the top folder is resolved and has to exist.
+- Two processes never write one source at a time: an advisory lock in the database keeps them apart.
+- Rows are saved in batches, and missing files are marked only after a whole, successful scan.
+- A folder that cannot be opened is skipped and named, and its files stay in the library as they were. The same goes for a folder that was
+  gone for a moment. When the top folder is another one after the scan than before it (a disk was unplugged), the scan ends with an error and
+  hides nothing.
+- An interrupted process saves `failed` or `cancelled` and does not mark anything as missing.
+- Bins, thumbnails and system folders (`#recycle`, `@eaDir`, `.Trash-1000`, `WindowsApps`…) are not part of the library.
+- An empty source that was not empty before, and the loss of most of a large one, are refused. Use `--allow-mass-missing` only after checking
+  that the disk is mounted and reading what the scan says without `--apply`.
+- “Removed” is soft: a row gets `catalog_status = missing` and `deleted_at`. Ratings and plays are not deleted.
 
-Skan porównuje `size + mtime`, a otwiera tylko pliki bez odcisku zawartości (`fingerprint.py`, dwa
-krótkie odczyty). Żeby wymusić ponowny odczyt po zmianie tego,
-**co** wyciągamy z pliku (a nie samego pliku), obie sekcje mają wersję: `metadata_json.audio.schema`
-i `metadata_json.video.schema`. Podniesienie `PROBE_SCHEMA` w `probe.py` sprawia, że najbliższy skan
-z `--metadata` zakolejkuje wszystkie filmy ponownie, mimo niezmienionych plików.
+## A file under a new name
 
-## Gwarancje bezpieczeństwa
+A scan knows a file by its path. When one known file is not in its place and one new file has the same content (the size and the first and
+last 64 KiB), the old row gets the new path and keeps its number, and with it ratings, progress, playlists, corrections and covers
+(`moved.py`). A folder whose files have all gone to one new folder keeps its number too, so guest links and remembered queues go on working.
+When several files are the same, the scan does not guess: it names them, and the ratings stay with the old row. A file whose tags were
+changed as well has other content, so it is new.
 
-- skan nie podąża za symlinkami, junctionami ani innymi reparse pointami wewnątrz źródła;
-- skonfigurowany katalog główny jest kanonizowany i musi istnieć;
-- nie są skanowane katalogi `sources` ani `soucres` jako część repozytorium; worker widzi tylko
-  jawnie skonfigurowane źródło;
-- pojedynczy root chroni blokada doradcza bazy, więc dwa procesy nie zapisują go równocześnie;
-- rekordy są zapisywane porcjami, a brakujące pliki są oznaczane dopiero po pełnym, udanym skanie;
-- folder, którego nie da się otworzyć, jest pomijany i wypisany, a jego pliki zostają w bibliotece bez
-  zmian; tak samo folder, którego przez chwilę nie było. Gdy katalog główny jest po skanie innym
-  katalogiem niż na początku (odłączony dysk), skan kończy się błędem i niczego nie ukrywa;
-- przerwanie procesu zapisuje status `failed` albo `cancelled` i nie uruchamia etapu oznaczania braków;
-- kosze, miniatury i foldery systemowe (`#recycle`, `@eaDir`, `.Trash-1000`, `WindowsApps`…) nie są
-  częścią biblioteki;
-- pusty wcześniej niepusty root oraz utrata większości dużego katalogu są domyślnie blokowane.
-  Flagi `--allow-mass-missing` wolno użyć tylko po sprawdzeniu montowania dysku i raportu dry-run;
-- „usunięcie” jest miękkie: rekord otrzymuje `catalog_status = missing` oraz `deleted_at`.
-  Dane ocen i odtworzeń nie są kasowane.
-
-## Plik pod nową nazwą
-
-Skan zna plik po ścieżce. Gdy jednego znanego pliku nie ma na miejscu, a jeden nowy ma tę samą
-zawartość (rozmiar oraz pierwsze i ostatnie 64 KiB), stary wiersz dostaje nową ścieżkę i zachowuje
-numer, a z nim oceny, postęp, playlisty, poprawki i okładki (`moved.py`). Folder, którego wszystkie
-pliki trafiły do jednego nowego folderu, też zachowuje numer, więc działają linki gości i zapamiętane
-kolejki. Gdy takich samych plików jest kilka, skan nie zgaduje: wypisuje je, a oceny zostają przy
-dawnym wpisie. Plik, w którym zmieniono też tagi, ma inną zawartość, więc jest nowy.
-
-Oceny, które zostały po zmianach nazw sprzed tej wersji i po bibliotekach dodanych od nowa, łączy
-osobne polecenie. Najpierw pokazuje listę, co z czym połączy i czego nie ruszy:
+Ratings left behind by renames before this version, and by libraries added anew, are joined by a separate command. First it lists what it
+would join and what it would leave alone:
 
 ```text
 media-server join-moved
 media-server join-moved --apply
 ```
 
-Przed `--apply` zrób kopię bazy (`scripts\secret-backup.py database`): połączenie cofa tylko ona.
+Before `--apply` make a copy of the database (`scripts/secret-backup.py database`): nothing else takes the joining back.
 
-## Wydajność
+## Kinds of sources
 
-Worker katalogu używa `os.scandir`, statystyk systemu plików i porównań `size + mtime_ns`.
-Skan nie czyta całych plików i nie uruchamia parsera tagów. Operacje bazy są
-wykonywane w porcjach; domyślnie po 500 rekordów, z zakresem `--batch-size 10..5000`.
+A `music` source takes the usual audio files, `movies` the usual films, and `mixed` both. Images (covers, posters) and harmless extra files
+(subtitles, `.nfo`, `.cue`) are saved with `media_kind` `image` or `other` and counted in the report (`images`, `auxiliary`). They are not
+played, but serve as pictures of folders.
 
-Aktualnie obsługiwane są typowe kontenery audio dla roota `music` oraz wideo dla `movies`.
-Root `mixed` przyjmuje oba typy. Obrazy (okładki, plakaty) i bezpieczne pliki pomocnicze
-(napisy, `.nfo`, `.cue`) są zapisywane jako elementy o `media_kind` `image` / `other` i liczone
-w raporcie skanu (`images`, `auxiliary`); nie są odtwarzane, ale służą jako podglądy folderów.
+Files are listed with `os.scandir` and never read whole. The database is written in batches of 500 rows, `--batch-size` from 10 to 5000.
 
-## Stan skanu
+## The state of a scan
 
-Każdy zapisujący przebieg ma rekord w `catalog_scans`:
+Every run that saves has a row in `catalog_scans`: `running`; `completed`, when the whole source was read and the missing were marked in one
+step; `failed`, when the scan or the database reported an error; `cancelled`, when the process was interrupted. The next scan closes a row left
+by a service that was switched off.
 
-- `running` — proces pracuje;
-- `completed` — cały root odczytano, a etap braków zakończył się atomowo;
-- `failed` — skan lub baza zgłosiły błąd;
-- `cancelled` — proces przerwano; wiersz zostawiony przez wyłączoną usługę zamyka następny skan.
+`error_count` counts skipped files and folders, and `error_text` has a line for each thing the panel should show: a sentence and, after a tab,
+what it is about.
 
-`error_count` liczy pominięte pliki i foldery, a `error_text` ma po jednej linii na rzecz do pokazania
-w panelu: zdanie i, po tabulatorze, czego dotyczy.
+The queue uses `background_jobs` with `queued`, `running`, `done` and `failed`. The key of a job holds the file's number, its time and the
+version of the reading, so a repeated scan makes no duplicates.
 
-Kolejka używa `background_jobs` ze stanami `queued`, `running`, `done` i `failed`.
-Klucz zadania obejmuje identyfikator pliku, jego mtime i wersję odczytu, dzięki czemu powtórny skan
-nie tworzy duplikatów.
+An error of one file, also a value the database will not take, ends only its own job. The file goes back to the queue by itself after an hour,
+6 hours, a day and 3 days, and then waits for the “Try again” button. A job on which a run broke off three times fails too. Failed jobs of files
+no longer in the library go away. Only a database that does not answer ends the whole run.
 
-Błąd jednego pliku, także wartość, której baza nie przyjmie, kończy tylko jego zadanie. Plik wraca
-do kolejki sam po godzinie, 6 godzinach, dobie i 3 dniach, a potem czeka na przycisk „Spróbuj
-ponownie”. Zadanie, na którym przebieg urwał się trzy razy, też staje się nieudane. Nieudane zadania
-plików, których nie ma już w bibliotece, znikają. Cały przebieg kończy tylko baza, która nie odpowiada.
+The queue can be emptied with `metadata-worker` or in the panel (Indexing, “File-reading queue”), in parts or all at once. A second press while
+it works gets `409`, because one worker works at a time. Reading a film takes about 0.1 s, a track a few milliseconds.
 
-## Harmonogram
+## The nightly run
 
-Jedno polecenie robi cały przebieg: `media-server maintenance` — skan każdego skonfigurowanego
-źródła, cała kolejka metadanych, porcja gatunków filmów i zapominanie dawnych śladów logowań, w tej
-kolejności. Odczyt plików kończy się z kolejką albo po dwóch godzinach (`--metadata-minutes`), a reszta
-czeka na następną noc; krótszą porcję ustawia `--metadata-limit`. Błąd jednego kroku nie przerywa
-pozostałych: awaria Filmwebu nie ma prawa wstrzymać kolejki odczytu plików. Rodzaj źródła bierze
-się z `media_roots`, więc źródło, którego nikt jeszcze nie skanował, jest **pomijane z powodem**,
-a nie zgadywane z nazwy. Kod wyjścia jest niezerowy, gdy którykolwiek krok zawiódł.
+One command does it all: `media-server maintenance`. It scans every configured source, reads the queue, looks up a portion of film genres,
+measures how loud tracks are and forgets old traces of sign-ins, in this order.
 
-Uruchamianie: na Debianie timer `tryhackx-media-maintenance.timer` (usługa `oneshot`), na Windows
-zadanie „TryHackX Media Maintenance” z `scripts\run-maintenance-windows.ps1`. Skan, metadane i tytuły
-mają własne blokady w bazie, więc drugi przebieg tylko odmówi. Harmonogram pilnuje, żeby przebiegi
-w ogóle się nie nakładały.
+- Reading ends with the queue or after two hours (`--metadata-minutes`), and the rest waits for the next night; `--metadata-limit` sets a
+  smaller portion.
+- An error of one step does not stop the others: a failure of Filmweb must not hold up the reading of files.
+- The kind of a source comes from `media_roots`, so a source nobody has scanned yet is **skipped with a reason** and not guessed from its name.
+- The exit code is not zero when any step failed.
 
-Żadnego z workerów nie wolno uruchamiać w PHP ani wewnątrz żądania użytkownika.
+**Loudness** (`loudness.py`): a track whose tags say it (ReplayGain, R128) is not opened. FFmpeg listens to the others whole, one at a time and at
+low priority, beginning with the most played, for an hour a night at most (`--loudness-minutes`, zero switches it off). `media_items` keeps
+`loudness_gain` (how much to add to reach the level of ReplayGain, in dB) and the version of the file it was measured on. A changed file is
+measured again, and one that cannot be read is not tried twice. The player only turns down (`evenLoudness()` in `shared/player-state.ts`).
 
-## Znane ograniczenia i następny krok
-
-Kolejkę można opróżnić poleceniem `metadata-worker` albo w panelu (Indeksowanie → „Kolejka odczytu
-plików”), porcjami albo w całości. Drugie kliknięcie w trakcie pracy dostaje `409`, bo jednocześnie
-pracuje jeden worker. Odczyt jednego filmu trwa około 0,1 s, a utworu kilka milisekund. Okładki filmów
-wyciągane z pliku pozostają do zrobienia.
-
+On Debian the timer `tryhackx-media-maintenance.timer` starts it (a `oneshot` service), on Windows the task “TryHackX Media Maintenance” with
+`scripts\run-maintenance-windows.ps1`. Scanning, reading and titles have locks of their own in the database, so a second run only refuses.

@@ -159,8 +159,10 @@ export class Pipeline {
   private readonly finishing: Program;
   private readonly composite: Program;
   private readonly programs = new Map<string, Program>();
+  private readonly parallel: KHR_parallel_shader_compile | null;
 
   constructor(readonly gl: WebGL2RenderingContext) {
+    this.parallel = gl.getExtension("KHR_parallel_shader_compile");
     this.hdr = Boolean(gl.getExtension("EXT_color_buffer_float"));
     this.vao = gl.createVertexArray();
     this.backdrop = new Program(gl, FULLSCREEN_VERTEX, BACKDROP);
@@ -168,6 +170,15 @@ export class Pipeline {
     this.blur = new Program(gl, FULLSCREEN_VERTEX, BLUR);
     this.finishing = new Program(gl, FULLSCREEN_VERTEX, FINISH);
     this.composite = new Program(gl, FULLSCREEN_VERTEX, COMPOSITE);
+  }
+
+  private all(): Program[] {
+    return [this.backdrop, this.bright, this.blur, this.finishing, this.composite, ...this.programs.values()];
+  }
+
+  /** Whether the driver is done with every program asked for so far. */
+  ready(): boolean {
+    return this.all().every((program) => program.ready(this.parallel));
   }
 
   /** A program shared by every scene of a kind, compiled once per visit. */
@@ -338,9 +349,8 @@ export class Pipeline {
 
   dispose(): void {
     const gl = this.gl;
-    for (const program of this.programs.values()) program.dispose();
+    for (const program of this.all()) program.dispose();
     this.programs.clear();
-    for (const program of [this.backdrop, this.bright, this.blur, this.finishing, this.composite]) program.dispose();
     deleteTarget(gl, this.scene);
     deleteTarget(gl, this.glowA);
     deleteTarget(gl, this.glowB);

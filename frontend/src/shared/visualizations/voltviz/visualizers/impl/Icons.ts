@@ -13,9 +13,11 @@ import {
   Shield, Snowflake, Sun, Target, TreePine, Umbrella, Wind, Aperture,
   Fingerprint, Anchor, Bell, Bookmark, Eye, Fish
 } from 'lucide';
+import { outlinePaths, type TracedPath } from '../../logo';
 import { outlineOf } from '../../outline';
 import { beatStrength, STRONG_BEAT } from '../lib/audio';
 import { mountCanvas2D } from '../lib/canvas2d';
+import { middleOf, rotation } from '../lib/rotation';
 import type { VisualizerFactory } from '../runtime/types';
 
 type IconsApi = {
@@ -24,7 +26,7 @@ type IconsApi = {
   subscribe(listener: (name: string | null) => void): () => void;
 };
 
-// Fork: exported for the tests (voltviz-icons.test.ts), as are parseIcon and ParsedPath.
+// Fork: exported for the tests (voltviz-icons.test.ts), as is parseIcon.
 export const ICON_POOL: [string, IconNode][] = [
   ['Heart', Heart], ['Star', Star], ['Music', Music], ['Zap', Zap],
   ['Flame', Flame], ['Crown', Crown], ['Diamond', Diamond], ['Skull', Skull],
@@ -39,83 +41,20 @@ export const ICON_POOL: [string, IconNode][] = [
   ['Bookmark', Bookmark], ['Eye', Eye], ['Fish', Fish],
 ];
 
-export type ParsedPath = { path: number[][]; color: null };
-
 // Fork: upstream's parseSVGString, given lucide's elements (tag and attributes, in the order
 // React renders them) instead of React's markup, each measured by outlineOf instead of by a
 // clone in a hidden <svg> of the page.
-export function parseIcon(node: IconNode): ParsedPath[] {
-  const elements = node.map(([tag, attributes]) => outlineOf(tag, attributes));
-
-  const parsedPaths: ParsedPath[] = [];
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-
-  elements.forEach(clone => {
-    try {
-      if (clone) {
-        const length = clone.getTotalLength();
-        if (length === 0) return;
-
-        const numPoints = Math.min(3000, Math.max(300, Math.floor(length)));
-        const arcLength = length / numPoints;
-        let currentSubPath: number[][] = [];
-        let prevPt: { x: number; y: number } | null = null;
-
-        for (let i = 0; i <= numPoints; i++) {
-          const pt = clone.getPointAtLength((i / numPoints) * length);
-
-          if (prevPt) {
-            const dist = Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y);
-            if (dist > arcLength * 1.5 + 0.1) {
-              if (currentSubPath.length > 0) {
-                parsedPaths.push({ path: currentSubPath, color: null });
-                currentSubPath = [];
-              }
-            }
-          }
-
-          currentSubPath.push([pt.x, pt.y, 0]);
-          prevPt = pt;
-
-          minX = Math.min(minX, pt.x);
-          maxX = Math.max(maxX, pt.x);
-          minY = Math.min(minY, pt.y);
-          maxY = Math.max(maxY, pt.y);
-        }
-        if (currentSubPath.length > 0) {
-          parsedPaths.push({ path: currentSubPath, color: null });
-        }
-      }
-    } catch {
-      // Ignore elements that fail
-    }
-  });
-
-  if (parsedPaths.length > 0) {
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const scale = Math.max(maxX - minX, maxY - minY) / 2 || 1;
-
-    return parsedPaths.map(item => ({
-      path: item.path.map(p => [
-        (p[0] - cx) / scale,
-        (p[1] - cy) / scale,
-        0,
-      ]),
-      color: null,
-    }));
-  }
-
-  return [];
+export function parseIcon(node: IconNode): TracedPath[] {
+  return outlinePaths(node.flatMap(([tag, attributes]) => outlineOf(tag, attributes) ?? []).map(outline => ({ outline })));
 }
 
 // Fork: every icon of the pool is drawn (the tests check that each one parses into paths), and
 // each is parsed the first time it is shown, then kept for the page.
 const ICON_NAMES = ICON_POOL.map(([name]) => name);
 const ICON_NODES = new Map(ICON_POOL);
-const allIconData = new Map<string, ParsedPath[]>();
+const allIconData = new Map<string, TracedPath[]>();
 
-function iconData(name: string): ParsedPath[] {
+function iconData(name: string): TracedPath[] {
   let paths = allIconData.get(name);
   if (!paths) {
     paths = parseIcon(ICON_NODES.get(name)!);
@@ -130,7 +69,7 @@ const Icons: VisualizerFactory = ({ container }) => {
   const ctx = c.ctx;
 
   let activeCopies = new Map<number, { dir: number; freqBin: number }>();
-  let currentPaths: ParsedPath[] = [];
+  let currentPaths: TracedPath[] = [];
   let lastSwitchTime = 0;
   let currentIconName: string | null = null;
   const listeners = new Set<(name: string | null) => void>();
@@ -236,16 +175,7 @@ const Icons: VisualizerFactory = ({ container }) => {
       const baseRadius = Math.min(w, h) * 0.3 * currentSettings.scale;
       const radius = baseRadius * (1 + (bass / 255) * 0.3 * currentSettings.sensitivity);
 
-      const rotX = time * 0.5;
-      const rotY = time * 0.7;
-
-      const rotate = (x: number, y: number, z: number): [number, number, number] => {
-        const y1 = y * Math.cos(rotX) - z * Math.sin(rotX);
-        const z1 = y * Math.sin(rotX) + z * Math.cos(rotX);
-        const x2 = x * Math.cos(rotY) + z1 * Math.sin(rotY);
-        const z2 = -x * Math.sin(rotY) + z1 * Math.cos(rotY);
-        return [x2, y1, z2];
-      };
+      const rotate = rotation(time * 0.5, time * 0.7);
 
       // Spawn particles from active subpaths
       if (treble * currentSettings.sensitivity > 80 && Math.random() > 0.3) {
@@ -325,24 +255,17 @@ const Icons: VisualizerFactory = ({ container }) => {
         const last = path[path.length - 1];
         const isClosed = path.length > 2 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05;
 
-        let sumZOrig = 0;
-        for (let i = 0; i < path.length; i++) {
-          const [, , rz] = rotate(path[i][0] * radius, path[i][1] * radius, path[i][2] * radius);
-          sumZOrig += rz;
-        }
-        drawItems.push({ type: 'original', pathIdx, path, z: sumZOrig / path.length, isClosed });
+        const middle = middleOf(path);
+        const [, , zOrig] = rotate(middle[0] * radius, middle[1] * radius, middle[2] * radius);
+        drawItems.push({ type: 'original', pathIdx, path, z: zOrig, isClosed });
 
         const activeData = activeCopies.get(pathIdx);
         if (isClosed && activeData) {
           const freqVal = dataArray[activeData.freqBin] / 255;
           const individualZOffset = freqVal * 200 * currentSettings.sensitivity * activeData.dir;
 
-          let sumZCopy = 0;
-          for (let i = 0; i < path.length; i++) {
-            const [, , rz] = rotate(path[i][0] * radius, path[i][1] * radius, path[i][2] * radius + individualZOffset);
-            sumZCopy += rz;
-          }
-          drawItems.push({ type: 'copy', pathIdx, path, z: sumZCopy / path.length, isClosed, zOffset: individualZOffset });
+          const [, , zCopy] = rotate(middle[0] * radius, middle[1] * radius, middle[2] * radius + individualZOffset);
+          drawItems.push({ type: 'copy', pathIdx, path, z: zCopy, isClosed, zOffset: individualZOffset });
         }
       });
 

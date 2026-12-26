@@ -1,9 +1,4 @@
-"""`media-server cache-prune`: what is stale, what is never touched, and when nothing is deleted at all.
-
-Against MySQL (tests/bridge_harness.py): the names a cache entry may have are
-computed from the catalogue, so the catalogue is a real one, written by the real
-scanner.
-"""
+"""`media-server cache-prune`: what is stale, what is never touched, and when nothing is deleted at all, on a catalogue the real scanner wrote."""
 from __future__ import annotations
 
 import json
@@ -74,13 +69,14 @@ def _fill(config: AppConfig) -> dict[str, Path]:
     caches = config.stereo.audio_cache_path.parent
     track = _item(config, "Album/01 - One.mp3")
     film = _item(config, "Film (2001)/Film (2001).mkv")
-    current, former, missing = thumbnails._cache_names(track, config.thumbnails)
-    film_current, film_former, _ = thumbnails._cache_names(film, config.thumbnails)
+    current, *_, missing = thumbnails._cache_names(track, config.thumbnails)
+    film_current, film_second, film_former, _ = thumbnails._cache_names(film, config.thumbnails)
     _, earlier = embedded_subtitle_cache_names(film, 5)
     return {
         # thumbnails
         "thumb_current": _aged(thumbs / current, OLD),
         "thumb_former": _aged(thumbs / film_former, OLD),
+        "thumb_second": _aged(thumbs / film_second, OLD),
         "thumb_no_picture": _aged(thumbs / missing, OLD),
         "thumb_stale": _aged(thumbs / ("thumb_" + "a" * 40 + ".jpg"), OLD),
         "thumb_stale_marker": _aged(thumbs / ("thumb_" + "b" * 40 + ".missing"), OLD),
@@ -127,7 +123,7 @@ def test_a_report_names_what_is_stale_and_deletes_nothing(library: AppConfig) ->
     assert report["mode"] == "dry-run" and report["status"] == "ok"
     assert report["catalogue_files"] == 4 and report["not_on_disk"] == 0
     caches = report["caches"]
-    assert (caches["thumbnails"]["entries"], caches["thumbnails"]["stale"], caches["thumbnails"]["kept_as_recent"]) == (7, 4, 1)
+    assert (caches["thumbnails"]["entries"], caches["thumbnails"]["stale"], caches["thumbnails"]["kept_as_recent"]) == (8, 4, 1)
     assert (caches["pictures"]["entries"], caches["pictures"]["stale"], caches["pictures"]["kept_as_recent"]) == (4, 2, 1)
     assert (caches["subtitles"]["entries"], caches["subtitles"]["stale"], caches["subtitles"]["kept_as_recent"]) == (4, 2, 1)
     assert (caches["audio"]["entries"], caches["audio"]["stale"], caches["audio"]["kept_as_recent"]) == (3, 2, 1)
@@ -147,8 +143,7 @@ def test_applied_it_removes_exactly_the_stale_entries(library: AppConfig) -> Non
     }
     gone = {name for name, path in placed.items() if not path.exists()} - {"thumb_film_current_absent"}
     assert gone == STALE
-    # What a catalogued file would ask for is still there — under its current name, its former name
-    # and as a "there is no picture" marker — and so is everything that is not this server's.
+    # What a catalogued file would ask for is still there, also under its former name, and so is everything that is not this server's.
     for kept in ("thumb_current", "thumb_former", "thumb_no_picture", "thumb_fresh", "thumb_foreign", "pictures_live",
                  "pictures_live_native", "pictures_fresh", "pictures_foreign", "vtt_live", "vtt_sidecar_recent",
                  "warm_state", "filmweb_recent"):
@@ -175,7 +170,7 @@ def test_one_cache_can_be_chosen_and_the_grace_period_set(library: AppConfig) ->
 def test_a_file_replaced_since_its_picture_was_made_no_longer_keeps_it(library: AppConfig, bridge_library) -> None:
     track = bridge_library.root_path("media") / "Album" / "01 - One.mp3"
     before = _item(library, "Album/01 - One.mp3")
-    current, _, _ = thumbnails._cache_names(before, library.thumbnails)
+    current, *_ = thumbnails._cache_names(before, library.thumbnails)
     picture = _aged(library.thumbnails.cache_path / current, OLD)
     track.write_bytes(b"another recording altogether")
     report = prune_caches(config=library, apply=True, only=("thumbnails",))
@@ -238,7 +233,6 @@ def test_the_command_and_the_optional_maintenance_step(library: AppConfig, monke
 
 
 def test_a_database_that_is_down_is_one_line_not_a_traceback(app_config: AppConfig, monkeypatch, capsys) -> None:
-    """`check --database` and `migrate` with MySQL stopped ended in a traceback (T-11)."""
     import pymysql
 
     def refused(*_args: object, **_kwargs: object) -> None:

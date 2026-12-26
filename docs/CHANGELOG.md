@@ -1,45 +1,79 @@
-# Dziennik zmian
+# Changes
 
-Najwyżej kilkanaście linii na wydanie: co zauważy użytkownik i co trzeba zrobić przy aktualizacji.
+A dozen lines or so for each release: what a user will notice, and what has to be done when updating. Releases before 1.3.0 are described in Polish.
 
-## Niewydane
+## Unreleased
+
+## 1.4.0 (26.12.2026)
+
+**Before updating**
+- For the first nights the server measures how loud tracks are, for an hour a night at most.
+- Episodes no longer get the year their series began in. `media-server clear-episode-years --apply` takes old entries off; make a copy of the database first.
+
+**Films and music**
+- A series remembers subtitles and sound: you choose once, and the next episodes begin the same way on every device. After three episodes without a press the film asks whether you are still watching.
+- Tracks play at a similar loudness (the switch is in the account's settings), and the moon in the player stops the music at a chosen time.
+- Series: every one you began stays in “Next episodes”, the parts of a film do not start by themselves one after another, and “odc01” and numbers above 999 are recognised.
+- Genres and years of films: titles such as “T-34” and “Ocean's 11”, and films from discs, are no longer mixed up. The panel shows every uncertain match and says who settled it. Some questions about films from discs open again after the update.
+- “From the beginning” pressed by mistake does not lose the place in a film.
+
+**Playlists, ratings and links**
+- The menu of a playlist has “Remove from the playlist” with “Undo”, the library also shows the playlists of others in the house, and an import asks when it is not sure and can be come back to.
+- Ticked tracks and films have a bar: play, add to a playlist, love, genre and download, with “Undo”. A whole folder can be added to a playlist from its menu.
+- The rules of a smart list can be changed, and the page says at once how many items fit.
+- Every guest link that works can be withdrawn from the account, and guests no longer take places from the house.
+- Ratings in CSV open in a Polish Excel and come back from it.
+
+**The page**
+- On a television you walk the page with the arrows of the remote, a film takes the whole screen, and you can sign in with a phone and a code from the screen. It needs a browser from Chromium 107 on, usually a television from 2024 or later.
+- Plays, ratings and loves from moments without a network are saved by themselves when the connection is back.
+- Downloads: a refusal is a short message and the music plays on. The browser can finish a broken download for another 12 hours, and a ZIP opens also when one file disappeared meanwhile.
+
+**Visualizers**
+- Visualizers are lighter: they run smoothly on a 4K screen and on a weaker computer, changing them does not stop the page, also in Firefox, and memory does not grow during a night in Auto.
+- Presets with vulgar names are not shown to guests. For yourself you can hide them in the account's settings. MilkDrop textures download many times faster on a phone.
+
+**Installers**
+- When updating, the Windows wizard keeps the version it replaces, and its status page has a “Go back to version …” button. It also says when the scheduled task with this server's name runs somebody else's script.
+- New versions of the Python libraries, with the security fixes of PyMySQL and Starlette. The installer downloads them when updating.
+- All guides are in English.
 
 ## 1.3.0 (26.12.2026)
 
-**Przed aktualizacją**
-- Zrób kopię bazy i zaktualizuj stronę, PHP i serwer razem (instalator robi to sam). Po aktualizacji każdy zaloguje się raz od nowa, także na telewizorze.
-- Dzienniki Apache nie dostają już kluczy linków dla gości. Przy własnym pliku Apache skopiuj trzy linie sprzed `CustomLog` z `deploy/apache/media-vhost.conf.example` i skasuj stare dzienniki.
-- Po pierwszym skanie program raz czyta od nowa opisy całej biblioteki, w nocy, najwyżej dwie godziny na noc. Oceny zgubione po dawnych zmianach nazw pokaże polecenie `join-moved`.
+**Before updating**
+- Make a copy of the database, and update the page, PHP and the service together (the installer does this by itself). After the update everybody signs in once more, also on a television.
+- Apache's logs no longer get the keys of guest links. With an Apache file of your own, copy the three lines before `CustomLog` from `deploy/apache/media-vhost.conf.example` and delete the old logs.
+- After the first scan the program reads the descriptions of the whole library anew, once, at night, for two hours a night at most. The command `join-moved` shows ratings lost through old renames.
 
-**Biblioteka**
-- Zmiana nazwy albo miejsca pliku i folderu nie odcina już ocen, playlist, postępu ani linków dla gości. Folder zdjęty z listy i dodany z powrotem wraca ze wszystkim, co miał.
-- Szukanie, filtry i kolejka z góry biblioteki obejmują wszystkie dyski, a „zolw” znajduje „Żółw”.
-- Jeden dziwny plik, folder bez praw albo odłączony dysk nie zatrzymuje skanu ani odczytu opisów. Panel mówi, co zostało pominięte i dlaczego.
+**The library**
+- Renaming or moving a file or a folder no longer cuts it off from its ratings, playlists, progress and guest links. A folder taken off the list and added again comes back with everything it had.
+- Search, filters and the queue from the top of the library cover all disks, and “zolw” finds “Żółw”.
+- One odd file, a folder without permissions or an unplugged disk does not stop a scan or the reading of descriptions. The panel says what was skipped and why.
 
-**Filmy i muzyka**
-- WMA, AIFF, WavPack, APE i ALAC grają w każdej przeglądarce. Serwer zamienia je raz i trzyma gotowe, domyślnie do 10 GB.
-- Grają filmy z dźwiękiem 5.1 przy „Wielokanałowy AAC” i z 10-bitowym obrazem H.264, a stare napisy mają polskie litery.
-- Koniec sesji nie zatrzymuje filmu ani muzyki, a miejsce, którego serwer nie przyjął, zapisuje się przy następnej pauzie.
-- Dysk, który się rozkręca, nie wstrzymuje odtwarzania z innych.
+**Films and music**
+- WMA, AIFF, WavPack, APE and ALAC play in every browser. The server converts them once and keeps the result, up to 10 GB unless you change it.
+- Films with 5.1 sound play with “Multichannel AAC”, and so do those with 10-bit H.264 pictures. Old subtitles have their Polish letters.
+- The end of a session does not stop a film or music, and a place the server did not take is saved at the next pause.
+- A disk that is spinning up does not hold up playing from the others.
 
-**Wizualizacje**
-- Tryb łagodny bez błysków i pytanie przed pierwszym pokazem. AVS ma na pełnym ekranie proporcje jak w Winampie i nie zapełnia pamięci karty. Nowy wygląd kilku własnych wizualizacji.
+**Visualizers**
+- A calm mode without flashes, and a question before the first showing. In full screen AVS has the proportions it has in Winamp, and does not fill the graphics card's memory. Some of the project's own visualizers look new.
 
-**Konta i prywatność**
-- Zalogowanie trwa 14 dni bez używania, chyba że zaznaczysz „To nie jest moje urządzenie”. Ważne zmiany w panelu pytają jeszcze raz o Twoje hasło.
-- CAPTCHA działa na zwykłym WampServerze, a jej awaria nie zamyka logowania.
-- Adresy IP są w bazie tylko jako skrót. Pytania do Filmwebu można wyłączyć, a siebie wyjąć ze statystyk innych.
+**Accounts and privacy**
+- You stay signed in for 14 days without use, unless you tick “This is not my device”. Important changes in the panel ask for your password once more.
+- CAPTCHA works on an ordinary WampServer, and its failure does not close the sign-in page.
+- IP addresses are in the database only as digests. Questions to Filmweb can be switched off, and you can take yourself out of others' statistics.
 
-**Strona i panel**
-- Strona zajmuje całą szerokość okna i wczytuje się kilka razy szybciej na słabym łączu (moduły Apache `deflate` i `filter`).
-- Panel nie gubi niezapisanych zmian, mówi, czy zapis się udał, i zapisuje więcej w dzienniku. Pamięć podręczna sprząta się sama.
-- Wszystkie komunikaty są po polsku albo po angielsku, a z klawiatury i pilota widać, gdzie się stoi.
+**The page and the panel**
+- The page takes the whole width of the window and loads several times faster on a weak line (Apache's modules `deflate` and `filter`).
+- The panel does not lose unsaved changes, says whether saving worked, and writes more into the log. The cache cleans itself.
+- Every message is either in Polish or in English, and with a keyboard or a remote you can see where you are.
 
-**Instalatory**
-- Pliki `start-stage-windows.bat` i `stop-stage-windows.bat` znowu działają po kliknięciu (w 1.1.0 i 1.2.0 kończyły się błędem).
-- Przerwaną instalację można dokończyć, „Wstecz” niczego nie kasuje, a odinstalowanie zabiera tylko to, co instalator założył.
-- Aktualizacja na Windows najpierw sprawdza, czy nowa wersja przyjmie obecne ustawienia. Tryby „Własna domena” i „Przez VPS” naprawdę ukrywają wersję PHP.
-- Debian ma polecenie `sudo media-server`, a VPS sam znajduje dom ze zmiennym adresem. Nowe hasło ustawia `media-server account-password`. Wszystkie polecenia opisuje `COMMANDS.md`.
+**Installers**
+- `start-stage-windows.bat` and `stop-stage-windows.bat` work again when clicked (in 1.1.0 and 1.2.0 they ended with an error).
+- An interrupted installation can be finished, “Back” deletes nothing, and an uninstall takes only what the installer created.
+- An update on Windows first checks whether the new version accepts the present settings. “Own domain” and “Through a VPS” really hide the version of PHP.
+- Debian has the command `sudo media-server`, and a VPS finds a house whose address changes by itself. `media-server account-password` sets a new password. `COMMANDS.md` describes every command.
 
 ## 1.2.0 (26.12.2026)
 

@@ -1,6 +1,6 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import * as THREE from 'three';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 // Fork: upstream moved and lit every particle with the spectrum of the moment, so the whole picture
@@ -8,7 +8,7 @@ import type { VisualizerFactory } from '../runtime/types';
 // a 1080p one, and a little fainter.
 const FOLLOW_SECONDS = 0.4;
 
-const CosmicParticles: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const CosmicParticles: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   // Analyser: fftSize 512 / smoothing 0.8 → 256 bins, copied into our own texture buffer
   const bufferLength = 512 / 2;
   const dataArray = new Uint8Array(bufferLength);
@@ -145,6 +145,8 @@ const CosmicParticles: VisualizerFactory = ({ container, width: w, height: h, dp
   scene.add(particles);
 
   let time = 0;
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(width, height, pr) {

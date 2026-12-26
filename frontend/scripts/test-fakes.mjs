@@ -4,6 +4,8 @@
  */
 import { setMaxListeners } from "node:events";
 
+import { FakeTab } from "./test-history.mjs";
+
 const turn = setImmediate;
 
 /** Lets everything already promised happen; `turns` for what is still being imported. */
@@ -93,6 +95,7 @@ export class FakeNode extends EventTarget {
   style = { setProperty(name, value) { this[name] = value; }, removeProperty(name) { delete this[name]; } };
   #attributes = new Map();
   #text = "";
+  #value;
 
   constructor(tag = "div") {
     super();
@@ -104,6 +107,13 @@ export class FakeNode extends EventTarget {
     this.replaceChildren();
     this.#text = String(text ?? "");
   }
+
+  /** What a field holds: put in later, or given with it; for a list, its chosen option. */
+  get value() {
+    const chosen = this.tagName === "SELECT" ? this.children.find((option) => option.hasAttribute("selected")) ?? this.children[0] : null;
+    return this.#value ?? chosen?.value ?? this.getAttribute("value") ?? "";
+  }
+  set value(value) { this.#value = value; }
 
   append(...nodes) {
     for (const node of nodes) {
@@ -144,7 +154,7 @@ export class FakeNode extends EventTarget {
   contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
   matches(selector) {
     return selector.split(",").some((each) => {
-      const [, tag, names] = /^([a-z]*)((?:\.[\w-]+)*)$/i.exec(each.trim()) ?? [];
+      const [, tag, names] = /^((?:[a-z][a-z\d]*)?)((?:\.[\w-]+)*)$/i.exec(each.trim()) ?? [];
       return names !== undefined && (!tag || tag.toUpperCase() === this.tagName) && names.split(".").filter(Boolean).every((name) => this.classList.contains(name));
     });
   }
@@ -163,13 +173,20 @@ export class FakeNode extends EventTarget {
 
 // ---- the graphics card
 
-/** What the graphics card does, for every context of the page: `refuse(source)` a shader, `slow(source)` its compiling; `contexts` says which there are. */
-export const card = { refuse: () => false, slow: () => false, contexts: ["2d", "webgl", "webgl2"], brightness: 200 };
+/** What the graphics card does, for every context of the page: `refuse(source)` a shader, `slow(source)` its compiling; `contexts` says which there are, `missing` which extensions there are not, and with `uniforms` a program lists those its text declares and uses. */
+export const card = { refuse: () => false, slow: () => false, contexts: ["2d", "webgl", "webgl2"], brightness: 200, missing: [], uniforms: false };
 
 const KNOWN = {
   NO_ERROR: 0, ZERO: 0, ONE: 1, FALSE: 0, TRUE: 1, NONE: 0, POINTS: 0, LINES: 1, LINE_LOOP: 2, LINE_STRIP: 3, TRIANGLES: 4,
   TRIANGLE_STRIP: 5, TRIANGLE_FAN: 6, FRAMEBUFFER_COMPLETE: 0x8cd5, TEXTURE0: 0x84c0, COMPLETION_STATUS_KHR: 0x91b1
 };
+const activeUniforms = (program) => (!card.uniforms ? [] : program.uniforms ??= Array.from((program.source ?? "").matchAll(/^\s*uniform\s+(?:(?:low|medium|high)p\s+)?(\w+)\s+(\w+)\s*(\[[^\]]*\])?\s*;/gm))
+  .filter(([, , name], at, all) => all.findIndex((other) => other[2] === name) === at && program.source.match(new RegExp(`\\b${name}\\b`, "g")).length > 1)
+  .map(([, type, name, array]) => ({
+    name: array ? `${name}[0]` : name, size: array ? Number.parseInt(array.slice(1), 10) || 1 : 1,
+    type: constant(type.replace(/^i?sampler/, "SAMPLER_").replace(/^vec/, "FLOAT_VEC").replace(/^ivec/, "INT_VEC").replace(/^mat/, "FLOAT_MAT").toUpperCase())
+  })));
+
 let nextConstant = 0x10000;
 const constant = (name) => (KNOWN[name] ??= /^TEXTURE\d+$/.test(name) ? KNOWN.TEXTURE0 + Number(name.slice(7)) : nextConstant++);
 const isConstant = (name) => typeof name === "string" && /^[A-Z][A-Z0-9_]*$/.test(name);
@@ -180,7 +197,7 @@ export function fakeGl(canvas) {
   const state = { live, draws: 0, uploads: 0, lost: false, bound: new Map(), numbers: new Map() };
   const make = (kind) => () => {
     if (state.lost) return null;
-    const object = { kind };
+    const object = kind === "Texture" ? Object.assign(new WebGLTexture(), { kind }) : { kind };
     live.set(object, kind);
     return object;
   };
@@ -188,20 +205,21 @@ export function fakeGl(canvas) {
     canvas,
     state,
     isContextLost: () => state.lost,
-    getExtension: (name) => (state.lost ? null : name === "WEBGL_lose_context" ? { loseContext: () => loseCard(canvas), restoreContext() {} } : extension(state)),
+    getExtension: (name) => (state.lost || card.missing.includes(name) ? null : name === "WEBGL_lose_context" ? { loseContext: () => loseCard(canvas), restoreContext() {} } : extension(state)),
     createShader: (type) => (state.lost ? null : { kind: "Shader", type, source: "" }),
     shaderSource: (shader, source) => { if (shader) shader.source = source; },
     attachShader: (program, shader) => { if (program && shader) program.source = `${program.source ?? ""}\n${shader.source}`; },
     getShaderParameter: (shader) => (state.lost ? null : !card.refuse(shader.source)),
     getProgramParameter: (program, what) => (state.lost ? null
       : what === constant("COMPLETION_STATUS_KHR") ? !card.slow(program.source ?? "")
-        : what === constant("LINK_STATUS") ? !card.refuse(program.source ?? "") : 0),
+        : what === constant("LINK_STATUS") ? !card.refuse(program.source ?? "")
+          : what === constant("ACTIVE_UNIFORMS") ? activeUniforms(program).length : 0),
     getShaderInfoLog: () => (state.lost ? null : "refused"),
     getProgramInfoLog: () => (state.lost ? null : "refused"),
     getUniformLocation: (program, name) => (state.lost ? null : { name }),
     uniform1f: (location, value) => { if (location) state.numbers.set(location.name, value); },
     getAttribLocation: () => (state.lost ? -1 : 0),
-    getActiveUniform: () => null,
+    getActiveUniform: (program, index) => activeUniforms(program)[index] ?? null,
     getActiveAttrib: () => null,
     getSupportedExtensions: () => [],
     getContextAttributes: () => ({ alpha: false }),
@@ -393,6 +411,7 @@ Object.assign(globalThis, {
   HTMLSelectElement: class extends FakeNode {},
   HTMLInputElement: class extends FakeNode {},
   HTMLMediaElement: class extends FakeNode { static HAVE_CURRENT_DATA = 2; },
+  WebGLTexture: class {},
   WebGL2RenderingContext: new Proxy({}, { get: (_, name) => (isConstant(name) ? constant(name) : undefined) }),
   ImageData: class {
     constructor(width, height) { Object.assign(this, { width, height, data: new Uint8ClampedArray(width * height * 4) }); }
@@ -430,6 +449,9 @@ Object.assign(globalThis, {
     querySelector: () => null
   }),
   location: new URL("http://media.test/"),
+  /** No stylesheet, so nothing takes any time. */
+  getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  history: new FakeTab().history,
   devicePixelRatio: 1,
   isSecureContext: true,
   matchMedia: (query) => (query.includes("reduced-motion") ? reducedMotion : Object.assign(new EventTarget(), { matches: false, media: query })),
@@ -471,7 +493,7 @@ export function forget() {
   network.online = true;
   network.delay = () => 0;
   if (reducedMotion.matches) askForCalm(false);
-  Object.assign(card, { refuse: () => false, slow: () => false, contexts: ["2d", "webgl", "webgl2"], brightness: 200 });
+  Object.assign(card, { refuse: () => false, slow: () => false, contexts: ["2d", "webgl", "webgl2"], brightness: 200, missing: [], uniforms: false });
 }
 
 /** Draws `renderer` for `ms` of the page's life, a frame every `frame` ms; the presets it named on the way, in order. */

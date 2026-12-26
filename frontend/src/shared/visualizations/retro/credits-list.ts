@@ -63,7 +63,7 @@ export const CREDITS: readonly CreditSection[] = [
   {
     entries: [
       { program: "VSG", lines: ["Neven Pintaric · 2000"] },
-      { program: "Geiss", lines: ["Ryan Geiss"] }
+      { program: "VSG+", lines: ["fomalhaut"], notes: ["według opisu i zrzutu ekranu"] }
     ]
   }
 ];

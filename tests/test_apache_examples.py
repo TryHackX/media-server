@@ -1,18 +1,7 @@
-"""Reguły dostępu w przykładach Apache — kolejność, która decyduje o tym, czy działają.
+"""Reguły dostępu w przykładach Apache.
 
-``<Location>`` i ``<LocationMatch>`` scalają się w kolejności, w jakiej stoją
-w pliku, a przy domyślnym ``AuthMerging Off`` dyrektywy ``Require`` z sekcji
-późniejszej **zastępują** wcześniejsze, zamiast się z nimi sumować. Blok
-zamykający zdrowie usługi i zlecanie zadań musi więc stać **po** szerokim bloku
-otwierającym trasy transferu, inaczej znika bez śladu.
-
-Zmierzone 17.08.2026 na osobnym ``httpd`` (dwie konfiguracje różniące się
-wyłącznie kolejnością, wolny port, ta sama trasa): przy kolejności „deny po
-grant" ``/media-transfer/health/ready`` oddaje 403, przy odwrotnej — 404, czyli
-żądanie dociera do usługi. Zwykłe trasy transferu odpowiadają identycznie w obu
-układach, więc nic tego nie zgłasza: konfiguracja wygląda dobrze, ``configtest``
-mówi „Syntax OK", a smoke test po cutoverze pokazał publicznie dostępne zdrowie
-usługi. To jedyny czytelnik tej kolejności.
+Późniejsze ``Require`` zastępuje wcześniejsze, więc blok zamykający stan usługi i zlecenia zadań musi stać po otwierającym.
+Pomyłki nie zgłasza nic: ``configtest`` mówi „Syntax OK”, a zwykłe trasy działają tak samo.
 """
 from __future__ import annotations
 
@@ -24,8 +13,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APACHE = PROJECT_ROOT / "deploy" / "apache"
 
-# Pliki, które w ogóle wystawiają trasę transferu. `media-next.conf.example`
-# jej nie dotyka, a `media-vhost.conf.example` tylko wciąga oba fragmenty.
+# Pliki, które wystawiają trasę transferu.
 TRANSFER_CONFIGS = [
     APACHE / "media-transfer.conf.example",
     APACHE / "media-next-stage-wamp.conf.example",
@@ -65,11 +53,7 @@ def test_the_closing_block_comes_after_the_opening_one(config: Path) -> None:
 
 
 def _internal_routes() -> list[str]:
-    """Trasy usługi, które wymagają klucza wewnętrznego — czytane z kodu, nie z pamięci.
-
-    Ręczna lista już raz się rozjechała: `/v1/title-worker` doszło do usługi, nie
-    doszło do reguły w Apache i odpowiadało z zewnątrz, chronione wyłącznie kluczem.
-    """
+    """Trasy usługi, które wymagają klucza wewnętrznego, czytane z kodu."""
     source = (PROJECT_ROOT / "src" / "media_server" / "app.py").read_text(encoding="utf-8")
     routes = []
     for match in re.finditer(r'@app\.post\("/(v1/[a-z0-9-]+)"\)', source):
@@ -80,8 +64,7 @@ def _internal_routes() -> list[str]:
 
 
 def test_the_internal_routes_are_found_at_all() -> None:
-    # Guards the guard: a refactor that renames the key check must not quietly
-    # turn the test below into a loop over nothing.
+    # The test below must not turn into a loop over nothing.
     assert {"v1/catalog-scan", "v1/title-worker"} <= set(_internal_routes())
 
 
@@ -101,20 +84,9 @@ BRIDGE_CONFIGS = [
 
 @pytest.mark.parametrize("config", BRIDGE_CONFIGS, ids=lambda p: p.name)
 def test_the_bridge_names_its_own_caching(config: Path) -> None:
-    """``Header always set Cache-Control`` on the bridge's address added a second header.
+    """A second Cache-Control beside the bridge's own would keep a browser from caching any cover.
 
-    The bridge sends ``no-store`` with every JSON answer, an hour for a cover and a
-    few minutes for the redirect to a thumbnail. ``always set`` writes to another
-    header table than the script's, so both went out — ``no-store`` beside
-    ``private, max-age=3600`` — and a browser kept nothing: every cover of every
-    listing was fetched again (live, 11.11.2026).
-
-    The default is therefore conditional: only an answer without a ``Cache-Control``
-    of its own gets one. Measured on Apache 2.4.65 with the PHP module and with a CGI
-    script: ``setifempty`` (without ``always``) is right under the module, doubles the
-    header under FastCGI — whose headers live in the other table — and leaves Apache's
-    own refusals bare; ``always set … expr=-z %{resp:Cache-Control}`` is right in all
-    three.
+    The condition is right with the PHP module and with FastCGI alike; ``setifempty`` is not.
     """
     text = config.read_text(encoding="utf-8")
     block = re.search(r'<Location(?:Match)?\s+"\^?/media-next-api\$?">(.*?)</Location(?:Match)?>', text, re.S)
@@ -142,7 +114,7 @@ def _directives(path: Path) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize("config", TRANSFER_CONFIGS, ids=lambda p: p.name)
 def test_nothing_a_visitor_claims_about_himself_reaches_the_service(config: Path) -> None:
-    """With the word "early" Apache never ran the rule inside a <Location>, and the forged header went through (measured on 2.4.65)."""
+    """With the word "early" Apache does not run the rule inside a <Location>."""
     rules = [directive for section, directive in _directives(config) if section.startswith("Location") and "media-transfer" in section]
     assert {"RequestHeader unset Proxy", "ProxyAddHeaders Off", 'RequestHeader set X-Forwarded-For "expr=%{REMOTE_ADDR}"'} <= set(rules)
     assert not [rule for rule in rules if rule.split()[-1] == "early"]
@@ -159,7 +131,7 @@ def test_the_limits_stand_where_apache_accepts_them() -> None:
 
 
 def test_the_question_of_lets_encrypt_is_answered_and_the_rest_goes_to_https() -> None:
-    """The redirect took the question too, so the certificate of a server set up by hand was never renewed."""
+    """Without it the certificate of a server set up by hand is never renewed."""
     rules = _directives(APACHE / "media-vhost.conf.example")
     [redirect] = [directive for _, directive in rules if directive.startswith("RedirectMatch")]
     pattern = re.compile(redirect.split('"')[1])

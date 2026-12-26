@@ -1,6 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { mountCanvas2D } from '../lib/canvas2d';
 import type { VisualizerFactory } from '../runtime/types';
+import { drawnOnce, Pictures } from '../../../lights';
 
 interface Particle {
   id: number;
@@ -15,6 +16,30 @@ interface Particle {
   growth: number;
   wobbleSpeed: number;
   wobbleOffset: number;
+}
+
+const MOST_PUFFS = 400;
+const PUFF_SIDE = 128;
+
+/** Fork: a puff of a colour drawn once, a 3D-ish volumetric gradient; a new one for each puff in every frame was too much. */
+const puffs = new Pictures(200);
+function puffOf({ h, s, l }: { h: number; s: number; l: number }): HTMLCanvasElement {
+  // Nobody tells apart hues four degrees and shades three percent away from each other.
+  const [hue, light] = [Math.round(h / 4) * 4, Math.round(l / 3) * 3];
+  return puffs.get(`${hue} ${s} ${light}`, () => drawnOnce(PUFF_SIDE, (ctx) => {
+    const radius = PUFF_SIDE / 2;
+    const grad = ctx.createRadialGradient(-radius * 0.2, -radius * 0.2, 0, 0, 0, radius);
+    // Highlight
+    grad.addColorStop(0, `hsla(${hue}, ${s}%, ${Math.min(100, light + 30)}%, 1)`);
+    // Midtone
+    grad.addColorStop(0.4, `hsla(${hue}, ${s}%, ${light}%, 0.9)`);
+    // Shadow/Edge
+    grad.addColorStop(1, `hsla(${hue}, ${s}%, ${Math.max(0, light - 20)}%, 0)`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, Math.PI * 2);
+    ctx.fill();
+  }));
 }
 
 const FluidSmoke: VisualizerFactory = ({ container, settings: initialSettings }) => {
@@ -32,6 +57,8 @@ const FluidSmoke: VisualizerFactory = ({ container, settings: initialSettings })
   const spawnParticles = (x: number, y: number, color: {h: number, s: number, l: number}, count: number, intensity: number) => {
     const currentSettings = latestSettings;
     for (let i = 0; i < count; i++) {
+      // Fork: at most so many, and fewer new ones as they near it; loud music made 1,700.
+      if (Math.random() < (particles.length / MOST_PUFFS) ** 2) continue;
       const angle = Math.random() * Math.PI * 2;
       const speed = Math.random() * 2 * intensity * currentSettings.speed;
       particles.push({
@@ -135,27 +162,11 @@ const FluidSmoke: VisualizerFactory = ({ container, settings: initialSettings })
         }
 
         // Draw
-        // Create a 3D-ish volumetric gradient
-        const grad = ctx.createRadialGradient(
-          p.x - p.radius * 0.2, p.y - p.radius * 0.2, 0, // Highlight offset
-          p.x, p.y, p.radius
-        );
-
         // Easing for opacity to make it fade out smoothly
-        const opacity = Math.pow(p.life, 1.5) * 0.8;
-
-        // Highlight
-        grad.addColorStop(0, `hsla(${p.color.h}, ${p.color.s}%, ${Math.min(100, p.color.l + 30)}%, ${opacity})`);
-        // Midtone
-        grad.addColorStop(0.4, `hsla(${p.color.h}, ${p.color.s}%, ${p.color.l}%, ${opacity * 0.9})`);
-        // Shadow/Edge
-        grad.addColorStop(1, `hsla(${p.color.h}, ${p.color.s}%, ${Math.max(0, p.color.l - 20)}%, 0)`);
-
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.globalAlpha = Math.pow(p.life, 1.5) * 0.8;
+        ctx.drawImage(puffOf(p.color), p.x - p.radius, p.y - p.radius, p.radius * 2, p.radius * 2);
       }
+      ctx.globalAlpha = 1;
     },
     dispose() {
       particles.length = 0;

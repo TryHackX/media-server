@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
+import re
 import subprocess
 import time
 import uuid
@@ -15,10 +17,23 @@ from .paths import ResolvedItem
 
 LOGGER = logging.getLogger("media_server.thumbnails")
 
-_NEGATIVE_CACHE_SECONDS = 7 * 24 * 60 * 60
+# How long a file that gave no picture is left alone: a week when FFmpeg looked and found none, an hour when the
+# disk was too slow to tell.
+_NO_PICTURE_SECONDS = {"none": 7 * 24 * 60 * 60, "timeout": 60 * 60}
 # One frame out of one file. A healthy disk answers in well under a second.
 _FFMPEG_TIMEOUT_SECONDS = 45.0
+# An image no larger than this is its own thumbnail.
+SMALL_IMAGE_BYTES = 300 * 1024
 _unusable_folders: set[Path] = set()
+_unusable_programs: set[str] = set()
+
+_SMALLER = "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease"
+# The brightness and the colours of an HDR film brought down to an ordinary picture; without it the frame is grey.
+_FROM_HDR = (
+    "scale=960:960:force_original_aspect_ratio=decrease,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,"
+    "tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+)
+_HDR_VIDEO = re.compile(rb"Stream [^\n]*Video:[^\n]*(?:smpte2084|arib-std-b67)")
 
 
 def is_image(item: ResolvedItem) -> bool:
@@ -42,22 +57,21 @@ def _cache_root(config: ThumbnailConfig) -> Path | None:
         return None
 
 
-def _cache_names(item: ResolvedItem, config: ThumbnailConfig) -> tuple[str, str, str]:
-    """The picture's name, the name it had before, and the name of its "there is none" marker.
+def _cache_names(item: ResolvedItem, config: ThumbnailConfig) -> tuple[str, str, str, str]:
+    """The picture's name, the two names it had before, and the name of its "there is none" marker.
 
     The name is made of the file's path, the place the frame is taken from, and
     the file's size and time — so a film replaced by another under the same name
-    gets a picture of its own instead of wearing the old one for ever. Before
-    that the name knew only the path; pictures made then are still good while
-    their file has not changed (see ``cached_thumbnail``), so nothing has to be
-    made again.
+    gets a picture of its own instead of wearing the old one for ever. Pictures
+    under the former names are still good, but for the grey ones of HDR films
+    (``_adopt_former``), so hardly any has to be made again.
     """
     canonical_media_path = str(item.path.resolve(strict=True))
-    current = hashlib.sha1(
-        f"{canonical_media_path}\0{config.seek_seconds}\0{item.size}\0{item.mtime_ns}".encode("utf-8")
-    ).hexdigest()
-    former = hashlib.sha1(f"{canonical_media_path}{config.seek_seconds}".encode("utf-8")).hexdigest()
-    return f"thumb_{current}.jpg", f"thumb_{former}.jpg", f"thumb_{current}.missing"
+    before = f"{canonical_media_path}\0{config.seek_seconds}\0{item.size}\0{item.mtime_ns}"
+    current, second, first = (
+        hashlib.sha1(text.encode("utf-8")).hexdigest() for text in (f"{before}\0colours", before, f"{canonical_media_path}{config.seek_seconds}")
+    )
+    return f"thumb_{current}.jpg", f"thumb_{second}.jpg", f"thumb_{first}.jpg", f"thumb_{current}.missing"
 
 
 def _resolved_cache_item(cache_root: Path, name: str) -> ResolvedItem | None:
@@ -84,32 +98,41 @@ def cached_thumbnail(item: ResolvedItem, config: ThumbnailConfig) -> ResolvedIte
     if cache_root is None:
         return None
     try:
-        current, former, _ = _cache_names(item, config)
+        return _resolved_cache_item(cache_root, _cache_names(item, config)[0])
     except OSError:
         return None
-    resolved = _resolved_cache_item(cache_root, current)
-    if resolved is not None:
-        return resolved
-    # Made under the former name: right for as long as the file is the one it
-    # was made from, which is to say not touched since.
-    resolved = _resolved_cache_item(cache_root, former)
-    if resolved is not None and resolved.mtime_ns >= item.mtime_ns:
-        return resolved
-    return None
 
 
-def _negative_cache_is_fresh(cache_root: Path, name: str) -> bool:
+def _former_thumbnail(item: ResolvedItem, config: ThumbnailConfig, cache_root: Path) -> ResolvedItem | None:
+    """The picture made for this file under one of its former names."""
+    _current, second, first, _missing = _cache_names(item, config)
+    if (resolved := _resolved_cache_item(cache_root, second)) is not None:
+        return resolved
+    # The first name knew only the path: right for as long as the file has not been touched since.
+    resolved = _resolved_cache_item(cache_root, first)
+    return resolved if resolved is not None and resolved.mtime_ns >= item.mtime_ns else None
+
+
+def _adopt_former(former: ResolvedItem, target: Path) -> ResolvedItem | None:
     try:
-        marker = cache_root.joinpath(name).resolve(strict=True)
-        if os.path.commonpath((str(cache_root), str(marker))) != str(cache_root) or not marker.is_file():
-            return False
-        return time.time() - marker.stat().st_mtime <= _NEGATIVE_CACHE_SECONDS
-    except (OSError, ValueError):
+        os.replace(former.path, target)
+    except OSError:
+        return former
+    return _resolved_cache_item(target.parent, target.name)
+
+
+def _known_to_have_none(cache_root: Path, name: str, ffmpeg_path: str) -> bool:
+    """Whether this very FFmpeg has lately looked into the file and come back without a picture."""
+    try:
+        marker = cache_root.joinpath(name)
+        why, _, program = marker.read_text(encoding="utf-8").partition("\n")
+        return program == ffmpeg_path and time.time() - marker.stat().st_mtime <= _NO_PICTURE_SECONDS[why]
+    except (OSError, ValueError, KeyError):
         return False
 
 
 def _seek_attempts(item: ResolvedItem, config: ThumbnailConfig) -> tuple[int | None, ...]:
-    """Where to look for a frame, in order; ``None`` is "no seeking" (a track's embedded cover).
+    """Where to look for a frame, in order; ``None`` is "no seeking" (an image, or a track's embedded cover).
 
     The configured place first — two minutes in is past the studio logos — and
     then nearer the start: a clip shorter than that has no frame there at all,
@@ -123,15 +146,18 @@ def _seek_attempts(item: ResolvedItem, config: ThumbnailConfig) -> tuple[int | N
             if seconds >= 0 and seconds not in attempts:
                 attempts.append(seconds)
         return tuple(attempts)
-    if suffix in AUDIO_EXTENSIONS:
+    if suffix in AUDIO_EXTENSIONS or suffix in IMAGE_EXTENSIONS:
         return (None,)
     return ()
 
 
-def _thumbnail_command(item: ResolvedItem, ffmpeg_path: str, target: Path, seek_seconds: int | None) -> list[str]:
+def _thumbnail_command(item: ResolvedItem, ffmpeg_path: str, target: Path, seek_seconds: int | None, picture_filter: str) -> list[str]:
     command = [ffmpeg_path, "-nostdin", "-hide_banner", "-loglevel", "error"]
     if seek_seconds is not None:
         command.extend(["-ss", str(seek_seconds)])
+    # A "%" in the name of an image is a letter of it and not the number of a frame; these two kinds are read by name anyway.
+    if is_image(item) and "%" in item.path.name and item.path.suffix.lower() not in {".avif", ".gif"}:
+        command.extend(["-f", "image2", "-pattern_type", "none"])
     command.extend(["-i", str(item.path)])
     if seek_seconds is None:
         # A track: the picture is the cover stored in the file, if it has one.
@@ -140,7 +166,7 @@ def _thumbnail_command(item: ResolvedItem, ffmpeg_path: str, target: Path, seek_
         "-frames:v",
         "1",
         "-vf",
-        "scale=960:960:force_original_aspect_ratio=decrease",
+        picture_filter,
         "-q:v",
         "4",
         "-y",
@@ -166,13 +192,30 @@ async def _run(command: list[str]) -> bool:
         raise
 
 
+async def _is_hdr(item: ResolvedItem, ffmpeg_path: str) -> bool:
+    if item.path.suffix.lower() not in VIDEO_EXTENSIONS:
+        return False
+    process = await asyncio.create_subprocess_exec(
+        ffmpeg_path, "-nostdin", "-hide_banner", "-i", str(item.path),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        _, said = await asyncio.wait_for(process.communicate(), timeout=_FFMPEG_TIMEOUT_SECONDS)
+    except TimeoutError:
+        process.kill()
+        await process.wait()
+        raise
+    return _HDR_VIDEO.search(said) is not None
+
+
 async def generate_thumbnail(
     item: ResolvedItem,
     config: ThumbnailConfig,
     ffmpeg_path: str | None,
     semaphore: asyncio.Semaphore,
 ) -> ResolvedItem | None:
-    """Lazily extract embedded audio art or a video frame into the private cache.
+    """Lazily extract embedded audio art, a video frame or a smaller copy of an image into the private cache.
 
     Nothing here ever removes a picture: the cache grows with the library, and
     what belongs to files that are gone is cleared by ``media-server
@@ -183,16 +226,18 @@ async def generate_thumbnail(
     loop would otherwise sit through.
     """
     existing = await asyncio.to_thread(cached_thumbnail, item, config)
-    if existing is not None or ffmpeg_path is None:
+    if existing is not None:
         return existing
     cache_root = await asyncio.to_thread(_cache_root, config)
     if cache_root is None:
         return None
     try:
-        primary_name, _, negative_name = await asyncio.to_thread(_cache_names, item, config)
+        primary_name, *former_names, negative_name = await asyncio.to_thread(_cache_names, item, config)
+        if ffmpeg_path is None:
+            return await asyncio.to_thread(_former_thumbnail, item, config, cache_root)
     except OSError:
         return None
-    if await asyncio.to_thread(_negative_cache_is_fresh, cache_root, negative_name):
+    if await asyncio.to_thread(_known_to_have_none, cache_root, negative_name, ffmpeg_path):
         return None
     attempts = _seek_attempts(item, config)
     if not attempts:
@@ -202,40 +247,50 @@ async def generate_thumbnail(
         existing = await asyncio.to_thread(cached_thumbnail, item, config)
         if existing is not None:
             return existing
-        if await asyncio.to_thread(_negative_cache_is_fresh, cache_root, negative_name):
+        if await asyncio.to_thread(_known_to_have_none, cache_root, negative_name, ffmpeg_path):
             return None
         target = cache_root.joinpath(primary_name)
         temporary = cache_root.joinpath(f".{primary_name}.{uuid.uuid4().hex}.tmp.jpg")
+        why = "none"
         try:
-            for seek_seconds in attempts:
-                if await _run(_thumbnail_command(item, ffmpeg_path, temporary, seek_seconds)):
-                    stored = await asyncio.to_thread(_store_thumbnail, cache_root, temporary, target, negative_name)
-                    if stored is not None:
-                        return stored
+            hdr = await _is_hdr(item, ffmpeg_path)
+            former = None if hdr else await asyncio.to_thread(_former_thumbnail, item, config, cache_root)
+            if former is not None:
+                return await asyncio.to_thread(_adopt_former, former, target)
+            # An FFmpeg without zscale takes the frame as it is, which is better than none.
+            for picture_filter in (_FROM_HDR, _SMALLER) if hdr else (_SMALLER,):
+                for seek_seconds in attempts:
+                    if await _run(_thumbnail_command(item, ffmpeg_path, temporary, seek_seconds, picture_filter)):
+                        stored = await asyncio.to_thread(_store_thumbnail, cache_root, temporary, target, (*former_names, negative_name))
+                        if stored is not None:
+                            return stored
         except TimeoutError:
             # A file that could not give one frame in the time allowed will not
             # give it nearer the start either; the slot is wanted by the next.
-            pass
-        except OSError:
-            pass
+            why = "timeout"
+        except OSError as exc:
+            # FFmpeg itself did not start: that says nothing about the file.
+            if ffmpeg_path not in _unusable_programs:
+                _unusable_programs.add(ffmpeg_path)
+                LOGGER.warning("no pictures: FFmpeg does not start: %s", exc, extra={"event": "thumbnail_ffmpeg_unusable", "path": ffmpeg_path})
+            return None
         finally:
             # Synchronous on purpose: the private cache is local, and a cleanup that
             # awaits can be cancelled before it runs.
             temporary.unlink(missing_ok=True)
-        await asyncio.to_thread(_mark_missing, cache_root, negative_name)
+        await asyncio.to_thread(_mark_missing, cache_root, negative_name, why, ffmpeg_path)
         return None
 
 
-def _store_thumbnail(cache_root: Path, temporary: Path, target: Path, negative_name: str) -> ResolvedItem | None:
+def _store_thumbnail(cache_root: Path, temporary: Path, target: Path, outdated: tuple[str, ...]) -> ResolvedItem | None:
     if not temporary.is_file() or temporary.stat().st_size <= 0:
         return None
     os.replace(temporary, target)
-    cache_root.joinpath(negative_name).unlink(missing_ok=True)
+    for name in outdated:
+        cache_root.joinpath(name).unlink(missing_ok=True)
     return _resolved_cache_item(cache_root, target.name)
 
 
-def _mark_missing(cache_root: Path, negative_name: str) -> None:
-    try:
-        cache_root.joinpath(negative_name).touch(exist_ok=True)
-    except OSError:
-        pass
+def _mark_missing(cache_root: Path, negative_name: str, why: str, ffmpeg_path: str) -> None:
+    with contextlib.suppress(OSError):
+        cache_root.joinpath(negative_name).write_text(f"{why}\n{ffmpeg_path}", encoding="utf-8")

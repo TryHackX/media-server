@@ -26,6 +26,7 @@ What the worker will not do:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
@@ -46,7 +47,7 @@ from .filmweb import (
     best_match,
     candidates_from_stored,
 )
-from .naming import SearchSubject
+from .naming import SearchSubject, release_year_from_path
 from .told import ToldError
 
 LOGGER = logging.getLogger("media_server.title_worker")
@@ -55,6 +56,7 @@ __all__ = [
     "RECHECK_DAYS",
     "RETRY_AFTER_SECONDS",
     "TitleWorkerError",
+    "clear_episode_years",
     "enqueue_only",
     "enqueue_title_lookups",
     "prune_orphaned_lookups",
@@ -69,11 +71,13 @@ class TitleWorkerError(ToldError):
     pass
 
 
-# How long an answer from Filmweb is trusted before it is asked again. Genres
-# and years do get corrected there, and a home library is not re-read often
-# enough to notice on its own. Long enough that a full sweep is rare; short
-# enough that a correction lands within a season.
+# How long an answer from Filmweb is trusted before it is asked again. "Nothing
+# found" and a failure are worth another try within a season; a match is a year's
+# answer, for genres and years are seldom corrected there. Only so many come back
+# in one run: a library looked up in a week does not return whole a season later.
 RECHECK_DAYS = 90
+RECHECK_MATCHED_DAYS = 365
+RECHECKED_A_RUN = 20
 
 # How long a row that failed waits before it is asked again, by how many times in
 # a row it has failed: an hour, six hours, a day, three days, a week, then a month
@@ -86,9 +90,14 @@ RETRY_AFTER_SECONDS: tuple[int, ...] = (3600, 6 * 3600, 24 * 3600, 3 * 24 * 3600
 # The works after them have done nothing wrong and stay pending, unpunished.
 _UNAVAILABLE_STREAK = 3
 
-# Database errors that mean the connection itself is gone: no later row would fare
-# better, so these end the run instead of being pinned on one row.
-_FATAL_DATABASE_ERRORS = (pymysql.err.OperationalError, pymysql.err.InterfaceError)
+# What the client and the server call a connection that is gone, or a server that is going.
+_CONNECTION_LOST = frozenset({1053, 1927, 2003, 2006, 2013, 2014})
+
+
+def _connection_gone(error: Exception) -> bool:
+    """Whether no later row would fare better. A deadlock or a wait too long, which PyMySQL files under the same name, is one row's bad luck."""
+    return isinstance(error, pymysql.err.InterfaceError) or (
+        isinstance(error, pymysql.err.OperationalError) and bool(error.args) and error.args[0] in _CONNECTION_LOST)
 
 
 def retry_delay(attempts: int) -> int:
@@ -106,8 +115,8 @@ def reopen_stale_lookups(connection: Any, *, root_id: int, days: int = RECHECK_D
     candidates, because those are what the panel is about to offer — refreshing
     it would throw away the list the owner was halfway through reading.
 
-    Cached responses make a re-check nearly free for anything that has not
-    changed, so this costs a request only where there is something new to learn.
+    No more than ``RECHECKED_A_RUN`` a run, the oldest answers first: every one of
+    them is a request, for a cached answer is kept for a month only.
 
     A row that failed comes back sooner, when its ``retry_at`` has passed — the
     back-off its failures earned (``retry_delay``). Rows that failed before there
@@ -137,10 +146,11 @@ def reopen_stale_lookups(connection: Any, *, root_id: int, days: int = RECHECK_D
             WHERE root_id = %s
               AND status IN ('matched', 'none', 'failed')
               AND source <> 'manual'
-              AND checked_at IS NOT NULL
-              AND checked_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL %s DAY)
+              AND checked_at < DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL IF(status = 'matched', %s, %s) DAY)
+            ORDER BY checked_at, id
+            LIMIT %s
             """,
-            (root_id, days),
+            (root_id, max(days, RECHECK_MATCHED_DAYS), days, RECHECKED_A_RUN),
         )
         reopened += int(cursor.rowcount)
     return reopened
@@ -159,6 +169,9 @@ def enqueue_title_lookups(connection: Any, *, root_id: int) -> int:
     sweep read it (``bare_episode_folders``), so a run of bare-numbered episodes
     is asked about as its series. The rows this leaves without a file — the
     numbered episodes' rows of their own — are ``prune_orphaned_lookups``'s.
+
+    A work whose files carry a person's genres was decided before it got this
+    name (it was renamed, or the rules that read names have changed), and stays so.
     """
     from .naming import bare_episode_folders, search_subject_from_path
 
@@ -168,7 +181,7 @@ def enqueue_title_lookups(connection: Any, *, root_id: int) -> int:
             SELECT mi.title_subject_hash AS subject_hash,
                    MIN(mi.relative_path) AS sample_path,
                    COUNT(*) AS item_count,
-                   MAX(mi.duration_ms) AS duration_ms
+                   MAX(EXISTS (SELECT 1 FROM media_item_genres AS mig WHERE mig.media_item_id = mi.id AND mig.source = 'manual')) AS decided
             FROM media_items AS mi
             LEFT JOIN media_title_lookups AS mtl
               ON mtl.root_id = mi.root_id AND mtl.subject_hash = mi.title_subject_hash
@@ -204,6 +217,7 @@ def enqueue_title_lookups(connection: Any, *, root_id: int) -> int:
                     subject.title[:512],
                     subject.year,
                     int(row["item_count"]),
+                    *(("matched", "manual") if row["decided"] else ("pending", "filmweb")),
                 )
             )
         if not pending:
@@ -211,11 +225,59 @@ def enqueue_title_lookups(connection: Any, *, root_id: int) -> int:
         return cursor.executemany(
             """
             INSERT IGNORE INTO media_title_lookups
-              (root_id, subject_hash, subject_key, is_episode, query_title, query_year, item_count)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+              (root_id, subject_hash, subject_key, is_episode, query_title, query_year, item_count, status, source)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             pending,
         )
+
+
+def share_decisions(connection: Any, *, root_id: int) -> int:
+    """
+    Give what a work was decided to be to its files that came later; how many files.
+
+    Genres and years are written on files, so an episode added to a settled
+    series, or a second copy of a film, had none, and with the question closed
+    nobody would ever ask again. Only files with no genre at all are touched.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT mi.id, mi.title_subject_hash AS subject_hash, mi.release_year, mtl.is_episode,
+                   EXISTS (SELECT 1 FROM media_item_genres AS own WHERE own.media_item_id = mi.id) AS has_genres
+            FROM media_items AS mi
+            INNER JOIN media_title_lookups AS mtl
+              ON mtl.root_id = mi.root_id AND mtl.subject_hash = mi.title_subject_hash AND mtl.status = 'matched'
+            WHERE mi.root_id = %s AND mi.media_kind = 'video'
+            ORDER BY mi.deleted_at IS NOT NULL, mi.id
+            """,
+            (root_id,),
+        )
+        known: dict[bytes, dict[str, Any]] = {}
+        bare = []
+        for row in cursor.fetchall():
+            if row["has_genres"]:
+                known.setdefault(bytes(row["subject_hash"]), row)
+            else:
+                bare.append(row)
+        given = 0
+        for row in bare:
+            model = known.get(bytes(row["subject_hash"]))
+            if model is None:
+                continue
+            given += 1
+            cursor.execute(
+                "INSERT IGNORE INTO media_item_genres (media_item_id, genre_id, source)"
+                " SELECT %s, genre_id, source FROM media_item_genres WHERE media_item_id = %s",
+                (row["id"], model["id"]),
+            )
+            if row["release_year"] is None and model["release_year"] is not None and not row["is_episode"]:
+                cursor.execute(
+                    "UPDATE media_items AS mi INNER JOIN media_items AS model ON model.id = %s"
+                    " SET mi.release_year = model.release_year, mi.release_year_source = model.release_year_source WHERE mi.id = %s",
+                    (model["id"], row["id"]),
+                )
+    return given
 
 
 def prune_orphaned_lookups(connection: Any, *, root_id: int) -> int:
@@ -248,9 +310,39 @@ def prune_orphaned_lookups(connection: Any, *, root_id: int) -> int:
         return int(cursor.rowcount)
 
 
+def clear_episode_years(database: DatabaseConfig, *, apply: bool) -> dict[str, Any]:
+    """
+    Take back the years that series used to give to their episodes.
+
+    Every episode had the year its series began in. A year the file's own path
+    states comes in its place, and where it states none there is none again. A
+    year typed by a person is somebody's answer and stays.
+    """
+    with _connect(database) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT mi.id, mi.relative_path
+                FROM media_items AS mi
+                INNER JOIN media_title_lookups AS mtl ON mtl.root_id = mi.root_id AND mtl.subject_hash = mi.title_subject_hash
+                WHERE mtl.is_episode = 1 AND mi.release_year_source = 'filmweb'
+                """
+            )
+            years = [(release_year_from_path(str(row["relative_path"])), int(row["id"])) for row in cursor.fetchall()]
+            if apply and years:
+                connection.begin()
+                cursor.executemany(
+                    "UPDATE media_items SET release_year = %s, release_year_source = %s WHERE id = %s",
+                    [(year, None if year is None else "filename", item) for year, item in years],
+                )
+                connection.commit()
+    return {"applied": apply, "episodes": len(years), "with_a_year_of_their_own": sum(1 for year, _item in years if year is not None)}
+
+
 def _pending_lookups(connection: Any, limit: int, root_id: int | None = None) -> list[dict[str, Any]]:
     """
-    The next works waiting to be looked up — in ``root_id`` when one is given.
+    The next works waiting to be looked up — in ``root_id`` when one is given,
+    those nobody has asked about yet before those asked about again.
 
     No per-row claim and no in-flight status: the worker holds an exclusive lock
     for its whole run, so there is never a second one to race with, and a row
@@ -269,7 +361,7 @@ def _pending_lookups(connection: Any, limit: int, root_id: int | None = None) ->
             SELECT id, root_id, subject_hash, subject_key, is_episode, query_title, query_year, attempts
             FROM media_title_lookups
             WHERE {where}
-            ORDER BY id
+            ORDER BY checked_at IS NOT NULL, id
             LIMIT %s
             """,
             params,
@@ -316,6 +408,7 @@ def apply_match(
     root_id: int,
     subject_hash: bytes,
     candidate: Candidate,
+    is_episode: bool,
     source: str = "filmweb",
 ) -> int:
     """
@@ -323,7 +416,8 @@ def apply_match(
 
     A person's correction is never touched: only rows whose release_year_source
     is empty, 'filename' or this same source are moved, and only genre rows this
-    source wrote itself are cleared before the new ones go in.
+    source wrote itself are cleared before the new ones go in. The year of a
+    series is the one it began in, and says nothing about an episode of it.
     """
     genre_ids = _genre_ids_for(connection, candidate.genre_ids)
     connection.begin()
@@ -342,7 +436,7 @@ def apply_match(
                 return 0
             placeholders = ", ".join(["%s"] * len(item_ids))
 
-            if candidate.year:
+            if candidate.year and not is_episode:
                 cursor.execute(
                     f"""
                     UPDATE media_items
@@ -509,7 +603,7 @@ def rescore_reviews(connection: Any, root_id: int | None = None) -> dict[str, in
         if match is None or not match.accepted or match.candidate is None:
             continue
         report["items_updated"] += apply_match(
-            connection, root_id=root_id, subject_hash=subject_hash, candidate=match.candidate
+            connection, root_id=root_id, subject_hash=subject_hash, candidate=match.candidate, is_episode=subject.is_episode
         )
         _record(connection, int(row["id"]), "matched", match)
         report["matched"] += 1
@@ -528,7 +622,7 @@ def _look_up(connection: Any, client: FilmwebClient, lookup: dict[str, Any]) -> 
     subject_hash = bytes(lookup["subject_hash"])
     match = client.lookup(subject, duration_ms=_longest_duration(connection, root_id, subject_hash))
     if match.accepted and match.candidate is not None:
-        updated = apply_match(connection, root_id=root_id, subject_hash=subject_hash, candidate=match.candidate)
+        updated = apply_match(connection, root_id=root_id, subject_hash=subject_hash, candidate=match.candidate, is_episode=subject.is_episode)
         _record(connection, int(lookup["id"]), "matched", match)
         return "matched", updated
     if match.candidate is not None:
@@ -586,6 +680,7 @@ def run_title_lookups(
         root = _root_id(connection, root_slug)
         pruned = prune_orphaned_lookups(connection, root_id=root)
         opened = enqueue_title_lookups(connection, root_id=root)
+        shared = share_decisions(connection, root_id=root)
         reopened = reopen_stale_lookups(connection, root_id=root, days=recheck_days)
 
     report = run_title_worker(
@@ -593,6 +688,7 @@ def run_title_lookups(
     )
     report["pruned"] = pruned
     report["opened"] = opened
+    report["shared"] = shared
     report["reopened"] = reopened
     return report
 
@@ -654,9 +750,9 @@ def run_title_worker(
                     report["claimed"] += 1
                     try:
                         outcome, updated = _look_up(connection, client, lookup)
-                    except _FATAL_DATABASE_ERRORS:
-                        raise
                     except Exception as exc:  # noqa: BLE001 - one record must not stop the queue
+                        if _connection_gone(exc):
+                            raise
                         # Anything at all: the parser choking on a record, a value
                         # the database refuses. It used to be only FilmwebError,
                         # and anything else ended the run — on the same row, the
@@ -684,7 +780,8 @@ def run_title_worker(
                     report["items_updated"] += updated
             finally:
                 report["requests"] = client.requests_made
-                with connection.cursor() as cursor:
+                # A connection that is gone took the lock with it, and its error would hide the one that says why.
+                with contextlib.suppress(pymysql.MySQLError), connection.cursor() as cursor:
                     cursor.execute("SELECT RELEASE_LOCK(%s)", (lock,))
     except TitleWorkerError:
         raise

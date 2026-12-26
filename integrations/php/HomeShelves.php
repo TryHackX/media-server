@@ -536,8 +536,8 @@ final class HomeShelves
                 || ($duration > 0 && $position > $duration * self::CONTINUE_CEILING);
             if (!$finished) {
                 [$start, $chosen, $resume] = ['resume', $furthest, $position];
-            } elseif (isset($episodes[$furthest + 1])) {
-                [$start, $chosen] = ['next', $furthest + 1];
+            } elseif (($following = EpisodeOrder::after($episodes, $furthest)) !== null) {
+                [$start, $chosen] = ['next', $following];
             } else {
                 $start = 'again';
             }
@@ -1065,27 +1065,26 @@ final class HomeShelves
         );
         $series->execute(['user_id' => $this->identity->userId, 'declining_user' => $this->identity->userId]);
         foreach ($series->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $unseen = $this->database->prepare(
-                "SELECT mi.id, mi.relative_path
+            $episodes = $this->database->prepare(
+                "SELECT mi.id, mi.relative_path, ps.media_item_id IS NOT NULL AS seen
                    FROM media_items mi
                    LEFT JOIN playback_stats ps ON ps.media_item_id = mi.id AND ps.user_id = :user_id
                   WHERE mi.root_id = :root_id AND mi.title_subject_hash = :subject
                     AND mi.media_kind = 'video' AND mi.deleted_at IS NULL AND mi.catalog_status = 'ready'
-                    AND ps.media_item_id IS NULL
                   LIMIT 2000"
             );
-            $unseen->bindValue(':user_id', $this->identity->userId, PDO::PARAM_INT);
-            $unseen->bindValue(':root_id', (int) $row['root_id'], PDO::PARAM_INT);
-            $unseen->bindValue(':subject', (string) $row['title_subject_hash'], PDO::PARAM_LOB);
-            $unseen->execute();
+            $episodes->bindValue(':user_id', $this->identity->userId, PDO::PARAM_INT);
+            $episodes->bindValue(':root_id', (int) $row['root_id'], PDO::PARAM_INT);
+            $episodes->bindValue(':subject', (string) $row['title_subject_hash'], PDO::PARAM_LOB);
+            $episodes->execute();
+            [$ordered] = self::runningOrder($episodes->fetchAll(PDO::FETCH_ASSOC));
+            // An episode seen in one version is seen, whatever other files of it there are.
+            $seen = array_column(array_filter($ordered, static fn (array $episode): bool => (int) $episode['seen'] === 1 && $episode['rank'] !== PHP_INT_MAX), 'rank', 'rank');
             $first = null;
-            $firstKey = null;
-            foreach ($unseen->fetchAll(PDO::FETCH_ASSOC) as $episode) {
-                $parsed = EpisodeOrder::parse((string) $episode['relative_path']);
-                $key = [$parsed === null ? PHP_INT_MAX : EpisodeOrder::rank($parsed), (string) $episode['relative_path']];
-                if ($firstKey === null || $key < $firstKey) {
-                    $firstKey = $key;
+            foreach ($ordered as $episode) {
+                if ((int) $episode['seen'] === 0 && !isset($seen[$episode['rank']])) {
                     $first = (int) $episode['id'];
+                    break;
                 }
             }
             if ($first !== null && !isset($shown[$first])) {

@@ -6,7 +6,8 @@
  *
  * - AMIGA: 8 × 5, the chunky capitals of an Amiga tracker's panels, every upright two pixels wide.
  * - AMIGA_TINY: 3 × 5 on a cell of 4, for the small print under a panel's buttons.
- * - VGA: 8 × 8, a PC's text mode: capitals on seven rows, descenders on the eighth.
+ * - VGA: 8 × 8, a PC's text mode: capitals on seven rows, descenders on the eighth. Its shapes are the
+ *   IBM PC's character set, nearly pixel for pixel, and no work of this project's.
  */
 
 export const AMIGA = { cell: 8, height: 5, fixed: true, sheet: `

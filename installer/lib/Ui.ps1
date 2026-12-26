@@ -1,21 +1,12 @@
 ﻿<#
-    The window of the wizard: one borderless form with the steps on the left, the
-    page on the right and Back / Next / Cancel below.
-
-    Layout is done by hand, in logical pixels multiplied by one scale factor (S).
-    That is deliberate: the same code lays the window out at 100 % and at 150 %,
-    and -Preview can render either without changing the display settings. Fonts
-    are created in pixels for the same reason.
-
-    Event handlers here never capture local variables: a handler finds what it
-    needs in $script:Ui or in the Tag of the control that raised the event ($this).
-
-    Keep this file pure ASCII; translated text lives in installer\lang\*.psd1.
+    The window: one borderless form, laid out by hand in logical pixels times one scale factor, so that -Preview draws any scale.
+    Event handlers never capture local variables: they find what they need in $script:Ui or in the Tag of $this.
+    Pure ASCII: translated text lives in installer\lang\*.psd1.
 #>
 
 $script:Ui = @{
     Scale = 1.0; Fonts = @{}; Form = $null; State = $null; Flow = @(); Index = 0; Page = $null
-    Job = $null; JobTimer = $null; LogLines = $null; Preview = $false; Rebuild = $null
+    Job = $null; JobTimer = $null; LogLines = $null; Preview = $false
 }
 
 $script:UiSize = @{ Width = 980; Height = 664; Sidebar = 252; Top = 40; Footer = 68; Pad = 36 }
@@ -57,10 +48,10 @@ function Initialize-SetupUi {
 }
 
 function Set-UiStatusNames {
-    <# What a screen reader says for each status mark, in enum order (Ok, Warning, Error, Info, Pending, Running, Skipped). #>
+    <# What a screen reader says for each status mark, in enum order. #>
     [TryHackX.Setup.StatusGlyph]::KindNames = [string[]] @(
         (T 'glyph.ok'), (T 'glyph.warning'), (T 'glyph.error'), (T 'glyph.info'),
-        (T 'glyph.pending'), (T 'glyph.running'), (T 'glyph.skipped'))
+        (T 'glyph.pending'), (T 'glyph.running'))
 }
 
 function S { param([double] $Value) return [TryHackX.Setup.Theme]::S([single] $Value) }
@@ -81,8 +72,7 @@ function New-UiLabel {
     $label.ForeColor = Get-UiColor $Color
     if ($null -ne $BackColor) { $label.BackColor = $BackColor }
     $label.Text = $Text
-    # The label measures itself: it knows the padding it draws with, which a
-    # separate TextRenderer call would have to guess (and guessing clips a line).
+    # The label measures itself: it knows the padding it draws with.
     $height = $label.GetPreferredSize((New-UiSize $Width 0)).Height
     $label.Size = New-UiSize $Width ([Math]::Max($height, (S 16)) + 1)
     return $label
@@ -105,10 +95,10 @@ function New-UiButton {
 }
 
 function New-UiTextBox {
-    param([string] $Text = '', [int] $Width = 300, [switch] $Password, [switch] $Mono)
+    param([string] $Text = '', [int] $Width = 300, [switch] $Password)
     $box = New-Object System.Windows.Forms.TextBox
     $box.BorderStyle = 'FixedSingle'
-    $box.Font = if ($Mono) { $script:Ui.Fonts.Mono } else { $script:Ui.Fonts.Body }
+    $box.Font = $script:Ui.Fonts.Body
     $box.Width = $Width
     $box.Text = $Text
     if ($Password) { $box.UseSystemPasswordChar = $true }
@@ -157,7 +147,7 @@ function ConvertTo-UiStatusKind {
     param([string] $Status)
     switch ($Status) {
         'ok' { return 'Ok' } 'fix' { return 'Info' } 'info' { return 'Info' } 'warn' { return 'Warning' } 'error' { return 'Error' }
-        'running' { return 'Running' } 'done' { return 'Ok' } 'failed' { return 'Error' } 'skipped' { return 'Skipped' }
+        'running' { return 'Running' } 'done' { return 'Ok' } 'failed' { return 'Error' }
         default { return 'Pending' }
     }
 }
@@ -263,7 +253,6 @@ function New-SetupWindow {
     $form.StartPosition = 'CenterScreen'
     $form.BackColor = Get-UiColor 'Window'
     $form.Font = $script:Ui.Fonts.Body
-    $form.KeyPreview = $true
     $script:Ui.Form = $form
 
     # ---- sidebar
@@ -445,11 +434,7 @@ function New-SetupWindow {
 }
 
 function Open-SetupTarget {
-    <#
-        Opens an address or a folder the way a double-click would. Through Explorer on
-        purpose: the wizard runs elevated, and a browser started directly from it would
-        run with administrator rights too.
-    #>
+    <# Through Explorer on purpose: a browser started by the elevated wizard would run with administrator rights. #>
     param([string] $Target)
     if ($script:Ui.Preview -or -not $Target) { return }
     try { Start-Process -FilePath (Join-Path $env:SystemRoot 'explorer.exe') -ArgumentList ('"' + $Target + '"') } catch { Set-SetupMessage ([string] $_.Exception.Message) }
@@ -523,8 +508,7 @@ function Show-SetupPage {
     if ($ui.Page.HideNext) { $ui.Next.Visible = $false }
     if ($ui.Page.HideCancel) { $ui.Cancel.Visible = $false }
     if ($ui.Page.HeaderControl) {
-        # A page may park one control beside its title: always in view, however
-        # long the page itself grows.
+        # A control a page parks beside its title, always in view.
         $extra = $ui.Page.HeaderControl
         $bounds = $ui.TitleBounds
         $extra.Location = New-UiPoint ($bounds.Right - $extra.Width) ($bounds.Top + [int] (($bounds.Height - $extra.Height) / 2) + (S 2))
@@ -553,9 +537,7 @@ function Move-SetupPage {
             if ($problems.Count -gt 0) { Set-SetupMessage ([string] $problems[0]); return }
         }
         if ($page.Leave) {
-            # Leave may refuse too (returning a sentence), or take over navigation (returning $false).
-            # Only the last thing Leave returns counts: a stray value written to the
-            # pipeline inside it must not be mistaken for the answer.
+            # Leave may refuse with a sentence or take over with $false. Only the last thing it returns counts.
             $result = @(& $page.Leave $ui.State $page) | Select-Object -Last 1
             if ($result -is [string] -and $result) { Set-SetupMessage $result; return }
             if ($result -is [bool] -and -not $result) { return }
@@ -577,7 +559,7 @@ $script:SetupJobScript = @'
 param($job)
 $ErrorActionPreference = 'Stop'
 try {
-    foreach ($file in @('Common.ps1', 'Detect.ps1', 'Steps.ps1')) { . (Join-Path $job.InstallerDir ('lib\' + $file)) }
+    . (Join-Path $job.InstallerDir 'lib\Load.ps1') -Part 'steps'
     Initialize-SetupContext -InstallerDir $job.InstallerDir -Language $job.Language -DryRun $job.DryRun -Sink $job.Queue `
         -LogFile $job.LogFile -Secrets $job.Secrets -Cancel $job.Cancel
     $arguments = $job.Arguments

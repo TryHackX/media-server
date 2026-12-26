@@ -1,7 +1,4 @@
-"""Moving between pages in a real browser: a slow server, no network, a new build, Back.
-
-Run by hand before a release that touches the router, the shell or the offline worker (see browser_harness.py).
-"""
+"""Moving between pages in a real browser: a slow server, no network, a new build, Back."""
 from __future__ import annotations
 
 import re
@@ -264,9 +261,8 @@ def test_a_track_goes_to_a_playlist_from_any_page(listener: Viewer) -> None:
     window = page.get_by_role("dialog", name="Dodaj do kolekcji")
     window.get_by_text("Utwórz pierwszą playlistę poniżej.").wait_for()
     window.get_by_label("Nazwa nowej playlisty").fill("Z odtwarzacza")
-    window.get_by_role("button", name="Utwórz").click()
-    window.get_by_text("Playlista utworzona.").wait_for()
-    window.get_by_role("button", name="Dodaj", exact=True).click()
-    window.wait_for(state="hidden")
+    window.get_by_role("button", name="Utwórz i dodaj").click()
+    page.get_by_text("Dodano 1 pozycję do listy „Z odtwarzacza”.").wait_for()
+    assert window.count() == 0
     database = listener.site.database
     assert database.value("SELECT COUNT(*) FROM user_collection_items i JOIN user_collections c ON c.id = i.collection_id WHERE c.name = 'Z odtwarzacza'") == 1

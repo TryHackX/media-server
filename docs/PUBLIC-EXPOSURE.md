@@ -1,98 +1,89 @@
-# Skąd serwer ma być dostępny
+# Where the server can be reached from
 
-Są cztery sposoby. Każdy ustawia instalator: na Windows kreator, strona „Dostęp”, na Debianie
-`zainstaluj-debian.sh`. Tutaj jest to, co instalator wtedy ustawia, dlaczego, i jak zrobić to ręcznie.
+There are four ways. The installer sets up each of them: on Windows the wizard, on its “Access” page, on Debian `zainstaluj-debian.sh`. Here is
+what the installer sets then, why, and how to do it by hand.
 
-| Sposób | Kto kończy HTTPS | Co widzi gość |
+| Way | Who ends HTTPS | What a visitor sees |
 |---|---|---|
-| **Tylko ten komputer** | nikt, wystarcza HTTP | nic: dostęp tylko z tej maszyny |
-| **Sieć domowa** | nikt | adres z domu, na przykład `192.168.1.10` |
-| **Własna domena** | ten Apache | adres tego serwera |
-| **Przez VPS** | VPS, a do domu idzie drugie szyfrowane połączenie | adres VPS; domowy zostaje ukryty |
+| **This computer only** | nobody, HTTP is enough | nothing: access from this machine only |
+| **Home network** | nobody | an address of the house, such as `192.168.1.10` |
+| **Own domain** | this Apache | the address of this server |
+| **Through a VPS** | the VPS, and a second encrypted connection goes to the house | the address of the VPS; the home one stays hidden |
 
-## Zasady wspólne
+## Common rules
 
-**Strona stoi pod głównym adresem.** Decyduje o tym `DocumentRoot` hosta, ustawiony na
-`public/assets/build`. Dwa pliki z `deploy/apache` (`media-next.conf.example`
-i `media-transfer.conf.example`) dają adresy, nagłówki i trasę plików, ale nie nazwę ani `DocumentRoot`,
-więc bez hosta pod adresem stoi domyślna strona Apache'a, a `configtest` i tak mówi „Syntax OK”. Gotowy
-host jest w `deploy/apache/media-vhost.conf.example`.
+**The page stands at the root of the address.** The host's `DocumentRoot` decides that, set to `public/assets/build`. Two files in `deploy/apache`
+(`media-next.conf.example` and `media-transfer.conf.example`) give addresses, headers and the route of files, but no name and no `DocumentRoot`. So
+without a host the address shows Apache's default page, and `configtest` still says “Syntax OK”. A ready host is in
+`deploy/apache/media-vhost.conf.example`.
 
-**Wszystko, co wychodzi poza dom, potrzebuje trzech rzeczy:**
+**Whatever goes beyond the house needs three things:**
 
-1. **HTTPS.** Serwer odrzuca logowanie po zwykłym HTTP, żeby hasło nie szło tekstem. Na porcie 80 ma być
-   przekierowanie, a nie sama strona, bo wtedy ładuje się poprawnie i odbija każde kliknięcie.
-2. **HSTS**: `Header always set Strict-Transport-Security "max-age=31536000"`. Po pierwszej wizycie
-   przeglądarka nie spróbuje już HTTP.
-3. **Pełny adres w konfiguracji.** Inaczej linki w listach e-mail nie działają:
+1. **HTTPS.** The server refuses signing in over plain HTTP, so that no password goes as text. Port 80 should redirect and not serve the page
+   itself, because then it loads correctly and turns down every press.
+2. **HSTS**: `Header always set Strict-Transport-Security "max-age=31536000"`. After the first visit a browser does not try HTTP again.
+3. **The full address in the configuration.** Without it the links in e-mails do not work:
 
    ```toml
    [app]
-   base_url = "https://twoj.host/"
+   base_url = "https://your.host/"
    ```
 
-Ustawienia, które się nie zgadzają, wypisuje `media-server check`, a na działającym serwerze czerwony pasek
-w panelu.
+`media-server check` names settings that do not agree, and on a running server a red bar in the panel does.
 
-**Reguły dostępu w Apache.** W obu plikach z `deploy/apache` jest wybór: `Require local` (tylko ten komputer)
-albo `Require all granted` (sieć). Oba muszą być takie same: gdy strona jest otwarta, a trasa plików nie,
-biblioteka się wyświetla, ale nic nie gra. Otwarcie trasy plików jest zamierzone. Każdy plik chroni
-podpisany bilet, ważny krótko i wydawany zalogowanym, a stan usługi i zlecenia zadań zostają zamknięte
-osobną regułą.
+**Access rules in Apache.** Both files in `deploy/apache` have a choice: `Require local` (this computer only) or `Require all granted` (the
+network). Both have to be the same: when the page is open and the route of files is not, the library is shown but nothing plays. The open route of
+files is meant to be open. A signed ticket protects every file, valid for a short time and given to those who are signed in, and a separate rule
+keeps the service's state and its jobs closed.
 
-**Usługi nie wystawia się wprost.** Nasłuchuje tylko na `127.0.0.1`. Bez Apache nie ma HTTPS, a jej trasy
-stanu i zleceń byłyby otwarte dla każdego.
+**The service is never exposed directly.** It listens on `127.0.0.1` only. Without Apache there is no HTTPS, and its routes for state and jobs would be
+open to everybody.
 
-**W podkatalogu** (`/media-next/` zamiast `/`) serwer też może stać. Ta sama ścieżka musi wtedy być w trzech
-miejscach: przy budowaniu strony (`MEDIA_APP_BASE=/media-next/ npm run build`, w Git Bashu z
-`MSYS_NO_PATHCONV=1`), w Apache (`Alias "/media-next/" "…/public/assets/build/"` zamiast `DocumentRoot`
-i ten sam przedrostek w `AliasMatch` profilu) oraz w `[app] base_url`.
+**In a subfolder** (`/media-next/` instead of `/`) the server can stand too. The same path then has to be in three places: when building the page
+(`MEDIA_APP_BASE=/media-next/ npm run build`, in Git Bash with `MSYS_NO_PATHCONV=1`), in Apache
+(`Alias "/media-next/" "…/public/assets/build/"` instead of `DocumentRoot`, and the same prefix in the `AliasMatch` of profiles), and in
+`[app] base_url`.
 
-## Tylko ten komputer
+## This computer only
 
-`Require local` w Apache, a w konfiguracji ani `[app] base_url`, ani `[proxy]`. HTTP z tego komputera jest
-dozwolone zawsze.
+`Require local` in Apache, and in the configuration neither `[app] base_url` nor `[proxy]`. HTTP from this computer is always allowed.
 
-## Sieć domowa
+## Home network
 
-`Require local` i `Require ip 192.168.0.0/16` (albo Twój zakres) w Apache, a w konfiguracji zgoda na HTTP:
+`Require local` and `Require ip 192.168.0.0/16` (or your own range) in Apache, and in the configuration consent to HTTP:
 
 ```toml
 [session]
 require_https = false
 ```
 
-**To zdjęcie zabezpieczenia.** Hasło i ciasteczko idą tekstem po całej sieci, także przez Wi-Fi dla gości.
-Wyłączenie dotyczy wszystkich, więc nie łącz go z dostępem z internetu. Aplikacji nie da się wtedy
-zainstalować na telefonie, bo przeglądarki wymagają do tego HTTPS.
+**This takes a protection off.** Passwords and cookies go as text over the whole network, also over a guest Wi-Fi. It is off for everybody, so never
+combine it with access from the internet. The application cannot be installed on a phone then, because browsers require HTTPS for that.
 
-Lepiej, choć dłużej: własna nazwa w domowym DNS i certyfikat z Let's Encrypt przez wyzwanie DNS-01. Wtedy
-`require_https` zostaje włączone.
+Better, though longer: a name of your own in the home DNS, and a Let's Encrypt certificate through the DNS-01 challenge. Then `require_https` stays
+on.
 
-## Własna domena
+## Own domain
 
-Domena wskazuje na ten serwer, a Apache ma certyfikat, przekierowanie z portu 80 i HSTS, jak
-w `media-vhost.conf.example`. `[proxy] trusted` zostaje puste: nagłówki `X-Forwarded-*` są wtedy
-ignorowane i nikt nie poda się za inny adres.
+The domain points at this server, and Apache has the certificate, the redirect from port 80 and HSTS, as in `media-vhost.conf.example`.
+`[proxy] trusted` stays empty: `X-Forwarded-*` headers are ignored then, and nobody can pass for another address.
 
-Na komputerze w domu dochodzi przekierowanie portów 80 i 443 na routerze oraz dynamiczny DNS, bo adres
-łącza zwykle się zmienia. Port 80 jest potrzebny do odnawiania certyfikatu.
+For a computer at home add a redirect of ports 80 and 443 on the router, and dynamic DNS, because the address of a home line usually changes. Port 80
+is needed to renew the certificate.
 
-## Przez VPS
+## Through a VPS
 
-Serwer stoi w domu, a świat widzi tylko VPS. Działa też wtedy, gdy dostawca łącza blokuje port 80. Dom
-ustawia instalator, a dla VPS daje folder z plikami, instrukcją i skryptem `vps-setup.sh`, który robi tam
-wszystko. Poniżej to samo z przykładowymi wartościami: domena `media.example.org`, VPS `203.0.113.10`,
-łącze domowe `198.51.100.7`, komputer w domu `192.168.1.20`.
+The server stands at home, and the world sees only the VPS. This also works when the provider blocks port 80. The installer sets up the house, and for
+the VPS it gives a folder with files, instructions and the script `vps-setup.sh`, which does everything there. Below is the same with example values:
+domain `media.example.org`, VPS `203.0.113.10`, home line `198.51.100.7`, computer at home `192.168.1.20`.
 
 ```text
-gość ──HTTPS──▶ VPS 203.0.113.10 (Let's Encrypt) ──HTTPS, przypięty certyfikat──▶ dom 198.51.100.7:443 ──router──▶ 192.168.1.20:443
+visitor ──HTTPS──▶ VPS 203.0.113.10 (Let's Encrypt) ──HTTPS, pinned certificate──▶ home 198.51.100.7:443 ──router──▶ 192.168.1.20:443
 ```
 
-**DNS:** `A media.example.org → 203.0.113.10`, czyli VPS, nie dom. **Router:** TCP 443 →
-`192.168.1.20:443`.
+**DNS:** `A media.example.org → 203.0.113.10`, the VPS and not the house. **Router:** TCP 443 → `192.168.1.20:443`.
 
-**Konfiguracja w domu:**
+**The configuration at home:**
 
 ```toml
 [app]
@@ -102,12 +93,12 @@ base_url = "https://media.example.org/"
 trusted = "203.0.113.10"
 ```
 
-`trusted` mówi, komu wierzyć na słowo w sprawie adresu gościa. Bez tego wszyscy są dla serwera jedną osobą:
-złe hasła obcych zamykają logowanie wszystkim, a ochrona przed zgadywaniem nie działa.
+`trusted` says whose word to take about a visitor's address. Without it everybody is one person to the server: strangers' wrong passwords close the
+sign-in for all, and the protection against guessing does not work.
 
-### Dom
+### The house
 
-Host tylko dla VPS, bez nazwy, która zdradziłaby, czyj to serwer:
+A host for the VPS only, without a name that would tell whose server it is:
 
 ```apache
 Listen 443
@@ -122,11 +113,11 @@ Listen 443
 </VirtualHost>
 ```
 
-We wszystkich regułach dostępu `Require local` i `Require ip 203.0.113.10`.
+In all access rules `Require local` and `Require ip 203.0.113.10`.
 
-**Własny certyfikat zamiast `SSLProxyVerify none`.** Bez sprawdzania certyfikatu połączenie VPS z domem jest
-szyfrowane, ale kto wepnie się po drodze, czyta hasła wszystkich. Dom ma więc certyfikat na dziesięć lat,
-podpisany samodzielnie, a VPS ufa tylko jemu. Instalator robi go sam. Ręcznie, w WampServerze:
+**A certificate of your own instead of `SSLProxyVerify none`.** Without a check of the certificate the connection between the VPS and the house is
+encrypted, but whoever gets in between reads everybody's passwords. So the house has a certificate for ten years, signed by itself, and the VPS trusts
+only that one. The installer makes it. By hand, in WampServer:
 
 ```powershell
 $apache = 'C:\wamp64\bin\apache\apache2.4.x'
@@ -136,18 +127,16 @@ $apache = 'C:\wamp64\bin\apache\apache2.4.x'
     -keyout origin-key.pem -out origin-cert.pem
 ```
 
-To te same pola co w instalatorach. `CA:FALSE`, bo certyfikatu urzędu pokazanego przez serwer Firefox nie
-przepuszcza wcale. Bez `keyUsage`, bo starszy OpenSSL na VPS-ie nie uznałby go za zaufany. Na VPS trafia tylko
-`origin-cert.pem`, nigdy klucz.
+These are the same fields as in the installers. `CA:FALSE`, because Firefox does not let an authority's certificate shown by a server through at all.
+No `keyUsage`, because an older OpenSSL on the VPS would not trust it. Only `origin-cert.pem` goes to the VPS, never the key.
 
-**Port 443 tylko dla VPS.** Skanery internetu odwiedzają każdy adres co kilka dni i zapisują certyfikaty. Dlatego
-zapora wpuszcza wyłącznie VPS, a certyfikat nie zawiera domeny. Na Windows ogólne reguły „Apache HTTP Server”
-trzeba przy tym wyłączyć, bo reguły zezwalające się sumują. Z innej sieci `curl -vk https://198.51.100.7/` ma się
-skończyć przekroczeniem czasu.
+**Port 443 for the VPS only.** Scanners of the internet visit every address every few days and record certificates. So the firewall lets in the VPS
+alone, and the certificate does not hold the domain. On Windows the general “Apache HTTP Server” rules have to be switched off as well, because rules
+that allow add up. From another network `curl -vk https://198.51.100.7/` should end with a timeout.
 
-### VPS
+### The VPS
 
-Debian, `a2enmod proxy proxy_http ssl headers setenvif`. Najpierw port 80 i certyfikat:
+Debian, `a2enmod proxy proxy_http ssl headers setenvif`. First port 80 and the certificate:
 
 ```apache
 <VirtualHost *:80>
@@ -166,7 +155,7 @@ Debian, `a2enmod proxy proxy_http ssl headers setenvif`. Najpierw port 80 i cert
 certbot certonly --webroot -w /var/www/tryhackx-media -d media.example.org --deploy-hook "systemctl reload apache2"
 ```
 
-Potem port 443:
+Then port 443:
 
 ```apache
 <VirtualHost *:443>
@@ -177,7 +166,7 @@ Potem port 443:
     SSLCertificateKeyFile /etc/letsencrypt/live/media.example.org/privkey.pem
     Header always set Strict-Transport-Security "max-age=31536000"
 
-    # Strona na czas, gdy dom nie odpowiada; stoi tutaj, nie w domu.
+    # The page for when the house does not answer; it stands here, not at home.
     Alias /maintenance.html /var/www/tryhackx-media/maintenance.html
     <Directory /var/www/tryhackx-media>
         Options None
@@ -188,7 +177,7 @@ Potem port 443:
     ErrorDocument 503 /maintenance.html
     ErrorDocument 504 /maintenance.html
 
-    # Do domu po HTTPS, sprawdzane względem jednego certyfikatu.
+    # To the house over HTTPS, checked against one certificate.
     SSLProxyEngine On
     SSLProxyVerify require
     SSLProxyVerifyDepth 1
@@ -198,7 +187,7 @@ Potem port 443:
     SSLProxyCheckPeerExpire on
     SSLProxyProtocol all -SSLv3 -TLSv1 -TLSv1.1
 
-    # Kim jest gość, mówi VPS; co przysłał sam gość, ginie.
+    # The VPS says who the visitor is; what the visitor sent about it is dropped.
     ProxyRequests Off
     ProxyPreserveHost On
     ProxyAddHeaders Off
@@ -216,35 +205,33 @@ Potem port 443:
 </VirtualHost>
 ```
 
-Warto wiedzieć:
+Worth knowing:
 
-- Trasa plików ma osobną linię i musi stać **nad** `ProxyPass /`. Film to jedno długie żądanie, stąd godzina,
-  a `nocanon` nie zmienia znaków w bilecie.
-- Minuta na resztę to zapas na tryb zgodny, który uruchamia FFmpeg, zanim wyśle pierwszy bajt.
-- **Bez `ProxyErrorOverride On`.** Podmienia każdą odpowiedź z kodem błędu, także te, które czyta strona.
-- Inny proxy niż Apache musi robić to samo: sam ustawiać `X-Forwarded-For` i `X-Forwarded-Proto`, kasować te od
-  gościa, przekazywać `Host` i pośredniczyć, a nie przekierowywać.
+- The route of files has a line of its own and has to stand **above** `ProxyPass /`. A film is one long request, hence the hour, and `nocanon` leaves the
+  characters of the ticket alone.
+- A minute for the rest is a reserve for compatibility mode, which starts FFmpeg before it sends the first byte.
+- **No `ProxyErrorOverride On`.** It replaces every answer with an error code, also those the page reads.
+- Another proxy than Apache has to do the same: set `X-Forwarded-For` and `X-Forwarded-Proto` itself, delete those from the visitor, pass `Host` on, and
+  stand in between instead of redirecting.
 
-### Gdy adres domowy się zmienia
+### When the home address changes
 
-Załóż dynamiczny DNS i podaj w liniach `ProxyPass` nazwę zamiast adresu, z parametrem `addressttl=300`: VPS
-sprawdza ją wtedy co pięć minut. Starszy Apache go nie zna i trzeba go przeładowywać z zegara. `vps-setup.sh`
-robi jedno albo drugie sam. Zapora i `trusted` w domu zależą od adresu VPS, więc ich to nie dotyczy.
+Set up dynamic DNS and give the name instead of the address in the `ProxyPass` lines, with `addressttl=300`: the VPS then checks it every five minutes.
+An older Apache does not know it and has to be reloaded by a timer. `vps-setup.sh` does one or the other by itself. The firewall and `trusted` at home
+depend on the address of the VPS, so this does not concern them.
 
-### Co mogłoby zdradzić adres domowy
+### What could give the home address away
 
-Strona i listy e-mail używają tylko adresu z `base_url`. Zostają rzeczy poza serwerem: rekord DNS wskazujący na
-dom, otwarty port z certyfikatem noszącym nazwę strony i inne usługi na tym samym łączu, na przykład poczta
-wysyłana wprost.
+The page and the e-mails use only the address in `base_url`. What is left lies outside the server: a DNS record that points at the house, an open port
+with a certificate carrying the name of the page, and other services on the same line, such as mail sent directly.
 
-## Zanim uznasz, że działa
+## Before you call it working
 
-1. `https://twoj.host/` ładuje się i **pozwala się zalogować**.
-2. `http://twoj.host/` **przekierowuje** na HTTPS.
-3. Utwór **gra**, a plik **się pobiera**.
-4. `https://twoj.host/media-transfer/health/ready` oddaje **403**, nie `ready`. Jeśli jest inaczej, sprawdź kolejność
-   w pliku trasy: blok, który zamyka stan usługi, musi stać **po** bloku, który ją otwiera, bo późniejsze
-   `Require` zastępuje wcześniejsze.
-5. Rejestracja nowego konta kończy się listem z **klikalnym** linkiem.
-6. Kilka złych haseł z jednego adresu ogranicza tylko ten adres. Gdy wszystkich, popraw `[proxy] trusted`.
-7. Na telefonie strona **daje się zainstalować**, a bez sieci pokazuje „Brak połączenia”.
+1. `https://your.host/` loads and **lets you sign in**.
+2. `http://your.host/` **redirects** to HTTPS.
+3. A track **plays**, and a file **downloads**.
+4. `https://your.host/media-transfer/health/ready` answers **403**, not `ready`. If not, check the order in the file of the route: the block that closes
+   the service's state has to stand **after** the one that opens the route, because a later `Require` replaces an earlier one.
+5. Signing up a new account ends with an e-mail and a **link that works**.
+6. A few wrong passwords from one address limit only that address. If they limit everybody, correct `[proxy] trusted`.
+7. On a phone the page **can be installed**, and without a network it says so.

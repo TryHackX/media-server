@@ -3,7 +3,7 @@ import { copyText } from "./clipboard";
 import { createDialog } from "./dialog";
 import { el } from "./dom";
 import { field } from "./fields";
-import { formatDateTime } from "./format";
+import { formatDateTime, NO_DOWNLOAD_LIMIT } from "./format";
 import { icon } from "./icons";
 import { t } from "./i18n";
 
@@ -27,7 +27,7 @@ export function openGuestLinkDialog(target: {
     el("option", { text: t("Bez pobierania (tylko odsłuch)"), attrs: { value: "0" } }),
     el("option", { text: t("10 pobrań"), attrs: { value: "10", selected: true } }),
     el("option", { text: t("100 pobrań"), attrs: { value: "100" } }),
-    el("option", { text: t("Bez limitu"), attrs: { value: "10000" } })
+    el("option", { text: t("Bez limitu"), attrs: { value: NO_DOWNLOAD_LIMIT } })
   ) as HTMLSelectElement;
   const address = el("input", { className: "input", attrs: { type: "text", readonly: true, "aria-label": t("Adres linku") } }) as HTMLInputElement;
   const result = el("div", { className: "stack hidden" },
@@ -60,7 +60,8 @@ export function openGuestLinkDialog(target: {
   create.addEventListener("click", () => {
     link = "being made";
     dialog.cross.disabled = true;
-    create.disabled = true;
+    create.disabled = days.disabled = downloads.disabled = true;
+    status.classList.remove("is-error");
     status.textContent = t("Tworzenie…");
     void createGuestLink({
       target_kind: target.kind,
@@ -82,8 +83,9 @@ export function openGuestLinkDialog(target: {
       })
       .catch((error: unknown) => {
         link = "none";
+        status.classList.add("is-error");
         status.textContent = failureText(error, t("Nie udało się utworzyć linku."));
-        create.disabled = false;
+        create.disabled = days.disabled = downloads.disabled = false;
       })
       .finally(() => { dialog.cross.disabled = false; });
   });

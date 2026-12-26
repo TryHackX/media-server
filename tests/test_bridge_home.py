@@ -318,6 +318,39 @@ def test_what_follows_a_film_opens_where_it_was_left(bridge_db, bridge_library, 
     assert answer["suggestions"][0]["item"]["id"] == third and "position_ms" not in answer["suggestions"][0]["item"]
 
 
+def _next(bridge_php, item: int) -> tuple[str | None, list[str]]:
+    answer = bridge_php.run("out((new LibraryBrowser($db))->upNext(identity($db, 'listener'), %d, 24));" % item)
+    return answer["next"] and answer["next"]["item"]["relative_path"], [card["item"]["relative_path"] for card in answer["suggestions"]]
+
+
+def test_the_next_part_of_a_film_does_not_start_by_itself(bridge_db, bridge_library, bridge_php) -> None:
+    toys = ["Toys/Tin Harbour (1995).mkv", "Toys/Tin Harbour 2 (1999).mkv", "Toys/Tin Harbour 3 (2010).mkv", "Toys/Tin Harbour 4 (2019).mkv"]
+    bridge_library.scan("movies", "movies", toys)
+    bridge_db.user("listener")
+    following, offered = _next(bridge_php, bridge_db.item_id(toys[1]))
+    assert following is None and toys[2] in offered
+    # And four films that came are four films, not "4 new episodes".
+    news = _page(bridge_php)["shelves"]["recent_movies"]["cards"]
+    assert sorted(card["item"]["relative_path"] for card in news) == toys and all(card.get("added_count", 1) == 1 for card in news)
+
+
+def test_after_an_episode_comes_another_one_and_not_the_same_again(bridge_db, bridge_library, bridge_php) -> None:
+    files = ["Show/Show S01E01 1080p.mkv", "Show/Show S01E01 720p.mkv", "Show/Show S01E02 cd1.avi", "Show/Show S01E02 cd2.avi", "Show/Show S01E03.mkv"]
+    bridge_library.scan("movies", "movies", files)
+    bridge_db.user("listener")
+    assert [_next(bridge_php, bridge_db.item_id(path))[0] for path in files] == [files[2], files[2], files[3], files[4], None]
+    _work(bridge_db, "Show/%", "Show", episode=True)
+    _play(bridge_db, "listener", files[0])
+    (card,) = _shelf(bridge_php, "random_series")["cards"]
+    assert (card["series"]["start"], card["item"]["relative_path"]) == ("next", files[2])
+    # Somebody who left the first one in the middle is not offered it in its other version either.
+    bridge_db.user("other")
+    _play(bridge_db, "other", files[0], position=EPISODE // 2)
+    _like(bridge_db, "other", files[0])
+    bridge_db.execute("DELETE FROM bridge_cache")
+    assert _titles(_page(bridge_php, "other")["shelves"]["recommended_movies"]) == [files[2]]
+
+
 def test_a_film_taken_up_again_comes_first_at_once(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
     older = _play(bridge_db, "listener", "Dune (2021)/Dune (2021).mkv", position=FILM // 4, ago=5 * 86400)
@@ -327,6 +360,8 @@ def test_a_film_taken_up_again_comes_first_at_once(bridge_db, bridge_library, br
     home = _page(bridge_php)
     assert home["hero"]["key"] == f"item:{older}"
     assert [card["key"] for card in home["shelves"]["continue_movies"]["cards"]] == [f"item:{older}", f"item:{newer}"]
+    # Asked again, the page answers the same but for the time: the browser draws it anew only when something changed.
+    assert {**_page(bridge_php), "generated_at": ""} == {**home, "generated_at": ""}
 
 
 def test_a_guest_account_gets_the_news_and_nothing_personal(bridge_db, bridge_library, bridge_php) -> None:
@@ -395,6 +430,22 @@ def test_next_episodes_follow_what_was_finished(bridge_db, bridge_library, bridg
         "success": True, "hidden": True, "dismissed_count": 1,
     }
     assert _titles(_page(bridge_php)["shelves"]["next_episodes"]) == ["Alien/Aliens (1986).mkv"]
+
+
+def test_a_cartoon_seen_forty_times_leaves_the_other_series_their_place(bridge_db, bridge_library, bridge_php) -> None:
+    """The last forty finished films were one cartoon, and every other series was gone from the page."""
+    cartoon = [f"Bajka/Bajka odc{number:02}.mkv" for number in range(1, 62)]
+    others = [f"{show}/{show} S01E0{number}.mkv" for show in ("Drugi", "Pierwszy", "Trzeci") for number in (1, 2)]
+    ended = [f"Koniec {number}/Koniec S01E01.mkv" for number in range(9)]
+    bridge_library.scan("movies", "movies", [*cartoon, *others, *ended])
+    bridge_db.user("listener")
+    for number, path in enumerate(cartoon[:60]):
+        _play(bridge_db, "listener", path, ago=6000 - number)
+    for path in ended:
+        _play(bridge_db, "listener", path, ago=7000)
+    for number, path in enumerate(others[::2]):
+        _play(bridge_db, "listener", path, ago=8000 + number)
+    assert _titles(_page(bridge_php)["shelves"]["next_episodes"]) == [cartoon[60], *others[1::2]]
 
 
 # -- recently added ------------------------------------------------------------------------------

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tryhackx-media-server"
-version = "1.3.0"
+version = "1.4.0"
 description = "Secure, cross-platform media catalogue and transfer service"
 readme = "README.md"
 license = "MIT"
@@ -13,7 +13,7 @@ license-files = ["LICENSE", "NOTICE.md"]
 requires-python = ">=3.11"
 dependencies = [
   "aiofiles>=23.2,<26",
-  "cryptography>=48.0.1,<51",
+  "cryptography>=48.0.1,<52",
   "mutagen>=1.47,<2",
   "fastapi>=0.110,<1",
   "PyMySQL>=1.1,<2",
@@ -43,11 +43,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"
 markers = ["slow: plays a whole installation; `scripts/check.py --fast` leaves these out"]
-filterwarnings = [
-  "error::DeprecationWarning:media_server",
-  # uvloop's own question, for which Python 3.14 blames whoever called uvloop.
-  "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning",
-]
+filterwarnings = ["error::DeprecationWarning:media_server"]
 
 [tool.ruff]
 target-version = "py311"

@@ -163,11 +163,17 @@ test("time left is said in hours and minutes", () => {
   assert.deepEqual(hoursAndMinutes(7_200_000), { hours: 2, minutes: 0 });
 });
 
-test("an addition is dated in whole days", () => {
-  const now = Date.parse("2026-11-11T20:00:00+00:00");
-  assert.equal(daysSince("2026-11-11T08:00:00+00:00", now), 0);
-  assert.equal(daysSince("2026-11-08T16:31:37+00:00", now), 3);
-  assert.equal(daysSince("2026-11-12T08:00:00+00:00", now), 0);
+test("an addition is dated by the calendar", () => {
+  const at = (month: number, day: number, hour: number, minute = 0): Date => new Date(2026, month - 1, day, hour, minute);
+  const days = (then: Date, now: Date): number | null => daysSince(then.toISOString(), now.getTime());
+  assert.equal(days(at(12, 24, 0, 30), at(12, 24, 8)), 0);
+  assert.equal(days(at(12, 23, 21), at(12, 24, 8)), 1);
+  assert.equal(days(at(12, 22, 23), at(12, 24, 8)), 2);
+  assert.equal(days(at(12, 25, 8), at(12, 24, 8)), 0);
+  // Over the nights when the clocks change.
+  assert.equal(days(at(3, 28, 23), at(3, 30, 1)), 2);
+  assert.equal(days(at(10, 24, 1), at(10, 26, 23)), 2);
+  const now = at(12, 24, 8).getTime();
   assert.equal(daysSince(undefined, now), null);
   assert.equal(daysSince("soon", now), null);
 });
@@ -242,6 +248,8 @@ test("anything the page would draw differently changes the signature", () => {
     ["another draw", (data) => { data.shelves!.random_films!.seed = "day-2"; }],
     ["a dismissal", (data) => { data.dismissed_count = 1; }],
     ["a guest", (data) => { data.can_dismiss = false; }],
+    ["another title", (data) => { data.shelves!.popular!.cards[0]!.item.title = "Poprawiony"; }],
+    ["a picture of its own", (data) => { data.shelves!.popular!.cards[1]!.preview_candidates = [{ id: 77, kind: "video" }]; }],
     ["a favourite", (data) => { data.shelves!.popular!.cards[0]!.item.favorite = true; }],
     ["a new library count", (data) => { data.libraries = [{ kind: "music", item_count: 5, folder_count: 1, film_count: 0, series_count: 0, episode_count: 0, recent_count: 1 }]; }],
     ["another surprise", (data) => { data.surprise = { seed: "other", album: null, film: card(9, "Z") }; }]

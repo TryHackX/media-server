@@ -36,7 +36,7 @@ final class GuestLinks
     private const LISTING_LIMIT = 500;
 
     /** How many links the author's own list shows, newest first. */
-    private const MINE_LIMIT = 50;
+    private const CLOSED_LIMIT = 50;
 
     /** What a visitor is told for every refusal, whatever its reason. */
     private const GONE = 'Ten link wygasł albo nie istnieje.';
@@ -146,13 +146,15 @@ final class GuestLinks
     {
         $count = $this->database->prepare('SELECT COUNT(*) FROM guest_links WHERE created_by = :author');
         $count->execute(['author' => $identity->userId]);
+        // Every link that still opens something, whatever its age: one that cannot be seen cannot be withdrawn.
         $statement = $this->database->prepare(
-            'SELECT id, target_kind, target_id, label, max_downloads, downloads_used,
-                    expires_at, last_used_at, revoked_at, created_at
-               FROM guest_links WHERE created_by = :author
-              ORDER BY created_at DESC LIMIT ' . self::MINE_LIMIT
+            '(SELECT * FROM guest_links WHERE created_by = :author AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP(6)
+               ORDER BY created_at DESC, id DESC LIMIT 1000000)
+             UNION ALL
+             (SELECT * FROM guest_links WHERE created_by = :same_author AND (revoked_at IS NOT NULL OR expires_at <= CURRENT_TIMESTAMP(6))
+               ORDER BY created_at DESC, id DESC LIMIT ' . self::CLOSED_LIMIT . ')'
         );
-        $statement->execute(['author' => $identity->userId]);
+        $statement->execute(['author' => $identity->userId, 'same_author' => $identity->userId]);
         $links = array_map(static fn (array $row): array => [
             'id' => (int) $row['id'],
             'target_kind' => (string) $row['target_kind'],
@@ -165,7 +167,7 @@ final class GuestLinks
             'revoked_at' => $row['revoked_at'] === null ? null : (string) $row['revoked_at'],
             'created_at' => (string) $row['created_at'],
         ], $statement->fetchAll(PDO::FETCH_ASSOC));
-        return ['links' => $links, 'total' => (int) $count->fetchColumn(), 'limit' => self::MINE_LIMIT];
+        return ['links' => $links, 'total' => (int) $count->fetchColumn(), 'limit' => self::CLOSED_LIMIT];
     }
 
     public function countOpen(int $userId): int
@@ -232,6 +234,8 @@ final class GuestLinks
         CatalogTransferGateway $gateway
     ): array {
         [$link, $identity] = $this->resolve($token);
+        // The rights are the author's; the places among those who listen at once are the guests' own.
+        $subject = 'link:' . $link['id'];
         // Asked of the target itself, through the same rules as the listing,
         // rather than looked up in the first page of it: a file past the
         // listing's limit is still part of what was shared.
@@ -258,7 +262,7 @@ final class GuestLinks
                 throw new BridgeAuthorizationException('Ten link nie pozwala na pobieranie.');
             }
             try {
-                return $gateway->file($identity, $mediaItemId, false);
+                return $gateway->file($identity, $mediaItemId, false, $subject);
             } catch (\Throwable $error) {
                 // No token, no download: the claimed slot goes back.
                 $this->database->prepare(
@@ -267,7 +271,7 @@ final class GuestLinks
                 throw $error;
             }
         }
-        $transfer = $gateway->file($identity, $mediaItemId, true);
+        $transfer = $gateway->file($identity, $mediaItemId, true, $subject);
         $this->database->prepare(
             'UPDATE guest_links SET last_used_at = CURRENT_TIMESTAMP(6) WHERE id = :id'
         )->execute(['id' => (int) $link['id']]);
@@ -464,7 +468,7 @@ final class GuestLinks
             return (string) $row['name'];
         }
         $statement = $this->database->prepare(
-            'SELECT md.name, mr.media_kind FROM media_directories md
+            'SELECT md.name, md.relative_path, mr.media_kind FROM media_directories md
                INNER JOIN media_roots mr ON mr.id = md.root_id AND mr.is_enabled = 1
               WHERE md.id = :id AND md.deleted_at IS NULL LIMIT 1'
         );
@@ -472,6 +476,10 @@ final class GuestLinks
         $row = $statement->fetch(PDO::FETCH_ASSOC);
         if (!is_array($row)) {
             throw new CatalogItemNotFoundException('Folder nie istnieje.');
+        }
+        // A link shows what lies in the folder itself, and at the top of a library that is next to nothing.
+        if ($row['relative_path'] === '') {
+            throw new BridgeRequestException('Całej biblioteki nie da się udostępnić linkiem. Wybierz folder albo playlistę.');
         }
         // A root declares itself 'music' or 'movies' (or 'mixed', which no
         // library right covers and which therefore cannot be handed to a guest).

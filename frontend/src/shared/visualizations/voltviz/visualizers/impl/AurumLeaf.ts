@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { beatStrength } from '../lib/audio';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 const TENTACLE_COUNT = 8;
@@ -30,37 +30,42 @@ const BASE_BLOOM_STRENGTH = 0.264;
 const BASE_BLOOM_RADIUS = 0.516;
 const BASE_BLOOM_THRESHOLD = 0.2;
 
+const START_Y = -(BASE_CAPSULE_LENGTH + BASE_CAPSULE_RADIUS * 2) / 2 + 0.5;
+
 const KICK_BLOOM_PEAK = 1.4;
 const KICK_PARTICLE_PEAK = 2.5;
 const KICK_BLOOM_TAU = 0.18;
 const KICK_PARTICLE_TAU = 0.30;
 
-type TentacleBase = {
-  baseX: number;
-  baseZ: number;
-  phaseX: number;
-  phaseY: number;
-  phaseZ: number;
-};
+/**
+ * Fork: where a point of a tentacle is, worked out by the vertex shader. Upstream did it in JavaScript
+ * for 60,000 points in every frame and sent them to the graphics card as 400 buffers.
+ */
+const TENTACLES = `
+  uniform float uPhase, uWave, uWrithe;
+  uniform vec4 uBase[${TENTACLE_COUNT}]; // x, z, phaseX, phaseY
+  uniform float uPhaseZ[${TENTACLE_COUNT}];
 
-type StrandData = {
-  line: THREE.Line;
-  tentacleIndex: number;
-  localOffsetX: number;
-  localOffsetZ: number;
-  microPhase: number;
-};
+  vec3 tentacleAt(int index, float t, float microPhase) {
+    vec4 base = uBase[index];
+    float y = ${(-START_Y).toFixed(4)} * (2.0 * t - 1.0);
+    float phase = uPhase + microPhase * min(t * 5.0, 1.0) * uWave;
+    float curl = y * ${BASE_CURL};
+    vec2 sway = uWrithe * vec2(
+      sin(curl + phase + base.z) + 0.5 * sin(curl * 0.5 - phase * 0.7 + base.w),
+      cos(curl * 0.8 + phase * 1.1 + uPhaseZ[index]) + 0.5 * cos(curl * 0.4 - phase * 0.5 + base.z)
+    );
+    vec2 at = (base.xy + sway) * sin(t * PI);
+    return vec3(at.x, y, at.y);
+  }
 
-type ParticleData = {
-  tentacleIndex: number;
-  t: number;
-  speed: number;
-  angle: number;
-  radiusBase: number;
-  orbitSpeed: number;
-};
+  float groupTaper(float t) {
+    vec2 ends = min(pow(vec2(t, 1.0 - t) * ${BASE_TAPER}, vec2(2.0)), 1.0);
+    return ends.x * ends.y;
+  }
+`;
 
-const AurumLeaf: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const AurumLeaf: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   let bassSmoothed = 0;
   let bloomImpulse = 0;
   let particleImpulse = 0;
@@ -109,30 +114,65 @@ const AurumLeaf: VisualizerFactory = ({ container, width: w, height: h, dpr }) =
   const tmpGlow = new THREE.Color();
 
   // ---- Materials ----
-  const coreLineMaterial = new THREE.LineBasicMaterial({
+  const uniforms = {
+    uPhase: { value: 0 },
+    uWave: { value: BASE_WAVE_SPEED },
+    uWrithe: { value: BASE_WRITHE_AMP },
+    uBase: { value: [] as THREE.Vector4[] },
+    uPhaseZ: { value: [] as number[] },
+    /** How far a particle of speed 1 has come, and how far one has turned. */
+    uWay: { value: 0 },
+    uTurn: { value: 0 },
+  };
+  /** Fork: `material` with its points put where `position` (GLSL) says. */
+  const placed = <M extends THREE.Material>(material: M, declarations: string, position: string): M => {
+    material.onBeforeCompile = shader => {
+      Object.assign(shader.uniforms, uniforms);
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\n${TENTACLES}\n${declarations}`)
+        .replace('#include <begin_vertex>', position);
+    };
+    return material;
+  };
+  /** A strand's point: `position` is (t, offset x, offset z), `strand` (tentacle, phase of its own). */
+  const strand = <M extends THREE.Material>(material: M): M => placed(material, 'attribute vec2 strand;', `
+    vec3 transformed = tentacleAt(int(strand.x), position.x, strand.y);
+    transformed.xz += position.yz * groupTaper(position.x);
+  `);
+
+  const coreLineMaterial = strand(new THREE.LineBasicMaterial({
     color: baseCoreColor.clone(),
     transparent: true,
     opacity: 0.4,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
-  });
+  }));
 
-  const glowLineMaterial = new THREE.LineBasicMaterial({
+  const glowLineMaterial = strand(new THREE.LineBasicMaterial({
     color: baseGlowColor.clone(),
     transparent: true,
     opacity: 0.05,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
-  });
+  }));
 
-  const particleMaterial = new THREE.PointsMaterial({
+  // A particle: `position` is (where it starts, its orbit's radius, its angle), `speeds` (down, round).
+  // It flows down a tentacle, and at the end goes to the top of another.
+  const particleMaterial = placed(new THREE.PointsMaterial({
     color: baseCoreColor.clone(),
     size: BASE_PARTICLE_SIZE,
     transparent: true,
     opacity: 0.9,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
-  });
+  }), 'uniform float uWay, uTurn;\nattribute vec2 speeds;', `
+    float way = position.x - speeds.x * uWay;
+    float t = fract(way);
+    float dice = fract(sin(dot(vec2(float(gl_VertexID), floor(way)), vec2(12.9898, 78.233))) * 43758.5453);
+    float angle = position.z + speeds.y * uTurn;
+    vec3 transformed = tentacleAt(int(dice * ${TENTACLE_COUNT}.0), t, 0.0);
+    transformed.xz += vec2(sin(angle), cos(angle)) * position.y * ${BASE_PARTICLE_ORBIT} * sin(t * PI) * groupTaper(t);
+  `);
 
   // ---- Capsule ----
   const capsuleGeometry = new THREE.CapsuleGeometry(
@@ -159,93 +199,63 @@ const AurumLeaf: VisualizerFactory = ({ container, width: w, height: h, dpr }) =
   masterGroup.add(capsuleMesh);
 
   // ---- Tentacles ----
-  const tentaclesBaseData: TentacleBase[] = [];
-  const linesData: StrandData[] = [];
-  const linesGroup = new THREE.Group();
-  masterGroup.add(linesGroup);
-
-  const createStrand = (tentacleIndex: number, spread: number, material: THREE.LineBasicMaterial) => {
+  const addTentacles = (linesPerTentacle: number, spread: number, material: THREE.LineBasicMaterial) => {
+    const positions: number[] = [];
+    const strands: number[] = [];
+    const index: number[] = [];
+    for (let line = 0; line < TENTACLE_COUNT * linesPerTentacle; line++) {
+      const tentacle = Math.floor(line / linesPerTentacle);
+      const localOffsetX = (Math.random() - 0.5) * spread;
+      const localOffsetZ = (Math.random() - 0.5) * spread;
+      const microPhase = Math.random() * 0.5;
+      for (let i = 0; i < POINTS_PER_LINE; i++) {
+        if (i > 0) index.push(strands.length / 2 - 1, strands.length / 2);
+        positions.push(i / (POINTS_PER_LINE - 1), localOffsetX, localOffsetZ);
+        strands.push(tentacle, microPhase);
+      }
+    }
     const geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(POINTS_PER_LINE * 3);
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const line = new THREE.Line(geometry, material);
-    linesGroup.add(line);
-    linesData.push({
-      line,
-      tentacleIndex,
-      localOffsetX: (Math.random() - 0.5) * spread,
-      localOffsetZ: (Math.random() - 0.5) * spread,
-      microPhase: Math.random() * 0.5,
-    });
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('strand', new THREE.Float32BufferAttribute(strands, 2));
+    geometry.setIndex(index);
+    const lines = new THREE.LineSegments(geometry, material);
+    lines.frustumCulled = false;
+    masterGroup.add(lines);
+    return geometry;
   };
 
   for (let r = 0; r < TENTACLE_COUNT; r++) {
-    tentaclesBaseData.push({
-      baseX: (Math.random() - 0.5) * BASE_GROUP_SPACING,
-      baseZ: (Math.random() - 0.5) * BASE_GROUP_SPACING,
-      phaseX: Math.random() * Math.PI * 2,
-      phaseY: Math.random() * Math.PI * 2,
-      phaseZ: Math.random() * Math.PI * 2,
-    });
-    for (let c = 0; c < CORE_LINES_PER_TENTACLE; c++) createStrand(r, 0.2, coreLineMaterial);
-    for (let l = 0; l < GLOW_LINES_PER_TENTACLE; l++) createStrand(r, BASE_SPREAD, glowLineMaterial);
+    uniforms.uBase.value.push(new THREE.Vector4(
+      (Math.random() - 0.5) * BASE_GROUP_SPACING,
+      (Math.random() - 0.5) * BASE_GROUP_SPACING,
+      Math.random() * Math.PI * 2,
+      Math.random() * Math.PI * 2,
+    ));
+    uniforms.uPhaseZ.value.push(Math.random() * Math.PI * 2);
   }
+  const lineGeometries = [
+    addTentacles(CORE_LINES_PER_TENTACLE, 0.2, coreLineMaterial),
+    addTentacles(GLOW_LINES_PER_TENTACLE, BASE_SPREAD, glowLineMaterial),
+  ];
 
   // ---- Particles ----
-  const particlesData: ParticleData[] = [];
   const particleGeometry = new THREE.BufferGeometry();
   const particlePositions = new Float32Array(PARTICLE_COUNT * 3);
+  const particleSpeeds = new Float32Array(PARTICLE_COUNT * 2);
   for (let i = 0; i < PARTICLE_COUNT; i++) {
-    particlesData.push({
-      tentacleIndex: Math.floor(Math.random() * TENTACLE_COUNT),
-      t: Math.random(),
-      speed: (Math.random() * 0.8 + 0.2) * 0.002,
-      angle: Math.random() * Math.PI * 2,
-      radiusBase: Math.random(),
-      orbitSpeed: (Math.random() - 0.5) * 2.0,
-    });
+    particlePositions.set([Math.random(), Math.random(), Math.random() * Math.PI * 2], i * 3);
+    particleSpeeds.set([(Math.random() * 0.8 + 0.2) * 0.002, (Math.random() - 0.5) * 2.0], i * 2);
   }
   particleGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+  particleGeometry.setAttribute('speeds', new THREE.BufferAttribute(particleSpeeds, 2));
   const particles = new THREE.Points(particleGeometry, particleMaterial);
+  particles.frustumCulled = false;
   masterGroup.add(particles);
-
-  // ---- Tentacle position helper ----
-  const totalHeight = BASE_CAPSULE_LENGTH + BASE_CAPSULE_RADIUS * 2;
-  const startY = -totalHeight / 2 + 0.5;
-  const endY = totalHeight / 2 - 0.5;
-  const lineLength = endY - startY;
-
-  const getTentaclePosition = (
-    tentacleIndex: number,
-    t: number,
-    time: number,
-    microPhase: number,
-    writheAmp: number,
-    waveSpeed: number,
-    out: { x: number; y: number; z: number },
-  ) => {
-    const base = tentaclesBaseData[tentacleIndex];
-    const y = startY + t * lineLength;
-    const activePhase = microPhase * Math.min(t * 5.0, 1.0);
-    const timePhase = (time + activePhase) * waveSpeed;
-    const curl = y * BASE_CURL;
-    const yEnvelope = Math.sin(t * Math.PI);
-
-    const xOffset =
-      Math.sin(curl + timePhase + base.phaseX) * writheAmp +
-      Math.sin(curl * 0.5 - timePhase * 0.7 + base.phaseY) * (writheAmp * 0.5);
-    const zOffset =
-      Math.cos(curl * 0.8 + timePhase * 1.1 + base.phaseZ) * writheAmp +
-      Math.cos(curl * 0.4 - timePhase * 0.5 + base.phaseX) * (writheAmp * 0.5);
-
-    out.x = (base.baseX + xOffset) * yEnvelope;
-    out.y = y;
-    out.z = (base.baseZ + zOffset) * yEnvelope;
-  };
 
   // ---- Animation loop ----
   let elapsed = 0;
-  const posOut = { x: 0, y: 0, z: 0 };
+
+  await compiled(renderer, scene, camera, composer);
 
   return {
     resize(width, height, d) {
@@ -303,66 +313,20 @@ const AurumLeaf: VisualizerFactory = ({ container, width: w, height: h, dpr }) =
       masterGroup.scale.setScalar(s.scale);
       masterGroup.rotation.y += dt * 0.14;
 
-      // --- Update lines ---
-      for (let d = 0; d < linesData.length; d++) {
-        const data = linesData[d];
-        const positions = (data.line.geometry.attributes.position as THREE.BufferAttribute).array as Float32Array;
-        for (let i = 0; i < POINTS_PER_LINE; i++) {
-          const t = i / (POINTS_PER_LINE - 1);
-          getTentaclePosition(
-            data.tentacleIndex,
-            t,
-            elapsed,
-            data.microPhase,
-            effectiveWriteAmp,
-            effectiveWaveSpeed,
-            posOut,
-          );
-          const bottomTaper = Math.min(Math.pow(t * BASE_TAPER, 2.0), 1.0);
-          const topTaper = Math.min(Math.pow((1.0 - t) * BASE_TAPER, 2.0), 1.0);
-          const groupTaper = bottomTaper * topTaper;
-          positions[i * 3] = posOut.x + data.localOffsetX * groupTaper;
-          positions[i * 3 + 1] = posOut.y;
-          positions[i * 3 + 2] = posOut.z + data.localOffsetZ * groupTaper;
-        }
-        data.line.geometry.attributes.position.needsUpdate = true;
-      }
-
-      // --- Update particles ---
-      for (let i = 0; i < PARTICLE_COUNT; i++) {
-        const p = particlesData[i];
-        p.t -= p.speed * effectiveParticleSpeed;
-        if (p.t < 0.0) {
-          p.t = 1.0;
-          p.tentacleIndex = Math.floor(Math.random() * TENTACLE_COUNT);
-        }
-        getTentaclePosition(
-          p.tentacleIndex,
-          p.t,
-          elapsed,
-          0,
-          effectiveWriteAmp,
-          effectiveWaveSpeed,
-          posOut,
-        );
-        p.angle += p.orbitSpeed * 0.02;
-        const bottomTaper = Math.min(Math.pow(p.t * BASE_TAPER, 2.0), 1.0);
-        const topTaper = Math.min(Math.pow((1.0 - p.t) * BASE_TAPER, 2.0), 1.0);
-        const groupTaper = bottomTaper * topTaper;
-        const yEnvelope = Math.sin(p.t * Math.PI);
-        const currentRadius = p.radiusBase * BASE_PARTICLE_ORBIT * yEnvelope * groupTaper;
-        particlePositions[i * 3] = posOut.x + Math.sin(p.angle) * currentRadius;
-        particlePositions[i * 3 + 1] = posOut.y;
-        particlePositions[i * 3 + 2] = posOut.z + Math.cos(p.angle) * currentRadius;
-      }
-      particleGeometry.attributes.position.needsUpdate = true;
+      // --- Move the tentacles and the particles ---
+      // Whole turns of every sine in the shader, so that hours do not wear its precision off.
+      uniforms.uPhase.value = (elapsed * effectiveWaveSpeed) % (Math.PI * 20);
+      uniforms.uWave.value = effectiveWaveSpeed;
+      uniforms.uWrithe.value = effectiveWriteAmp;
+      uniforms.uWay.value += effectiveParticleSpeed;
+      uniforms.uTurn.value += 0.02;
 
       composer.render();
     },
     dispose() {
       capsuleGeometry.dispose();
       capsuleMaterial.dispose();
-      for (const data of linesData) data.line.geometry.dispose();
+      for (const geometry of lineGeometries) geometry.dispose();
       coreLineMaterial.dispose();
       glowLineMaterial.dispose();
       particleGeometry.dispose();

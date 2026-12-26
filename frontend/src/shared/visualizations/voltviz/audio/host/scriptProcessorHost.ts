@@ -5,6 +5,7 @@
  * ScriptProcessorNode delivers every sample, so the analysis is identical, only on the
  * main thread.
  */
+import { giveProcessor, takeProcessor } from '../../../analysers';
 import type { StyleId } from '../core/styles';
 import { AnalysisCore } from './analysisCore';
 import type { EngineToHost, HostToEngine } from './protocol';
@@ -17,7 +18,7 @@ export interface AnalysisHost {
 }
 
 export function createScriptProcessorHost(ctx: AudioContext, neural: boolean, style: StyleId, onMessage: (m: HostToEngine) => void): AnalysisHost {
-  const node = ctx.createScriptProcessor(1024, 2, 1);
+  const node = takeProcessor(ctx); // Fork: used again, see ../../../analysers
   const sink = ctx.createGain();
   sink.gain.value = 0;
   node.connect(sink).connect(ctx.destination); // must be pulled to run
@@ -33,8 +34,7 @@ export function createScriptProcessorHost(ctx: AudioContext, neural: boolean, st
     input: node,
     send: m => core.onMessage(m),
     dispose: () => {
-      node.onaudioprocess = null;
-      node.disconnect();
+      giveProcessor(node);
       sink.disconnect();
     },
   };

@@ -1,6 +1,7 @@
 import { formatCount } from "../format";
 import { t } from "../i18n";
 import { showToast } from "../toast";
+import { pixelRatio } from "./adaptive";
 import { asStereo, atRate, decimate, rateFactor, scaledFftSize, stereoBytes, stereoTap, type StereoTap } from "./audio-rate";
 import { AUTO, NothingToPlay, PresetChoice } from "./choice";
 import { failedPresets, type FailedPresets } from "./failed-presets";
@@ -46,13 +47,6 @@ type PresetMap = Record<string, object>;
 /** Seconds a preset plays in auto mode, and seconds two presets blend. */
 const AUTO_SECONDS = 24;
 const BLEND_SECONDS = 2.7;
-/**
- * A sharper picture costs fill rate and memory: butterchurn keeps half a dozen
- * full-size textures, so the internal picture is capped at 1440p — the device's
- * pixel ratio up to 2 below that.
- */
-const MAX_PIXEL_RATIO = 2;
-const MAX_PIXELS = 2560 * 1440;
 /** How long a picture may stay black while music plays before auto mode moves on. */
 const DARK_SECONDS = 5;
 
@@ -570,11 +564,7 @@ async function openMilkdrop(
       watchForDark(time);
     },
     resize(width: number, height: number): void {
-      const ratio = Math.min(
-        MAX_PIXEL_RATIO,
-        window.devicePixelRatio || 1,
-        Math.sqrt(MAX_PIXELS / Math.max(1, width * height))
-      );
+      const ratio = pixelRatio(width, height);
       const key = `${width}x${height}@${ratio.toFixed(3)}`;
       if (key === size) return;
       size = key;

@@ -19,13 +19,13 @@ namespace TryHackX\Media\Integration;
 final class PlaylistParser
 {
     /** Largest upload accepted, before any of it is parsed. */
-    public const MAX_BYTES = 2 * 1024 * 1024;
+    public const MAX_BYTES = 20 * 1024 * 1024;
 
-    /** Most entries read out of one file; the rest is reported, never silently cut. */
-    public const MAX_ENTRIES = 5000;
+    /** Most entries written into one file, and read out of one; the rest is reported, never silently cut. */
+    public const MAX_ENTRIES = 50000;
 
     /** Our own export writes this in front of an item id. */
-    private const ITEM_PREFIX = 'tryhackx:item:';
+    public const ITEM_PREFIX = 'tryhackx:item:';
 
     /**
      * Entries from whatever this file turns out to be.
@@ -41,11 +41,11 @@ final class PlaylistParser
             throw new BridgeRequestException('Plik jest pusty.');
         }
         if (strlen($body) > self::MAX_BYTES) {
-            throw new BridgeRequestException('Plik jest zbyt duży (limit 2 MB).');
+            throw new BridgeRequestException('Plik jest zbyt duży (limit 20 MB).');
         }
         // A UTF-8 BOM is what our own CSV export writes for Excel's sake, and
         // left in place it becomes part of the first column's name.
-        $body = preg_replace('/^\xEF\xBB\xBF/', '', $body) ?? $body;
+        $body = str_starts_with($body, "\xEF\xBB\xBF") ? substr($body, 3) : $body;
         if (!mb_check_encoding($body, 'UTF-8')) {
             // Windows playlists are routinely CP-1250 around here.
             $body = self::fromWindows1250($body);
@@ -58,10 +58,8 @@ final class PlaylistParser
         if (str_starts_with($head, '{')) {
             return self::parseJsonRatings($body);
         }
-        if (self::looksLikeCsv($head)) {
-            return self::parseCsvRatings($body);
-        }
-        return self::parseM3u($body);
+        $separator = self::csvSeparator($head);
+        return $separator === null ? self::parseM3u($body) : self::parseCsvRatings($body, $separator);
     }
 
     /**
@@ -95,12 +93,25 @@ final class PlaylistParser
         throw new BridgeRequestException('Nie udało się odczytać kodowania pliku.');
     }
 
-    private static function looksLikeCsv(string $head): bool
+    /** What stands between the columns of a ratings file, or null when its first line names none of them: a spreadsheet saves with the separator of its own country. */
+    private static function csvSeparator(string $head): ?string
     {
-        $firstLine = strtok($head, "\r\n");
-        return is_string($firstLine)
-            && str_contains($firstLine, ',')
-            && (stripos($firstLine, 'media_item_id') !== false || stripos($firstLine, 'rating') !== false);
+        foreach ([';', ',', "\t"] as $separator) {
+            $columns = self::csvColumns(str_getcsv((string) strtok($head, "\r\n"), $separator, '"', ''));
+            if (count($columns) > 1 && (isset($columns['media_item_id']) || isset($columns['rating']))) {
+                return $separator;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param array<int, string|null> $header
+     * @return array<string, int> which column carries which name
+     */
+    private static function csvColumns(array $header): array
+    {
+        return array_flip(array_map(static fn (?string $name): string => strtolower(trim((string) $name)), $header));
     }
 
     /**
@@ -117,9 +128,11 @@ final class PlaylistParser
         $entries = [];
         $label = '';
         $fingerprint = null;
+        $source = null;
         $truncated = false;
-        foreach (preg_split('/\r\n|\r|\n/', $body) ?: [] as $line) {
-            $line = trim($line);
+        for ($at = 0, $length = strlen($body); $at < $length; $at = $end + 1) {
+            $end = $at + strcspn($body, "\r\n", $at);
+            $line = trim(substr($body, $at, $end - $at));
             if ($line === '') {
                 continue;
             }
@@ -128,8 +141,9 @@ final class PlaylistParser
                     $comma = strpos($line, ',');
                     $label = $comma === false ? '' : trim(substr($line, $comma + 1));
                 } elseif (stripos($line, '#TRYHACKX-FINGERPRINT:') === 0) {
-                    $value = strtolower(trim(substr($line, strlen('#TRYHACKX-FINGERPRINT:'))));
-                    $fingerprint = preg_match('/^[0-9a-f]{32}$/D', $value) === 1 ? $value : null;
+                    $fingerprint = self::cleanFingerprint(substr($line, strlen('#TRYHACKX-FINGERPRINT:')));
+                } elseif (stripos($line, '#TRYHACKX-SOURCE:') === 0) {
+                    $source = trim(substr($line, strlen('#TRYHACKX-SOURCE:')));
                 }
                 continue;
             }
@@ -137,7 +151,7 @@ final class PlaylistParser
                 $truncated = true;
                 break;
             }
-            $entries[] = self::entry($line, $label, $fingerprint);
+            $entries[] = self::entry($line, $label, $fingerprint, $source);
             $label = '';
             $fingerprint = null;
         }
@@ -157,44 +171,65 @@ final class PlaylistParser
     private static function parseXspf(string $body): array
     {
         $previous = libxml_use_internal_errors(true);
-        // LIBXML_NONET refuses every network fetch. Note what is *not* here:
-        // LIBXML_NOENT (which would substitute entities, the actual XXE foot-gun)
-        // and LIBXML_DTDLOAD. Both are off by default and must stay off — an
-        // uploaded XML file the server parses is the textbook place to smuggle
-        // an entity that reads a file off disk.
-        $document = simplexml_load_string($body, 'SimpleXMLElement', LIBXML_NONET);
-        libxml_clear_errors();
-        libxml_use_internal_errors($previous);
-        if ($document === false) {
-            throw new BridgeRequestException('Nie udało się odczytać pliku XSPF.');
-        }
-
-        $entries = [];
-        $truncated = false;
-        foreach ($document->xpath('//*[local-name()="track"]') ?: [] as $track) {
-            if (count($entries) >= self::MAX_ENTRIES) {
-                $truncated = true;
-                break;
-            }
-            $child = static function (string $name) use ($track): string {
-                $found = $track->xpath('./*[local-name()="' . $name . '"]');
-                return is_array($found) && $found !== [] ? trim((string) $found[0]) : '';
-            };
-            $fingerprint = null;
-            foreach ($track->xpath('./*[local-name()="meta"]') ?: [] as $meta) {
-                if ((string) ($meta['rel'] ?? '') === 'urn:tryhackx:fingerprint') {
-                    $value = strtolower(trim((string) $meta));
-                    $fingerprint = preg_match('/^[0-9a-f]{32}$/D', $value) === 1 ? $value : null;
+        try {
+            // LIBXML_NONET refuses every network fetch. Note what is *not* here:
+            // LIBXML_NOENT (which would substitute entities, the actual XXE foot-gun)
+            // and LIBXML_DTDLOAD. Both are off by default and must stay off.
+            $reader = \XMLReader::XML($body, null, LIBXML_NONET);
+            $entries = [];
+            $truncated = false;
+            $source = null;
+            while ($reader->read()) {
+                // A playlist has no use for a document type, and that is where entities would be declared.
+                if ($reader->nodeType === \XMLReader::DOC_TYPE) {
+                    throw new BridgeRequestException('Nie udało się odczytać pliku XSPF.');
                 }
+                if ($reader->nodeType !== \XMLReader::ELEMENT) {
+                    continue;
+                }
+                if ($reader->localName === 'meta' && $reader->getAttribute('rel') === 'urn:tryhackx:source') {
+                    $source = trim($reader->readString());
+                }
+                if ($reader->localName !== 'track') {
+                    continue;
+                }
+                if (count($entries) >= self::MAX_ENTRIES) {
+                    $truncated = true;
+                    break;
+                }
+                $entry = self::xspfTrack($reader->expand(), $source);
+                if ($entry !== null) {
+                    $entries[] = $entry;
+                }
+                $reader->next();
             }
-            $reference = $child('identifier') !== '' ? $child('identifier') : $child('location');
-            $title = trim($child('creator') . ' - ' . $child('title'), ' -');
-            if ($reference === '' && $title === '' && $fingerprint === null) {
-                continue;
+            if (!$truncated && libxml_get_last_error() !== false) {
+                throw new BridgeRequestException('Nie udało się odczytać pliku XSPF.');
             }
-            $entries[] = self::entry($reference, $title, $fingerprint);
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
         }
         return ['kind' => 'playlist', 'entries' => $entries, 'truncated' => $truncated];
+    }
+
+    /** @return array<string, mixed>|null null for a track that says nothing */
+    private static function xspfTrack(\DOMNode|false $track, ?string $source): ?array
+    {
+        $said = ['identifier' => '', 'location' => '', 'title' => '', 'creator' => ''];
+        $fingerprint = null;
+        foreach ($track === false ? [] : $track->childNodes as $node) {
+            $value = trim($node->textContent);
+            if ($node->localName === 'meta' && $node->attributes?->getNamedItem('rel')?->nodeValue === 'urn:tryhackx:fingerprint') {
+                $fingerprint = self::cleanFingerprint($value);
+            } elseif (($said[$node->localName ?? ''] ?? null) === '') {
+                $said[$node->localName] = $value;
+            }
+        }
+        // An identifier may be any address a program made up for the recording; the file is what `location` names.
+        $reference = stripos($said['identifier'], self::ITEM_PREFIX) === 0 || $said['location'] === '' ? $said['identifier'] : $said['location'];
+        $title = trim($said['creator'] . ' - ' . $said['title'], ' -');
+        return $reference === '' && $title === '' && $fingerprint === null ? null : self::entry($reference, $title, $fingerprint, $source);
     }
 
     /**
@@ -206,7 +241,7 @@ final class PlaylistParser
      *
      * @return array{kind:string,entries:list<array<string,mixed>>,truncated:bool}
      */
-    private static function parseCsvRatings(string $body): array
+    private static function parseCsvRatings(string $body, string $separator): array
     {
         $handle = fopen('php://temp', 'r+');
         if ($handle === false) {
@@ -219,15 +254,7 @@ final class PlaylistParser
         // relying on the default because it is about to change, and the empty
         // string is the standards-correct value — real CSV has no escape
         // character, so a backslash in a title is a backslash.
-        $header = fgetcsv($handle, 0, ',', '"', '');
-        if (!is_array($header)) {
-            fclose($handle);
-            throw new BridgeRequestException('Plik CSV nie ma nagłówka.');
-        }
-        $column = [];
-        foreach ($header as $index => $name) {
-            $column[strtolower(trim((string) $name))] = $index;
-        }
+        $column = self::csvColumns(fgetcsv($handle, 0, $separator, '"', '') ?: []);
         $field = static function (array $row, string $name) use ($column): string {
             $index = $column[$name] ?? null;
             $value = $index === null ? '' : trim((string) ($row[$index] ?? ''));
@@ -239,7 +266,7 @@ final class PlaylistParser
 
         $entries = [];
         $truncated = false;
-        while (($row = fgetcsv($handle, 0, ',', '"', '')) !== false) {
+        while (($row = fgetcsv($handle, 0, $separator, '"', '')) !== false) {
             if (!is_array($row) || $row === [null]) {
                 continue;
             }
@@ -251,7 +278,8 @@ final class PlaylistParser
             $entry = self::entry(
                 $field($row, 'media_item_id') !== '' ? self::ITEM_PREFIX . $field($row, 'media_item_id') : '',
                 $label !== '' ? $label : $field($row, 'title'),
-                self::cleanFingerprint($field($row, 'fingerprint'))
+                self::cleanFingerprint($field($row, 'fingerprint')),
+                $field($row, 'source')
             );
             $entry['rating'] = self::cleanRating($field($row, 'rating'));
             $entry['favorite'] = in_array(strtolower($field($row, 'favorite')), ['1', 'true', 'yes', 'tak'], true);
@@ -293,9 +321,10 @@ final class PlaylistParser
             $entry = self::entry(
                 isset($row['media_item_id']) ? self::ITEM_PREFIX . (int) $row['media_item_id'] : '',
                 $label,
-                self::cleanFingerprint((string) ($row['fingerprint'] ?? ''))
+                self::cleanFingerprint((string) ($row['fingerprint'] ?? '')),
+                is_string($document['source'] ?? null) ? $document['source'] : null
             );
-            $entry['rating'] = $row['rating'] === null ? null : self::cleanRating((string) $row['rating']);
+            $entry['rating'] = self::cleanRating((string) ($row['rating'] ?? ''));
             $entry['favorite'] = ($row['favorite'] ?? false) === true;
             if ($entry['rating'] === null && !$entry['favorite']) {
                 continue;
@@ -306,39 +335,52 @@ final class PlaylistParser
     }
 
     /**
-     * One entry, reduced to the three things matching can use.
+     * One entry, reduced to what matching can use.
      *
-     * `file_name` is the last segment of whatever the reference was, because a
-     * foreign playlist's path is useless as a path here — the library it points
-     * into is somebody else's — and the name is the only part that travels.
+     * An item's number says something only together with the `source` it was
+     * written in, and of a foreign playlist's path only the name travels: the
+     * library it points into is somebody else's.
      *
      * @return array<string, mixed>
      */
-    private static function entry(string $reference, string $label, ?string $fingerprint): array
+    private static function entry(string $reference, string $label, ?string $fingerprint, ?string $source): array
     {
         $reference = trim($reference);
         $itemId = null;
+        $names = [];
         if (stripos($reference, self::ITEM_PREFIX) === 0) {
             $digits = substr($reference, strlen(self::ITEM_PREFIX));
             $itemId = ctype_digit($digits) ? (int) $digits : null;
-        }
-        $fileName = '';
-        if ($itemId === null && $reference !== '') {
-            $normalised = str_replace('\\', '/', $reference);
-            $normalised = explode('?', $normalised)[0];
-            // A percent-encoded Latin-1 name (`Caf%E9.mp3`) decodes to bytes that are
-            // not UTF-8, and the database refuses them on insert; scrubbing keeps
-            // the rest of the name instead of failing the whole import.
-            $fileName = mb_scrub(rawurldecode((string) substr(strrchr('/' . $normalised, '/') ?: '', 1)), 'UTF-8');
+        } elseif ($reference !== '') {
+            $names = self::fileNames($reference);
         }
         return [
-            'label' => mb_substr($label !== '' ? $label : ($fileName !== '' ? $fileName : $reference), 0, 512),
+            'label' => mb_substr($label !== '' ? $label : ($names === [] ? $reference : $names[count($names) - 1]), 0, 512),
             'item_id' => $itemId,
-            'file_name' => $fileName,
+            'source' => $source,
+            'file_names' => $names,
             'fingerprint' => $fingerprint,
             'rating' => null,
             'favorite' => false,
         ];
+    }
+
+    /**
+     * What the file may be called, likeliest first. An address is encoded and may carry a query; in a path a "?" and
+     * a "%" are letters like any other, though some programs encode those too.
+     *
+     * @return list<string>
+     */
+    private static function fileNames(string $reference): array
+    {
+        $address = preg_match('#^[a-z][a-z0-9+.-]+://#i', $reference) === 1;
+        $path = str_replace('\\', '/', $address ? substr($reference, 0, strcspn($reference, '?#')) : $reference);
+        $name = substr((string) strrchr('/' . $path, '/'), 1);
+        // A percent-encoded Latin-1 name (`Caf%E9.mp3`) decodes to bytes that are
+        // not UTF-8, and the database refuses them on insert; scrubbing keeps
+        // the rest of the name instead of failing the whole import.
+        $decoded = mb_scrub(rawurldecode($name), 'UTF-8');
+        return array_values(array_unique(array_filter($address ? [$decoded] : [$name, $decoded], static fn (string $name): bool => $name !== '')));
     }
 
     private static function cleanFingerprint(string $value): ?string

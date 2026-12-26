@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import datetime
 import os
+import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pymysql
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from media_server.config import (
     AppConfig,
@@ -37,13 +44,42 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Whatever plays a whole stand-in Debian machine takes seconds a test: `-m "not slow"` leaves it out."""
     for item in items:
         if "site" in getattr(item, "fixturenames", ()) and not config.getoption("--browser"):
             item.add_marker(pytest.mark.skip(reason="prawdziwa przeglądarka tylko z --browser"))
-        code = getattr(getattr(item, "function", None), "__code__", None)
-        if "lifecycle" in getattr(item, "fixturenames", ()) or (code is not None and "Machine" in code.co_names):
-            item.add_marker(pytest.mark.slow)
+
+
+@pytest.fixture(scope="session")
+def origin_certificate() -> str:
+    """A certificate of a home server, as both installers make it."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "origin")])
+    start = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number()).not_valid_before(start)
+        .not_valid_after(start + datetime.timedelta(days=3650)).sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+
+@pytest.fixture(scope="module")
+def ffmpeg(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Path]:
+    """Makes a small real film; the options are FFmpeg's own, between a picture, a sound and the name of the file."""
+    program = shutil.which("ffmpeg")
+    if program is None:
+        pytest.skip("FFmpeg nie jest dostępny w PATH")
+    folder = tmp_path_factory.mktemp("films")
+    cover = folder / "cover.jpg"
+    subprocess.run([program, "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", str(cover)], check=True)
+
+    def make(name: str, *options: str) -> Path:
+        film = folder / name
+        subprocess.run([program, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=128x72:r=10:d=2", "-f", "lavfi", "-i", "sine=d=2", "-i", str(cover),
+                        *options, str(film)], check=True, capture_output=True)
+        return film
+
+    return make
 
 
 @pytest.fixture
@@ -52,9 +88,7 @@ def transfer_key() -> bytes:
 
 
 # -- MySQL-backed bridge tests (tests/test_bridge_*.py, see tests/bridge_harness.py) --------------
-#
-# Session-scoped and lazy: nothing here runs unless a test asks for it, and every piece
-# skips when PHP, MySQL or the test database is missing.
+# Lazy: every piece skips when PHP, MySQL or the test database is missing.
 
 
 @pytest.fixture(scope="session")

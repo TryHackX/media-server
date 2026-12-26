@@ -82,17 +82,18 @@ function blueNoise(size: number, seed: number): Pixels {
   const next = random(seed);
   const data = new Uint8Array(size * size * 4);
   const plane = new Float32Array(size * size);
+  const across = new Float32Array(size * size);
   const blurred = new Float32Array(size * size);
   for (let channel = 0; channel < 4; channel += 1) {
     for (let index = 0; index < plane.length; index += 1) plane[index] = next();
+    // The mean of the 3 × 3 pixels around, which tile: three across, then three down.
     for (let y = 0; y < size; y += 1) {
-      for (let x = 0; x < size; x += 1) {
-        let sum = 0;
-        for (let dy = -1; dy <= 1; dy += 1) {
-          for (let dx = -1; dx <= 1; dx += 1) sum += plane[((y + dy + size) % size) * size + ((x + dx + size) % size)]!;
-        }
-        blurred[y * size + x] = sum / 9;
-      }
+      const row = y * size;
+      for (let x = 0; x < size; x += 1) across[row + x] = plane[row + (x + size - 1) % size]! + plane[row + x]! + plane[row + (x + 1) % size]!;
+    }
+    for (let y = 0; y < size; y += 1) {
+      const [row, above, below] = [y * size, ((y + size - 1) % size) * size, ((y + 1) % size) * size];
+      for (let x = 0; x < size; x += 1) blurred[row + x] = (across[above + x]! + across[row + x]! + across[below + x]!) / 9;
     }
     for (let index = 0; index < plane.length; index += 1) {
       const value = 0.5 + (plane[index]! - blurred[index]!) * 1.6;
@@ -159,7 +160,7 @@ function fbm(size: number, seed: number, octaves: number, base: number): Float32
 
 /** A stand-in for one of Shadertoy's photographs: coloured noise, or a starfield for "Stars". */
 function photograph(name: string): Pixels {
-  const size = Math.min(512, sizeOf(name, 512));
+  const size = Math.min(256, sizeOf(name, 256));
   const seed = seedOf(name);
   const data = new Uint8Array(size * size * 4);
   if (/star/i.test(name)) {
@@ -193,7 +194,8 @@ export function isShadertoyTexture(name: string): boolean {
 function procedural(name: string): Pixels {
   const seed = seedOf(name);
   if (/bayer/i.test(name)) return bayer();
-  if (/blue noise/i.test(name)) return blueNoise(sizeOf(name, 1024), seed);
+  // Smaller than Shadertoy's: it tiles, and is there to break up banding.
+  if (/blue noise/i.test(name)) return blueNoise(Math.min(256, sizeOf(name, 256)), seed);
   if (/gray noise|grey noise/i.test(name)) return grayNoise(sizeOf(name, 256), seed);
   if (/noise/i.test(name)) return rgbaNoise(sizeOf(name, 256), seed);
   return photograph(name);

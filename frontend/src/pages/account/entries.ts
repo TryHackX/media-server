@@ -73,12 +73,12 @@ export function accountEntriesPanel(
     el("option", { text: t("Losowo"), attrs: { value: "random" } })
   );
   let page = 0;
-  let loading = false;
+  let asked = 0;
   let randomSeed = randomId();
 
+  /** The latest wish wins: another order chosen while a list is on its way is the one that is shown. */
   const load = async (reset = false): Promise<void> => {
-    if (loading) return;
-    loading = true;
+    const request = ++asked;
     more.disabled = true;
     if (reset) {
       if (sort.value === "random") randomSeed = randomId();
@@ -87,6 +87,7 @@ export function accountEntriesPanel(
     }
     try {
       const response = await getAccountEntries(section, kind, sort.value as AccountEntrySort, page + 1, limit, username, randomSeed);
+      if (request !== asked) return;
       if (page === 0) list.replaceChildren();
       for (const entry of response.items) list.append(entryRow(entry, ownProfile));
       page = response.page;
@@ -95,12 +96,12 @@ export function accountEntriesPanel(
         list.replaceChildren(el("p", { className: "empty-copy", text: emptyText }));
       }
     } catch (error) {
+      if (request !== asked) return;
       const reason = failureText(error, t("Nie udało się pobrać tej listy."));
       if (page === 0) list.replaceChildren(el("p", { className: "empty-copy", text: reason }));
       else showToast(reason, "error");
     } finally {
-      loading = false;
-      more.disabled = false;
+      if (request === asked) more.disabled = false;
     }
   };
 

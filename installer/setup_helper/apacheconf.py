@@ -1,25 +1,8 @@
 """Apache configuration for a WampServer installation: generated, edited and undone as text.
 
-Three files are involved, and each is treated differently on purpose:
-
-* **Our own file** in WAMP's ``alias`` directory. It is generated whole from
-  ``deploy/apache/media-next-stage-wamp.conf.example`` — the one description of how
-  the application is served that the project keeps current and tests — with the
-  access rules, the service port and, for the two public shapes, an HTTPS virtual
-  host filled in. Nothing is typed twice, so a route closed in the example is
-  closed in every generated file.
-* **``httpd-vhosts.conf``**. The application stands at ``/``, and that is the
-  ``DocumentRoot`` of WAMP's own ``localhost`` host; an ``Alias "/"`` would bury
-  every other alias on the server. One line is changed, the previous value is
-  kept beside it, and ``restore_document_root`` puts it back.
-* **``httpd.conf``**. Modules that ship switched off are switched on by removing
-  the comment sign of their own ``LoadModule`` line. Nothing is added or reordered.
-
-Every function here takes text and returns text. Reading, backing up, writing,
-``httpd -t`` and the rollback are the wizard's job, which is also what makes a
-dry run honest: it calls the same functions and writes nothing.
-
-Standard library only.
+Our own file in WAMP's ``alias`` directory is made whole from ``deploy/apache/media-next-stage-wamp.conf.example``.
+In ``httpd-vhosts.conf`` one line is changed and its previous value kept beside it; in ``httpd.conf`` modules are switched on.
+Every function takes text and returns text: reading, backing up, writing and the rollback are the wizard's.
 """
 from __future__ import annotations
 
@@ -33,8 +16,7 @@ from .texts import say
 MANAGED_MARKER = "# TRYHACKX-MEDIA-SERVER-MANAGED"
 DOCROOT_MARKER = "#TRYHACKX-PREVIOUS#"
 VHOST_OFF_MARKER = "#TRYHACKX-OFF# "
-# Written into WAMP's own file, whose encoding is whatever its last editor used:
-# pure ASCII, so the edit can be made byte for byte without knowing it.
+# Written into WAMP's own file of an unknown encoding: pure ASCII, so the edit can be made byte for byte.
 _DOCROOT_NOTES = (
     "# TryHackX Media Server: the application is served at the root address. The wizard",
     "# restores the previous value on uninstall (kept in the next line - do not remove it).",
@@ -43,10 +25,7 @@ _DOCROOT_NOTES = (
 # Private address space: what "the home network" means when no subnet is named.
 PRIVATE_RANGES = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10")
 
-# The name the origin answers to when the request carries none. Deliberately not
-# the public name: an HTTP/1.0 request without a Host header makes Apache build
-# redirects from ServerName, and that must not tell a scanner which site lives here -
-# nor which program: the product's name is the owner's brand too (audit P2-7).
+# Not the public name: a request without a Host header makes Apache build redirects from ServerName, and that must not tell a scanner which site lives here.
 ORIGIN_SERVER_NAME = "origin.invalid"
 
 # An address that is a key (a ticket to a file, a guest link of the older kind) must stand in no log, at home or on the VPS.
@@ -169,9 +148,7 @@ def render_wamp_conf(template: str, conf: WampConf) -> str:
             replaced.extend(indent + entry for entry in access)
         else:
             replaced.append(line)
-    # Four places open the application in the example: the built frontend, the
-    # bridge script, the bridge route and the transfer route. A fifth would be a
-    # route this module does not know how to close.
+    # Four places open the application in the example: the interface, the bridge script, the bridge route and the transfer route.
     if grants != 4:
         raise ApacheConfError(say("Szablon Apache ma {grants} reguł „Require all granted”, oczekiwano 4", grants=grants))
     text = "\n".join(replaced)
@@ -349,8 +326,7 @@ def set_document_root(text: str, document_root: str) -> tuple[str, dict[str, obj
         "changed": lines[at] != new_line,
     }
     if forward_slashes(current).lower() == target.lower() and not managed:
-        # Somebody already pointed the host here by hand. It is left alone and not
-        # marked as ours, so uninstalling will not "restore" a value we never saw.
+        # Somebody pointed the host here by hand: left alone and not marked as ours, so an uninstall restores nothing.
         info.update(changed=False, adopted=True)
         return text, info
     if managed:

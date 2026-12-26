@@ -756,10 +756,12 @@ def test_interface_preferences_are_kept_with_the_account(bridge_http, bridge_db)
     client = bridge_http.client()
     assert client.sign_in("listener").status == 200
     # An account that never chose anything: the original in every respect.
-    untouched = {"language": "pl", "theme": "emerald", "queue": {"index": True, "favorite": True, "rating": "own"}, "uncounted": False}
+    untouched = {"language": "pl", "theme": "emerald", "queue": {"index": True, "favorite": True, "rating": "own"}, "uncounted": False,
+                 "hide_rude_presets": False, "level_loudness": True, "still_watching": True, "tracks": {"audio": "", "subtitles": ""}}
     assert client.get("session").json["preferences"] == untouched
 
-    chosen = {"language": "en", "theme": "blue", "queue": {"index": False, "favorite": True, "rating": "average"}, "uncounted": True}
+    chosen = {"language": "en", "theme": "blue", "queue": {"index": False, "favorite": True, "rating": "average"}, "uncounted": True,
+              "hide_rude_presets": True, "level_loudness": False, "still_watching": False, "tracks": {"audio": "pol", "subtitles": ""}}
     saved = client.post("account_preferences", {"preferences": chosen})
     assert saved.status == 200 and saved.json == {"success": True, "preferences": chosen}
     assert json.loads(bridge_db.value("SELECT preferences_json FROM users WHERE username = 'listener'")) == chosen

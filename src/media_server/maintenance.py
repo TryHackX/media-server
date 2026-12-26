@@ -36,11 +36,12 @@ from .catalog import CatalogError, scan_catalog
 from .config import PROJECT_ROOT, AppConfig
 from .database import _connect
 from .housekeeping import forget_old_traces
+from .loudness import measure_loudness
 from .metadata_worker import MetadataWorkerError, run_metadata_worker
 from .probe import ProbeError, ffprobe_for
 from .title_worker import TitleWorkerError, lookups_stopped, run_title_lookups
 
-STEPS: tuple[str, ...] = ("scan", "metadata", "titles", "forget")
+STEPS: tuple[str, ...] = ("scan", "metadata", "titles", "loudness", "forget")
 # Steps a run takes only when they are named.
 OPTIONAL_STEPS: tuple[str, ...] = ("prune",)
 
@@ -122,6 +123,7 @@ def run_maintenance(
     metadata_timeout_seconds: float = 15.0,
     titles_limit: int = 50,
     titles_min_interval: float = 1.2,
+    loudness_minutes: float = 60,
 ) -> dict[str, Any]:
     started = time.monotonic()
     entries: list[dict[str, Any]] = []
@@ -214,6 +216,15 @@ def run_maintenance(
                 record("titles", "failed", root=root_slug, error=str(failure))
             else:
                 record("titles", "ok", root=root_slug, report=report)
+
+    # After the tags, which spare it the tracks that say how loud they are.
+    if "loudness" in steps and loudness_minutes > 0:
+        try:
+            report = measure_loudness(config, minutes=loudness_minutes)
+        except _STEP_FAILURES as failure:
+            record("loudness", "failed", error=str(failure))
+        else:
+            record("loudness", "ok", report=report)
 
     if "forget" in steps:
         try:

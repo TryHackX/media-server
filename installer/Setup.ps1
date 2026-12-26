@@ -46,9 +46,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-# An error before the window is up (a library that does not load, controls that do not compile)
-# used to close the elevated console before anybody could read it (audit P3-16). It is shown
-# in a message box - or on standard error for -AnswerFile and -Preview - and kept in a file.
+# Shown in a window of its own and kept in a file: an elevated console would close before anybody could read it.
 trap {
     $failure = $_
     $text = ([string] $failure.Exception.Message) + [Environment]::NewLine + ([string] $failure.InvocationInfo.PositionMessage)
@@ -74,7 +72,7 @@ $InstallerDir = $PSScriptRoot
 $SourceRoot = Split-Path -Parent $InstallerDir
 if (-not $Language) { $Language = 'pl' }
 
-foreach ($library in @('Common.ps1', 'Detect.ps1', 'Steps.ps1', 'State.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
+. (Join-Path $InstallerDir 'lib\Load.ps1') -Part 'steps', 'state'
 
 if ($AnswerFile -and -not $DryRun) {
     [Console]::Error.WriteLine('An answer file is accepted only together with -DryRun: it shows what the wizard would do, it does not install.')
@@ -86,8 +84,7 @@ if ($PSVersionTable.PSVersion.Major -lt 5) {
 }
 
 # -- administrator rights ----------------------------------------------------------------------
-# A real run changes Apache, the firewall and the Task Scheduler. A preview or a dry run
-# changes nothing, so it asks for nothing.
+# Only a real run changes anything, so only it asks for rights.
 if (-not $Preview -and -not $DryRun -and -not $NoElevate -and -not (Test-SetupAdmin)) {
     $arguments = @('-NoLogo', '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Language', $Language, '-OwnConsole')
     if ($LogFile) { $arguments += @('-LogFile', $LogFile) }
@@ -122,7 +119,7 @@ Initialize-SetupContext -InstallerDir $InstallerDir -Language $Language -DryRun 
 # -- preview -----------------------------------------------------------------------------------
 if ($Preview) {
     if (-not $ScreenshotDir) { $ScreenshotDir = Join-Path $SourceRoot ('scratch\renders\installer\' + $Language) }
-    foreach ($library in @('Ui.ps1', 'PagesInstall.ps1', 'PagesMaintain.ps1', 'Preview.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
+    . (Join-Path $InstallerDir 'lib\Load.ps1') -Part 'window', 'preview'
     Initialize-SetupUi -Scale $(if ($Scale -gt 0) { $Scale } else { 1.0 })
     $written = Invoke-SetupPreview -SourceRoot $SourceRoot -ScreenshotDir $ScreenshotDir -Only $Only
     foreach ($file in $written) { Write-Output $file }
@@ -202,7 +199,7 @@ if ($AnswerFile) {
 }
 
 # -- the wizard --------------------------------------------------------------------------------
-foreach ($library in @('Ui.ps1', 'PagesInstall.ps1', 'PagesMaintain.ps1')) { . (Join-Path $InstallerDir ('lib\' + $library)) }
+. (Join-Path $InstallerDir 'lib\Load.ps1') -Part 'window'
 Initialize-SetupUi -Scale $Scale
 $state = New-SetupState -SourceRoot $SourceRoot -Environment $null
 $script:Ui.State = $state

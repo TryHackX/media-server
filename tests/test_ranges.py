@@ -45,12 +45,7 @@ def test_if_range_requires_strong_matching_etag() -> None:
 
 
 def test_an_if_range_date_matches_only_the_exact_last_modified() -> None:
-    """RFC 9110, 13.1.5: the date must be the representation's own, not merely later.
-
-    "Not newer than" matched any later date — a client's clock, a Date header —
-    and a client holding the start of the previous file got a range of the new
-    one spliced onto it.
-    """
+    """RFC 9110, 13.1.5: the date must be the representation's own, not merely later."""
     mtime_ns = 1_700_000_000_250_000_000  # a fraction past the second, as files have
     last_modified = formatdate(mtime_ns / 1_000_000_000, usegmt=True)
     assert if_range_matches(last_modified, '"etag"', mtime_ns)

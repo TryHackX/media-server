@@ -19,14 +19,13 @@ use PDO;
  * Three ways an entry finds its item, tried in this order because that is the
  * order of how much they prove:
  *
- *   1. **fingerprint** — the file itself. Works between installations and is
- *      the only one that does. Several items sharing one fingerprint means the
- *      same file is filed twice, which is an answer, not an ambiguity.
- *   2. **item id** — our own export coming home. Checked against the catalogue
- *      rather than trusted, because an id in an uploaded file is a number a
- *      stranger typed.
- *   3. **file name** — somebody else's playlist. One hit is a match, several
- *      are a question, none is a miss.
+ *   1. **fingerprint** — the file itself, in any installation. Several items
+ *      sharing one fingerprint means the same file is filed twice, which is an
+ *      answer, not an ambiguity.
+ *   2. **item id** — our own export coming home, and only then: the file has to
+ *      carry this installation's mark. In any other the number is another title.
+ *   3. **names** — somebody else's playlist: the file's name, then the artist and
+ *      the title. One hit is a match, several are a question, none is a miss.
  */
 final class PlaylistImporter
 {
@@ -36,8 +35,10 @@ final class PlaylistImporter
     /** Entries the review screen gets at once; the rest are counted, and the answer says so. */
     private const REVIEW_LIMIT = 500;
 
-    /** Imports one account may have waiting for review at a time (each holds up to 5000 rows). */
+    /** Imports one account may have waiting for review at a time. */
     private const MAX_OPEN_IMPORTS = 10;
+
+    private const ROWS_AT_ONCE = 500;
 
     /** How long a finished import (applied or thrown away) is kept, and one nobody came back to. */
     private const CLOSED_KEEP_DAYS = 30;
@@ -103,28 +104,18 @@ final class PlaylistImporter
             ]);
             $importId = (int) $this->database->lastInsertId();
 
-            $entryInsert = $this->database->prepare(
-                'INSERT INTO playlist_import_entries
-                   (import_id, position, raw_label, raw_fingerprint, media_item_id, matched_by, state,
-                    candidates_json, rating, favorite)
-                 VALUES (:import_id, :position, :raw_label, :raw_fingerprint, :media_item_id, :matched_by, :state,
-                         :candidates_json, :rating, :favorite)'
-            );
-            foreach ($resolved as $position => $entry) {
-                $entryInsert->execute([
-                    'import_id' => $importId,
-                    'position' => $position,
-                    'raw_label' => mb_substr((string) $entry['label'], 0, 512),
-                    'raw_fingerprint' => $entry['fingerprint'],
-                    'media_item_id' => $entry['media_item_id'],
-                    'matched_by' => $entry['matched_by'],
-                    'state' => $entry['state'],
-                    'candidates_json' => $entry['candidates'] === []
-                        ? null
-                        : json_encode($entry['candidates'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
-                    'rating' => $entry['rating'],
-                    'favorite' => $entry['favorite'] ? 1 : 0,
-                ]);
+            foreach (array_chunk($resolved, self::ROWS_AT_ONCE, true) as $chunk) {
+                $values = [];
+                foreach ($chunk as $position => $entry) {
+                    array_push($values, $importId, $position, $entry['label'], $entry['fingerprint'], $entry['media_item_id'], $entry['matched_by'], $entry['state'],
+                        $entry['candidates'] === [] ? null : json_encode($entry['candidates'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+                        $entry['rating'], $entry['favorite'] ? 1 : 0);
+                }
+                $this->database->prepare(
+                    'INSERT INTO playlist_import_entries
+                       (import_id, position, raw_label, raw_fingerprint, media_item_id, matched_by, state, candidates_json, rating, favorite)
+                     VALUES ' . implode(', ', array_fill(0, count($chunk), '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'))
+                )->execute($values);
             }
             $this->database->commit();
         } catch (\Throwable $error) {
@@ -138,11 +129,6 @@ final class PlaylistImporter
     /**
      * Match every parsed entry against the catalogue.
      *
-     * The file-name lookup is one query for the whole upload rather than one per
-     * entry: matching by name means comparing the last path segment, which no
-     * index can help with, so it is paid once for five thousand entries instead
-     * of five thousand times.
-     *
      * @param list<array<string, mixed>> $entries
      * @return list<array<string, mixed>>
      */
@@ -152,59 +138,71 @@ final class PlaylistImporter
             array_values(array_filter(array_map(static fn (array $e): ?string => $e['fingerprint'], $entries))),
             $mediaKind
         );
-        $byName = $this->itemsByFileName(
-            array_values(array_filter(array_map(static fn (array $e): string => (string) $e['file_name'], $entries))),
-            $mediaKind
-        );
-        $ids = $this->existingIds(
-            array_values(array_filter(array_map(static fn (array $e): ?int => $e['item_id'], $entries))),
-            $mediaKind
-        );
+        $installation = $this->actions->installation();
+        $ownNumber = static fn (array $entry): int => $entry['source'] === $installation ? (int) $entry['item_id'] : 0;
+        $ids = $this->existingIds(array_map($ownNumber, $entries), $mediaKind);
+        $certain = static function (array $entry) use ($byFingerprint, $ids, $ownNumber): ?array {
+            if ($entry['fingerprint'] !== null && isset($byFingerprint[$entry['fingerprint']])) {
+                return [$byFingerprint[$entry['fingerprint']], 'fingerprint'];
+            }
+            $number = $ownNumber($entry);
+            return isset($ids[$number]) ? [$number, 'item_id'] : null;
+        };
+        $library = $this->itemsByName(array_filter($entries, static fn (array $entry): bool => $certain($entry) === null), $mediaKind);
 
         $resolved = [];
         foreach ($entries as $entry) {
-            $state = 'missing';
-            $itemId = null;
-            $matchedBy = null;
+            $found = $certain($entry);
             $candidates = [];
-
-            $fingerprint = $entry['fingerprint'];
-            $name = mb_strtolower((string) $entry['file_name']);
-            if ($fingerprint !== null && isset($byFingerprint[$fingerprint])) {
-                // Several rows here means one file catalogued twice — the same
-                // answer, not a question. Take the first and move on.
-                $itemId = $byFingerprint[$fingerprint][0]['id'];
-                $state = 'matched';
-                $matchedBy = 'fingerprint';
-            } elseif ($entry['item_id'] !== null && isset($ids[$entry['item_id']])) {
-                $itemId = $entry['item_id'];
-                $state = 'matched';
-                $matchedBy = 'item_id';
-            } elseif ($name !== '' && isset($byName[$name])) {
-                $hits = $byName[$name];
-                if (count($hits) === 1) {
-                    $itemId = $hits[0]['id'];
-                    $state = 'matched';
-                    $matchedBy = 'file_name';
-                } else {
-                    // The case this whole table exists for.
-                    $state = 'ambiguous';
-                    $candidates = array_slice($hits, 0, self::MAX_CANDIDATES);
+            if ($found === null) {
+                [$candidates, $by] = self::byName($entry, $library);
+                if ($by !== null && count($candidates) === 1) {
+                    $found = [$candidates[0]['id'], $by];
+                    $candidates = [];
                 }
             }
-
             $resolved[] = [
                 'label' => $entry['label'],
-                'fingerprint' => $fingerprint,
-                'media_item_id' => $itemId,
-                'matched_by' => $matchedBy,
-                'state' => $state,
-                'candidates' => $candidates,
+                'fingerprint' => $entry['fingerprint'],
+                'media_item_id' => $found[0] ?? null,
+                'matched_by' => $found[1] ?? null,
+                'state' => $found !== null ? 'matched' : ($candidates !== [] ? 'ambiguous' : 'missing'),
+                'candidates' => array_slice($candidates, 0, self::MAX_CANDIDATES),
                 'rating' => $entry['rating'],
                 'favorite' => (bool) $entry['favorite'],
             ];
         }
         return $resolved;
+    }
+
+    /**
+     * What an entry's names could mean here.
+     *
+     * @param array<string, mixed> $entry
+     * @param array{file:array<string, list<array<string, mixed>>>,whole:array<string, list<array<string, mixed>>>,title:array<string, list<array<string, mixed>>>} $library
+     * @return array{0:list<array<string, mixed>>,1:string|null} the candidates and what found them; null when even one of them is only a question
+     */
+    private static function byName(array $entry, array $library): array
+    {
+        $label = self::key((string) $entry['label']);
+        foreach ($entry['file_names'] as $name) {
+            $hits = $library['file'][self::key($name)] ?? [];
+            if ($hits !== []) {
+                // "01 - Intro.mp3" is in many albums; the artist and the title tell which one is meant.
+                $same = array_intersect(array_column($hits, 'id'), array_column($library['whole'][$label] ?? [], 'id'));
+                return [count($same) === 1 ? [$hits[array_key_first($same)]] : $hits, 'file_name'];
+            }
+        }
+        return isset($library['whole'][$label]) ? [$library['whole'][$label], 'title'] : [$library['title'][$label] ?? [], null];
+    }
+
+    /** A name as people compare it: without case, accents and the separators file names use for spaces. */
+    private static function key(string $name): string
+    {
+        // An "é" is one letter here and two on a Mac. The names of the HTML entities say which letter it is, without the intl extension.
+        $plain = (string) preg_replace('/&([a-z])(?:acute|grave|circ|uml|cedil|tilde|ring|caron|breve|macr|dot|ogon|dblac|strok|slash);/i', '$1',
+            htmlentities($name, ENT_NOQUOTES | ENT_HTML5, 'UTF-8'));
+        return implode(' ', LibraryBrowser::words(html_entity_decode($plain, ENT_NOQUOTES | ENT_HTML5, 'UTF-8')));
     }
 
     /**
@@ -216,7 +214,7 @@ final class PlaylistImporter
      * film library, which the uploading account may not even have.
      *
      * @param list<string> $fingerprints
-     * @return array<string, list<array<string, mixed>>>
+     * @return array<string, int>
      */
     private function itemsByFingerprint(array $fingerprints, string $mediaKind): array
     {
@@ -228,41 +226,44 @@ final class PlaylistImporter
         foreach (array_chunk($fingerprints, 500) as $chunk) {
             $placeholders = implode(', ', array_fill(0, count($chunk), '?'));
             $statement = $this->database->prepare(
-                "SELECT mi.id, mi.content_fingerprint, COALESCE(mo.title, mi.title, '') AS title,
-                        COALESCE(mo.artist, mi.artist, '') AS artist, mi.relative_path
+                "SELECT mi.content_fingerprint, MIN(mi.id)
                  FROM media_items mi
                  INNER JOIN media_roots mr ON mr.id = mi.root_id AND mr.is_enabled = 1
-                 LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
                  WHERE mi.deleted_at IS NULL
                    AND mi.catalog_status = 'ready'
                    AND mi.media_kind = ?
                    AND mr.media_kind IN (?, 'mixed')
                    AND mi.content_fingerprint IN ({$placeholders})
-                 ORDER BY mi.id"
+                 GROUP BY mi.content_fingerprint"
             );
             $statement->execute([$mediaKind === 'music' ? 'audio' : 'video', $mediaKind, ...$chunk]);
-            foreach ($statement->fetchAll(PDO::FETCH_ASSOC) as $row) {
-                $found[(string) $row['content_fingerprint']][] = self::candidate($row);
-            }
+            $found += $statement->fetchAll(PDO::FETCH_KEY_PAIR);
         }
         return $found;
     }
 
     /**
-     * @param list<string> $names
-     * @return array<string, list<array<string, mixed>>>
+     * What of the library answers to the names in these entries: to a file's
+     * name, to an artist with a title, and to a title alone. No index can help
+     * with any of them, so it is one pass over the library for the whole upload.
+     *
+     * @param array<int, array<string, mixed>> $entries
+     * @return array{file:array<string, list<array<string, mixed>>>,whole:array<string, list<array<string, mixed>>>,title:array<string, list<array<string, mixed>>>}
      */
-    private function itemsByFileName(array $names, string $mediaKind): array
+    private function itemsByName(array $entries, string $mediaKind): array
     {
-        $wanted = [];
-        foreach ($names as $name) {
-            $wanted[mb_strtolower($name)] = true;
+        $found = ['file' => [], 'whole' => [], 'title' => []];
+        if ($entries === []) {
+            return $found;
         }
-        if ($wanted === []) {
-            return [];
+        $files = $labels = [];
+        foreach ($entries as $entry) {
+            $labels[self::key((string) $entry['label'])] = true;
+            foreach ($entry['file_names'] as $name) {
+                $files[self::key($name)] = true;
+            }
         }
-        // One pass over the library. Comparing the last path segment cannot use
-        // an index, so it is done once and the result grouped in PHP.
+        unset($labels['']);
         $statement = $this->database->prepare(
             "SELECT mi.id, mi.relative_path, COALESCE(mo.title, mi.title, '') AS title,
                     COALESCE(mo.artist, mi.artist, '') AS artist
@@ -279,13 +280,17 @@ final class PlaylistImporter
         $statement->bindValue(':root_kind', $mediaKind, PDO::PARAM_STR);
         $statement->execute();
 
-        $found = [];
         while (($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false) {
-            $path = str_replace('\\', '/', (string) $row['relative_path']);
-            $position = strrpos($path, '/');
-            $fileName = mb_strtolower($position === false ? $path : substr($path, $position + 1));
-            if (isset($wanted[$fileName])) {
-                $found[$fileName][] = self::candidate($row);
+            $file = self::key(substr((string) strrchr('/' . $row['relative_path'], '/'), 1));
+            $title = self::key((string) $row['title']);
+            $whole = self::key($row['artist'] . ' ' . $row['title']);
+            if (isset($files[$file])) {
+                $found['file'][$file][] = self::candidate($row);
+            }
+            if (isset($labels[$whole])) {
+                $found['whole'][$whole][] = self::candidate($row);
+            } elseif (isset($labels[$title])) {
+                $found['title'][$title][] = self::candidate($row);
             }
         }
         return $found;
@@ -488,13 +493,15 @@ final class PlaylistImporter
             );
             $statement->execute(['import_id' => $importId]);
             $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+            // A list holds a title once, and an account rates it once, however often the file names it.
+            $written = count(array_unique(array_column($rows, 'media_item_id')));
+            $counted = ['written' => $written, 'duplicates' => count($rows) - $written];
             if ((string) $locked['status'] === 'applied') {
                 // Already done: the same answer as the first time, nothing written.
                 $this->database->commit();
-                return [
+                return $counted + [
                     'success' => true,
                     'kind' => (string) $locked['kind'],
-                    'written' => count($rows),
                     'already_applied' => true,
                 ] + ((string) $locked['kind'] === 'playlist'
                     ? ['collection_id' => $locked['collection_id'] === null ? null : (int) $locked['collection_id']]
@@ -507,10 +514,10 @@ final class PlaylistImporter
                 throw new BridgeRequestException('Nie ma czego zapisać — żadna pozycja nie została dopasowana.');
             }
             if ((string) $locked['kind'] === 'ratings') {
-                $written = $this->applyRatings($identity, $rows);
+                $this->applyRatings($identity, $rows);
                 $this->closeImport($importId, null);
                 $this->database->commit();
-                return ['success' => true, 'kind' => 'ratings', 'written' => $written];
+                return $counted + ['success' => true, 'kind' => 'ratings'];
             }
             $collectionId = $this->applyPlaylist($identity, $name, (string) $import['media_kind'], $rows);
             $this->closeImport($importId, $collectionId);
@@ -521,7 +528,7 @@ final class PlaylistImporter
             }
             throw $error;
         }
-        return ['success' => true, 'kind' => 'playlist', 'collection_id' => $collectionId, 'written' => count($rows)];
+        return $counted + ['success' => true, 'kind' => 'playlist', 'collection_id' => $collectionId];
     }
 
     /**
@@ -547,7 +554,7 @@ final class PlaylistImporter
     }
 
     /** @param list<array<string, mixed>> $rows */
-    private function applyRatings(LegacyIdentity $identity, array $rows): int
+    private function applyRatings(LegacyIdentity $identity, array $rows): void
     {
         $this->assertRatingRights($identity, $rows);
         // This account's ratings and nobody else's. Writing an imported file
@@ -563,7 +570,6 @@ final class PlaylistImporter
         // ratings carries no favourites and a file of favourites no ratings,
         // and writing both columns from every row made the first kind clear
         // every favourite it touched and the second null every rating.
-        $written = 0;
         // Inside apply()'s transaction, which owns commit and rollback.
         foreach ($rows as $row) {
             $statement->execute([
@@ -572,9 +578,7 @@ final class PlaylistImporter
                 'rating' => $row['rating'] === null ? null : (float) $row['rating'],
                 'favorite' => (int) $row['favorite'] === 1 ? 1 : 0,
             ]);
-            $written++;
         }
-        return $written;
     }
 
     /** @param list<array<string, mixed>> $rows */
@@ -592,17 +596,14 @@ final class PlaylistImporter
         if ($collectionId < 1) {
             throw new BridgeRequestException('Nie udało się utworzyć playlisty.');
         }
-        $insert = $this->database->prepare(
-            'INSERT IGNORE INTO user_collection_items (collection_id, media_item_id, position)
-             VALUES (:collection_id, :item_id, :position)'
-        );
         // Inside apply()'s transaction, together with the playlist row itself.
-        foreach (array_values($rows) as $position => $row) {
-            $insert->execute([
-                'collection_id' => $collectionId,
-                'item_id' => (int) $row['media_item_id'],
-                'position' => $position,
-            ]);
+        foreach (array_chunk(array_values(array_unique(array_column($rows, 'media_item_id'))), self::ROWS_AT_ONCE, true) as $chunk) {
+            $values = [];
+            foreach ($chunk as $position => $itemId) {
+                array_push($values, $collectionId, $itemId, $position + 1);
+            }
+            $this->database->prepare('INSERT INTO user_collection_items (collection_id, media_item_id, position) VALUES '
+                . implode(', ', array_fill(0, count($chunk), '(?, ?, ?)')))->execute($values);
         }
         return $collectionId;
     }
@@ -611,7 +612,7 @@ final class PlaylistImporter
      * Forget imports nobody needs any more.
      *
      * Nothing ever deleted one: every upload, applied or thrown away, kept its
-     * rows — up to five thousand each — for good. What was applied lives on as
+     * rows for good. What was applied lives on as
      * the playlist or the ratings it wrote; the import itself is only the
      * review screen's memory. Its entries go with it (ON DELETE CASCADE).
      */

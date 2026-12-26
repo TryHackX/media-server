@@ -1,7 +1,7 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import * as THREE from 'three';
 import { beatHit, beatStrength } from '../lib/audio';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 const vertexShader = `
@@ -176,7 +176,7 @@ const fragmentShader = `
   }
 `;
 
-const CyberCity: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const CyberCity: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   let lastKickTime = 0;
   let kickAmp = 1;
 
@@ -238,6 +238,8 @@ const CyberCity: VisualizerFactory = ({ container, width: w, height: h, dpr }) =
   let smoothedHighs = 0;
   let scanPhase = 0;
   let planeFlash = 0;
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(width, height, d) {

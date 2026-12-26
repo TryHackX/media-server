@@ -1,8 +1,13 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
 import { mountCanvas2D } from '../lib/canvas2d';
 import type { VisualizerFactory } from '../runtime/types';
+import { Lights, strokeLit } from '../../../lights';
+
+/** Fork: more than anyone can take in; without a limit a slow machine fell ever further behind. */
+const MOST_NOTES = 300;
 
 const SheetMusic: VisualizerFactory = ({ container }) => {
+  const lights = new Lights();
   const c = mountCanvas2D(container);
   const canvas = c.canvas;
   const ctx = c.ctx;
@@ -169,6 +174,7 @@ const SheetMusic: VisualizerFactory = ({ container }) => {
                }
             }
 
+            if (notes.length >= MOST_NOTES) continue;
             notes.push({ id, lineIndex, staff, z: maxZ, baseHue, arcTo });
             lastNoteOnLine[key] = id;
             lastSpawnTime = now;
@@ -178,9 +184,10 @@ const SheetMusic: VisualizerFactory = ({ container }) => {
 
       // Draw arcs
       ctx.lineCap = 'round';
+      const byId = new Map(notes.map(note => [note.id, note]));
       notes.forEach(note => {
         if (note.arcTo !== undefined) {
-          const target = notes.find(n => n.id === note.arcTo);
+          const target = byId.get(note.arcTo);
           if (target) {
             const x = note.staff === 'left' ? leftStaffX[note.lineIndex] : rightStaffX[note.lineIndex];
             const p1 = project(x * currentSettings.scale, groundY * currentSettings.scale, note.z, w, horizonY);
@@ -197,10 +204,7 @@ const SheetMusic: VisualizerFactory = ({ container }) => {
                 ctx.quadraticCurveTo(midP.x, midP.y, p2.x, p2.y);
                 ctx.strokeStyle = color;
                 ctx.lineWidth = Math.max(1, 4 * p1.scale) * currentSettings.scale;
-                ctx.shadowBlur = 15 * currentSettings.scale;
-                ctx.shadowColor = color;
-                ctx.stroke();
-                ctx.shadowBlur = 0;
+                strokeLit(ctx, 15 * currentSettings.scale);
               }
             }
           }
@@ -225,17 +229,16 @@ const SheetMusic: VisualizerFactory = ({ container }) => {
           const radiusY = 10 * p.scale * currentSettings.scale;
           const color = `hsl(${(note.baseHue + currentSettings.hueShift) % 360}, 100%, 65%)`;
 
+          const glow = 25 * p.scale * currentSettings.scale;
+          lights.draw(ctx, color, p.x, p.y, glow, radiusX, radiusY);
           ctx.beginPath();
           ctx.ellipse(p.x, p.y, radiusX, radiusY, 0, 0, Math.PI * 2);
           ctx.fillStyle = color;
-          ctx.shadowBlur = 25 * p.scale * currentSettings.scale;
-          ctx.shadowColor = color;
           ctx.fill();
 
           ctx.beginPath();
           ctx.ellipse(p.x, p.y, radiusX * 0.5, radiusY * 0.5, 0, 0, Math.PI * 2);
           ctx.fillStyle = '#ffffff';
-          ctx.shadowBlur = 0;
           ctx.fill();
         }
       }

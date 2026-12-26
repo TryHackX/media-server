@@ -1,11 +1,13 @@
 import { t } from "../i18n";
+import { pixelRatio } from "./adaptive";
+import { giveAnalyser, takeAnalyser } from "./analysers";
 import { decimate, rateFactor, scaledFftSize } from "./audio-rate";
 import { NothingToPlay, PresetChoice } from "./choice";
 import { classicVisualizers } from "./classic";
 import { fablePreset, fablePresetGroups, fablePresetIds } from "./fable/catalog";
 import type { FableHost } from "./fable/host";
 import type { MountedOverlay } from "./fable/overlay";
-import { fableSupported } from "./fable/support";
+import { compilesInBackground, fableSupported } from "./fable/support";
 import { fieldVisualizers } from "./fields";
 import { FrameLimit } from "./frame-limit";
 import { INTERNAL_ORDER } from "./internal-plugin";
@@ -40,7 +42,6 @@ const FADE_MS = 1200;
 const STORAGE_KEY = "media-visualizer-preset:internal";
 /** Where the panel kept its choice when these were visualizers of their own. */
 const FORMER_CHOICE_KEY = "media-visualizer-mode";
-const MAX_SCALE = 2;
 
 /** What is laid out for one size starts again at another. */
 interface Layer extends StageLayer {
@@ -82,7 +83,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
   // The choice: this visualizer's own, else the one the panel had when these were separate.
   const choice = new PresetChoice({
     visualizer: "internal", key: STORAGE_KEY, fallback: readStored(FORMER_CHOICE_KEY), options, seconds: AUTO_SECONDS,
-    members: () => ids, doubtful: true, changed: () => listener?.()
+    members: () => ids, dealt: (id) => compilesInBackground() || !fablePreset(id)?.entry.heavy, doubtful: true, changed: () => listener?.()
   });
   const stage = new FadingStage<Layer>("internal-stage", FADE_MS, (id, error) => {
     console.warn("Internal visualization failed", id, error);
@@ -95,6 +96,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
   let height = 0;
   let scale = 1;
   let destroyed = false;
+  let preparing = false;
 
   /** A 2D visualization, read and drawn as the engine drew them. */
   const flatLayer = (plugin: VisualizerPlugin): Layer => {
@@ -102,10 +104,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
     // An alpha channel, as on the engine's own canvas: several visualizations fade old frames
     // out with "destination-out" and paint their backdrop themselves.
     const context = canvas.getContext("2d", { alpha: true });
-    const node = analyser.context.createAnalyser();
-    node.fftSize = scaledFftSize(plugin.fftSize ?? 2048, factor);
-    node.smoothingTimeConstant = plugin.smoothing ?? 0.85;
-    analyser.connect(node);
+    const node = takeAnalyser(analyser, scaledFftSize(plugin.fftSize ?? 2048, factor), plugin.smoothing ?? 0.85);
     const samples = node.fftSize / factor;
     const frequency = new Uint8Array(new ArrayBuffer(samples / 2));
     const waveform = new Uint8Array(new ArrayBuffer(samples));
@@ -142,7 +141,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
         return true;
       },
       resized: () => plugin.reset?.(),
-      drop: () => analyser.disconnect(node)
+      drop: () => giveAnalyser(analyser, node)
     };
   };
 
@@ -229,6 +228,7 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
     setAutoFilter: (favourites) => choice.setFavorites(favourites),
     choose: (id) => choice.choose(id),
     next: () => choice.next(),
+    preparing: () => preparing,
     announce: () => undefined,
     render(time: number): void {
       if (destroyed || !width) return;
@@ -236,10 +236,14 @@ export async function createInternal(analyser: AnalyserNode, options: ExternalOp
       if (host?.pending() && !choice.wants(host.pending())) host.cancel();
       stage.play(choice, time, show);
       followOverlay();
+      const now = host?.preparing() ?? false;
+      if (now === preparing) return;
+      preparing = now;
+      listener?.();
     },
     pause: () => host?.pause(),
     resize(nextWidth: number, nextHeight: number): void {
-      const nextScale = Math.min(window.devicePixelRatio || 1, MAX_SCALE);
+      const nextScale = pixelRatio(nextWidth, nextHeight);
       if (nextWidth === width && nextHeight === height && nextScale === scale) return;
       const first = !width;
       width = nextWidth;

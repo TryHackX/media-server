@@ -1,12 +1,13 @@
 import "./stage.css";
 
+import { giveAnalyser, takeAnalyser } from "../analysers";
 import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
-import { AdaptiveScale } from "../adaptive";
+import { AdaptiveScale, pixelRatio } from "../adaptive";
 import { calmMode } from "../calm";
 import { trackCover } from "../track";
 import { fablePreset, presetMismatch, type FableEntry } from "./catalog";
 import { AudioAnalysis, FFT_SIZE, MAX_DECIBELS, MIN_DECIBELS, SMOOTHING } from "./core/audio";
-import { compiling, Kit, type Program, type Target } from "./core/kit";
+import { compiling, finishPrograms, Kit, mustWait, type Program, type Target } from "./core/kit";
 import { Post } from "./core/post";
 import { Source } from "./core/source";
 import type { FvInstance } from "./core/types";
@@ -34,9 +35,6 @@ export { pictureOverlay } from "./overlay";
 const COVER_POLL_MS = 1000;
 /** A picture or a video that has not loaded by then is not shown. */
 const LOAD_TIMEOUT_MS = 15_000;
-/** The picture is drawn at the device's pixel ratio up to 2, and no larger than 1440p (as VoltViz's and MilkDrop's). */
-const MAX_PIXEL_RATIO = 2;
-const MAX_PIXELS = 2560 * 1440;
 
 const MIX = /* glsl */ `
 uniform sampler2D uOld, uNew;
@@ -76,6 +74,8 @@ interface Slot {
   frames: number;
   /** When its fade over the one drawn began (ms); 0 before. */
   fadeAt: number;
+  /** Frames since the listener was told that the picture is being prepared. */
+  told: number;
 }
 
 export interface FableHost {
@@ -89,6 +89,8 @@ export interface FableHost {
   shown(): string;
   /** The preset being fetched or compiled, not yet seen; "" when none. */
   pending(): string;
+  /** The page is about to stand still for seconds while that one is compiled. */
+  preparing(): boolean;
   /** Nobody waits for that one any more; one already fading in stays. */
   cancel(): void;
   /** Draws a frame of what is shown; false when there is nothing to draw yet (or any more). */
@@ -128,12 +130,9 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
   };
 
   const factor = rateFactor(analyser.context.sampleRate);
-  const node = analyser.context.createAnalyser();
-  node.fftSize = scaledFftSize(FFT_SIZE, factor);
-  node.smoothingTimeConstant = SMOOTHING;
+  const node = takeAnalyser(analyser, scaledFftSize(FFT_SIZE, factor), SMOOTHING);
   node.minDecibels = MIN_DECIBELS;
   node.maxDecibels = MAX_DECIBELS;
-  analyser.connect(node);
   const frequency = new Uint8Array(new ArrayBuffer(FFT_SIZE / 2));
   const waveform = new Uint8Array(new ArrayBuffer(FFT_SIZE));
   const rawFrequency = new Uint8Array(new ArrayBuffer(node.frequencyBinCount));
@@ -320,7 +319,7 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
       cancel();
       const post = spare.pop() ?? new Post(gl);
       post.reset();
-      const slot: Slot = { id, entry: found.entry, instance: null, post, state: "loading", began: 0, frames: 0, fadeAt: 0 };
+      const slot: Slot = { id, entry: found.entry, instance: null, post, state: "loading", began: 0, frames: 0, fadeAt: 0, told: 0 };
       incoming = slot;
       found.entry.load().then(({ definition }) => {
         // Superseded while it was fetched.
@@ -343,15 +342,14 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
     },
     shown: () => (incoming?.fadeAt ? incoming.id : current?.id ?? ""),
     pending: () => (incoming && !incoming.fadeAt ? incoming.id : ""),
+    preparing: () => incoming?.state === "compiling" && incoming.told > 0,
     cancel,
     takeFailures: () => failures.splice(0),
     takeMissed: () => missed.splice(0),
     lost: () => gl.isContextLost(),
     render(time: number, width: number, height: number): boolean {
       if (destroyed || gl.isContextLost() || !width || !height) return false;
-      let ratio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
-      const pixels = width * height * ratio * ratio;
-      if (pixels > MAX_PIXELS) ratio *= Math.sqrt(MAX_PIXELS / pixels);
+      const ratio = pixelRatio(width, height);
       const pixelWidth = Math.max(1, Math.floor(width * ratio));
       const pixelHeight = Math.max(1, Math.floor(height * ratio));
       if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -385,14 +383,21 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
         else video.pause();
       }
 
+      const ready = incoming?.state === "ready";
       if (incoming?.state === "compiling") {
         try {
-          if (!compiling(gl)) incoming.state = "ready";
+          // Two frames for the words to come on the screen before the page stands still.
+          if (incoming.entry.heavy && mustWait(gl) && incoming.told < 2) incoming.told += 1;
+          else if (!compiling(gl)) {
+            finishPrograms(gl);
+            incoming.state = "ready";
+          }
         } catch (error) {
           fail(incoming, error);
         }
       }
-      if (incoming?.state === "ready" && !incoming.fadeAt) {
+      // A frame later: compiling may have held this one up, and a fade must not begin in the past.
+      if (ready && incoming && !incoming.fadeAt) {
         // Nothing drawn yet: it takes the screen at once. Else it begins to fade in.
         if (current) incoming.fadeAt = time;
         else settle(time);
@@ -448,9 +453,7 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
       destroyed = true;
       loads += 1;
       dropVideo();
-      try {
-        analyser.disconnect(node);
-      } catch { /* już odłączony */ }
+      giveAnalyser(analyser, node);
       for (const post of spare) post.destroy();
       spare.length = 0;
       analysis.release(kit);

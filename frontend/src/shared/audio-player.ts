@@ -1,6 +1,7 @@
 import { PlayCounter } from "./play-counter";
 import { ApiError, createFileTransfer, failureText, previewUrl, recordPlayback, updateRating } from "./api";
 import { convertedUrl, isForeign } from "./audio-kinds";
+import { saveFile } from "./download";
 import { formatRating } from "./format";
 import { t } from "./i18n";
 import { SystemMedia } from "./media-session";
@@ -8,8 +9,9 @@ import { can } from "./permissions";
 import { QUEUE_RENDER_LIMIT, type QueueDirection } from "./player/contracts";
 import { PlayerDock } from "./player/dock";
 import { QueuePanel } from "./player/queue-panel";
+import { SleepTimer, type SleepChoice } from "./player/sleep-timer";
 import { VisualizerPanel } from "./player/visualizer-panel";
-import { cycleRepeat, mergeQueueItems, nextTrackIndex, nextUnplayedIndex, resolveQueueDisplay, resumePoint, shuffleFor, storedLevel, trimQueueItems, type PlaybackPoint, type RepeatMode, type ShuffleMode } from "./player-state";
+import { cycleRepeat, evenLoudness, mergeQueueItems, nextTrackIndex, nextUnplayedIndex, resolveQueueDisplay, resumePoint, shuffleFor, storedLevel, trimQueueItems, type PlaybackPoint, type RepeatMode, type ShuffleMode } from "./player-state";
 import { PlayerTabs } from "./player-tabs";
 import { playSource, type QueueWindow } from "./queue-loaders";
 import { QueueSync } from "./queue-sync";
@@ -162,8 +164,6 @@ export class AudioPlayer {
   private shufflePlayed = new Set<number>();
   private repeat: RepeatMode = "off";
   private lastProgressSent = 0;
-  /** The place was sent and not saved, so the next pause sends it again, however near it is. */
-  private progressLost = false;
   private prepared = -1;
   /** Tracks this browser turned out not to play as they are. */
   private readonly foreign = new Set<number>();
@@ -196,6 +196,9 @@ export class AudioPlayer {
   private volumeGain: GainNode | null = null;
   private volumeLevel = 0.8;
   private volumeMuted = false;
+  private readonly sleep = new SleepTimer();
+  /** The part of the volume the music has while it goes to sleep. */
+  private fade = 1;
   private collectionHandler: CollectionHandler | null = null;
   private onEdit: EditHandler | null;
   private readonly restoration: Promise<void>;
@@ -247,7 +250,10 @@ export class AudioPlayer {
         this.dock.setRepeat(this.repeat);
         this.persistState();
       },
+      setSleep: (choice) => this.setSleep(choice),
       setVolume: (level) => {
+        // Somebody turned it up while it was fading: they are awake.
+        if (this.fade < 1) this.setSleep(null);
         this.volumeLevel = level;
         if (this.volumeLevel > 0) this.volumeMuted = false;
         localStorage.setItem("media-volume", String(level));
@@ -308,6 +314,7 @@ export class AudioPlayer {
     this.applyVolume();
     this.showShuffle();
     this.dock.setRepeat(this.repeat);
+    this.showSleep();
     document.body.append(this.dock.root, this.queuePanel.backdrop, this.queuePanel.element, this.visualizer.backdrop, this.visualizer.element);
     this.bindEvents();
     this.restoration = this.restoreState();
@@ -323,9 +330,10 @@ export class AudioPlayer {
     return { ...resolveQueueDisplay(account, list), ownerName: source?.ownerName ?? "" };
   }
 
-  /** Rebuild the queue rows after the account's display choices changed. */
-  public refreshQueueColumns(): void {
+  /** The account's choices about music changed: what the queue shows, and whether loud recordings are turned down. */
+  public preferencesChanged(): void {
     this.queuePanel.render(false);
+    this.applyVolume();
   }
 
   /** What was stored is in place; its track is still on its way. */
@@ -595,8 +603,34 @@ export class AudioPlayer {
     void context.resume().catch(() => undefined);
   }
 
+  private setSleep(choice: SleepChoice | null): void {
+    this.sleep.set(choice);
+    this.keepSleep();
+  }
+
+  private showSleep(): void {
+    this.dock.setSleep(this.sleep.choice, this.sleep.minutes);
+  }
+
+  /** The clock, looked at while the music plays: nothing to do, a little quieter, or the end of it. */
+  private keepSleep(): void {
+    if (this.sleep.due) {
+      this.sleep.set(null);
+      this.pause();
+    }
+    const fade = this.sleep.loudness;
+    if (fade < 1 && this.fade === 1) this.dock.flashStatus(t("Muzyka cichnie i zaraz się wyłączy"));
+    if (fade !== this.fade) {
+      this.fade = fade;
+      this.applyVolume();
+    }
+    this.showSleep();
+  }
+
   private bindEvents(): void {
     this.audio.addEventListener("play", () => {
+      // A time that passed in a pause is nobody's wish any more.
+      if (this.sleep.due) this.setSleep(null);
       this.desiredPlaying = true;
       if (!this.tabs.leads()) this.tabs.play();
       this.queuePanel.setNotice(null);
@@ -652,6 +686,7 @@ export class AudioPlayer {
     this.audio.addEventListener("timeupdate", () => {
       if (!this.streamReady()) return;
       this.countPlay();
+      this.keepSleep();
       this.dock.setProgress(this.audio.currentTime, this.audio.duration || 0);
       this.saveProgress(PROGRESS_SECONDS);
       if (performance.now() - this.stateWriteAt >= 2500) this.persistProgress();
@@ -664,6 +699,11 @@ export class AudioPlayer {
         // In the background: writes are chained in order, so this "complete" still lands before the next track's
         // "start" — but the next track no longer waits behind every earlier write.
         void this.record(item.id, "complete").catch(() => undefined);
+      }
+      if (this.sleep.choice === "track") {
+        this.setSleep(null);
+        this.dropIntent();
+        return;
       }
       this.advance("end");
     });
@@ -702,10 +742,10 @@ export class AudioPlayer {
     const item = this.current();
     const position = this.audio.currentTime;
     // While a track is on its way the element still stands at the second of the one before.
-    if (!item || !this.streamReady() || this.audio.ended || (Math.abs(position - this.lastProgressSent) < step && !(this.progressLost && step < PROGRESS_SECONDS))) return;
+    if (!item || !this.streamReady() || this.audio.ended || Math.abs(position - this.lastProgressSent) < step) return;
     this.lastProgressSent = position;
     void (leaving ? recordPlayback(item.id, "progress", position * 1000, true) : this.record(item.id, "progress", position * 1000))
-      .then(() => { this.progressLost = false; }, () => { this.progressLost = true; });
+      .catch(() => undefined);
   }
 
   private countPlay(): void {
@@ -731,6 +771,7 @@ export class AudioPlayer {
       this.plays.restart();
     }
     this.plays.hold();
+    this.applyVolume();
     this.lastProgressSent = resumeSeconds;
     this.visualizer.announce({ title: item.title, artist: item.artist ?? "" });
     this.dock.showTrack(item, previewUrl(item.id) + "&revision=" + item.id);
@@ -1379,12 +1420,12 @@ export class AudioPlayer {
 
   private renderRating(item: MediaItem, celebrate = false): void {
     const picker = ratingPicker({
-      value: item.rating ?? 0,
+      own: item.rating,
       summary: item.rating === null ? t("Oceń") : t("Twoja: {value}", { value: formatRating(item.rating) }),
       ariaLabel: t("Oceń utwór {title}", { title: item.title }),
       disabled: !this.can("can_rate"),
       onSelect: async (value) => {
-        const summary = await updateRating(item.id, { rating: item.rating === value ? null : value });
+        const summary = await updateRating(item, { rating: value });
         // Applied through the shared path so the queue row repaints as well.
         this.applyItemUpdate({
           id: item.id,
@@ -1402,7 +1443,7 @@ export class AudioPlayer {
     const item = this.current();
     if (!item || !this.can("can_favorite")) return;
     try {
-      const summary = await updateRating(item.id, { favorite: !item.favorite });
+      const summary = await updateRating(item, { favorite: !item.favorite });
       this.applyItemUpdate({ id: item.id, favorite: summary.user_favorite });
     } catch (error) {
       this.dock.flashStatus(failureText(error, t("Nie udało się zmienić ulubionych.")));
@@ -1413,12 +1454,9 @@ export class AudioPlayer {
     const item = this.current();
     if (!item || !this.can("can_download_file")) return;
     try {
-      const transfer = await createFileTransfer(item.id, false);
-      window.location.assign(transfer.url);
+      await saveFile((await createFileTransfer(item.id, false)).url);
     } catch (error) {
-      showToast(error instanceof ApiError && (error.status === 429 || error.status === 403)
-        ? error.message
-        : t("Nie udało się przygotować pobierania."), "error");
+      showToast(failureText(error, t("Nie udało się przygotować pobierania.")), "error");
     }
   }
 
@@ -1442,12 +1480,14 @@ export class AudioPlayer {
    * see the music as it is, as Winamp's saw it, whatever the slider says.
    */
   private applyVolume(): void {
+    const even = this.session.preferences?.level_loudness === false ? 1 : evenLoudness(this.current()?.gain);
+    const level = this.volumeLevel * this.fade * even;
     if (this.volumeGain) {
       this.audio.volume = 1;
       this.audio.muted = false;
-      this.volumeGain.gain.value = this.volumeMuted ? 0 : this.volumeLevel;
+      this.volumeGain.gain.value = this.volumeMuted ? 0 : level;
     } else {
-      this.audio.volume = this.volumeLevel;
+      this.audio.volume = level;
       this.audio.muted = this.volumeMuted;
     }
     this.dock.setVolume(this.volumeLevel, this.volumeMuted);

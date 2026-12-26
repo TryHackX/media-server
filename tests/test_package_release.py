@@ -1,43 +1,27 @@
-"""What goes into the release archives (``scripts/package-release.py``) — and what never may.
+"""What goes into the release archives (``scripts/package-release.py``) and what never may: no secret, no developer tooling,
 
-An archive is the one thing strangers download and run with administrator
-rights, so its contents are decided by rules that can be read and are tested
-here: what git would ship, plus the built frontend, minus developer tooling and
-minus what belongs to the other system; nothing that looks like a secret; and
-never a build that swallowed the owner's licensed or non-commercial material
-from ``frontend/vendor/``. The same rules build the ZIP for Windows and the
-``.tar.gz`` for Debian.
+nothing of the other system and nothing from ``frontend/vendor/``.
 """
 from __future__ import annotations
 
 import gzip
 import hashlib
-import importlib.util
 import io
 import os
 import shutil
 import subprocess
-import sys
 import tarfile
 import time
 import zipfile
 from pathlib import Path
 
 import pytest
+from media_tools import script
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("package_release", PROJECT_ROOT / "scripts" / "package-release.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["package_release"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-package = _load()
+package = script("package-release.py")
 
 
 @pytest.mark.parametrize(
@@ -124,6 +108,7 @@ def _tree(tmp_path: Path) -> Path:
         "pyproject.toml": '[project]\nname = "x"\nversion = "1.2.3"\n',
         "README.md": "# x\n",
         "LICENSE": "MIT\n",
+        "NOTICE.md": "# Licences\n",
         "Zainstaluj.cmd": "@echo off\necho start\n",
         "installer/Setup.ps1": "\ufeff$x = 1\n",
         "installer/helper.py": "print('x')\n",
@@ -139,6 +124,9 @@ def _tree(tmp_path: Path) -> Path:
         "tests/test_x.py": "def test(): pass\n",
         "frontend/src/main.ts": "export {};\n",
         "frontend/package.json": "{}\n",
+        "frontend/src/theirs/LICENSE-theirs.txt": "BSD\n",
+        "public/assets/build/licenses/LICENSE-theirs.txt": "BSD\n",
+        "public/assets/build/licenses/npm.md": "# Libraries\n",
         "public/assets/build/index.html": '<!doctype html><meta name="media-app-base" content="/">\n',
         "public/assets/build/assets/app-abc.js": "console.log(1);\n",
     }
@@ -155,7 +143,7 @@ def _tree(tmp_path: Path) -> Path:
 
 
 GIT_FILES = [
-    "pyproject.toml", "README.md", "LICENSE", "Zainstaluj.cmd", "installer/Setup.ps1", "installer/helper.py",
+    "pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "Zainstaluj.cmd", "installer/Setup.ps1", "installer/helper.py",
     "installer/lang/pl.psd1", "scripts/install.py", "scripts/start-windows.bat", "scripts/check.py", "requirements.lock",
     "src/media_server/__init__.py", "integrations/php/stage/bridge.php", "deploy/apache/media-next-stage-wamp.conf.example",
     "config/config.example.toml", "migrations/001_foundation.sql", "tests/test_x.py", "frontend/src/main.ts", "frontend/package.json",
@@ -246,8 +234,7 @@ def test_without_a_build_there_is_nothing_to_release(tmp_path: Path) -> None:
 
 
 def test_a_tree_with_vendor_material_is_never_packaged(tmp_path: Path) -> None:
-    """The build bakes in whatever lies in frontend/vendor/: a licensed icon set, packs
-    under non-commercial licences, the owner's logos. None of it may be published."""
+    """The build bakes in whatever lies in frontend/vendor/, and none of it may be published."""
     root = _tree(tmp_path)
     built = package.build_files(root)
     package.check_no_vendor_content(root, built)
@@ -258,7 +245,7 @@ def test_a_tree_with_vendor_material_is_never_packaged(tmp_path: Path) -> None:
     with pytest.raises(package.PackagingError, match="czystego klona"):
         package.check_no_vendor_content(root, built)
 
-    # And when the folder was removed after the build: the build itself gives it away.
+    # The folder was removed after the build: the build itself gives it away.
     shutil.rmtree(root / "frontend/vendor")
     pro = root / "public/assets/build/assets/iconpacks/fontawesome-pro-7.3.1/webfonts/fa-light-300.woff2"
     pro.parent.mkdir(parents=True)
@@ -313,6 +300,12 @@ def test_the_command_builds_refuses_and_lists(tmp_path: Path, monkeypatch: pytes
     with zipfile.ZipFile(archive) as packed:
         assert "TryHackX-Media-Server-1.2.3/installer/Setup.ps1" in packed.namelist()
 
+    # Other people's code goes out with its licence or not at all.
+    licence = root / "public/assets/build/licenses/LICENSE-theirs.txt"
+    licence.rename(root / "licence.txt")
+    assert package.main([]) == 1 and "LICENSE-theirs.txt" in capsys.readouterr().err
+    (root / "licence.txt").rename(licence)
+
     # A private configuration in the tree is not in the archive (git ignores it) …
     (root / "config/config.local.toml").write_text('[database]\npassword = "local-secret-value"\n', encoding="utf-8")
     assert package.main([]) == 0
@@ -332,8 +325,8 @@ def test_the_command_builds_refuses_and_lists(tmp_path: Path, monkeypatch: pytes
 @pytest.mark.parametrize(
     "path",
     [
-        "zainstaluj-debian.sh", "installer/helper.py", "installer/setup_helper/cli.py", "installer/setup_helper/debian.py",
-        "installer/debian/lib/steps.sh", "installer/debian/lang/en.sh", "installer/debian/examples/answers-lan.toml",
+        "zainstaluj-debian.sh", "installer/helper.py", "installer/setup_helper/cli.py", "installer/setup_helper/debian/plan.py",
+        "installer/debian/lib/steps-system.sh", "installer/debian/lang/en.sh", "installer/debian/examples/answers-lan.toml",
         "installer/templates/vps/vps-setup.sh.tmpl", "installer/templates/vps/site-https.conf.tmpl", "scripts/install.py",
         "scripts/release-debian.sh", "scripts/install-debian.sh", "scripts/secret-backup.py",
         "deploy/systemd/tryhackx-media-transfer.service", "deploy/systemd/tryhackx-media-maintenance.timer",
@@ -352,7 +345,7 @@ def test_what_a_debian_server_needs_goes_into_its_archive(path: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "Zainstaluj.cmd", "Install.cmd", "installer/Setup.ps1", "installer/lib/Steps.ps1", "installer/lang/pl.psd1",
+        "Zainstaluj.cmd", "Install.cmd", "installer/Setup.ps1", "installer/lib/Plan.ps1", "installer/lang/pl.psd1",
         "installer/lang/en.psd1", "installer/examples/answers-vps.json", "installer/tests/SelfTest.ps1",
         "scripts/stop-stage-windows.ps1", "scripts/start-windows.bat", "scripts/run-maintenance-windows.ps1",
         "scripts/register-stage-task-windows.bat", "deploy/apache/media-next-stage-wamp.conf.example",
@@ -391,7 +384,7 @@ def test_the_real_repository_selects_the_debian_installer_and_nothing_of_windows
     included, excluded = package.select_files(tracked, [], "debian")
     chosen = set(included)
     assert {
-        "zainstaluj-debian.sh", "installer/helper.py", "installer/debian/lib/flows.sh", "installer/debian/lang/pl.sh",
+        "zainstaluj-debian.sh", "installer/helper.py", "installer/debian/lib/flow-install.sh", "installer/debian/lang/pl.sh",
         "installer/debian/lang/en.sh", "installer/templates/vps/vps-setup.sh.tmpl", "scripts/release-debian.sh",
         "deploy/systemd/tryhackx-media-transfer.service", "deploy/fail2ban/filter.d/tryhackx-media-auth.conf.example",
     } <= chosen
@@ -448,8 +441,7 @@ def _content(archive: Path, name: str) -> bytes:
 
 
 def test_debian_files_are_stored_with_unix_line_endings_whatever_git_did(tmp_path: Path) -> None:
-    """A checkout on Windows with core.autocrlf gives every text file CR LF. bash reads the CR
-    as part of a command and systemd as part of a value, so the archive must not carry one."""
+    """bash and systemd read a CR as part of the value, so the archive must not carry one."""
     root = _debian_tree(tmp_path)
     (root / "zainstaluj-debian.sh").write_bytes(b"#!/usr/bin/env bash\r\necho start\r\n")
     (root / "deploy/systemd/tryhackx-media-transfer.service").write_bytes(b"[Unit]\r\nDescription=x\r\n")

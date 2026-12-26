@@ -38,6 +38,8 @@ _TOKEN_PREFIX = "v1."
 # TransferToken.php. A film and what belongs to it are read with one grant for as long as
 # the film is watched; everything else is asked for at once.
 MAX_TTL_SECONDS = {"download": 900, "play": 21600, "thumb": 900, "compat": 21600}
+# How long after its grant ran out a download that had begun may be taken up again where it broke.
+RESUME_SECONDS = 12 * 3600
 PURPOSES = frozenset(MAX_TTL_SECONDS)
 # What the bridge ever issues; anything bigger was not sealed by it.
 MAX_TOKEN_BYTES = 65536
@@ -87,6 +89,8 @@ class TransferGrant:
     max_streams: int = 0
     # Per-subject cap on simultaneous downloads (attachment files, archives); 0 = unlimited.
     max_downloads: int = 0
+    # Out of time, and opened only for a download that goes on (``open_grant``, ``resuming``).
+    expired: bool = False
     # Set for an archive whose list is stored server-side; ``items`` is then
     # empty until the list has been loaded and checked (``manifest_items``).
     manifest: ManifestRef | None = None
@@ -213,6 +217,7 @@ def open_grant(
     key: bytes,
     clock_skew_seconds: int,
     now: int | None = None,
+    resuming: bool = False,
 ) -> TransferGrant:
     if not isinstance(token, str) or not token.startswith(_TOKEN_PREFIX):
         raise TokenError("Niepoprawny token")
@@ -241,9 +246,6 @@ def open_grant(
     current = int(time.time() if now is None else now)
     if issued_at > current + clock_skew_seconds:
         raise TokenError("Niepoprawny token")
-    if expires_at < current - clock_skew_seconds:
-        raise TokenError("Token wygasł")
-
     disposition = raw.get("disposition", "attachment")
     if disposition not in {"attachment", "inline"}:
         raise TokenError("Niepoprawny token")
@@ -252,6 +254,9 @@ def open_grant(
         raise TokenError("Niepoprawny token")
     if not 0 < expires_at - issued_at <= MAX_TTL_SECONDS[purpose]:
         raise TokenError("Niepoprawny token")
+    late = current - clock_skew_seconds - expires_at
+    if late > (RESUME_SECONDS if resuming and kind == "file" and purpose == "download" else 0):
+        raise TokenError("Token wygasł")
     uses = frozenset({purpose})
     name = _clean_text(raw.get("name"), "name", 512)
     subject_raw = raw.get("sub")
@@ -293,6 +298,7 @@ def open_grant(
         subject=subject,
         max_streams=max_streams_raw,
         max_downloads=max_downloads_raw,
+        expired=late > 0,
         manifest=manifest,
     )
 

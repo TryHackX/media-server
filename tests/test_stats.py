@@ -118,11 +118,7 @@ def test_summarise_adds_up_the_window(tmp_path: Path) -> None:
 
 
 def test_the_first_sample_after_a_restart_says_so(tmp_path: Path) -> None:
-    """The flag never fired: a sampler lives exactly as long as the counters it reads.
-
-    It never sees them go backwards. What it sees is its own first reading, in a
-    diary that already has lines — the service was down in between.
-    """
+    """A sampler sees no counter go backwards, only its own first reading in a diary that already has lines."""
     path = tmp_path / "history.jsonl"
     before = StatsSampler(path=path)
     before.append(before.sample(snapshot(requests_total=500)))
@@ -141,7 +137,6 @@ def test_a_diary_started_from_nothing_is_not_a_restart(tmp_path: Path) -> None:
 
 
 def test_a_huge_cache_is_walked_once_a_day(tmp_path: Path, monkeypatch) -> None:
-    """A million subtitle pictures were asked their size every half hour, all night (T-04)."""
     small = tmp_path / "small"
     huge = tmp_path / "huge"
     for folder, count in ((small, 2), (huge, 5)):
@@ -177,7 +172,6 @@ def test_directory_size_counts_what_is_in_subfolders(tmp_path: Path) -> None:
 
 
 def test_the_diary_is_not_read_back_on_every_line(tmp_path: Path, monkeypatch) -> None:
-    """Trimming read the whole file each minute to find that it was not yet time to trim it."""
     path = tmp_path / "history.jsonl"
     stamp = datetime.now(UTC).isoformat(timespec="seconds")
     path.write_text("".join(json.dumps({"at": stamp, "n": index}) + "\n" for index in range(40)), encoding="utf-8")

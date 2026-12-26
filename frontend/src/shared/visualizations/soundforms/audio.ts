@@ -1,3 +1,4 @@
+import { giveAnalyser, takeAnalyser } from "../analysers";
 import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
 import { autoGain, bandEdges, bandValue, envelope, triggerIndex } from "./analysis";
 
@@ -48,12 +49,9 @@ export class AudioFeed {
   constructor(private readonly source: AnalyserNode) {
     const context = source.context;
     this.factor = rateFactor(context.sampleRate);
-    const node = context.createAnalyser();
-    node.fftSize = scaledFftSize(FFT, this.factor);
-    node.smoothingTimeConstant = 0.5;
+    const node = takeAnalyser(source, scaledFftSize(FFT, this.factor), 0.5);
     node.minDecibels = -90;
     node.maxDecibels = -22;
-    source.connect(node);
     this.node = node;
     const samples = node.fftSize / this.factor;
     this.bytes = new Uint8Array(new ArrayBuffer(node.frequencyBinCount));
@@ -141,9 +139,7 @@ export class AudioFeed {
   dispose(): void {
     if (!this.connected) return;
     this.connected = false;
-    try {
-      this.source.disconnect(this.node);
-    } catch { /* już odłączony */ }
+    giveAnalyser(this.source, this.node);
   }
 }
 

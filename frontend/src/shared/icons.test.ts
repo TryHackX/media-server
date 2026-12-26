@@ -9,7 +9,7 @@ import { ICON_CLASSES, ICON_NAMES } from "./icons.ts";
 /**
  * The interface draws its icons from a trimmed stylesheet (styles/icons.css)
  * instead of Font Awesome's full one, which spent 71.6 kB of render-blocking CSS
- * on about two thousand icons to show thirty-eight. The cost of trimming is a
+ * on about two thousand icons to show a few dozen. The cost of trimming is a
  * list that can fall out of step — an icon added to icons.ts without its line,
  * or a code point that changes in a Font Awesome upgrade. These tests are what
  * keeps that from reaching a screen as an empty square.

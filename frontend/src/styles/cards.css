@@ -122,7 +122,7 @@
   }
 
   .media-card:has(.media-card__open:focus-visible) {
-    outline: 0.1875rem solid var(--color-focus);
+    outline: var(--focus-width) solid var(--color-focus);
     outline-offset: 0.15rem;
   }
 
@@ -405,7 +405,7 @@
   }
 
   .media-check:has(input:focus-visible) {
-    outline: 0.1875rem solid var(--color-focus);
+    outline: var(--focus-width) solid var(--color-focus);
     outline-offset: 0.15rem;
   }
 

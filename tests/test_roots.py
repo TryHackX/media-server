@@ -1,9 +1,4 @@
-"""Roots without a scan (``media_server.roots``) and the two CLI doors the installer uses.
-
-The wizard has to tell the catalogue what each folder holds without cataloguing it,
-and has to run migrations as an account that is allowed to — the application's own
-is not. Both used to be a Python one-liner out of the testing notes.
-"""
+"""Roots without a scan (``media_server.roots``) and the two CLI doors the installer uses."""
 from __future__ import annotations
 
 import dataclasses
@@ -64,7 +59,7 @@ def test_the_kind_is_recorded_without_reading_a_single_file(app_config, bridge_d
         ("music", "music", True),
     ]
     assert report["disabled"] == [] and report["unregistered"] == []
-    # Nothing was catalogued: the row exists, the library is still empty.
+    # The row exists, the library is still empty.
     assert bridge_db.value("SELECT COUNT(*) FROM media_items") == 0
     assert bridge_db.value("SELECT COUNT(*) FROM catalog_scans") == 0
     # And this is what the scheduled run reads before it scans.

@@ -3,9 +3,9 @@ import { checkbox, toggle } from "./fields";
 import { t, tn } from "./i18n";
 
 /** Genres to tick, as many as wanted, with how many are ticked and a way to clear them. */
-export function genrePicker(genres: ReadonlyArray<{ id: number; name_pl: string }>): { element: HTMLElement; read(): number[] } {
+export function genrePicker(genres: ReadonlyArray<{ id: number; name_pl: string }>, picked: readonly number[] = []): { element: HTMLElement; read(): number[] } {
   const boxes = genres.map((genre) => {
-    const box = checkbox(false);
+    const box = checkbox(picked.includes(genre.id));
     box.value = String(genre.id);
     return { id: genre.id, name: t(genre.name_pl), box };
   }).sort((left, right) => left.name.localeCompare(right.name, "pl"));

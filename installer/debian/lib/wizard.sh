@@ -1,59 +1,14 @@
 # shellcheck shell=bash
-# TryHackX Media Server - instalator dla Debiana: pytania.
-#
-# The pages of the interactive run. Each one fills a part of A (the answers) and
-# checks what was typed before moving on, with the same code that checks an
-# answers file (the helper) - so the wizard cannot collect an installation that
+# The pages of the interactive run. Each fills a part of A and checks it with the helper; it returns 1 when the person backs out.
 # --answers would refuse. A page returns 1 when the person backs out.
-#
-# Kept pure ASCII: translated text lives in installer/debian/lang/*.sh.
+# Pure ASCII: translated text lives in installer/debian/lang/*.sh.
 
 answers_defaults() {
-    # Every answer the helper knows, with the value it would assume itself.
-    A=()
-    A[flow]="install"
+    # What the installer assumes before anybody answered. It replaces the last answer of the helper (R).
+    req_new
+    ask_helper debian-defaults
+    take answers A
     A[language]="$LANG_CODE"
-    A[access.mode]="local"
-    A[access.host_name]=""
-    A[access.certificate]="letsencrypt"
-    A[access.certificate_file]=""
-    A[access.key_file]=""
-    A[access.acme_email]=""
-    A[access.acme_agree_tos]=0
-    A[access.vps_addresses.count]=0
-    A[access.home_address]=""
-    A[access.allow_lan]=0
-    A[access.disable_existing_https]=0
-    A[access.regenerate_certificate]=0
-    A[database.name]="media_server"
-    A[database.user]="media_server"
-    A[folders.count]=0
-    A[admin.username]=""
-    A[admin.email]=""
-    A[admin.password_file]=""
-    A[admin.role]="super_admin"
-    A[firewall.manage]=1
-    A[firewall.trust_lan]=1
-    A[firewall.lan_subnets.count]=0
-    A[firewall.extra_ports.count]=0
-    A[options.fail2ban]=1
-    A[options.start_scan]=1
-    A[options.title_lookup]=1
-    A[options.build_frontend]=0
-    A[options.allow_unsupported_os]=0
-    A[options.service_port]=0
-    A[vps.run]="manual"
-    A[vps.ssh_host]=""
-    A[vps.ssh_user]="root"
-    A[vps.ssh_port]=22
-    A[vps.ssh_identity_file]=""
-    A[vps.ssh_host_fingerprint]=""
-    A[uninstall.drop_database]=0
-    A[uninstall.confirm_database]=""
-    A[uninstall.remove_data]=0
-    A[uninstall.remove_copies]=0
-    A[uninstall.remove_config]=0
-    A[uninstall.disable_firewall]=0
     return 0
 }
 
@@ -83,8 +38,7 @@ MAIL_PATTERN='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
 # ---------------------------------------------------------------- how the server is reached
 
 validate_access() {
-    # The helper's own checks on a name, the VPS addresses and the home address.
-    # On success the tidied values replace what was typed; on refusal R[error] says why.
+    # The helper's own checks. On success the tidied values replace what was typed; on refusal R[error] says why.
     local host="$1" home="$2" address index=0
     shift 2
     req_new
@@ -207,8 +161,7 @@ ask_vps() {
 }
 
 ask_vps_login() {
-    # The SSH account and port of the VPS, checked as they are typed: a typo used to come back
-    # only after every other question, and the whole wizard had to be done again (audit P3-11).
+    # The SSH account and port of the VPS, checked as they are typed.
     while true; do
         ui_input "$(t vps.user.title)" "$(t vps.user.text)" "${A[vps.ssh_user]}" || return 1
         if [[ "${UI_VALUE:-root}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then A[vps.ssh_user]="${UI_VALUE:-root}"; break; fi
@@ -343,8 +296,7 @@ check_folder() {
 }
 
 folder_readable() {
-    # Whether the account the service runs as can enter and read the folder. Only a real
-    # run as root can tell; anything else assumes yes.
+    # Whether the account of the service can enter and read the folder. Only a real run as root can tell; anything else assumes yes.
     local path="$1"
     if [[ "${E[is_root]:-0}" != "1" || -n "$SYS" ]] || ! have runuser; then return 0; fi
     runuser -u "$SERVICE_USER" -- test -r "$path" -a -x "$path" 2>/dev/null
@@ -504,8 +456,7 @@ wizard_build() {
 }
 
 wizard_install() {
-    # wizard_install [PAGE] - the pages in order, from PAGE on. "Back" on one shows the one before it with
-    # what was typed there; on the first it ends the run.
+    # wizard_install [PAGE] - the pages in order, from PAGE on. "Back" keeps what was typed; on the first page it ends the run.
     local pages=(access folders admin firewall) page=0 index
     ui_need_person
     if [[ "${E[has_sources]:-0}" == "1" || "${E[has_build]:-0}" != "1" ]]; then pages=(build "${pages[@]}"); fi
@@ -580,7 +531,7 @@ wizard_uninstall() {
         fi
     fi
     if [[ "${ST[firewall.enabled_by_installer]:-0}" == "1" ]]; then
-        # The default is the state before the installation: this installer switched ufw on (audit P0-1).
+        # The default is the state before the installation: this installer switched ufw on.
         if ui_yesno "$(t uninstall.firewall.title)" "$(t uninstall.firewall.text)" yes; then
             A[uninstall.disable_firewall]=1
         else

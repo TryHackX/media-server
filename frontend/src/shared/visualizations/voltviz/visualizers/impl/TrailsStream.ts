@@ -5,7 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 const LINES_COUNT = 100;
@@ -209,15 +209,16 @@ type TrailUniforms = {
   uBrightness: { value: number };
 };
 
-const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => {
+const TrailsStream: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   let smoothedSubBass = 0;
   let smoothedBass = 0;
   let smoothedMids = 0;
   let smoothedHighs = 0;
 
   // ---- Renderer ----
-  const DPR = 1.6;
-  const renderer = createRenderer(container, w, h, DPR, { antialias: true, powerPreference: 'high-performance' });
+  // Fork: no denser than the adapter allows, and no smoothing of a canvas that only gets finished pictures.
+  let DPR = Math.min(1.6, dpr);
+  const renderer = createRenderer(container, w, h, DPR, { antialias: false, powerPreference: 'high-performance' });
   renderer.setClearColor(0x000000, 1);
   renderer.toneMapping = THREE.LinearToneMapping;
   renderer.toneMappingExposure = BASE_EXPOSURE;
@@ -233,6 +234,7 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
   const renderTarget = new THREE.WebGLRenderTarget(w * DPR, h * DPR, {
     type: THREE.HalfFloatType,
     format: THREE.RGBAFormat,
+    samples: 4,
   });
   const composer = new EffectComposer(renderer, renderTarget);
   composer.setPixelRatio(DPR);
@@ -306,7 +308,6 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
     mainMat: THREE.ShaderMaterial;
     refMat: THREE.ShaderMaterial;
     mainGeo: THREE.TubeGeometry;
-    refGeo: THREE.TubeGeometry;
     colorIdx: number;
     baseTailLength: number;
   };
@@ -356,8 +357,8 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
     const refMaterial = material.clone();
     refMaterial.uniforms.uIntensityMultiplier.value = 0.4;
     refMaterial.uniforms.uIsReflection.value = 1.0;
-    const refTubeGeo = new THREE.TubeGeometry(path, TUBE_TUBULAR_SEGMENTS, thickness, TUBE_RADIAL_SEGMENTS, false);
-    const refMesh = new THREE.Mesh(refTubeGeo, refMaterial);
+    // Fork: the same tube seen in the floor; it was worked out twice.
+    const refMesh = new THREE.Mesh(tubeGeo, refMaterial);
     refMesh.scale.y = -1;
     refMesh.position.y = -1.0;
 
@@ -366,7 +367,6 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
       mainMat: material,
       refMat: refMaterial,
       mainGeo: tubeGeo,
-      refGeo: refTubeGeo,
       colorIdx,
       baseTailLength,
     });
@@ -376,10 +376,15 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
   let globalTime = 0;
   let dotTravel = 0;
 
+  await compiled(renderer, scene, camera, composer);
+
   return {
     // ---- Resize ----
-    resize(width, height) {
+    resize(width, height, ratio) {
       if (width === 0 || height === 0) return;
+      DPR = Math.min(1.6, ratio);
+      renderer.setPixelRatio(DPR);
+      composer.setPixelRatio(DPR);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
@@ -468,7 +473,6 @@ const TrailsStream: VisualizerFactory = ({ container, width: w, height: h }) => 
       floorMat.dispose();
       for (const t of trails) {
         t.mainGeo.dispose();
-        t.refGeo.dispose();
         t.mainMat.dispose();
         t.refMat.dispose();
       }

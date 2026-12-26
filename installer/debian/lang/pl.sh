@@ -4,9 +4,9 @@
 # Jeden wpis w linii: [klucz]='tekst'. %s to miejsce na wartość (kolejność jak
 # w kodzie), %% to znak procentu, \n to nowa linia. Tekst z apostrofem stoi
 # w cudzysłowie - wtedy nie może zawierać znaków $ ` " ani \ poza \n.
-# Każdy klucz musi istnieć także w en.sh (pilnuje tego tests/test_debian_installer.py).
+# Każdy klucz musi istnieć także w en.sh (pilnuje tego tests/test_debian_texts.py).
 MSG=(
-    [help.text]='TryHackX Media Server: instalator dla Debiana 13\n\n  sudo bash zainstaluj-debian.sh                  instalacja z pytaniami, a gdy serwer już jest: zmiana ustawień\n       bash zainstaluj-debian.sh --dry-run        próba: cała droga, ale nic się nie zmienia\n  sudo bash zainstaluj-debian.sh --answers PLIK   bez pytań, odpowiedzi z pliku (przykłady: installer/debian/examples)\n  sudo bash zainstaluj-debian.sh --zmien [CO]     foldery, dostep, admin, aktualizacja, migracje albo vps\n  sudo bash zainstaluj-debian.sh --odnow          nowy certyfikat serwera domowego bez przerwy (dostęp przez VPS)\n  sudo bash zainstaluj-debian.sh --odinstaluj     usuwa to, co założył instalator; filmów i muzyki nie rusza\n  sudo bash zainstaluj-debian.sh --status         co jest zainstalowane\n\n  --lang en     to samo po angielsku / the same in English\n  --plain       pytania bez okien\n  --log PLIK    gdzie zapisać przebieg\n\nKrok po kroku: docs/INSTALL-DEBIAN.md'
+    [help.text]='TryHackX Media Server: instalator dla Debiana 13\n\n  sudo bash zainstaluj-debian.sh                  instalacja z pytaniami, a gdy serwer już jest: zmiana ustawień\n       bash zainstaluj-debian.sh --dry-run        próba: cała droga, ale nic się nie zmienia\n  sudo bash zainstaluj-debian.sh --answers PLIK   bez pytań, odpowiedzi z pliku (przykłady: installer/debian/examples)\n  sudo bash zainstaluj-debian.sh --zmien [CO]     foldery, dostep, admin, aktualizacja, migracje albo vps\n  sudo bash zainstaluj-debian.sh --odnow          nowy certyfikat serwera domowego bez przerwy (dostęp przez VPS)\n  sudo bash zainstaluj-debian.sh --odinstaluj     usuwa to, co założył instalator; filmów i muzyki nie rusza\n  sudo bash zainstaluj-debian.sh --status         co jest zainstalowane\n\n  --lang en     to samo po angielsku / the same in English\n  --plain       pytania bez okien\n  --log PLIK    gdzie zapisać przebieg\n\nKrok po kroku (po angielsku): docs/INSTALL-DEBIAN.md'
     [banner.title]='instalator dla Debiana (wersja %s)'
     [banner.dry]='TRYB PRÓBNY: nic nie zostanie zmienione - każda zmiana jest tylko opisana.'
     [banner.log]='Zapis przebiegu: %s'
@@ -161,7 +161,7 @@ MSG=(
     [build.title]='Budowanie interfejsu'
     [build.text]='To klon źródeł (jest w nim frontend/), a nie paczka wydania. Interfejs buduje się z nich przy każdej instalacji i aktualizacji, w katalogu wydania - wchodzi więc ten z pobranego kodu, nawet gdy w klonie leży starszy build.\n\nInstalator zainstaluje Node.js i npm z pakietów Debiana (jeśli ich brak) i zbuduje interfejs sam - trwa to kilka minut i pobiera zależności z internetu.\n\n%s\n\nZbudować? (Nie = przerwij; pobierz paczkę wydania.)'
     [build.packs]='Paczki z frontend/vendor wejdą do interfejsu: %s.'
-    [build.public]='frontend/vendor jest pusty: powstanie interfejs publiczny, bez paczek prywatnych (docs/FRONTEND.md).'
+    [build.public]='frontend/vendor jest pusty: powstanie interfejs publiczny, bez paczek prywatnych (docs/VENDOR.md).'
 
     [answers.invalid]='Plik odpowiedzi %s zawiera błędy:'
     [problems.title]='Tak, jak podano, nie da się tego zrobić'
@@ -359,7 +359,7 @@ MSG=(
     [log.apache.absent]='Apache nie jest zainstalowany - nic do usunięcia'
     [log.firewall.ready]='Zapora ustawiona'
     [log.firewall.local]='Zapora: bez zmian (serwer odpowiada tylko temu komputerowi)'
-    [log.firewall.unmanaged]='Zapora nie została zmieniona - tak wybrano. Reguły, których potrzebuje ten tryb, są w docs/INSTALL-DEBIAN.md („Cztery sposoby dostępu”).'
+    [log.firewall.unmanaged]='Zapora nie została zmieniona - tak wybrano. Reguły, których potrzebuje ten tryb, są w docs/INSTALL-DEBIAN.md („Four ways of access”).'
     [log.firewall.foreign]='Zapora nie została zmieniona - ten komputer ma własną (%s). Porty, które ten tryb potrzebuje, otwórz w niej samodzielnie (lista w ostrzeżeniach planu i w docs/INSTALL-DEBIAN.md).'
     [log.firewall.absent]='ufw nie jest zainstalowane - nic do usunięcia'
     [log.firewall.kept]='zostaje reguła dostępu: %s'

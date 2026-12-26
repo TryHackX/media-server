@@ -62,6 +62,7 @@ final class LibraryBrowser
                            JSON_UNQUOTE(JSON_EXTRACT(mi.metadata_json, '$.audio.channels')),
                            JSON_UNQUOTE(JSON_EXTRACT(mi.metadata_json, '$.channels'))
                        ) AS channels,
+                       COALESCE(JSON_UNQUOTE(JSON_EXTRACT(mi.metadata_json, '$.audio.gain')), mi.loudness_gain) AS gain,
                        mi.video_width, mi.video_height, mi.video_codec, mi.audio_codec, mi.is_hdr,
                        mi.metadata_json,
                        COALESCE(ur.favorite, 0) AS favorite, ur.rating,
@@ -1020,11 +1021,8 @@ final class LibraryBrowser
      */
     private const CONTINUE_MIN_AUDIO_MS = 600000;
 
-    /** How many finished films a "what next" pass looks back over. */
-    private const CONTINUE_HISTORY = 40;
-
-    /** How many folders that pass may open, and how much of each it reads. */
-    private const CONTINUE_FOLDER_BUDGET = 8;
+    /** How many folders with something finished in them a "what next" pass looks into, and how much of each it reads. */
+    private const CONTINUE_FOLDERS = 24;
     private const CONTINUE_FOLDER_FILES = 400;
 
     /**
@@ -1115,9 +1113,8 @@ final class LibraryBrowser
         $next = null;
         if ($ordered !== null) {
             $position = array_search($mediaItemId, array_column($ordered, 'id'), true);
-            if ($position !== false && isset($ordered[$position + 1])) {
-                $next = (int) $ordered[$position + 1]['id'];
-            }
+            $following = $position === false ? null : EpisodeOrder::after($ordered, $position);
+            $next = $following === null ? null : (int) $ordered[$following]['id'];
         }
         // Suggestions: the rest of this folder first (it is what the viewer is
         // already in), then whatever the household has been playing.
@@ -1233,7 +1230,7 @@ final class LibraryBrowser
                 $ranked[] = $row + ['rank' => EpisodeOrder::rank($parsed)];
             }
         }
-        usort($ranked, static fn (array $a, array $b): int => $a['rank'] <=> $b['rank']);
+        usort($ranked, static fn (array $a, array $b): int => [$a['rank'], (string) $a['relative_path']] <=> [$b['rank'], (string) $b['relative_path']]);
         return $ranked;
     }
 
@@ -1441,18 +1438,10 @@ final class LibraryBrowser
     private function nextPicks(LegacyIdentity $identity, int $limit, array $declined = [], ?string $seed = null): array
     {
         $picks = [];
-        $seenFolders = [];
         foreach ($this->recentlyFinished($identity) as $row) {
-            if (count($seenFolders) >= self::CONTINUE_FOLDER_BUDGET || count($picks) >= $limit) {
+            if (count($picks) >= $limit) {
                 break;
             }
-            // A folder is its source and its path: two sources may both keep a
-            // "Season 1", and the hash is of the path alone.
-            $folderKey = (int) $row['root_id'] . ':' . $row['directory_hash'];
-            if (isset($seenFolders[$folderKey])) {
-                continue;
-            }
-            $seenFolders[$folderKey] = true;
             $siblings = $this->folderFiles($identity, (int) $row['root_id'], (string) $row['directory_hash']);
             foreach ($siblings as $sibling) {
                 if (isset($declined[(int) $sibling['id']])) {
@@ -1480,16 +1469,19 @@ final class LibraryBrowser
 
     /**
      * Films the account has seen through: either the player reported `complete`
-     * (which zeroes the position) or it was left past the ceiling.
+     * (which zeroes the position) or it was left past the ceiling. The latest
+     * of each folder: forty episodes of one cartoon hid every other series.
      *
      * @return array<int, array<string, mixed>>
      */
     private function recentlyFinished(LegacyIdentity $identity): array
     {
         $statement = $this->database->prepare(
-            "SELECT mi.id, mi.root_id, mi.directory_hash, mi.duration_ms,
+            "SELECT finished.* FROM (
+             SELECT mi.id, mi.root_id, mi.directory_hash, mi.duration_ms,
                     COALESCE(mo.title, mi.title) AS title, ps.last_played_at,
-                    UNIX_TIMESTAMP(ps.last_played_at) AS played_unix
+                    UNIX_TIMESTAMP(ps.last_played_at) AS played_unix,
+                    ROW_NUMBER() OVER (PARTITION BY mi.root_id, mi.directory_hash ORDER BY ps.last_played_at DESC, mi.id DESC) AS place
              FROM playback_stats ps
              INNER JOIN media_items mi ON mi.id = ps.media_item_id
              LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
@@ -1506,12 +1498,13 @@ final class LibraryBrowser
                      (ps.play_count > 0 AND ps.last_position_ms = 0)
                      OR (mi.duration_ms > 0 AND ps.last_position_ms > mi.duration_ms * :position_ceiling)
                    )
-             ORDER BY ps.last_played_at DESC
+             ) finished WHERE finished.place = 1
+             ORDER BY finished.last_played_at DESC
              LIMIT :row_limit"
         );
         $statement->bindValue(':user_id', $identity->userId, PDO::PARAM_INT);
         $statement->bindValue(':position_ceiling', self::CONTINUE_CEILING);
-        $statement->bindValue(':row_limit', self::CONTINUE_HISTORY, PDO::PARAM_INT);
+        $statement->bindValue(':row_limit', self::CONTINUE_FOLDERS, PDO::PARAM_INT);
         $statement->execute();
         return $statement->fetchAll(PDO::FETCH_ASSOC);
     }
@@ -1702,7 +1695,7 @@ final class LibraryBrowser
                 $found[(int) $id] = true;
             }
             if (count($found) > $maximum) {
-                throw new BridgeRequestException('Wyniki są puste albo przekraczają limit 1000 plików na archiwum.');
+                self::archived(array_keys($found), $maximum);
             }
         };
 
@@ -1770,10 +1763,7 @@ final class LibraryBrowser
             $collect($under);
         }
 
-        $ids = array_keys($found);
-        if ($ids === []) {
-            throw new BridgeRequestException('Wyniki są puste albo przekraczają limit 1000 plików na archiwum.');
-        }
+        $ids = self::archived(array_keys($found), $maximum);
         sort($ids, SORT_NUMERIC);
         return $ids;
     }
@@ -1806,11 +1796,22 @@ final class LibraryBrowser
         self::bindFilters($statement, $filters);
         $statement->bindValue(':row_limit', $maximum + 1, PDO::PARAM_INT);
         $statement->execute();
-        $ids = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
-        if ($ids === [] || count($ids) > $maximum) {
-            throw new BridgeRequestException('Wyniki są puste albo przekraczają limit 1000 plików na archiwum.');
+        return self::archived($statement->fetchAll(PDO::FETCH_COLUMN), $maximum);
+    }
+
+    /**
+     * @param array<int, int|string> $found one more than `$maximum` when there are too many
+     * @return list<int>
+     */
+    public static function archived(array $found, int $maximum): array
+    {
+        if ($found === []) {
+            throw new BridgeRequestException('Nie ma tu plików do pobrania.');
         }
-        return $ids;
+        if (count($found) > $maximum) {
+            throw new BridgeRequestException('Jedno archiwum mieści najwyżej 1000 plików. Pobierz mniejszą część.');
+        }
+        return array_map('intval', array_values($found));
     }
 
     /**
@@ -1825,11 +1826,17 @@ final class LibraryBrowser
         return (string) $this->directory($kind, $directoryId)['relative_path'] === '' ? 'library' : 'folder';
     }
 
-    /** @return array<int, int> */
+    /** @return list<int> */
     public function archiveItemIds(string $kind, int $directoryId, int $maximum = 1000): array
     {
+        return self::archived($this->folderItemIds($kind, $directoryId, $maximum + 1), $maximum);
+    }
+
+    /** The first files of a folder and of the folders in it, by name. @return list<int> */
+    public function folderItemIds(string $kind, int $directoryId, int $limit): array
+    {
         self::assertKind($kind);
-        if ($maximum < 1 || $maximum > 1000) {
+        if ($limit < 1 || $limit > 1001) {
             throw new BridgeRequestException();
         }
         $directory = $this->scope($kind, $directoryId);
@@ -1844,13 +1851,9 @@ final class LibraryBrowser
              LIMIT :row_limit"
         );
         self::bindSubtree($statement, (string) $directory['relative_path']);
-        $statement->bindValue(':row_limit', $maximum + 1, PDO::PARAM_INT);
+        $statement->bindValue(':row_limit', $limit, PDO::PARAM_INT);
         $statement->execute();
-        $ids = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
-        if ($ids === [] || count($ids) > $maximum) {
-            throw new BridgeRequestException('Folder jest pusty albo przekracza limit 1000 plików na archiwum.');
-        }
-        return $ids;
+        return array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
     }
 
     /** @return array<string, mixed> */
@@ -2428,6 +2431,8 @@ final class LibraryBrowser
             'bitrate' => $row['bitrate'] === null ? null : (int) $row['bitrate'],
             'sample_rate' => $row['sample_rate'] === null ? null : (int) $row['sample_rate'],
             'channels' => $row['channels'] === null ? null : (int) $row['channels'],
+            // From the file's tags, or measured (loudness.py): dB to ReplayGain's level.
+            'gain' => isset($row['gain']) ? (float) $row['gain'] : null,
             'favorite' => (int) ($row['favorite'] ?? 0) === 1,
             'rating' => $row['rating'] === null ? null : (float) $row['rating'],
             'play_count' => (int) ($row['play_count'] ?? 0),
@@ -2573,6 +2578,13 @@ final class LibraryBrowser
         return "REPLACE({$folded}, 'ł', 'l')";
     }
 
+    /** @return list<string> the words of a text, without case, marks written apart and the separators file names use for spaces */
+    public static function words(string $text): array
+    {
+        $folded = (string) preg_replace('/\p{Mn}+/u', '', mb_strtolower($text, 'UTF-8'));
+        return preg_split('/\s+/u', str_replace(['_', '-', '.', '/', 'ł'], [' ', ' ', ' ', ' ', 'l'], $folded), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    }
+
     /**
      * The words of a query, folded as the text they are looked for in.
      *
@@ -2580,8 +2592,7 @@ final class LibraryBrowser
      */
     private static function searchWords(string $query): array
     {
-        $folded = (string) preg_replace('/\p{Mn}+/u', '', mb_strtolower($query, 'UTF-8'));
-        $words = preg_split('/\s+/u', str_replace(['_', '-', '.', '/', 'ł'], [' ', ' ', ' ', ' ', 'l'], $folded), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $words = self::words($query);
         return count($words) <= self::SEARCH_WORDS
             ? $words
             : [...array_slice($words, 0, self::SEARCH_WORDS - 1), implode(' ', array_slice($words, self::SEARCH_WORDS - 1))];
@@ -2616,11 +2627,31 @@ final class LibraryBrowser
         return self::searchCondition(self::searchable('md.relative_path'), $query);
     }
 
+    /** @return array<string, string> what a search condition binds */
+    private static function searchValues(string $query): array
+    {
+        $values = [];
+        foreach (self::searchWords($query) as $place => $word) {
+            $values["search_word_{$place}"] = '%' . self::escapeLike($word) . '%';
+        }
+        return $values;
+    }
+
     private static function bindSearch(PDOStatement $statement, string $query): void
     {
-        foreach (self::searchWords($query) as $place => $word) {
-            $statement->bindValue(":search_word_{$place}", '%' . self::escapeLike($word) . '%', PDO::PARAM_STR);
+        foreach (self::searchValues($query) as $name => $value) {
+            $statement->bindValue(":{$name}", $value, PDO::PARAM_STR);
         }
+    }
+
+    /**
+     * The files a search for these words finds, as a condition and what it binds: a smart list collects the same.
+     *
+     * @return array{0:string,1:array<string, string>} the statement has to join `media_metadata_overrides mo`
+     */
+    public static function searchRule(string $query): array
+    {
+        return [self::itemSearchCondition($query), self::searchValues($query)];
     }
 
     private static function optionalString(mixed $value): ?string

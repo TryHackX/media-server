@@ -26,6 +26,8 @@ export class PixelPresenter {
   private readonly lines: HTMLCanvasElement;
   private image: ImageData | null = null;
   private pixels: PixelImage | null = null;
+  /** The picture on the canvas, or null when that was wiped. */
+  private shown: Uint32Array | null = null;
   private linesKey = "";
 
   constructor() {
@@ -50,7 +52,20 @@ export class PixelPresenter {
     if (this.canvas.width !== pixelWidth || this.canvas.height !== pixelHeight) {
       this.canvas.width = pixelWidth;
       this.canvas.height = pixelHeight;
+      this.shown = null;
     }
+  }
+
+  /** Whether the picture is another than the one shown; most trackers change a few times a second, Cthugha thirty. */
+  private changed(image: ImageData): boolean {
+    const now = new Uint32Array(image.data.buffer);
+    const { shown } = this;
+    let at = 0;
+    if (shown?.length === now.length) while (at < now.length && shown[at] === now[at]) at += 1;
+    if (at === now.length) return false;
+    if (shown?.length === now.length) shown.set(now);
+    else this.shown = now.slice();
+    return true;
   }
 
   /** The picture a scene draws into, `width × height`, made again when that changes. */
@@ -64,13 +79,16 @@ export class PixelPresenter {
     return this.pixels!;
   }
 
-  /** The picture drawn last onto the canvas, scaled as the scene asks. */
-  present(scene: RetroScene): void {
+  /** The picture drawn last onto the canvas, scaled as the scene asks; false when it is there already. */
+  present(scene: RetroScene): boolean {
     // A scene drawn with WebGL hands over its canvas; the others, the image they filled.
     const surface = scene.surface?.() ?? null;
     const image = surface ? { width: scene.width, height: scene.height } : this.image;
-    if (!image) return;
-    if (!surface && this.image) this.sourceContext.putImageData(this.image, 0, 0);
+    if (!image) return false;
+    if (!surface && this.image) {
+      if (!this.changed(this.image)) return false;
+      this.sourceContext.putImageData(this.image, 0, 0);
+    }
     const base: CanvasImageSource = surface ?? this.source;
     const target = this.canvas;
     const context = this.context;
@@ -105,6 +123,7 @@ export class PixelPresenter {
     context.imageSmoothingQuality = "low";
     context.drawImage(picture, left, top, width, height);
     if (tv) this.scanlines(left, top, width, height, image.height);
+    return true;
   }
 
   /** Dark gaps between the TV lines: a strip, one device pixel wide, stretched across. */
@@ -134,11 +153,12 @@ export class PixelPresenter {
   dispose(): void {
     this.image = null;
     this.pixels = null;
+    this.shown = null;
+    this.canvas.remove();
     // Zero-sized canvases give their memory back now rather than when collected.
-    for (const canvas of [this.source, this.scaled, this.lines]) {
+    for (const canvas of [this.canvas, this.source, this.scaled, this.lines]) {
       canvas.width = 0;
       canvas.height = 0;
     }
-    this.canvas.remove();
   }
 }

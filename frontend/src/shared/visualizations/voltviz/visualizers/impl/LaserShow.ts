@@ -25,7 +25,7 @@
  */
 import * as THREE from 'three';
 import { beatHit, beatStrength, STRONG_BEAT } from '../lib/audio';
-import { createRenderer, disposeObject, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeObject, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
 /** Thin beams per emitter (the right emitter mirrors the left one). */
@@ -212,7 +212,7 @@ const fragmentShader = /* glsl */ `
 const DEG = Math.PI / 180;
 const wrapDeg = (a: number) => ((a % 360) + 540) % 360 - 180;
 
-const LaserShow: VisualizerFactory = ({ container, width, height, dpr }) => {
+const LaserShow: VisualizerFactory = async ({ container, width, height, dpr }) => {
   const renderer = createRenderer(container, width, height, dpr, { antialias: false });
   const scene = new THREE.Scene();
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -322,6 +322,8 @@ const LaserShow: VisualizerFactory = ({ container, width, height, dpr }) => {
     const spread = 0.3 * Math.min(1.25, 0.85 + 0.15 * scale);
     return { lx: w * (0.5 - spread), rx: w * (0.5 + spread), y: h * 0.5 };
   };
+
+  await compiled(renderer, scene, camera);
 
   return {
     resize(w, h, d) {

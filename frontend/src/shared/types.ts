@@ -57,6 +57,14 @@ export interface UserPreferences {
   queue: QueueColumnPreferences;
   /** Left out of what others are shown about plays. */
   uncounted?: boolean;
+  /** Visualizer presets with vulgar names are left out (visualizations/rude-names.ts); for guests always. */
+  hide_rude_presets?: boolean;
+  /** The languages every film starts in (ISO 639-2); empty for the file's first sound and for no subtitles. */
+  tracks?: { audio: string; subtitles: string };
+  /** Asked after three episodes without a press; on unless switched off. */
+  still_watching?: boolean;
+  /** Loud recordings are played quieter, so all of them sound alike; on unless switched off. */
+  level_loudness?: boolean;
 }
 
 export const defaultUserPreferences: UserPreferences = {
@@ -86,6 +94,8 @@ export interface MediaItem {
   bitrate: number | null;
   sample_rate: number | null;
   channels: number | null;
+  /** What to add to play it as loud as any other, in dB; null until somebody has measured it. */
+  gain?: number | null;
   favorite: boolean;
   rating: number | null;
   play_count: number;
@@ -848,17 +858,28 @@ export interface TitleLookupPage {
 }
 
 /** One line of an uploaded playlist or ratings file, once matched. */
-interface ImportEntry {
+export interface ImportEntry {
   id: number;
   position: number;
   /** What the file said, kept verbatim so a decision is about a visible line. */
   label: string;
   media_item_id: number | null;
-  matched_by: "fingerprint" | "item_id" | "file_name" | "manual" | null;
+  matched_by: "fingerprint" | "item_id" | "file_name" | "title" | "manual" | null;
   state: "matched" | "ambiguous" | "missing" | "skipped";
   candidates: Array<{ id: number; title: string; artist: string; folder: string }>;
   rating: number | null;
   favorite: boolean;
+}
+
+/** An upload that waits for its owner's decisions. */
+export interface PendingImport {
+  id: number;
+  kind: "playlist" | "ratings";
+  source_name: string;
+  media_kind: LibraryKind;
+  total_entries: number;
+  matched_entries: number;
+  created_at: string;
 }
 
 export interface ImportStatus {
@@ -875,8 +896,8 @@ export interface ImportStatus {
   import_id?: number;
   truncated?: boolean;
   /** The review list stops at `entries_limit` entries (unresolved first); `counts` cover them all. */
-  entries_truncated?: boolean;
-  entries_limit?: number;
+  entries_truncated: boolean;
+  entries_limit: number;
 }
 
 /** What the metadata worker still has to read, by job state. */
@@ -1074,7 +1095,7 @@ export interface TwoFactorStatus {
   required?: boolean;
 }
 
-export type StepUpContext = "request" | "download" | "compat" | "guest_link" | "register" | "resend";
+export type StepUpContext = "request" | "download" | "compat" | "guest_link" | "device_code" | "register" | "resend";
 
 interface StepUpThreshold {
   soft: number;

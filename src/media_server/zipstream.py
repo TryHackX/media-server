@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 import zipfile
 from pathlib import PurePosixPath
@@ -34,10 +35,14 @@ class _ZipSink:
         return data
 
 
+# Names Windows keeps for its devices, whatever stands after the dot.
+_DEVICE = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", re.IGNORECASE)
+
+
 def _clean_segment(segment: str) -> str:
     cleaned = "".join(character for character in segment if ord(character) >= 32 and character not in '<>:"|?*')
-    cleaned = cleaned.strip().strip(".")
-    return cleaned or "file"
+    cleaned = cleaned.lstrip(" ").rstrip(" .")
+    return f"_{cleaned}" if _DEVICE.match(cleaned) else cleaned or "file"
 
 
 def safe_archive_name(raw: str, seen: dict[str, int]) -> str:
@@ -71,18 +76,16 @@ MISSING_NOTE_NAME = "_BRAKUJACE-PLIKI.txt"
 _MISSING_NOTE_NAMES = 500
 
 
-def missing_note(names: tuple[str, ...]) -> tuple[str, str] | None:
-    """A small text file for the archive, naming what it should have held and does not.
+def missing_note(names: list[str]) -> str:
+    """What the small text file inside the archive says: the files it should have held and does not.
 
     A header says so too (``X-Archive-Missing``), but a header is read by
-    programs; the person who opens the archive finds this.
+    programs, and knows only of what was missing before the archive was begun.
     """
-    if not names:
-        return None
     listed = [f"- {name}" for name in names[:_MISSING_NOTE_NAMES]]
     if len(names) > _MISSING_NOTE_NAMES:
         listed.append(f"… (+{len(names) - _MISSING_NOTE_NAMES})")
-    text = "\r\n".join([
+    return "\r\n".join([
         f"Brakujące pliki: {len(names)}",
         "",
         "Tych plików nie było na dysku w chwili pobierania, więc archiwum ich nie zawiera.",
@@ -91,24 +94,30 @@ def missing_note(names: tuple[str, ...]) -> tuple[str, str] | None:
         *listed,
         "",
     ])
-    return MISSING_NOTE_NAME, text
 
 
 def zip_chunks(
     entries: tuple[ResolvedItem, ...],
     chunk_size: int = 1024 * 1024,
-    note: tuple[str, str] | None = None,
+    missing: tuple[str, ...] = (),
 ):
     """Tworzy ZIP64 metodą STORE, bez pliku tymczasowego i bez buforowania archiwum.
 
-    ``note`` to nazwa i treść małego pliku tekstowego dopisywanego na końcu
-    (``missing_note``).
+    ``missing`` to nazwy plików, których nie było już na początku. Dopisywane są
+    do nich te, które zniknęły, zanim przyszła ich kolej: archiwum idzie dalej
+    bez nich i na końcu mówi, czego w nim brakuje (``missing_note``).
     """
 
+    lost = list(missing)
     sink = _ZipSink()
     seen: dict[str, int] = {}
     with zipfile.ZipFile(sink, mode="w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
         for entry in entries:
+            try:
+                source = entry.path.open("rb")
+            except OSError:
+                lost.append(entry.archive_name)
+                continue
             archive_name = safe_archive_name(entry.archive_name, seen)
             # Clamped before converting, not after: Windows cannot turn a time
             # before 1970 into a date at all, so one such file used to abort the
@@ -123,28 +132,28 @@ def zip_chunks(
             info.compress_type = zipfile.ZIP_STORED
             info.external_attr = 0o100644 << 16
             info.file_size = entry.size
-            with archive.open(
+            with source, archive.open(
                 info,
                 mode="w",
                 force_zip64=entry.size >= zipfile.ZIP64_LIMIT,
-            ) as destination, entry.path.open("rb") as source:
+            ) as destination:
                 while chunk := source.read(chunk_size):
                     destination.write(chunk)
                     if data := sink.drain():
                         yield data
             if data := sink.drain():
                 yield data
-        if note is not None:
-            info = zipfile.ZipInfo(filename=safe_archive_name(note[0], seen), date_time=time.localtime()[:6])
+        if lost:
+            info = zipfile.ZipInfo(filename=safe_archive_name(MISSING_NOTE_NAME, seen), date_time=time.localtime()[:6])
             info.compress_type = zipfile.ZIP_STORED
             info.external_attr = 0o100644 << 16
-            archive.writestr(info, note[1].encode("utf-8"))
+            archive.writestr(info, missing_note(lost).encode("utf-8"))
             if data := sink.drain():
                 yield data
     if tail := sink.drain():
         yield tail
 
 
-async def async_zip_chunks(entries: tuple[ResolvedItem, ...], note: tuple[str, str] | None = None):
-    async for chunk in iterate_in_threadpool(zip_chunks(entries, note=note)):
+async def async_zip_chunks(entries: tuple[ResolvedItem, ...], missing: tuple[str, ...] = ()):
+    async for chunk in iterate_in_threadpool(zip_chunks(entries, missing=missing)):
         yield chunk

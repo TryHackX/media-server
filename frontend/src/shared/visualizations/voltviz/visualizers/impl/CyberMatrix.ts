@@ -4,10 +4,10 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { createRenderer, disposeRenderer } from '../lib/three';
+import { compiled, createRenderer, disposeRenderer } from '../lib/three';
 import type { VisualizerFactory } from '../runtime/types';
 
-const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr }) => {
+const CyberMatrix: VisualizerFactory = async ({ container, width: w, height: h, dpr }) => {
   // --- Three.js Setup ---
   const renderer = createRenderer(container, w, h, dpr, { antialias: false, powerPreference: 'high-performance' });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -228,6 +228,8 @@ const CyberMatrix: VisualizerFactory = ({ container, width: w, height: h, dpr })
     particleMat.uniforms.uPixels.value = renderer.getDrawingBufferSize(new THREE.Vector2()).y / 1080;
   };
   measure();
+
+  await compiled(renderer, scene, camera, composer);
 
   return {
     resize(width, height, pr) {

@@ -13,8 +13,9 @@ use PDO;
  * A subject is an account (`u:<id>`), a client (`c:<sha256 of the address>`,
  * the digest auth_attempts uses) or a device cookie (`d:<sha256>`); a request is
  * counted under every subject it carries, and the busiest one decides. Per
- * context (downloads, compatibility streams, guest links, sign-ups, activation
- * resends, and every request to the bridge) there are three numbers:
+ * context (downloads, compatibility streams, guest links, sign-in codes,
+ * sign-ups, activation resends, and every request to the bridge) there are
+ * three numbers:
  *
  *   - below `soft` inside the window nothing happens;
  *   - from `soft` on, a request without a valid human pass is answered with
@@ -46,6 +47,7 @@ final class StepUpGuard
         'download' => [30, 100, 3600],
         'compat' => [120, 400, 3600],
         'guest_link' => [10, 30, 3600],
+        'device_code' => [15, 60, 3600],
         'register' => [2, 5, 86400],
         'resend' => [2, 5, 86400],
     ];

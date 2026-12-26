@@ -11,6 +11,8 @@
  * is 1 at 44.1 and 48 kHz, where everything stays as it was. (voltviz does the same in its own
  * audio/host/rate.ts.)
  */
+import { giveAnalyser, takeAnalyser } from "./analysers";
+
 export function rateFactor(sampleRate: number): number {
   let factor = 1;
   while (sampleRate / (factor * 2) >= 44100) factor *= 2;
@@ -81,18 +83,13 @@ export function stereoTap(source: AudioNode, fftSize: number): StereoTap {
   const stereo = asStereo(source);
   const splitter = source.context.createChannelSplitter(2);
   stereo.node.connect(splitter);
-  const channel = (index: number): AnalyserNode => {
-    const node = source.context.createAnalyser();
-    node.fftSize = fftSize;
-    node.smoothingTimeConstant = 0;
-    splitter.connect(node, index);
-    return node;
-  };
+  const channels = [0, 1].map((index) => takeAnalyser(splitter, fftSize, 0, index));
   return {
-    left: channel(0),
-    right: channel(1),
+    left: channels[0]!,
+    right: channels[1]!,
     disconnect(): void {
       stereo.disconnect();
+      for (const node of channels.splice(0)) giveAnalyser(splitter, node);
       splitter.disconnect();
     }
   };

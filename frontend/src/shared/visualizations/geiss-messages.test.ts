@@ -129,8 +129,7 @@ function messages(sim: GeissSim, frame: number): void {
 // The expected values are what Ryan Geiss's own code gives for the same input: main.cpp,
 // proc_map.cpp, Effects.h and video.h compiled with MSVC for 32-bit x86, DirectDraw replaced by
 // surfaces in memory whose GetDC() is a DIB section of the same format (so GDI draws the titles),
-// Winamp by a host giving the window title and the keys (scratch/geiss-reference/harness_messages.cpp;
-// the comparison runs are described in docs/FRONTEND.md). Above 8 bits the font was made without
+// Winamp by a host giving the window title and the keys. Above 8 bits the font was made without
 // smoothing (NONANTIALIASED_QUALITY): at 8 bits GDI never smooths, and the port draws that way.
 test("Geiss (Winamp) custom messages and song titles: the original's frames at 8, 16 and 32 bits", () => {
   assert.deepEqual(run(8, 300, 5, messages, { titles: true }), ["0x6b91fb42", "0x81066114", "0xa5fd2936", "0x0b12162c", "0xdaf27036"]);

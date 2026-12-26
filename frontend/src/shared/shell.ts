@@ -6,7 +6,7 @@ import { appUrl } from "./config";
 import { el, requireRoot } from "./dom";
 import { icon, type IconName } from "./icons";
 import { loadLanguage, preloadLanguage, t } from "./i18n";
-import { openCollectionPicker } from "./collection-picker";
+import { addToCollection } from "./collection-picker";
 import { editMetadata } from "./metadata-editor";
 import { pageRise } from "./motion";
 import { can, canAccessLibrary, canEditMetadata, isAdministrator } from "./permissions";
@@ -192,7 +192,7 @@ async function buildShell(active: ActivePage, title: string, eyebrow: string): P
   applyIconPack(session.settings);
   const player = new AudioPlayer(session);
   player.setEditHandler(canEditMetadata(session) ? openMetadataEditor : null);
-  player.setCollectionHandler(openCollectionPicker);
+  player.setCollectionHandler(addToCollection);
   await player.ready();
   installFloatingTooltips();
   // A phone: sheets that can be pulled down, and a page that knows when a keyboard is over it.

@@ -37,7 +37,7 @@ export function formatBytes(value: number | null): string {
 }
 
 /** The largest budget the server takes for a guest link; the form offers it as "no limit". */
-const NO_DOWNLOAD_LIMIT = 10_000;
+export const NO_DOWNLOAD_LIMIT = 10_000;
 
 /** What a guest link allows; none at all is a real answer ("listening only"). */
 export function downloadsText(used: number, allowed: number): string {

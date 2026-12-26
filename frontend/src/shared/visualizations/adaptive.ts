@@ -1,3 +1,11 @@
+/** A 1440p screen's: a larger one gets the picture enlarged. */
+const MOST_PIXELS = 2560 * 1440;
+
+/** Pixels of a picture for each CSS pixel of its place: as dense as the screen, up to two, and `most` in all. */
+export function pixelRatio(width: number, height: number, most = MOST_PIXELS): number {
+  return Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(most / Math.max(1, width * height)));
+}
+
 /** Seconds after a change before the size may go down, and before it may go up again. */
 const SETTLE = 0.6;
 const PROBE = 2.5;
@@ -51,8 +59,11 @@ export class AdaptiveScale {
   /** Before the present run of steps down. */
   private before: { scale: number; frameMs: number; steps: number } | null = null;
 
-  /** `budgetMs`: 16.7 for 60 fps, 33.3 for 30 fps (phones). */
-  public constructor(private readonly budget = 1000 / 60, private readonly minimum = 0.35, public scale = 1) {
+  /**
+   * `budget`: 16.7 ms for 60 frames a second, 33.3 for 30 (phones). `steps`: the only sizes there
+   * are, smallest first, where a change of size costs something (trails lost).
+   */
+  public constructor(private readonly budget = 1000 / 60, private readonly minimum = 0.35, public scale = 1, private readonly steps?: readonly number[]) {
     this.lastGood = scale;
   }
 
@@ -76,7 +87,7 @@ export class AdaptiveScale {
     }
     if (this.sinceChange > SETTLE) this.before = null;
     if (this.sinceChange <= PROBE) return this.scale;
-    const next = Math.min(1, this.scale * 1.1);
+    const next = this.steps ? this.steps.find((step) => step > this.scale) ?? this.scale : Math.min(1, this.scale * 1.1);
     // A whole step more than fitted before holds: what stood in the way is gone.
     if (this.scale > this.fits * 1.09) {
       this.fits = Infinity;
@@ -106,7 +117,8 @@ export class AdaptiveScale {
       this.fits = this.lastGood;
       this.probeAfter = Math.min(LONGEST_PROBE, this.probeAfter * 2);
     }
-    this.change(Math.max(this.minimum, this.scale * Math.max(0.7, Math.min(0.92, 1 / Math.sqrt(load)))));
+    const smaller = Math.max(this.minimum, this.scale * Math.max(0.7, Math.min(0.92, 1 / Math.sqrt(load))));
+    this.change(this.steps ? this.steps.filter((step) => step <= smaller).at(-1) ?? this.steps[0]! : smaller);
     this.lastGood = this.scale;
   }
 

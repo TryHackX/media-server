@@ -245,6 +245,8 @@ export class CoverPicker {
         autoCropArea: 0.82,
         responsive: true,
         restore: false,
+        // The browser turns a photograph the right way up by itself; the cropper would read the file once more, which the page's policy refuses.
+        checkOrientation: false,
         background: false,
         guides: true,
         center: true,
@@ -255,6 +257,7 @@ export class CoverPicker {
         minCropBoxWidth: 160,
         minCropBoxHeight: 160
       });
+      this.cropStage.scrollIntoView({ block: "nearest" });
     }, { once: true, signal: loading.signal });
     this.cropImage.src = this.objectUrl;
   }

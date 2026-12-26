@@ -87,7 +87,6 @@ def test_one_of_two_copies_renamed_keeps_its_own_row_and_two_renamed_at_once_are
 
 
 def test_most_of_a_library_moved_at_once_goes_through_in_one_scan(bridge_db, bridge_library) -> None:
-    """It was refused as a lost disk, and until the next night every song stood there twice."""
     bridge_library.scan("music", "music", [f"Old/{number:03}.mp3" for number in range(150)] + [f"Stays/{number}.mp3" for number in range(8)])
     root = bridge_library.root_path("music")
     (root / "Old").rename(root / "New")

@@ -158,7 +158,7 @@ spectrum=0
 
 // The expected values are the original's (main.cpp, Effects.h, video.h, proc_map.cpp compiled by
 // MSVC for 32-bit x86, headless, rand() seeded), its LoadPreset() reading these files through
-// GetPrivateProfileString(): see docs/FRONTEND.md, Geiss, "GEISS.INI".
+// GetPrivateProfileString().
 test("Geiss presets: a GEISS.INI the original wrote loads as the original loads it, frame for frame", () => {
   const ini = parseIni(ORIGINAL_INI);
   const script = { 0: "mode 5", 30: "load 12", 70: "load 15" };

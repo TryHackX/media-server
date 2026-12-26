@@ -1,11 +1,6 @@
-"""Large archives: the file list waits in ``archive_manifests``, the token only names it.
+"""Large archives: the file list waits in ``archive_manifests`` and the token only names it.
 
-A token carrying every path stopped fitting under its 64 KiB cap at about 270
-files, and the bridge answered 500 after counting the download. Past a small
-inline list the bridge now stores the list (migration 042) and seals its key,
-the SHA-256 of the stored bytes and the number of entries. These tests pin both
-halves: the PHP side seals what Python reads, and Python serves a stored list
-only when it is exactly the sealed one.
+The PHP side seals what Python reads, and Python serves a stored list only when it is exactly the sealed one.
 """
 from __future__ import annotations
 
@@ -172,8 +167,7 @@ def _php(code: str, key: bytes) -> str:
 
 
 def test_php_seals_a_manifest_python_opens_and_verifies(transfer_key: bytes) -> None:
-    # A thousand entries with long Polish paths: about 330 KiB of list, which no
-    # 64 KiB token could carry. The bridge hashes exactly what it stores.
+    # A thousand entries with long Polish paths: about 330 KiB, which no 64 KiB token could carry.
     output = _php(
         "use TryHackX\\Media\\Integration\\TransferToken as T;"
         "$items=[];for($i=0;$i<1000;$i++){$p='Zespół ' . $i . '/Płyta pełna dźwięków (' . $i . ')/'"

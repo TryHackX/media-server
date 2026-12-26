@@ -7,8 +7,7 @@
  * of how much of each pixel is the logo, found by marching squares, which for a filled logo is the
  * outline of every shape and of every hole in it, as its SVG would have them. Each outline is then
  * sampled as Your Logo samples a path — 300 to 3000 points by its length in the picture's pixels,
- * the last point on the first — and all are normalised as loadSvg normalises them: centred, half the
- * larger side is 1.
+ * the last point on the first — and all are normalised: centred, half the larger side is 1.
  *
  * What counts as the logo:
  * - on a transparent picture, the opaque part: the contour is halfway up the edges, or, when
@@ -17,8 +16,9 @@
  * - on an opaque one, what differs from the background (the colour of most of the border), cut
  *   halfway between the background and the strongest difference.
  *
- * No imports: the tests run it in Node as it is.
+ * An SVG logo (svg-logo.ts) and Icons have their outlines already: outlinePaths samples them.
  */
+import type { Outline, OutlinePoint } from "./outline";
 
 /** The pixels of a picture: RGBA, 8 bits a channel, row by row (ImageData). */
 export interface LogoPixels {
@@ -27,10 +27,15 @@ export interface LogoPixels {
   data: Uint8ClampedArray | Uint8Array;
 }
 
-/** One path as Your Logo keeps it: points [x, y, 0], and its own colour (none: neon). */
+/** One path as Your Logo keeps it: points [x, y, 0]. */
 export interface TracedPath {
   path: number[][];
-  color: string | null;
+}
+
+/** A shape measured in its own units, and where a point of it lies in the picture. */
+export interface OutlinedShape {
+  outline: Outline;
+  place?(point: OutlinePoint): OutlinePoint;
 }
 
 /** The picture is traced at most this size (its longer side, in pixels). */
@@ -40,6 +45,8 @@ const MAX_PATHS = 96;
 /** Your Logo samples a path at its length in points, within these bounds (getPointAtLength). */
 const MIN_POINTS = 300;
 const MAX_POINTS = 3000;
+/** In all the paths of a logo together. */
+const MOST_POINTS = 20_000;
 
 function percentile(values: Float32Array, share: number): number {
   const sorted = Float32Array.from(values).sort();
@@ -264,9 +271,55 @@ function smooth(points: number[][], radius: number, passes: number): number[][] 
   return current;
 }
 
+/** Paths centred, half the larger side 1, z = 0. */
+function normalised(paths: number[][][]): TracedPath[] {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const points of paths) {
+    for (const [x, y] of points) {
+      minX = Math.min(minX, x!); maxX = Math.max(maxX, x!);
+      minY = Math.min(minY, y!); maxY = Math.max(maxY, y!);
+    }
+  }
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const half = Math.max(maxX - minX, maxY - minY) / 2 || 1;
+  return paths.map((points) => ({ path: points.map(([x, y]) => [(x! - cx) / half, (y! - cy) / half, 0]) }));
+}
+
 /**
- * The logo's outlines as Your Logo's paths (loadSvg's coordinates: centred, half the larger side
- * is 1, z = 0), left to right; none when the picture has nothing to trace.
+ * Shapes sampled point by point into Your Logo's paths, as voltviz does it: a jump longer than the
+ * way between two points starts another path. All of them together have about MOST_POINTS at most:
+ * each is turned and drawn in every frame.
+ */
+export function outlinePaths(shapes: OutlinedShape[]): TracedPath[] {
+  const lengths = shapes.map(({ outline }) => outline.getTotalLength());
+  const counts = lengths.map((length) => (length > 0 ? Math.min(MAX_POINTS, Math.max(MIN_POINTS, Math.floor(length))) : 0));
+  const share = Math.min(1, MOST_POINTS / counts.reduce((sum, count) => sum + count, 1));
+  const paths: number[][][] = [];
+  shapes.forEach(({ outline, place }, index) => {
+    const length = lengths[index]!;
+    if (!(length > 0)) return;
+    const count = Math.max(24, Math.floor(counts[index]! * share));
+    const jump = (length / count) * 1.5 + 0.1;
+    let path: number[][] = [];
+    let previous: OutlinePoint | null = null;
+    for (let i = 0; i <= count; i += 1) {
+      const point = outline.getPointAtLength((i / count) * length);
+      if (previous && Math.hypot(point.x - previous.x, point.y - previous.y) > jump) {
+        paths.push(path);
+        path = [];
+      }
+      const { x, y } = place ? place(point) : point;
+      path.push([x, y]);
+      previous = point;
+    }
+    paths.push(path);
+  });
+  return normalised(paths);
+}
+
+/**
+ * The logo's outlines as Your Logo's paths, left to right; none when the picture has nothing to trace.
  */
 export function traceLogo(image: LogoPixels): TracedPath[] {
   const { width, height } = image;
@@ -296,20 +349,7 @@ export function traceLogo(image: LogoPixels): TracedPath[] {
       points.push([points[0]![0]!, points[0]![1]!]);
       return points;
     });
-  if (!loops.length) return [];
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const points of loops) {
-    for (const [x, y] of points) {
-      minX = Math.min(minX, x!); maxX = Math.max(maxX, x!);
-      minY = Math.min(minY, y!); maxY = Math.max(maxY, y!);
-    }
-  }
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const half = Math.max(maxX - minX, maxY - minY) / 2 || 1;
   const left = (points: number[][]): number => Math.min(...points.map((p) => p[0]!));
   const upper = (points: number[][]): number => Math.min(...points.map((p) => p[1]!));
-  return loops
-    .sort((a, b) => left(a) - left(b) || upper(a) - upper(b))
-    .map((points) => ({ path: points.map(([x, y]) => [(x! - cx) / half, (y! - cy) / half, 0]), color: null }));
+  return normalised(loops.sort((a, b) => left(a) - left(b) || upper(a) - upper(b)));
 }

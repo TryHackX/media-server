@@ -11,7 +11,9 @@ import { attachActionMenu, type MenuAction } from "../../shared/action-menu";
 import type { AudioPlayer } from "../../shared/audio-player";
 import { copyShareLink } from "../../shared/clipboard";
 import { shareCollection } from "../../shared/collection-card";
+import { appUrl } from "../../shared/config";
 import { el } from "../../shared/dom";
+import { saveFile } from "../../shared/download";
 import { formatBytes, formatCount, formatDuration, formatRating } from "../../shared/format";
 import { openGuestLinkDialog } from "../../shared/guest-links";
 import { fileTitle } from "../../shared/home-model";
@@ -28,8 +30,10 @@ import type { Previews } from "./previews";
 /** What the account's group may do, as far as a card is concerned. */
 interface CardRights {
   downloadFile: boolean;
-  downloadSelection: boolean;
+  /** Something can be done with ticked files. */
+  select: boolean;
   downloadFolder: boolean;
+  downloadLibrary: boolean;
   rate: boolean;
   favorite: boolean;
   collections: boolean;
@@ -45,8 +49,8 @@ export interface CardContext {
   rights: CardRights;
   previews: Previews;
   player: AudioPlayer;
-  /** The files ticked for one download; a card's tick reads and writes it. */
-  selected: Set<number>;
+  /** The ticked files; a card's tick reads and writes it. */
+  selected: Map<number, MediaItem>;
   selectionChanged(): void;
   /** Start a prepared archive and say what the group's whitelist left out of it. */
   reportArchive(transfer: ArchiveTransfer): void;
@@ -58,9 +62,12 @@ export interface CardContext {
   /** A track or a film was pressed: play it in the queue of where it stands, or open it. */
   openItem(item: MediaItem): void;
   addToCollection(item: MediaItem): void;
+  addFolder(folder: LibraryDirectory): void;
   editTags(item: MediaItem): void;
   /** Swap a playlist's item with its neighbour (the caller's own hand-arranged list only). */
   moveItem(item: MediaItem, delta: -1 | 1): void;
+  /** Take an item off the open playlist, which has to be the caller's own and made by hand. */
+  removeItem(item: MediaItem): void;
 }
 
 /** Whether an element is drawn at all — a stylesheet may have put it away (a card too small for its stars). */
@@ -195,9 +202,9 @@ export function folderCard(context: CardContext, folder: LibraryDirectory, allTr
       list.push({
         label: t("Kopiuj link do folderu"),
         icon: "share",
-        run: () => void copyShareLink({ directory: String(folder.id) }).then(() => showToast(t("Link skopiowany"), "success")).catch(() => undefined)
+        run: () => void copyShareLink({ directory: String(folder.id) })
       });
-      if (rights.guestLinks) {
+      if (rights.guestLinks && !allTracks) {
         list.push({
           label: t("Link dla osoby bez konta"),
           icon: "link",
@@ -205,7 +212,8 @@ export function folderCard(context: CardContext, folder: LibraryDirectory, allTr
         });
       }
     }
-    if (rights.downloadFolder) {
+    if (rights.collections && !allTracks) list.push({ label: t("Dodaj folder do kolekcji"), icon: "list", run: () => context.addFolder(folder) });
+    if (allTracks ? rights.downloadLibrary : rights.downloadFolder) {
       list.push({
         label: t("Pobierz folder"),
         icon: "download",
@@ -236,7 +244,6 @@ export function folderCard(context: CardContext, folder: LibraryDirectory, allTr
 
 // --- Playlists -------------------------------------------------------------------------
 
-/** Stars for the list itself, on the card that carries it. Pressing the star already given clears the vote. */
 /** Every copy of these stars on the page — the card's own row and the one in its open menu — keeping the focus of whoever gave them. */
 function redrawStars(key: string, build: () => HTMLElement): void {
   for (const copy of Array.from(document.querySelectorAll<HTMLElement>(`.rating-picker[data-rating-of="${key}"]`))) {
@@ -251,12 +258,13 @@ function collectionRating(context: CardContext, collection: UserCollection): HTM
   const key = `collection:${collection.id}`;
   const build = (): HTMLElement => {
     const picker = ratingPicker({
-      value: collection.rating ?? collection.avg_rating,
+      own: collection.rating,
+      average: collection.avg_rating,
       summary: `${formatRating(collection.avg_rating)} (${collection.rating_count})`,
       ariaLabel: t("Ocena playlisty {name}", { name: collection.name }),
       disabled: !context.rights.rate,
       onSelect: async (value) => {
-        const result = await rateCollection(collection.id, collection.rating === value ? null : value);
+        const result = await rateCollection(collection.id, value);
         collection.rating = result.user_rating;
         collection.avg_rating = result.avg_rating;
         collection.rating_count = result.rating_count;
@@ -310,8 +318,6 @@ export function playlistCard(context: CardContext, collection: UserCollection): 
         label: collection.is_owned && !collection.is_shared ? t("Udostępnij i skopiuj link") : t("Kopiuj link do playlisty"),
         icon: "share",
         run: () => void shareCollection(collection)
-          .then(() => showToast(t("Link skopiowany"), "success"))
-          .catch((error: unknown) => showToast(failureText(error, t("Nie udało się udostępnić playlisty.")), "error"))
       });
     }
     if (rights.downloadFolder) {
@@ -354,13 +360,26 @@ export function playlistCard(context: CardContext, collection: UserCollection): 
   );
 }
 
+/** The way to the playlists of the house that did not fit on the shelf. */
+export function morePlaylistsCard(context: CardContext, count: number): HTMLElement {
+  const title = t("Playlisty domowników");
+  return el("article", { className: "media-card" },
+    el("div", { className: "media-card__picture" },
+      el("a", { className: "media-card__open", attrs: { href: appUrl("collections/"), "aria-label": title } },
+        context.previews.create({ itemId: null, kind: null, fallback: "folder" })),
+      el("span", { className: "media-card__kind", attrs: { "aria-hidden": "true" } }, icon("list"))),
+    el("div", { className: "media-card__body" },
+      el("h3", { className: "media-card__title", text: title }),
+      facts(tn(count, { one: "jeszcze {count}", few: "jeszcze {count}", many: "jeszcze {count}" }))));
+}
+
 // --- Tracks, films and other files ---------------------------------------------------------
 
 function selectionControl(context: CardContext, item: MediaItem): HTMLElement {
   const input = el("input", { attrs: { type: "checkbox", "aria-label": t("Wybierz {title}", { title: item.title }) } });
   input.checked = context.selected.has(item.id);
   input.addEventListener("change", () => {
-    if (input.checked) context.selected.add(item.id);
+    if (input.checked) context.selected.set(item.id, item);
     else context.selected.delete(item.id);
     context.selectionChanged();
   });
@@ -377,7 +396,7 @@ function selectionControl(context: CardContext, item: MediaItem): HTMLElement {
 }
 
 /** What a rating or a heart given somewhere else (the film viewer) carries to the cards on the page. */
-interface ItemRated {
+export interface ItemRated {
   id: number;
   rating: number | null;
   avg_rating: number;
@@ -393,15 +412,17 @@ interface ItemRated {
 const ratedUpdaters = new WeakMap<HTMLElement, (rated: ItemRated) => void>();
 let ratedListening = false;
 
+/** Draws a rating or a heart given somewhere else on the cards inside `root`. */
+export function showRated(root: ParentNode, rated: ItemRated): void {
+  for (const element of Array.from(root.querySelectorAll<HTMLElement>(`[data-rating-of="item:${rated.id}"], [data-favorite-of="item:${rated.id}"]`))) {
+    ratedUpdaters.get(element)?.(rated);
+  }
+}
+
 function listenForRatings(): void {
   if (ratedListening) return;
   ratedListening = true;
-  document.addEventListener("media:item-rated", (event) => {
-    const rated = (event as CustomEvent<ItemRated>).detail;
-    for (const element of Array.from(document.querySelectorAll<HTMLElement>(`[data-rating-of="item:${rated.id}"], [data-favorite-of="item:${rated.id}"]`))) {
-      ratedUpdaters.get(element)?.(rated);
-    }
-  });
+  document.addEventListener("media:item-rated", (event) => showRated(document, (event as CustomEvent<ItemRated>).detail));
 }
 
 const placeUpdaters = new WeakMap<Element, (place: SavedPlace) => void>();
@@ -435,12 +456,13 @@ function itemRating(context: CardContext, item: MediaItem): HTMLElement {
   listenForRatings();
   const build = (): HTMLElement => {
     const picker = ratingPicker({
-      value: item.rating ?? item.avg_rating,
+      own: item.rating,
+      average: item.avg_rating,
       summary: `${formatRating(item.avg_rating)} (${item.rating_count})`,
       ariaLabel: t(item.media_kind === "video" ? "Ocena filmu {title}" : "Ocena utworu {title}", { title: item.title }),
       disabled: !context.rights.rate,
       onSelect: async (value) => {
-        const result = await updateRating(item.id, { rating: item.rating === value ? null : value });
+        const result = await updateRating(item, { rating: value });
         item.rating = result.user_rating;
         item.avg_rating = result.avg_rating;
         item.rating_count = result.rating_count;
@@ -480,6 +502,8 @@ interface ItemCardOptions {
   folderPreviewKind: MediaItem["media_kind"] | null;
   /** In the caller's own hand-arranged playlist: the card can be moved up and down. */
   reorder?: boolean;
+  /** In the same playlist, whatever it is sorted by: the card can be taken off it. */
+  removable?: boolean;
 }
 
 /** A track, a film, or any other file. */
@@ -511,7 +535,7 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
   );
   open.addEventListener("click", () => context.openItem(item));
   const picture = el("div", { className: "media-card__picture" }, open);
-  if (rights.downloadSelection) picture.append(selectionControl(context, item));
+  if (rights.select) picture.append(selectionControl(context, item));
   if (audio) picture.append(playingMark());
   if (video) {
     const resolution = resolutionBadge(item);
@@ -541,7 +565,7 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
     });
     favorite.addEventListener("click", () => {
       favorite.disabled = true;
-      void updateRating(item.id, { favorite: !item.favorite }).then((result) => {
+      void updateRating(item, { favorite: !item.favorite }).then((result) => {
         item.favorite = result.user_favorite;
         favorite.classList.toggle("is-active", item.favorite);
         favorite.setAttribute("aria-pressed", String(item.favorite));
@@ -574,18 +598,18 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
     const list: MenuAction[] = [];
     // A phone's card has no room for the two arrows: there they are entries.
     if (reorder && !shown(reorder)) {
-      list.push({ label: t("Przenieś wyżej"), icon: "chevron", turn: "up", run: () => context.moveItem(item, -1) });
-      list.push({ label: t("Przenieś niżej"), icon: "chevron", turn: "down", run: () => context.moveItem(item, 1) });
+      const pressable = (way: "up" | "down"): boolean => !reorder.querySelector<HTMLButtonElement>(`.media-reorder__${way}`)!.disabled;
+      if (pressable("up")) list.push({ label: t("Przenieś wyżej"), icon: "chevron", turn: "up", run: () => context.moveItem(item, -1) });
+      if (pressable("down")) list.push({ label: t("Przenieś niżej"), icon: "chevron", turn: "down", run: () => context.moveItem(item, 1) });
     }
+    if (options.removable) list.push({ label: t("Usuń z playlisty"), icon: "trash", run: () => context.removeItem(item) });
     if (media && rights.editTags) list.push({ label: t("Edytuj metadane"), icon: "edit", run: () => context.editTags(item) });
     if (media && rights.collections) list.push({ label: t("Dodaj do kolekcji"), icon: "list", run: () => context.addToCollection(item) });
     if (rights.share) {
       list.push({
         label: t("Kopiuj link"),
         icon: "share",
-        run: () => {
-          void copyShareLink({ play: String(item.id) }).then(() => showToast(t("Link skopiowany"), "success")).catch(() => undefined);
-        }
+        run: () => void copyShareLink({ play: String(item.id) })
       });
     }
     if (rights.downloadFile) {
@@ -593,7 +617,7 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
         label: t("Pobierz"),
         icon: "download",
         run: () => void createFileTransfer(item.id, false)
-          .then((transfer) => window.location.assign(transfer.url))
+          .then((transfer) => saveFile(transfer.url))
           .catch((error) => showToast(failureText(error, t("Nie udało się przygotować pobierania.")), "error"))
       });
     }

@@ -86,11 +86,16 @@ function folderCard(folder: TitleLookupFolder, genres: Genres, onDone: () => voi
   const apply = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("check"),
     tn(folder.works, { one: "Ustaw dla {count} pozycji", few: "Ustaw dla {count} pozycji", many: "Ustaw dla {count} pozycji" }));
   apply.addEventListener("click", () => {
-    if (!year.reportValidity()) return;
+    if (![year, ...works.querySelectorAll("input")].every((input) => input.reportValidity())) return;
     apply.disabled = true;
     outcome.say(t("Zapisywanie…"));
     decideTitleFolder({ folder: folder.folder, genres: picker.read(), year: year.value ? Number(year.value) : null, years: Object.fromEntries(years) })
       .then((result) => {
+        if (!result.closed) {
+          outcome.say(t("Zapisano lata. Pozycje czekają dalej na gatunek."), "success");
+          apply.disabled = false;
+          return;
+        }
         box.replaceChildren(el("p", { className: "form-status is-success", attrs: { role: "status" }, text: t("Ustawiono. Pozycje: {works}, pliki: {files}.", { works: result.works, files: result.files }) }));
         onDone();
       }, (error: unknown) => {
@@ -109,11 +114,11 @@ function folderCard(folder: TitleLookupFolder, genres: Genres, onDone: () => voi
 }
 
 /** The same queue read as folders: one genre for a whole series instead of one per episode. */
-function folderView(genres: Genres, onDone: () => void): HTMLElement {
+function folderView(known: Promise<Genres>, onDone: () => void): HTMLElement {
   const outcome = outcomeLine();
   const host = el("div", { className: "stack" });
   outcome.say(t("Pobieranie…"));
-  getTitleFolders("review").then(({ folders }) => {
+  Promise.all([getTitleFolders("review"), known]).then(([{ folders }, genres]) => {
     outcome.say("");
     host.replaceChildren(
       folders.length === 0
@@ -124,9 +129,10 @@ function folderView(genres: Genres, onDone: () => void): HTMLElement {
   return el("div", { className: "stack" }, outcome.element, host);
 }
 
-/** One work the lookup would not decide alone: what was searched for, what came back, why it hesitated. */
-function workCard(entry: TitleLookupEntry, genres: Genres): HTMLElement {
+/** One work: what was searched for, what came back and why the lookup hesitated, or what it was taken for. `onStatus` hears what became of it. */
+function workCard(entry: TitleLookupEntry, genres: Genres, onStatus: (status: string) => void): HTMLElement {
   const host = el("article", { className: "panel admin-lookup" });
+  const matched = entry.status === "matched";
   const outcome = outcomeLine();
   const picker = genrePicker(genres);
   const year = yearInput();
@@ -135,7 +141,11 @@ function workCard(entry: TitleLookupEntry, genres: Genres): HTMLElement {
     outcome.say(t("Zapisywanie…"));
     decideTitleLookup({ id: entry.id, ...decision })
       .then(
-        () => host.replaceChildren(el("p", { className: "form-status is-success", attrs: { role: "status" }, text: t("Zapisano dla: {title}", { title: entry.query_title }) })),
+        (result) => {
+          onStatus(result.status);
+          if (result.closed) host.replaceChildren(el("p", { className: "form-status is-success", attrs: { role: "status" }, text: t("Zapisano dla: {title}", { title: entry.query_title }) }));
+          else outcome.say(t("Zapisano rok. Pozycja czeka dalej na gatunek."), "success");
+        },
         (error: unknown) => outcome.say(failureText(error, t("Nie udało się zapisać decyzji.")), "error"))
       .finally(() => host.removeAttribute("aria-busy"));
   };
@@ -161,27 +171,43 @@ function workCard(entry: TitleLookupEntry, genres: Genres): HTMLElement {
         el("a", { className: "admin-lookup__link", text: t("Zobacz na Filmwebie"), attrs: { href: candidate.url, target: "_blank", rel: "noopener noreferrer" } })),
       button("primary", "check", t("To jest to"), () => decide({ decision: "confirm", filmweb_id: candidate.filmweb_id })));
   });
+  const noted = entry.reasons.map(matcherReason).join(", ");
+  const reasons = noted ? [matched ? t("Co się zgadzało: {reasons}", { reasons: noted }) : t("Dlaczego niepewne: {reasons}", { reasons: noted })]
+    : matched ? null : entry.last_error ? told(entry.last_error) : [t("Brak wyniku wyszukiwania.")];
   host.append(
     el("header", { className: "admin-lookup__heading" },
       el("div", { className: "admin-lookup__title" },
         el("h3", { text: entry.query_title }),
         el("small", { className: "admin-lookup__path", text: prettyPath(entry.path || entry.subject) })),
       el("span", { className: "admin-lookup__badge", text: `${entry.is_episode ? t("serial") : t("film")} · ${fileCount(entry.item_count)}` })),
-    el("p", { className: "admin-lookup__reasons" }, ...(entry.reasons.length > 0
-      ? [t("Dlaczego niepewne: {reasons}", { reasons: entry.reasons.map(matcherReason).join(", ") })]
-      : entry.last_error ? told(entry.last_error) : [t("Brak wyniku wyszukiwania.")])),
-    candidates.length > 0
-      ? el("div", { className: "admin-lookup__candidates" }, ...candidates)
-      : el("p", { className: "empty-copy", text: t("Wyszukiwarka nie zwróciła nic sensownego — ustaw gatunek ręcznie albo pomiń.") }),
+    ...(matched ? [matchLine(entry)] : []),
+    ...(reasons === null ? [] : [el("p", { className: "admin-lookup__reasons" }, ...reasons)]),
+    ...(candidates.length > 0
+      ? [el("div", { className: "admin-lookup__candidates" }, ...candidates)]
+      : matched ? [] : [el("p", { className: "empty-copy", text: t("Wyszukiwarka nie zwróciła nic sensownego — ustaw gatunek ręcznie albo pomiń.") })]),
     el("details", {},
       el("summary", { text: t("Ustaw ręcznie") }),
       el("div", { className: "admin-lookup__manual-body" }, picker.element, field(t("Rok"), year),
         button("secondary", "check", t("Zapisz ręcznie"), () => {
-          if (year.reportValidity()) decide({ decision: "manual", genres: picker.read(), year: year.value ? Number(year.value) : null });
+          if (!year.reportValidity()) return;
+          const chosen = picker.read();
+          if (chosen.length === 0 && !year.value) outcome.say(t("Wybierz gatunek albo podaj rok."), "error");
+          else decide({ decision: "manual", genres: chosen, year: year.value ? Number(year.value) : null });
         }))),
-    el("footer", { className: "admin-lookup__footer" }, button("secondary", "close", t("Żadne z tych"), () => decide({ decision: "skip" })), outcome.element));
+    el("footer", { className: "admin-lookup__footer" }, button("secondary", "close", matched ? t("Usuń dopasowanie") : t("Żadne z tych"), () => decide({ decision: "skip" })), outcome.element));
   return host;
 }
+
+/** What a settled work was taken for, and who said so. */
+function matchLine(entry: TitleLookupEntry): HTMLElement {
+  const title = entry.matched_title ? `${entry.matched_title}${entry.matched_year ? ` (${entry.matched_year})` : ""}` : t("ustawione ręcznie");
+  return el("p", {},
+    el("strong", { text: t("Dopasowano: {title}", { title }) }), " · ",
+    entry.decided_by ? t("zdecydowało konto {name}", { name: entry.decided_by }) : entry.decided_at ? t("zdecydowało konto, którego już nie ma") : t("zdecydował program"),
+    ...(entry.external_url ? [" · ", el("a", { className: "admin-lookup__link", text: t("Zobacz na Filmwebie"), attrs: { href: entry.external_url, target: "_blank", rel: "noopener noreferrer" } })] : []));
+}
+
+const PAGE_SIZE = 20;
 
 export function genresSection(): Section {
   const status = choice([
@@ -193,35 +219,43 @@ export function genresSection(): Section {
   const outcome = outcomeLine();
   const list = el("div", { className: "admin-lookups" });
   const more = el("button", { className: "button button--secondary hidden", attrs: { type: "button" } }, t("Pokaż więcej"));
-  let genres: Genres = [];
-  let page = 0;
   let asked = 0;
+  /** What is on screen, and what of it is still on the server's list: a decided work leaves that, and the rest move up. */
+  const shown = new Set<number>(), listed = new Set<number>();
 
-  const load = async (wanted: number): Promise<void> => {
+  const load = async (anew: boolean): Promise<void> => {
     const request = ++asked;
+    const wanted = status.value;
     more.disabled = true;
-    if (wanted === 1) outcome.say(t("Pobieranie…"));
+    if (anew) outcome.say(t("Pobieranie…"));
     try {
-      const result = await getTitleLookups({ status: status.value, page: wanted, limit: 20 });
+      const result = await getTitleLookups({ status: wanted, page: anew ? 1 : Math.floor(listed.size / PAGE_SIZE) + 1, limit: PAGE_SIZE });
       if (request !== asked) return;
-      genres = result.genres;
-      page = wanted;
-      if (page === 1) list.replaceChildren();
-      list.append(...result.entries.map((entry) => workCard(entry, genres)));
+      if (anew) {
+        list.replaceChildren();
+        shown.clear();
+        listed.clear();
+      }
+      for (const entry of result.entries) {
+        listed.add(entry.id);
+        if (shown.has(entry.id)) continue;
+        shown.add(entry.id);
+        list.append(workCard(entry, result.genres, (became) => { if (became !== wanted) listed.delete(entry.id); }));
+      }
       if (list.childElementCount === 0) list.append(el("p", { className: "empty-copy", text: t("Nic tu nie czeka.") }));
       const { matched = 0, review = 0, none = 0, pending = 0 } = result.counts;
       summary.textContent = t("Dopasowane: {matched} · Do sprawdzenia: {review} · Bez wyniku: {none} · Oczekujące: {pending}", { matched, review, none, pending });
       outcome.say("");
-      more.classList.toggle("hidden", page * result.limit >= result.total);
+      more.classList.toggle("hidden", listed.size >= result.total);
     } catch (error) {
       if (request === asked) outcome.say(failureText(error, t("Nie udało się pobrać listy dopasowań.")), "error");
     } finally {
       if (request === asked) more.disabled = false;
     }
   };
-  status.addEventListener("change", () => void load(1));
-  more.addEventListener("click", () => void load(page + 1));
-  void load(1);
+  status.addEventListener("change", () => void load(true));
+  more.addEventListener("click", () => void load(false));
+  void load(true);
 
   const single = el("div", { className: "stack" }, outcome.element, list, more);
   const folders = el("div", { className: "stack hidden" });
@@ -229,7 +263,7 @@ export function genresSection(): Section {
     const grouped = view.value === "folders";
     for (const part of [single, status]) part.classList.toggle("hidden", grouped);
     folders.classList.toggle("hidden", !grouped);
-    if (grouped) folders.replaceChildren(folderView(genres, () => void load(1)));
+    if (grouped) folders.replaceChildren(folderView(getTitleLookups({ status: "review", limit: 1 }).then(({ genres }) => genres), () => void load(true)));
   });
   return {
     element: sectionPanel(

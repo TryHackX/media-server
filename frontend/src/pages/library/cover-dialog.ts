@@ -25,7 +25,7 @@ export function openCoverDialog(collectionId: number, hasArtwork: boolean, onSav
       leave: closeOrAsk(() => cover.unsaved(), () => dialog.close()),
       closed: () => cover.cancelCrop()
     },
-    el("div", { className: "collection-cover" }, cover.element, el("div", { className: "metadata-form__actions" }, status, cancel, save)));
+    el("div", { className: "metadata-form metadata-form--status" }, cover.element, el("div", { className: "metadata-form__actions" }, status, cancel, save)));
   cancel.addEventListener("click", dialog.close);
   save.addEventListener("click", () => {
     const change = cover.change();

@@ -1,4 +1,4 @@
-import { t } from "../i18n";
+import { currentLocale, t } from "../i18n";
 
 /** One selectable track as the transfer service found it. */
 export interface CompatibleTrack {
@@ -13,7 +13,7 @@ export interface CompatibleTrack {
   supported?: boolean;
   /** Subtitles only: "external" is a file lying next to the film, not a stream in it. */
   source?: "embedded" | "external";
-  /** Subtitles only: whatever the sidecar's name said after the film's own name. */
+  /** What the file calls it ("Lektor"), or what a sidecar's name said after the film's own name. */
   title?: string;
   /** Subtitles only: a picture of text (PGS/VobSub) rather than text. */
   image?: boolean;
@@ -41,24 +41,28 @@ export function channelLayout(channels: number): string | null {
   return layouts[channels] ?? null;
 }
 
-/** Subtitle language codes spelled out. */
+function languageIn(locale: string, code: string): string | undefined {
+  try { return new Intl.DisplayNames([locale], { type: "language", fallback: "none" }).of(code); } catch { return undefined; }
+}
+
+/** A file's language code spelled out in the reader's language; the code itself when it is nobody's. */
 export function languageName(code: string): string {
-  const names: Record<string, string> = {
-    pol: "Polski", pl: "Polski", eng: "Angielski", en: "Angielski",
-    ger: "Niemiecki", deu: "Niemiecki", de: "Niemiecki",
-    fre: "Francuski", fra: "Francuski", fr: "Francuski",
-    spa: "Hiszpański", es: "Hiszpański", ita: "Włoski", it: "Włoski",
-    rus: "Rosyjski", ru: "Rosyjski", ukr: "Ukraiński", uk: "Ukraiński",
-    cze: "Czeski", ces: "Czeski", slo: "Słowacki", slk: "Słowacki",
-    hun: "Węgierski", jpn: "Japoński", kor: "Koreański",
-    chi: "Chiński", zho: "Chiński", dut: "Niderlandzki", nld: "Niderlandzki",
-    por: "Portugalski", swe: "Szwedzki", nor: "Norweski", dan: "Duński",
-    fin: "Fiński", tur: "Turecki", ara: "Arabski", hin: "Hindi", heb: "Hebrajski"
-  };
-  // The table is keyed by ISO code and answers in Polish, which the dictionary
-  // then turns into English like any other string.
-  const name = names[code.toLowerCase()];
-  return name === undefined ? code.toUpperCase() : t(name);
+  const name = languageIn(currentLocale(), code);
+  return name ? name.charAt(0).toLocaleUpperCase(currentLocale()) + name.slice(1) : code.toUpperCase();
+}
+
+/** "ger", "deu" and "de" are one language, and so are "por" and "pt-BR". */
+export function sameLanguage(left: string, right: string): boolean {
+  const [one, other] = [left, right].map((code) => {
+    try { return Intl.getCanonicalLocales(code)[0]?.split("-")[0] ?? code; } catch { return code.toLowerCase(); }
+  });
+  return one === other;
+}
+
+/** Whether a track's name only says again what stands beside it: "Polski", "English", "AC3 5.1". */
+function saidAlready(title: string, language: string, sound: string): boolean {
+  const same = (words: string | undefined): boolean => words?.toLowerCase() === title.toLowerCase();
+  return same(sound) || ["pl", "en", language].some((locale) => same(languageIn(locale, language)));
 }
 
 /** The line under the two selectors, which says only what is true of this film. */
@@ -73,15 +77,15 @@ export function subtitleNote(tracks: CompatibleTrack[]): string {
   return parts.join(" ");
 }
 
-/** Name one selectable track the way somebody choosing between them reads it: the language first, then how many channels, then how good it is. */
+/** Name one selectable track the way somebody choosing between them reads it: the language and the name first, then how good it is. */
 export function compatibleTrackLabel(track: CompatibleTrack, fallback: string): string {
+  const title = track.title?.trim() ?? "";
+  const sound = [track.codec?.toUpperCase(), track.channel_layout].filter(Boolean).join(" ");
   const parts = [
     track.language && track.language !== "und" ? languageName(track.language) : t("Nieznany język"),
-    [track.codec?.toUpperCase(), track.channel_layout].filter(Boolean).join(" "),
+    title && !saidAlready(title, track.language, sound) ? title : null,
+    sound,
     track.bitrate_kbps ? `${track.bitrate_kbps} kb/s` : null,
-    // A sidecar whose name said nothing we recognise still said *something*;
-    // without it two unrecognised files next to one film read identically.
-    track.title && track.language === "und" ? track.title : null,
     track.default ? t("domyślna") : null,
     track.forced ? t("wymuszone") : null
   ].filter(Boolean) as string[];

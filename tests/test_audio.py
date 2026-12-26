@@ -82,13 +82,24 @@ def test_a_track_no_browser_plays_comes_in_one_they_all_do(
         assert client.get(_address(config, name, "download")).status_code == 403
 
 
-def test_what_cannot_be_turned_is_said_and_leaves_nothing_behind(config: AppConfig, track: Callable[..., str]) -> None:
+def test_what_cannot_be_turned_is_said_and_leaves_nothing_behind(
+    config: AppConfig, track: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     (config.roots["music"] / "broken.wma").write_bytes(b"not a sound")
-    (config.roots["music"] / "film.mkv").write_bytes(b"film")
+    track("film.mkv")
     track("good.wma")
     folder = Path(str(config.stereo.audio_cache_path))
     with TestClient(create_app(config)) as client:
         assert [client.get(_address(config, name)).status_code for name in ("broken.wma", "film.mkv")] == [415, 415]
+        assert list(folder.iterdir()) == []
+
+        async def half(_ffmpeg: str, _source: Path, target: Path) -> None:
+            target.write_bytes(b"half of it")
+            raise audio.AudioError("the encoding took too long")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(audio, "_encode", half)
+            assert client.get(_address(config, "good.wma")).status_code == 415
         assert list(folder.iterdir()) == []
         shutil.rmtree(folder)
         folder.write_bytes(b"a file where the folder should be")

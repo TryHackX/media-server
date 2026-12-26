@@ -119,6 +119,8 @@ export interface ExternalVisualizer {
   render(time: number): void | false;
   /** No frame is wanted for a while (the panel closed, the tab hidden): what plays by itself, a video, rests until the next `render`. */
   pause?(): void;
+  /** The page is about to stand still for seconds, compiling the next picture; the listener is called when that changes. */
+  preparing?(): boolean;
   resize(width: number, height: number): void;
   destroy(): void;
   /** Preset names, in the order the panel lists them. */

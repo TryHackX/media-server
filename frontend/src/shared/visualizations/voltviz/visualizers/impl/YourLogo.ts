@@ -1,19 +1,16 @@
 // @ts-nocheck — vendored from voltviz 0.35.1 (MIT, see LICENSE-voltviz.txt); kept close to upstream.
-// Fork: no React overlay (SVG upload, colour toggle): the adapter hands it a logo from the build
-// (vendor/voltviz-logos): an SVG through loadSvg, a raster logo traced into paths through loadPaths.
+// Fork: no React overlay (SVG upload, colour toggle): the adapter hands it the paths of a logo from
+// the build (vendor/voltviz-logos), read out of an SVG (../../svg-logo) or traced from a picture (../../logo).
 import { beatStrength, STRONG_BEAT } from '../lib/audio';
 import { mountCanvas2D } from '../lib/canvas2d';
+import { middleOf, rotation } from '../lib/rotation';
 import type { VisualizerFactory } from '../runtime/types';
+import type { TracedPath } from '../../logo';
 
 type YourLogoApi = {
-  /** Parses an SVG document; returns true when it produced drawable paths. */
-  loadSvg(svgString: string): boolean;
-  /** Fork: paths already normalised as loadSvg leaves them (a raster logo's traced contours). */
-  loadPaths(paths: LogoPath[]): boolean;
-  setUseOriginalColors(value: boolean): void;
+  /** Returns true when there is something to draw. */
+  loadPaths(paths: TracedPath[]): boolean;
 };
-
-export type LogoPath = { path: number[][], color: string | null };
 
 const YourLogo: VisualizerFactory = ({ container }) => {
   const c = mountCanvas2D(container);
@@ -21,105 +18,7 @@ const YourLogo: VisualizerFactory = ({ container }) => {
   const ctx = c.ctx;
 
   let activeCopies = new Map<number, { dir: number, freqBin: number }>();
-  let logoPaths: LogoPath[] | null = null;
-  let useOriginalColors = false;
-
-  const parseSVG = (svgString: string): boolean => {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(svgString, "image/svg+xml");
-    const elements = Array.from(doc.querySelectorAll('path, circle, rect, polygon, polyline, line, ellipse'));
-
-    const svgContainer = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    // We need to append it to the document to use getPointAtLength in some browsers
-    svgContainer.style.position = 'absolute';
-    svgContainer.style.visibility = 'hidden';
-    svgContainer.style.width = '0';
-    svgContainer.style.height = '0';
-    document.body.appendChild(svgContainer);
-
-    const parsedPaths: { path: number[][], color: string | null }[] = [];
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-
-    elements.forEach(el => {
-      const clone = el.cloneNode() as SVGGeometryElement;
-      svgContainer.appendChild(clone);
-      try {
-        if (typeof clone.getTotalLength === 'function') {
-          const length = clone.getTotalLength();
-          if (length === 0) return;
-
-          // Try to get original color
-          let color: string | null = null;
-          const style = window.getComputedStyle(clone);
-          if (style.stroke && style.stroke !== 'none' && style.stroke !== 'rgba(0, 0, 0, 0)') {
-            color = style.stroke;
-          } else if (style.fill && style.fill !== 'none' && style.fill !== 'rgba(0, 0, 0, 0)') {
-            color = style.fill;
-          } else if (clone.getAttribute('stroke')) {
-            color = clone.getAttribute('stroke');
-          } else if (clone.getAttribute('fill')) {
-            color = clone.getAttribute('fill');
-          }
-
-          const numPoints = Math.min(3000, Math.max(300, Math.floor(length)));
-          const arcLength = length / numPoints;
-          let currentSubPath: number[][] = [];
-          let prevPt: DOMPoint | null = null;
-
-          for (let i = 0; i <= numPoints; i++) {
-            const pt = clone.getPointAtLength((i / numPoints) * length);
-
-            if (prevPt) {
-              const dist = Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y);
-              // If the straight-line distance is significantly larger than the arc length,
-              // it means there was a jump (e.g., an 'M' command) in the path.
-              if (dist > arcLength * 1.5 + 0.1) {
-                if (currentSubPath.length > 0) {
-                  parsedPaths.push({ path: currentSubPath, color });
-                  currentSubPath = [];
-                }
-              }
-            }
-
-            currentSubPath.push([pt.x, pt.y, 0]);
-            prevPt = pt;
-
-            minX = Math.min(minX, pt.x);
-            maxX = Math.max(maxX, pt.x);
-            minY = Math.min(minY, pt.y);
-            maxY = Math.max(maxY, pt.y);
-          }
-          if (currentSubPath.length > 0) {
-            parsedPaths.push({ path: currentSubPath, color });
-          }
-        }
-      } catch {
-        // Ignore elements that fail
-      }
-    });
-
-    document.body.removeChild(svgContainer);
-
-    if (parsedPaths.length > 0) {
-      const cx = (minX + maxX) / 2;
-      const cy = (minY + maxY) / 2;
-      const scale = Math.max(maxX - minX, maxY - minY) / 2 || 1;
-
-      const normalizedPaths = parsedPaths.map(item => ({
-        path: item.path.map(p => [
-          (p[0] - cx) / scale,
-          (p[1] - cy) / scale,
-          0 // Keep lines flat
-        ]),
-        color: item.color
-      }));
-
-      activeCopies.clear();
-      logoPaths = normalizedPaths;
-      return true;
-    }
-    return false;
-  };
+  let logoPaths: TracedPath[] | null = null;
 
   // Particles
   const particles: { x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, maxLife: number, color: string }[] = [];
@@ -182,19 +81,7 @@ const YourLogo: VisualizerFactory = ({ container }) => {
       const baseRadius = Math.min(w, h) * 0.3 * currentSettings.scale;
       const radius = baseRadius * (1 + (bass / 255) * 0.3 * currentSettings.sensitivity);
 
-      // Rotation matrices
-      const rotX = time * 0.5;
-      const rotY = time * 0.7;
-
-      const rotate = (x: number, y: number, z: number) => {
-        // Rotate X
-        let y1 = y * Math.cos(rotX) - z * Math.sin(rotX);
-        let z1 = y * Math.sin(rotX) + z * Math.cos(rotX);
-        // Rotate Y
-        let x2 = x * Math.cos(rotY) + z1 * Math.sin(rotY);
-        let z2 = -x * Math.sin(rotY) + z1 * Math.cos(rotY);
-        return [x2, y1, z2];
-      };
+      const rotate = rotation(time * 0.5, time * 0.7);
 
       // Spawn particles from active subpaths
       if (treble * currentSettings.sensitivity > 80 && Math.random() > 0.3) {
@@ -220,10 +107,7 @@ const YourLogo: VisualizerFactory = ({ container }) => {
               const vy = (Math.random() - 0.5) * speed * 2;
               const vz = (Math.random() - 0.5) * speed * 2;
 
-              let particleColor = Math.random() > 0.5 ? `hsla(${180 + currentSettings.hueShift}, 100%, 60%, 1)` : `hsla(${300 + currentSettings.hueShift}, 100%, 60%, 1)`;
-              if (useOriginalColors && randomPathItem.color) {
-                particleColor = randomPathItem.color;
-              }
+              const particleColor = Math.random() > 0.5 ? `hsla(${180 + currentSettings.hueShift}, 100%, 60%, 1)` : `hsla(${300 + currentSettings.hueShift}, 100%, 60%, 1)`;
 
               particles.push({
                 x: v[0] * radius,
@@ -268,7 +152,7 @@ const YourLogo: VisualizerFactory = ({ container }) => {
       }
 
       // Prepare SVG paths for drawing (original and 3D copy)
-      const drawItems: { type: 'original' | 'copy', pathIdx: number, path: number[][], z: number, isClosed: boolean, zOffset?: number, originalColor: string | null }[] = [];
+      const drawItems: { type: 'original' | 'copy', pathIdx: number, path: number[][], z: number, isClosed: boolean, zOffset?: number }[] = [];
 
       svgPaths.forEach((item, pathIdx) => {
         const path = item.path;
@@ -280,12 +164,9 @@ const YourLogo: VisualizerFactory = ({ container }) => {
         const isClosed = path.length > 2 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05;
 
         // Calculate average Z for original path
-        let sumZOrig = 0;
-        for (let i = 0; i < path.length; i++) {
-          const [, , rz] = rotate(path[i][0] * radius, path[i][1] * radius, path[i][2] * radius);
-          sumZOrig += rz;
-        }
-        drawItems.push({ type: 'original', pathIdx, path, z: sumZOrig / path.length, isClosed, originalColor: item.color });
+        const middle = middleOf(path);
+        const [, , zOrig] = rotate(middle[0] * radius, middle[1] * radius, middle[2] * radius);
+        drawItems.push({ type: 'original', pathIdx, path, z: zOrig, isClosed });
 
         // If closed and selected for 3D copy, add a copy pushed out in depth
         const activeData = activeCopies.get(pathIdx);
@@ -293,12 +174,8 @@ const YourLogo: VisualizerFactory = ({ container }) => {
           const freqVal = dataArray[activeData.freqBin] / 255;
           const individualZOffset = freqVal * 200 * currentSettings.sensitivity * activeData.dir;
 
-          let sumZCopy = 0;
-          for (let i = 0; i < path.length; i++) {
-            const [, , rz] = rotate(path[i][0] * radius, path[i][1] * radius, path[i][2] * radius + individualZOffset);
-            sumZCopy += rz;
-          }
-          drawItems.push({ type: 'copy', pathIdx, path, z: sumZCopy / path.length, isClosed, zOffset: individualZOffset, originalColor: item.color });
+          const [, , zCopy] = rotate(middle[0] * radius, middle[1] * radius, middle[2] * radius + individualZOffset);
+          drawItems.push({ type: 'copy', pathIdx, path, z: zCopy, isClosed, zOffset: individualZOffset });
         }
       });
 
@@ -335,40 +212,20 @@ const YourLogo: VisualizerFactory = ({ container }) => {
         const finalHue = (hue + currentSettings.hueShift) % 360;
 
         if (item.type === 'copy') {
-          if (useOriginalColors && item.originalColor) {
-            ctx.fillStyle = item.originalColor;
-            ctx.globalAlpha = 0.15;
-            ctx.fill();
-            ctx.globalAlpha = 1.0;
-            ctx.strokeStyle = item.originalColor;
-            ctx.lineWidth = 1 * currentSettings.scale;
-            ctx.shadowBlur = 0;
-            ctx.stroke();
-          } else {
-            ctx.fillStyle = `hsla(${finalHue}, 100%, 60%, 0.15)`;
-            ctx.fill();
-            ctx.strokeStyle = `hsla(${finalHue}, 100%, 60%, 0.4)`;
-            ctx.lineWidth = 1 * currentSettings.scale;
-            ctx.shadowBlur = 0;
-            ctx.stroke();
-          }
+          ctx.fillStyle = `hsla(${finalHue}, 100%, 60%, 0.15)`;
+          ctx.fill();
+          ctx.strokeStyle = `hsla(${finalHue}, 100%, 60%, 0.4)`;
+          ctx.lineWidth = 1 * currentSettings.scale;
+          ctx.shadowBlur = 0;
+          ctx.stroke();
         } else {
           const pulse = bass / 255;
-          if (useOriginalColors && item.originalColor) {
-            ctx.strokeStyle = item.originalColor;
-            ctx.lineWidth = (2 + pulse * 4) * currentSettings.scale;
-            ctx.shadowBlur = (10 + pulse * 60 * currentSettings.sensitivity) * currentSettings.scale;
-            ctx.shadowColor = item.originalColor;
-            ctx.stroke();
-            ctx.shadowBlur = 0;
-          } else {
-            ctx.strokeStyle = `hsla(${finalHue}, 100%, 60%, 0.8)`;
-            ctx.lineWidth = (2 + pulse * 4) * currentSettings.scale;
-            ctx.shadowBlur = (10 + pulse * 60 * currentSettings.sensitivity) * currentSettings.scale;
-            ctx.shadowColor = `hsla(${finalHue}, 100%, ${50 + pulse * 30}%, ${0.6 + pulse * 0.4})`;
-            ctx.stroke();
-            ctx.shadowBlur = 0;
-          }
+          ctx.strokeStyle = `hsla(${finalHue}, 100%, 60%, 0.8)`;
+          ctx.lineWidth = (2 + pulse * 4) * currentSettings.scale;
+          ctx.shadowBlur = (10 + pulse * 60 * currentSettings.sensitivity) * currentSettings.scale;
+          ctx.shadowColor = `hsla(${finalHue}, 100%, ${50 + pulse * 30}%, ${0.6 + pulse * 0.4})`;
+          ctx.stroke();
+          ctx.shadowBlur = 0;
         }
       });
 
@@ -380,15 +237,12 @@ const YourLogo: VisualizerFactory = ({ container }) => {
       canvas.remove();
     },
     api: {
-      loadSvg: parseSVG,
-      // Fork: a logo traced from a PNG by the adapter (voltviz/logo.ts), in loadSvg's coordinates.
-      loadPaths: (paths: LogoPath[]) => {
+      loadPaths: (paths: TracedPath[]) => {
         if (!paths.length) return false;
         activeCopies.clear();
         logoPaths = paths;
         return true;
       },
-      setUseOriginalColors: (value: boolean) => { useOriginalColors = value; },
     },
   };
 };

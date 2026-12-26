@@ -40,6 +40,7 @@ def test_who_opted_out_is_missing_from_lists_by_other_peoples_plays(bridge_http,
 
 
 def test_a_profile_shows_no_playlists_to_a_group_that_may_not_browse_them(bridge_http, bridge_db, bridge_library) -> None:
+    said_before = len(bridge_http.errors())
     bridge_library.scan("music", "music", SONGS)
     keeper = bridge_db.user("keeper")
     bridge_db.execute("UPDATE users SET profile_public = 1 WHERE id = %s", (keeper,))
@@ -51,7 +52,7 @@ def test_a_profile_shows_no_playlists_to_a_group_that_may_not_browse_them(bridge
         profile = client.get("account", username="keeper").json["account"]
         assert (len(profile["collections"]), profile["summary"]["collections"]) == (count, count)
     assert client.get("account", username="a/b").status == 404
-    assert "Warning" not in bridge_http.errors()
+    assert "Warning" not in bridge_http.errors()[said_before:]
 
 
 def test_what_signing_in_and_mail_leave_behind_goes_after_a_month(bridge_db) -> None:
@@ -60,7 +61,11 @@ def test_what_signing_in_and_mail_leave_behind_goes_after_a_month(bridge_db) -> 
         when = datetime.now() - timedelta(days=days)
         bridge_db.insert("auth_attempts", kind="login", client_hash=f"{number}" * 64, identifier="ola", created_at=when)
         bridge_db.insert("user_activation_tokens", user_id=user, purpose="activation", token_hash=f"{number}" * 64, expires_at=when)
-    assert forget_old_traces(bridge_db.config) == {"auth_attempts": 2, "user_activation_tokens": 2}
+    for number, (expires, revoked) in enumerate(((-91, None), (30, -91), (-89, None), (30, -5), (30, None))):
+        bridge_db.insert("guest_links", token_hash=f"{number}" * 32, target_kind="directory", target_id=1, label=f"{number}", created_by=user,
+                         expires_at=datetime.now() + timedelta(days=expires), revoked_at=revoked and datetime.now() + timedelta(days=revoked))
+    assert forget_old_traces(bridge_db.config) == {"auth_attempts": 2, "user_activation_tokens": 2, "device_logins": 0, "guest_links": 2}
+    assert [row["label"] for row in bridge_db.rows("SELECT label FROM guest_links ORDER BY label")] == ["2", "3", "4"]
     assert bridge_db.value("SELECT COUNT(*) FROM auth_attempts") == bridge_db.value("SELECT COUNT(*) FROM user_activation_tokens") == 2
 
 

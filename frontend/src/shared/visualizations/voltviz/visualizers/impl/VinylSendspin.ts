@@ -75,18 +75,26 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
     applyMetadata(lastMetadata);
   };
 
+  // Fork: as dense as the screen, and no more than the adapter allows; everything is drawn in CSS pixels.
+  let w = 1;
+  let h = 1;
+  let ratio = 1;
+
   return {
-    resize(w, h) {
-      canvas.width = w;
-      canvas.height = h;
-      offCanvas.width = w;
-      offCanvas.height = h;
+    resize(width, height, dpr) {
+      w = Math.max(1, width);
+      h = Math.max(1, height);
+      ratio = dpr;
+      for (const context of [ctx, offCtx]) {
+        if (!context) continue;
+        context.canvas.width = Math.round(w * ratio);
+        context.canvas.height = Math.round(h * ratio);
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      }
     },
     metadata: applyMetadata,
     frame({ audio, settings, metadata }) {
       applyMetadata(metadata);
-      const w = canvas.width;
-      const h = canvas.height;
       const currentSettings = settings;
 
       // The original read time-domain data into a frequencyBinCount-long buffer: first half only
@@ -143,9 +151,9 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
 
         if (!isReflection) {
           targetCtx.shadowColor = 'rgba(0,0,0,0.5)';
-          targetCtx.shadowBlur = 20;
-          targetCtx.shadowOffsetX = 10;
-          targetCtx.shadowOffsetY = 10;
+          targetCtx.shadowBlur = 20 * ratio;
+          targetCtx.shadowOffsetX = 10 * ratio;
+          targetCtx.shadowOffsetY = 10 * ratio;
         }
 
         targetCtx.beginPath();
@@ -206,9 +214,9 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
 
         if (!isReflection) {
           targetCtx.shadowColor = 'rgba(0,0,0,0.7)';
-          targetCtx.shadowBlur = 30;
-          targetCtx.shadowOffsetX = -10;
-          targetCtx.shadowOffsetY = 15;
+          targetCtx.shadowBlur = 30 * ratio;
+          targetCtx.shadowOffsetX = -10 * ratio;
+          targetCtx.shadowOffsetY = 15 * ratio;
         }
 
         if (image) {
@@ -246,7 +254,7 @@ const VinylSendspin: VisualizerFactory = ({ container, metadata: initialMetadata
         offCtx.fillRect(0, reflectionStartY, w, h - reflectionStartY);
         offCtx.globalCompositeOperation = 'source-over';
 
-        ctx.drawImage(offCanvas, 0, 0);
+        ctx.drawImage(offCanvas, 0, 0, w, h);
       }
 
       // 4. Actual Vinyl and Cover

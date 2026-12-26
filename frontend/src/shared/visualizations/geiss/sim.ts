@@ -25,9 +25,8 @@
  * Arithmetic: the plug-in is 32-bit x86 C++ (SSE2, /fp:precise). Where it computes in `float` this
  * file rounds with Math.fround after every operation, where it promotes to `double` it does not;
  * its sinf/cosf/powf/sqrtf are `(float)f((double)x)` on x86, as here. rand() is MSVC's LCG. With
- * the same seed, audio and clock the frames are the original's (the comparison with the original
- * built from its source is described in docs/FRONTEND.md). Not here, being Winamp's window rather
- * than the picture: the help and FPS text and the keyboard.
+ * the same seed, audio and clock the frames are the original's. Not here, being Winamp's window
+ * rather than the picture: the help and FPS text and the keyboard.
  *
  * No imports: the tests run this file as it is.
  */
