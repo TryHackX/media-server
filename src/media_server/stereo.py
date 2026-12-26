@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import logging
 import math
 import os
@@ -212,6 +213,8 @@ class CompatibleProcessRegistry:
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
+        # One sequence for all streams: a name used again never meets the number of its former self.
+        self._numbers = itertools.count(1)
         self._generations: dict[str, int] = {}
         self._processes: dict[str, tuple[int, asyncio.subprocess.Process]] = {}
         self._leases: dict[str, tuple[int, Any]] = {}
@@ -220,7 +223,7 @@ class CompatibleProcessRegistry:
         previous: asyncio.subprocess.Process | None = None
         previous_lease: Any | None = None
         async with self._lock:
-            generation = self._generations.get(stream_id, 0) + 1
+            generation = next(self._numbers)
             self._generations[stream_id] = generation
             registered = self._processes.pop(stream_id, None)
             if registered is not None:
@@ -241,6 +244,12 @@ class CompatibleProcessRegistry:
             with anyio.CancelScope(shield=True):
                 await asyncio.gather(*operations, return_exceptions=True)
         return generation
+
+    async def retire(self, stream_id: str) -> None:
+        """Stop what the stream holds for good: nothing follows it, so its counter goes as well."""
+        generation = await self.begin(stream_id)
+        async with self._lock:
+            self._prune(stream_id, generation)
 
     async def bind_lease(self, stream_id: str, generation: int, lease: Any) -> bool:
         async with self._lock:
@@ -454,12 +463,13 @@ def compatible_stream_command(
     # the preceding keyframe but drops every inter frame up to the cut, stranding
     # the browser on one still picture for a whole group of pictures.
     #
-    # ``-noaccurate_seek`` is what holds sound and picture together. Copied video
-    # has to begin wherever the demuxer landed; with accurate seeking the audio
-    # would instead be decoded and trimmed to the exact request, so the two
-    # streams would start at different moments of the film.
+    # ``-noaccurate_seek`` is what holds sound and copied picture together. Copied
+    # video has to begin wherever the demuxer landed; with accurate seeking the
+    # audio would instead be decoded and trimmed to the exact request, so the two
+    # streams would start at different moments of the film. A picture encoded anew
+    # is trimmed to the request like the sound, and starts exactly there.
     if start_seconds > 0:
-        command.extend(["-ss", f"{start_seconds:.3f}", "-noaccurate_seek"])
+        command.extend(["-ss", f"{start_seconds:.3f}", *(["-noaccurate_seek"] if copy_video else [])])
     cuda_decode = transcode_video and config.video_encoder == "h264_nvenc" and normalized_codec in {"hevc", "h265"}
     if cuda_decode:
         command.extend(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"])
@@ -1102,17 +1112,15 @@ async def compatible_media_chunks(
     buffer: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=max(4, _READAHEAD_BYTES // max(1, chunk_size)))
 
     async def fill() -> None:
+        # The end marker waits for room like everything else: one that did not fit was lost, and the
+        # viewer waited for the end of the film for ever. A cancelled pump has nobody left to tell.
         try:
-            while True:
-                block = await stdout.read(chunk_size)
-                if not block:
-                    break
+            while block := await stdout.read(chunk_size):
                 await buffer.put(block)
-        finally:
-            # The reader may already be gone, so never block on handing over the
-            # end marker; a cancelled pump must be able to finish unwinding.
-            with suppress(asyncio.QueueFull):
-                buffer.put_nowait(None)
+        except Exception:
+            await buffer.put(None)
+            raise
+        await buffer.put(None)
 
     fill_task = asyncio.create_task(fill())
     try:

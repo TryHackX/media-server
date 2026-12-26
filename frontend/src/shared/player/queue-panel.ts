@@ -37,6 +37,8 @@ export class QueuePanel {
   private readonly list: HTMLElement;
   private readonly meta: HTMLElement;
   private readonly contextLine: HTMLElement;
+  /** What just happened to the queue (taken over by the phone); gone with the next sound. */
+  private readonly notice = el("p", { className: "queue-panel__notice hidden", attrs: { role: "status" } });
   private readonly shuffleToggle: HTMLButtonElement;
   private readonly devices: HTMLElement;
   private devicesAt = 0;
@@ -55,8 +57,9 @@ export class QueuePanel {
     this.meta = el("span", { className: "queue-panel__meta", text: t("0 utworów") });
     this.contextLine = el("p", { className: "queue-panel__context", text: t("Nie wybrano playlisty") });
     this.shuffleToggle = el("button", {
-      className: "queue-panel__shuffle-toggle",
-      attrs: { type: "button", "aria-pressed": String(model.shuffleWithinQueue()) }
+      className: "queue-panel__shuffle-toggle hidden",
+      attrs: { type: "button", "aria-pressed": "false" },
+      text: t("Losuj w tej kolejce")
     }) as HTMLButtonElement;
     this.shuffleToggle.addEventListener("click", () => this.model.toggleShuffleWithinQueue());
     this.list = el("div", { className: "queue-panel__list", attrs: { tabindex: "0" } });
@@ -82,7 +85,7 @@ export class QueuePanel {
         el(
           "div",
           { className: "queue-panel__header" },
-          el("div", { className: "queue-panel__heading" }, el("h2", { text: t("Kolejka") }), this.contextLine, this.meta, this.shuffleToggle),
+          el("div", { className: "queue-panel__heading" }, el("h2", { text: t("Kolejka") }), this.contextLine, this.notice, this.meta, this.shuffleToggle),
           close
         ),
         this.devices
@@ -108,12 +111,11 @@ export class QueuePanel {
     const markSheet = (): void => { this.element.dataset.sheet = String(this.phone.matches); };
     this.phone.addEventListener("change", markSheet);
     markSheet();
-    this.setShuffleWithinQueue(model.shuffleWithinQueue());
   }
 
   // --- What the queue says it is ------------------------------------------------------------
 
-  /** "Folder: …", "Playlista: …", or a word about what just happened to the queue. */
+  /** "Folder: …", "Playlista: …". */
   public get context(): string {
     return this.contextLine.textContent ?? "";
   }
@@ -122,9 +124,15 @@ export class QueuePanel {
     this.contextLine.textContent = text;
   }
 
-  public setShuffleWithinQueue(enabled: boolean): void {
-    this.shuffleToggle.setAttribute("aria-pressed", String(enabled));
-    this.shuffleToggle.textContent = t("Mieszanie załadowanego okna: {state}", { state: enabled ? t("włączone") : t("wyłączone") });
+  public setNotice(text: string | null): void {
+    this.notice.textContent = text ?? "";
+    this.notice.classList.toggle("hidden", text === null);
+  }
+
+  /** Offered for a queue that comes from no folder or playlist, which the server would shuffle; null hides it. */
+  public setShuffleWithinQueue(enabled: boolean | null): void {
+    this.shuffleToggle.classList.toggle("hidden", enabled === null);
+    this.shuffleToggle.setAttribute("aria-pressed", String(enabled === true));
   }
 
   public isOpen(): boolean {
@@ -560,7 +568,7 @@ export class QueuePanel {
       void this.model.takeOver(device)
         .then((taken) => {
           if (!taken) {
-            this.context = t("Nie udało się przejąć kolejki.");
+            this.setNotice(t("Nie udało się przejąć kolejki."));
             return;
           }
           // The list on screen still shows that device as playing, because it
@@ -618,7 +626,7 @@ export class QueuePanel {
     try {
       await sync.forget(device.device_id);
     } catch {
-      this.context = t("Nie udało się zapomnieć urządzenia.");
+      this.setNotice(t("Nie udało się zapomnieć urządzenia."));
       return;
     }
     this.devicesAt = 0;

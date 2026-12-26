@@ -175,15 +175,12 @@ def app_config(tmp_path: Path, media_root: Path, transfer_key: bytes) -> AppConf
         server=ServerConfig(),
         security=SecurityConfig(
             transfer_key=transfer_key,
-            max_token_ttl_seconds=900,
             clock_skew_seconds=0,
-            max_token_bytes=65536,
         ),
         transfer=TransferConfig(
             chunk_size=4,
             max_concurrent_transfers=2,
             queue_timeout_seconds=1,
-            max_archive_entries=100,
         ),
         database=DatabaseConfig(
             host="127.0.0.1",

@@ -6,6 +6,7 @@ import { el, requireRoot } from "../shared/dom";
 import { formatDateTime, formatDuration } from "../shared/format";
 import { icon, primeIconFont } from "../shared/icons";
 import { DEFAULT_LANGUAGE, isLanguage, loadLanguage, t, tn } from "../shared/i18n";
+import { RenewedSource } from "../shared/renewed-source";
 
 // A visitor has no account to read a language from, so this page follows the
 // browser, exactly as the sign-in page does. It used to be Polish for everybody,
@@ -22,7 +23,7 @@ document.documentElement.lang = await loadLanguage(isLanguage(browserLanguage) ?
  * Deliberately not the application: no shell, no navigation, no session, no
  * player dock. A visitor is here for one folder or one playlist, and everything
  * that is not that list would be either useless to them or something they
- * should not be shown. The page holds one `<audio>`/`<video>` element and a
+ * should not be shown. The page holds one player for sound, one for films and a
  * list of titles.
  *
  * It also asks for nothing. The token in the address is the whole credential,
@@ -110,38 +111,62 @@ export async function mount(): Promise<void> {
       }) })
     : null;
 
-  /** Only the newest press of "play" may put a player on the page. */
+  let playing: GuestItem | null = null;
+  const said = (error: unknown, fallback: string): void => {
+    status.textContent = error instanceof Error && !(error instanceof TypeError) ? error.message : fallback;
+  };
+  /**
+   * One element per kind for the whole visit. A phone lets a page start sound without a touch
+   * only on an element a finger has started already: a new one for each track stopped an album
+   * after its first.
+   */
+  const player = (kind: "audio" | "video"): { media: HTMLMediaElement; source: RenewedSource } => {
+    const media = el(kind, { className: "guest-player__media", attrs: { controls: true, playsinline: true } });
+    const source = new RenewedSource(media, {
+      address: () => transfer(playing!.id, true).then((answer) => answer.transfer.url),
+      unplayable: () => { status.textContent = t("Tego pliku nie udało się odtworzyć w tej przeglądarce. Spróbuj go pobrać."); },
+      pictureless: () => { status.textContent = t("Ta przeglądarka nie pokazuje obrazu tego filmu. Spróbuj go pobrać."); },
+      refused: (error) => said(error, t("Nie udało się odtworzyć.")),
+      unreachable: () => { status.textContent = t("Brak połączenia z serwerem. Próbuję ponownie…"); },
+      resumed: () => { status.textContent = ""; }
+    });
+    return { media, source };
+  };
+  const players = { audio: player("audio"), video: player("video") };
+  // A shared playlist plays through, like a playlist: the next title on the
+  // list follows, of the same kind — an album goes on, a film does not start
+  // another film unasked.
+  players.audio.media.addEventListener("ended", () => {
+    const following = playing ? view.items[view.items.indexOf(playing) + 1] : undefined;
+    if (following?.media_kind === "audio") void play(following);
+  });
+
+  /** Only the newest press of "play" may put a file on the page. */
   let playRequest = 0;
   const play = async (item: GuestItem): Promise<void> => {
     const request = ++playRequest;
     status.textContent = t("Przygotowywanie…");
+    const { media, source } = players[item.media_kind === "video" ? "video" : "audio"];
     try {
       const answer = await transfer(item.id, true);
       if (request !== playRequest) return;
-      const media = el(item.media_kind === "video" ? "video" : "audio", {
-        className: "guest-player__media",
-        attrs: { controls: true, autoplay: true, src: answer.transfer.url }
-      });
-      // A file this browser cannot play (or a ticket that ran out during a long
-      // pause) used to leave a silent player and no word about it.
-      media.addEventListener("error", () => {
-        if (request !== playRequest) return;
-        status.textContent = t("Tego pliku nie udało się odtworzyć w tej przeglądarce. Spróbuj go pobrać.");
-      });
-      // A shared playlist plays through, like a playlist: the next title on the
-      // list follows, of the same kind — an album goes on, a film does not start
-      // another film unasked.
-      media.addEventListener("ended", () => {
-        if (request !== playRequest || item.media_kind === "video") return;
-        const following = view.items[view.items.indexOf(item) + 1];
-        if (following && following.media_kind === item.media_kind) void play(following);
-      });
-      stage.replaceChildren(el("p", { className: "guest-player__title", text: item.title }), media);
+      for (const other of Object.values(players)) {
+        if (other.media === media) continue;
+        other.source.stop();
+        other.media.pause();
+      }
+      playing = item;
+      source.start(answer.transfer.url);
+      if (media.parentElement !== stage || stage.childElementCount !== 2) stage.replaceChildren(el("p", { className: "guest-player__title" }), media);
+      stage.firstElementChild!.textContent = item.title;
       for (const row of Array.from(host.querySelectorAll<HTMLElement>(".guest-item"))) {
         if (row.dataset.itemId === String(item.id)) row.setAttribute("aria-current", "true");
         else row.removeAttribute("aria-current");
       }
       status.textContent = "";
+      await media.play().catch((error: unknown) => {
+        if (request === playRequest && error instanceof DOMException && error.name === "NotAllowedError") status.textContent = t("Naciśnij odtwarzanie.");
+      });
     } catch (error) {
       if (request !== playRequest) return;
       status.textContent = error instanceof Error ? error.message : t("Nie udało się odtworzyć.");

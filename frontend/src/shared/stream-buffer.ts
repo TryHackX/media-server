@@ -19,6 +19,10 @@ import { initSegmentEnd, mp4MimeType } from "./mp4-codecs";
  *
  * The element sees the same timeline as with a plain src: zero is the stream's
  * first frame. A seek inside what is loaded needs no new stream (covers()).
+ *
+ * A connection that breaks is not an error of the film: what is loaded plays on,
+ * and the viewer asks for another stream when little of it is left. Only a stream
+ * the decoder refuses ends the source with an error.
  */
 
 /** Seconds of film kept behind the playhead (a step back stays instant). */
@@ -27,6 +31,10 @@ const BEHIND = 30;
 const APPEND_BYTES = 512 * 1024;
 /** How long the reader waits for playback before it checks the buffer again. */
 const IDLE_MS = 1000;
+/** A network silent for this long: what has come so far is appended, however little it is. */
+const QUIET_MS = 1000;
+/** Playing time without room for one append after which the stream is given up. */
+const NO_ROOM_MS = 60_000;
 
 export interface StreamBufferOptions {
   /** Seconds to keep loaded ahead of the playhead. */
@@ -36,11 +44,16 @@ export interface StreamBufferOptions {
    * anything played: the caller plays the same URL as a plain src instead.
    */
   onUnsupported(): void;
+  /** No stream came; `status` is the answer's, null when nobody answered. */
+  onRefused(status: number | null): void;
+  /** The connection broke after the film had begun: what is loaded still plays, and nothing follows it. */
+  onInterrupted(): void;
 }
 
 type Wake = () => void;
 /** Bytes on an ordinary ArrayBuffer — what appendBuffer() takes. */
 type Bytes = Uint8Array<ArrayBuffer>;
+type Chunk = ReadableStreamReadResult<Bytes>;
 
 export class StreamBuffer {
   /** Media Source and readable response bodies — everything this needs. */
@@ -56,6 +69,8 @@ export class StreamBuffer {
   private objectUrl = "";
   private target: number;
   private destroyed = false;
+  /** Everything there will ever be is loaded. */
+  private finished = false;
   private wake: Wake | null = null;
 
   public constructor(
@@ -117,8 +132,18 @@ export class StreamBuffer {
     });
   }
 
+  /** Waits until `seconds` of the stream are loaded; false when they will not be, or not soon. */
+  public async whenLoaded(seconds: number, patienceMs: number): Promise<boolean> {
+    const deadline = performance.now() + patienceMs;
+    while (!this.covers(seconds)) {
+      if (this.destroyed || this.finished || performance.now() > deadline) return false;
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
+    }
+    return true;
+  }
+
   /** Seconds loaded in front of the playhead, in the range it stands in. */
-  private ahead(): number {
+  public ahead(): number {
     const now = this.video.currentTime;
     const ranges = this.video.buffered;
     for (let index = 0; index < ranges.length; index += 1) {
@@ -155,11 +180,17 @@ export class StreamBuffer {
     await this.settled();
   }
 
-  /** One append, made to fit: a full quota drops what is behind and then lowers the target. */
+  /**
+   * One append, made to fit: a full quota lowers the target and waits for playback to make room.
+   *
+   * Nothing is removed here to help. The browser lets go of what is behind the playhead by itself,
+   * and a removal reaches to the next key frame, which may lie ahead: the film lost what it was playing.
+   */
   private async append(bytes: Bytes): Promise<void> {
     const buffer = this.sourceBuffer;
     if (!buffer) return;
-    for (let attempt = 0; ; attempt += 1) {
+    let waited = 0;
+    for (;;) {
       await this.trim(BEHIND);
       await this.settled();
       if (this.destroyed || this.source.readyState !== "open") return;
@@ -168,40 +199,55 @@ export class StreamBuffer {
         await this.settled();
         return;
       } catch (error) {
-        if (!(error instanceof DOMException) || error.name !== "QuotaExceededError" || attempt >= 40) throw error;
-        // Full: hold less ahead from now on, keep only a little behind, and
-        // wait for playback to make room.
+        if (!(error instanceof DOMException) || error.name !== "QuotaExceededError" || waited >= NO_ROOM_MS) throw error;
         this.target = Math.max(4, Math.min(this.target, this.ahead() * 0.8));
-        await this.trim(4);
-        await this.idle();
+        do {
+          const since = performance.now();
+          await this.idle();
+          if (!this.video.paused) waited += performance.now() - since;
+        } while (!this.destroyed && this.ahead() >= this.target);
       }
+    }
+  }
+
+  /** What the network brings next, or null when it has been silent for a while; `chunk` stays valid then. */
+  private async orSilence(chunk: Promise<Chunk>): Promise<Chunk | null> {
+    let timer = 0;
+    const silence = new Promise<null>((resolve) => { timer = window.setTimeout(() => resolve(null), QUIET_MS); });
+    try {
+      return await Promise.race([chunk, silence]);
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
   private async run(): Promise<void> {
     let reader: ReadableStreamDefaultReader<Bytes>;
+    let head: Bytes = new Uint8Array(0);
+    let headerEnd = -1;
     try {
       const response = await fetch(this.url, { credentials: "same-origin", cache: "no-store", signal: this.abort.signal });
-      if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
+      if (!response.ok || !response.body) {
+        this.refuse(response.status);
+        return;
+      }
       reader = response.body.getReader() as ReadableStreamDefaultReader<Bytes>;
-    } catch {
-      this.fail("network");
-      return;
-    }
-    try {
       // The header first: the codecs are read from it before a SourceBuffer can exist.
-      let head: Bytes = new Uint8Array(0);
-      let headerEnd = -1;
       while (headerEnd < 0) {
         const { done, value } = await reader.read();
-        if (done || this.destroyed) {
-          if (!this.destroyed) this.fail("network");
+        if (this.destroyed) return;
+        if (done || head.length > 8 * 1024 * 1024) {
+          this.refuse(response.status);
           return;
         }
         head = concat([head, value]);
         headerEnd = initSegmentEnd(head);
-        if (headerEnd < 0 && head.length > 8 * 1024 * 1024) throw new Error("no MP4 header");
       }
+    } catch {
+      this.refuse(null);
+      return;
+    }
+    try {
       const mime = mp4MimeType(head.subarray(0, headerEnd));
       if (!mime || !MediaSource.isTypeSupported(mime)) {
         this.unsupported(reader);
@@ -213,26 +259,47 @@ export class StreamBuffer {
       // Then the rest, as far ahead as the target.
       let pending: Bytes[] = [];
       let pendingBytes = 0;
+      const flush = async (): Promise<void> => {
+        if (pendingBytes === 0) return;
+        const bytes = concat(pending);
+        pending = [];
+        pendingBytes = 0;
+        await this.append(bytes);
+      };
+      let next: Promise<Chunk> | null = null;
       for (;;) {
         while (!this.destroyed && this.ahead() >= this.target) await this.idle();
-        if (this.destroyed) return;
-        const { done, value } = await reader.read();
-        if (this.destroyed) return;
-        if (!done) {
-          pending.push(value);
-          pendingBytes += value.length;
+        // A decoder that refused what it was given closes the source; the element reports it.
+        if (this.destroyed || this.source.readyState !== "open") {
+          this.abort.abort();
+          return;
         }
-        if (pendingBytes >= APPEND_BYTES || (done && pendingBytes > 0)) {
-          await this.append(concat(pending));
-          pending = [];
-          pendingBytes = 0;
+        if (!next) {
+          next = reader.read();
+          next.catch(() => undefined);
         }
-        if (done) break;
+        let chunk: Chunk | null;
+        try {
+          chunk = await this.orSilence(next);
+        } catch {
+          await flush();
+          this.interrupt();
+          return;
+        }
+        if (this.destroyed) return;
+        if (chunk) next = null;
+        if (chunk?.value) {
+          pending.push(chunk.value);
+          pendingBytes += chunk.value.length;
+        }
+        if (!chunk || chunk.done || pendingBytes >= APPEND_BYTES) await flush();
+        if (chunk?.done) break;
       }
       await this.settled();
+      this.finished = true;
       if (!this.destroyed && this.source.readyState === "open") this.source.endOfStream();
     } catch {
-      if (!this.destroyed) this.fail(this.sourceBuffer ? "decode" : "network");
+      this.fail();
     }
   }
 
@@ -253,16 +320,24 @@ export class StreamBuffer {
     this.options.onUnsupported();
   }
 
-  /**
-   * The stream broke. Ending the source with an error is what the element reports
-   * as a media error, and the viewer's error handling starts a new stream from the
-   * same second (media-viewer.ts) — the same way a broken plain src recovers.
-   */
-  private fail(kind: "network" | "decode"): void {
+  private refuse(status: number | null): void {
+    if (this.destroyed) return;
+    this.destroy();
+    this.options.onRefused(status);
+  }
+
+  private interrupt(): void {
+    if (this.destroyed) return;
+    this.finished = true;
+    this.options.onInterrupted();
+  }
+
+  /** The film cannot be taken in: the source ends with an error, which the element reports as its own. */
+  private fail(): void {
     if (this.destroyed) return;
     this.destroy();
     try {
-      if (this.source.readyState === "open") this.source.endOfStream(kind);
+      if (this.source.readyState === "open") this.source.endOfStream("decode");
     } catch { /* źródło już zamknięte */ }
   }
 }

@@ -1,7 +1,9 @@
 import { formatCount } from "../format";
 import { t } from "../i18n";
 import { foldText, queryWords, type PickerRow } from "../list-picker-model";
+import { failedPresets } from "./failed-presets";
 import { FAVORITES_VISUALIZER } from "./favorites-plugin";
+import { fetchJson } from "./fetching";
 import { catalogFromGroups, concurrencyLimit, foundRows, parseMoreValue, prepareCatalog, type PreparedCatalog } from "./preset-search";
 import type { VisualizerPlugin } from "./types";
 
@@ -10,19 +12,12 @@ import type { VisualizerPlugin } from "./types";
  * first time a search needs them — the first key typed in the preset list, never the panel opening
  * — all at once but at most FETCHES_AT_ONCE files at a time (MilkDrop's pack indexes, AVS's index,
  * Shadery's), and kept for the page's life: the next search, in any visualizer, starts with them.
- * A catalog that cannot be had lists nothing; the next search asks for it again.
+ * A catalog that cannot be had lists nothing, one that came in part lists what came; the next
+ * search asks for both again.
  */
 
 const FETCHES_AT_ONCE = 4;
 const fetches = concurrencyLimit(FETCHES_AT_ONCE);
-
-function fetchJson(url: string): Promise<unknown> {
-  return fetches(async () => {
-    const response = await fetch(url, { credentials: "same-origin" });
-    if (!response.ok) throw new Error(`HTTP ${response.status} ${url}`);
-    return (await response.json()) as unknown;
-  });
-}
 
 /** Catalogs by visualizer, folded for searching, for the page's life. */
 const kept = new Map<string, Promise<PreparedCatalog>>();
@@ -31,15 +26,22 @@ function catalogOf(plugin: VisualizerPlugin): Promise<PreparedCatalog> {
   const cached = plugin.catalogLive ? undefined : kept.get(plugin.id);
   if (cached) return cached;
   const read = plugin.catalog;
+  let whole = true;
+  const ask = (url: string): Promise<unknown> => fetches(() => fetchJson(url)).catch((error: unknown) => {
+    whole = false;
+    throw error;
+  });
   const pending = read
-    ? read(fetchJson).then((groups) => prepareCatalog(plugin.id, catalogFromGroups(groups), foldText))
+    ? read(ask).then((groups) => prepareCatalog(plugin.id, catalogFromGroups(groups), foldText))
     : Promise.reject(new Error(`No catalog: ${plugin.id}`));
   if (!plugin.catalogLive) {
     kept.set(plugin.id, pending);
-    // Not kept when it failed: the next search asks again.
-    pending.catch(() => {
+    const forget = (): void => {
       if (kept.get(plugin.id) === pending) kept.delete(plugin.id);
-    });
+    };
+    pending.then(() => {
+      if (!whole) forget();
+    }, forget);
   }
   return pending;
 }
@@ -84,9 +86,15 @@ export class PresetSearch {
     const sources = [...(self ? [self] : []), ...searched];
     for (const plugin of sources) this.ask(plugin);
     const result = foundRows(
-      sources.map((plugin) => (plugin === self
-        ? { visualizer: plugin.id, label: t("{name}: inne paczki", { name: plugin.label }), catalog: this.found.get(plugin.id) ?? null, exclude: own }
-        : { visualizer: plugin.id, label: plugin.label, catalog: this.found.get(plugin.id) ?? null })),
+      sources.map((plugin) => {
+        const failed = failedPresets(plugin.id);
+        return {
+          visualizer: plugin.id,
+          label: plugin === self ? t("{name}: inne paczki", { name: plugin.label }) : plugin.label,
+          catalog: this.found.get(plugin.id) ?? null,
+          exclude: { has: (id: string) => failed.has(id) || (plugin === self && own!.has(id)) }
+        };
+      }),
       words,
       {
         expanded: this.expanded,

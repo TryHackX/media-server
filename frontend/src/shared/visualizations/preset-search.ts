@@ -47,19 +47,6 @@ export function parseMoreValue(value: string): string | null {
   return value.startsWith(MORE) && value.length > 1 ? value.slice(1) : null;
 }
 
-/**
- * The ids a visualizer keeps in the browser's storage as a JSON list (the presets that failed
- * there, which its list leaves out, and so does its catalog); nothing readable, none.
- */
-export function storedIds(stored: string | null): string[] {
-  try {
-    const value: unknown = JSON.parse(stored ?? "[]");
-    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
 /** A visualizer's list as its catalog: each preset under the heading it has there. */
 export function catalogFromGroups(groups: readonly PresetGroup[]): PresetCatalogEntry[] {
   const entries: PresetCatalogEntry[] = [];
@@ -137,7 +124,7 @@ export function matchCatalog(
   catalog: PreparedCatalog,
   words: readonly string[],
   limit = Number.POSITIVE_INFINITY,
-  exclude?: ReadonlySet<string>
+  exclude?: { has(id: string): boolean }
 ): CatalogMatches {
   const byName: number[] = [];
   const byHeading: number[] = [];
@@ -183,8 +170,8 @@ export interface FoundSource {
   label: string;
   /** Null while its catalog is on its way, or when it could not be had. */
   catalog: PreparedCatalog | null;
-  /** Entries left out — the visualizer's own list already shows them (its other packs' search). */
-  exclude?: ReadonlySet<string>;
+  /** Entries left out: what the visualizer's own list already shows, and what failed in this browser. */
+  exclude?: { has(id: string): boolean };
 }
 
 export interface FoundLabels {

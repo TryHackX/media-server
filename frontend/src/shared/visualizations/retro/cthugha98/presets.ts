@@ -1,4 +1,4 @@
-import type { RetroScene } from "../types";
+import type { ScenePreset } from "../types";
 import type { Cthugha98Settings } from "./scene";
 
 /**
@@ -6,11 +6,11 @@ import type { Cthugha98Settings } from "./scene";
  * (flames and waves, translation tables, particle scenes, the kaleidoscope), and the 3dfx build's
  * 3D views. The names are the program's own terms, so the list keeps them as they are.
  */
-function c98(id: string, name: string, settings: Cthugha98Settings): { id: string; name: string; translate: boolean; create(): Promise<RetroScene> } {
-  return { id, name, translate: false, create: async () => (await import("./scene")).createCthugha98(settings) };
+function c98(id: string, name: string, settings: Cthugha98Settings): ScenePreset {
+  return { id, name, translate: false, load: () => import("./scene").then(({ createCthugha98 }) => () => createCthugha98(settings)) };
 }
 
-export const C98_PRESETS: readonly { id: string; name: string; translate: boolean; create(): Promise<RetroScene> }[] = [
+export const C98_PRESETS: readonly ScenePreset[] = [
   c98("c98-auto", "Cthugha98", { build: "standard", focus: "all" }),
   c98("c98-flames", "Cthugha98 · Flame & Wave", { build: "standard", focus: "flames" }),
   c98("c98-tables", "Cthugha98 · Translate", { build: "standard", focus: "tables" }),

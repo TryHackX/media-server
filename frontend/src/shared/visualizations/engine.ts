@@ -1,4 +1,6 @@
 import { decimate, rateFactor, scaledFftSize } from "./audio-rate";
+import { AUTO, NothingToPlay } from "./choice";
+import { failedPresets } from "./failed-presets";
 import {
   autoFavoritesOnly, favoriteEntries, favoritePresets, loadFavorites, nameFavorites, onFavoritesChange, setAutoFavoritesOnly,
   toggleFavoritePreset
@@ -6,9 +8,17 @@ import {
 import { FAVORITES_VISUALIZER } from "./favorites-plugin";
 import { canonicalVisualizerId } from "./internal-plugin";
 import { RANDOM_NEXT_KEY, randomPreset } from "./random-next";
+import { readStored, writeStored } from "./storage";
 import type { ExternalVisualizer, PresetGroup, PresetPool, VisualizerPlugin } from "./types";
 
 const STORAGE_KEY = "media-visualizer-mode";
+
+/**
+ * Why the visualizer does not play: no WebGL 2 or WebAssembly here ("unsupported"); it could not be
+ * fetched ("load"), and again ("reload": a new version of the site takes the old files away); the
+ * graphics card was taken away over and over ("lost"); every preset of its list failed ("empty").
+ */
+export type VisualizerProblem = "unsupported" | "load" | "reload" | "lost" | "empty";
 
 /** What the panel's preset list shows for a WebGL visualizer, or null for the 2D ones. */
 export interface PresetState {
@@ -32,8 +42,9 @@ export interface PresetState {
   poolsLabel?: string;
   /** Still fetching the engine and its presets. */
   loading: boolean;
-  /** WebGL 2 missing, or WebAssembly refused by the page's policy. */
-  failed: boolean;
+  problem: VisualizerProblem | null;
+  /** Presets left out of the list because they failed in this browser (restoreSkipped). */
+  skipped: number;
   /** The panel's ‹ has a preset to go back to. */
   canGoBack: boolean;
   /** › (and a double click) picks a preset at random, not the next one in the list. */
@@ -44,6 +55,35 @@ export interface PresetState {
 
 /** How many shown presets the panel's ‹ remembers per visualizer. */
 const SHOWN_LIMIT = 100;
+
+/** How long a visualizer whose graphics card was taken away waits before it starts again, each time within a minute; then it waits to be asked. */
+const COMEBACK_MS = [1000, 5000, 20_000];
+const MINUTE_MS = 60_000;
+
+interface Mounted {
+  id: string;
+  renderer: ExternalVisualizer | null;
+  problem: VisualizerProblem | null;
+}
+
+interface History {
+  list: string[];
+  at: number;
+  autoBefore: boolean;
+  awaiting: string | null;
+}
+
+/** WebGL 2, and WebAssembly, which the page's policy may refuse. */
+function canDraw(): boolean {
+  try {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+    return gl !== null;
+  } catch {
+    return false;
+  }
+}
 
 export class VisualizerEngine {
   private frame = 0;
@@ -58,7 +98,14 @@ export class VisualizerEngine {
   private pluginIndex = 0;
   private readonly context: CanvasRenderingContext2D | null;
   /** The mounted WebGL visualizer, while the current plugin is one. */
-  private external: { id: string; renderer: ExternalVisualizer | null; failed: boolean } | null = null;
+  private external: Mounted | null = null;
+  /** How many times in a row the current visualizer could not be fetched. */
+  private refusals = 0;
+  /** When the graphics card was taken away within the last minute, and the preset on screen then. */
+  private losses: { at: number; preset: string }[] = [];
+  private comeback = 0;
+  /** The preset Auto goes on with when the visualizer starts again. */
+  private resume = "";
   private presetListener: ((state: PresetState | null) => void) | null = null;
   /** What the panel was last told is on screen, to tell it when that changes. */
   private shownPreset = "";
@@ -69,7 +116,7 @@ export class VisualizerEngine {
    * went to over the history, until it is on screen — a visualizer that crossfades (VoltViz)
    * still shows the one being left for a moment, which is not something newly shown.
    */
-  private shown = new Map<string, { list: string[]; at: number; autoBefore: boolean; awaiting: string | null }>();
+  private shown = new Map<string, History>();
   /**
    * The preset a visualizer is to start on (the panel's search across visualizers found it there),
    * until that visualizer is mounted: handed to it as it starts, so it never shows its saved one.
@@ -78,13 +125,7 @@ export class VisualizerEngine {
   /** The player's track position and length, handed to the visualizers that ask (AVS). */
   private playback: (() => { position: number; duration: number } | null) | null = null;
   /** The panel's "random next": › picks a preset at random (random-next.ts), kept per browser. */
-  private randomNext = ((): boolean => {
-    try {
-      return localStorage.getItem(RANDOM_NEXT_KEY) === "1";
-    } catch {
-      return false;
-    }
-  })();
+  private randomNext = readStored(RANDOM_NEXT_KEY) === "1";
 
   public constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -101,8 +142,7 @@ export class VisualizerEngine {
     // so nothing else changes.
     this.context = canvas.getContext("2d", { alpha: true });
     this.rate = rateFactor(analyser.context.sampleRate);
-    const stored = localStorage.getItem(STORAGE_KEY);
-    const index = plugins.findIndex((plugin) => plugin.id === canonicalVisualizerId(stored ?? ""));
+    const index = plugins.findIndex((plugin) => plugin.id === canonicalVisualizerId(readStored(STORAGE_KEY) ?? ""));
     if (index >= 0) this.pluginIndex = index;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) this.cancelFrame();
@@ -124,24 +164,15 @@ export class VisualizerEngine {
     const index = this.plugins.findIndex((plugin) => plugin.id === id);
     if (index < 0) return;
     if (index === this.pluginIndex) {
-      if (preset === undefined) return;
-      const renderer = this.external?.id === id ? this.external.renderer : null;
-      // A preset of a pack the list is not on (the search's "inne paczki"): the visualizer starts
-      // again on it, and its start finds the pack, as when it is chosen from another visualizer.
-      if (renderer && !renderer.presets().includes(preset)) {
-        this.startPreset = { plugin: id, preset };
-        this.unmountExternal();
-        this.prepareExternal();
-        this.notifyPresets();
-        return;
-      }
-      this.choosePreset(preset);
+      if (preset !== undefined) this.choosePreset(preset);
       return;
     }
     this.startPreset = preset !== undefined ? { plugin: id, preset } : null;
+    this.refusals = 0;
+    this.losses = [];
     this.current()?.reset?.();
     this.pluginIndex = index;
-    localStorage.setItem(STORAGE_KEY, id);
+    writeStored(STORAGE_KEY, id);
     this.configurePlugin();
     // A WebGL context per visualizer is a scarce thing (browsers allow about
     // sixteen), so the one being left is released, not parked.
@@ -163,14 +194,48 @@ export class VisualizerEngine {
     this.notifyPresets();
   }
 
+  /** The visualizer started again, where it had stopped: the button under a problem, and the panel opened again. */
+  public retry(): void {
+    this.losses = [];
+    this.resume = this.shownPreset;
+    this.unmountExternal();
+    this.prepareExternal();
+    this.notifyPresets();
+  }
+
+  /** The presets that failed in this browser get another chance. */
+  public restoreSkipped(): void {
+    const plugin = this.current();
+    if (!plugin) return;
+    failedPresets(plugin.id).clear();
+    this.retry();
+  }
+
   public choosePreset(id: string): void {
+    this.forgetAuto();
     this.external?.renderer?.choose(id);
     this.notifyPresets();
   }
 
   public choosePool(id: string): void {
+    this.forgetAuto();
     this.external?.renderer?.choosePool?.(id);
     this.notifyPresets();
+  }
+
+  /** The listener chose for themselves, so › no longer turns "Auto" on again. */
+  private forgetAuto(): void {
+    const history = this.shown.get(this.current()?.id ?? "");
+    if (history) history.autoBefore = false;
+  }
+
+  /** Where ‹ (-1) or › (1) goes in the history, past the presets that have failed since; -1 when nowhere. */
+  private stepped(pluginId: string, direction: 1 | -1): number {
+    const history = this.shown.get(pluginId);
+    const failed = failedPresets(pluginId);
+    let at = (history?.at ?? -1) + direction;
+    while (history?.list[at] !== undefined && failed.has(history.list[at]!)) at += direction;
+    return history?.list[at] === undefined ? -1 : at;
   }
 
   public nextPreset(): void {
@@ -187,9 +252,11 @@ export class VisualizerEngine {
     const plugin = this.current();
     const renderer = this.external?.renderer;
     const history = plugin ? this.shown.get(plugin.id) : undefined;
-    if (!plugin?.external || !renderer || !history || history.at <= 0) return;
-    if (renderer.chosen() === "auto") history.autoBefore = true;
-    history.at -= 1;
+    if (!plugin?.external || !renderer || !history) return;
+    const at = this.stepped(plugin.id, -1);
+    if (at < 0) return;
+    if (renderer.chosen() === AUTO) history.autoBefore = true;
+    history.at = at;
     history.awaiting = history.list[history.at]!;
     renderer.choose(history.awaiting);
     this.notifyPresets();
@@ -207,8 +274,9 @@ export class VisualizerEngine {
     const renderer = this.external?.renderer;
     if (!plugin?.external || !renderer) return;
     const history = this.shown.get(plugin.id);
-    if (history && history.at < history.list.length - 1) {
-      history.at += 1;
+    const ahead = this.stepped(plugin.id, 1);
+    if (history && ahead >= 0) {
+      history.at = ahead;
       history.awaiting = history.list[history.at]!;
       renderer.choose(history.awaiting);
       this.notifyPresets();
@@ -216,10 +284,10 @@ export class VisualizerEngine {
     }
     if (history?.autoBefore) {
       history.autoBefore = false;
-      renderer.choose("auto");
+      renderer.choose(AUTO);
     }
     const chosen = renderer.chosen();
-    if (this.randomNext && chosen !== "auto") {
+    if (this.randomNext && chosen !== AUTO) {
       const pick = randomPreset(renderer.randomPool?.() ?? renderer.presets(), {
         current: renderer.current(), chosen, favorites: this.autoFilterFor(plugin.id)
       });
@@ -236,9 +304,7 @@ export class VisualizerEngine {
   /** "Random next" on or off; the panel's toggle. */
   public setRandomNext(on: boolean): void {
     this.randomNext = on;
-    try {
-      localStorage.setItem(RANDOM_NEXT_KEY, on ? "1" : "0");
-    } catch { /* pamięć przeglądarki może być niedostępna */ }
+    writeStored(RANDOM_NEXT_KEY, on ? "1" : "0");
     this.notifyPresets();
   }
 
@@ -282,18 +348,17 @@ export class VisualizerEngine {
     if (!plugin?.external || !renderer || !current) return;
     // "Ulubione": the entry stands for a preset of another visualizer.
     const favorite = renderer.favoriteOf?.(current);
-    if (favorite) toggleFavoritePreset(favorite.visualizer, favorite.preset, favorite.label);
-    else if (plugin.id !== FAVORITES_VISUALIZER) toggleFavoritePreset(plugin.id, current, presetLabel(renderer, current));
-    this.applyAutoFilter();
-    this.notifyPresets();
+    if (favorite) void toggleFavoritePreset(favorite.visualizer, favorite.preset, favorite.label);
+    else if (plugin.id !== FAVORITES_VISUALIZER) void toggleFavoritePreset(plugin.id, current, presetLabel(renderer, current));
   }
 
   /** "Auto" over the favourites only (on), or over the whole list (off). */
   public setAutoFavorites(on: boolean, chooseAuto = true): void {
     const plugin = this.current();
     if (!plugin?.external) return;
+    this.forgetAuto();
     setAutoFavoritesOnly(plugin.id, on);
-    if (chooseAuto) this.external?.renderer?.choose("auto");
+    if (chooseAuto) this.external?.renderer?.choose(AUTO);
     this.applyAutoFilter();
     this.notifyPresets();
   }
@@ -305,12 +370,9 @@ export class VisualizerEngine {
     renderer.setAutoFilter(this.autoFilterFor(plugin.id));
   }
 
-  /** The favourites "Auto" deals from, or null for the whole list. */
+  /** The favourites "Auto" deals from, or null for the whole list; one of a pack with too few of them decides that itself (random-next.ts). */
   private autoFilterFor(pluginId: string): readonly string[] | null {
-    if (pluginId === FAVORITES_VISUALIZER) return null;
-    // One favourite is not a choice to deal from: Auto takes the whole list then.
-    const favorites = favoritePresets(pluginId);
-    return autoFavoritesOnly(pluginId) && favorites.length >= 2 ? favorites : null;
+    return pluginId !== FAVORITES_VISUALIZER && autoFavoritesOnly(pluginId) ? favoritePresets(pluginId) : null;
   }
 
   /** The new track's title, for a visualizer that shows one (MilkDrop does). */
@@ -328,7 +390,9 @@ export class VisualizerEngine {
   public start(): void {
     this.running = true;
     this.previousTime = performance.now();
-    this.prepareExternal();
+    void loadFavorites();
+    if (this.external?.problem && this.external.problem !== "unsupported") this.retry();
+    else this.prepareExternal();
     this.schedule();
   }
 
@@ -380,8 +444,10 @@ export class VisualizerEngine {
   private mountExternal(plugin: VisualizerPlugin): void {
     const factory = plugin.external;
     if (!factory) return;
+    const resume = this.resume;
+    this.resume = "";
     this.unmountExternal();
-    const slot: { id: string; renderer: ExternalVisualizer | null; failed: boolean } = { id: plugin.id, renderer: null, failed: false };
+    const slot: Mounted = { id: plugin.id, renderer: null, problem: null };
     this.external = slot;
     this.notifyPresets();
     const sources = plugin.id === FAVORITES_VISUALIZER
@@ -391,7 +457,8 @@ export class VisualizerEngine {
     const start = this.startPreset?.plugin === plugin.id ? this.startPreset.preset : undefined;
     this.startPreset = null;
     void factory(this.analyser, {
-      autoFilter: this.autoFilterFor(plugin.id), ...(sources ? { sources } : {}), ...playback, ...(start !== undefined ? { preset: start } : {})
+      autoFilter: this.autoFilterFor(plugin.id), ...(sources ? { sources } : {}), ...playback,
+      ...(start !== undefined ? { preset: start } : {}), ...(resume ? { resume } : {})
     })
       .then((renderer) => {
         if (this.external !== slot) {
@@ -399,6 +466,7 @@ export class VisualizerEngine {
           return;
         }
         slot.renderer = renderer;
+        this.refusals = 0;
         // The preset it was started on, chosen through the visualizer itself (before its first
         // frame, so nothing is shown twice): that is what remembers it as the visualizer's choice,
         // and what moves one that ignored `preset` onto it. A preset it no longer offers (failed
@@ -411,16 +479,62 @@ export class VisualizerEngine {
       })
       .catch((error: unknown) => {
         if (this.external !== slot) return;
-        slot.failed = true;
-        console.warn("WebGL visualizer unavailable", error);
+        console.warn("Visualizer unavailable", plugin.id, error);
+        // Right after the graphics card was taken away: it is not back yet.
+        if (this.recentLosses().length) this.comeBack(plugin);
+        else slot.problem = this.problemOf(error);
         this.notifyPresets();
       });
   }
 
+  private problemOf(error: unknown): VisualizerProblem {
+    if (error instanceof NothingToPlay) return "empty";
+    if (!canDraw()) return "unsupported";
+    this.refusals += 1;
+    return this.refusals > 1 ? "reload" : "load";
+  }
+
+  /**
+   * The graphics card was taken away (the driver started again, the computer slept): the visualizer
+   * starts again after a while. A preset on screen every time is what takes it: that one is left out.
+   */
+  private comeBack(plugin: VisualizerPlugin): void {
+    const preset = this.shownPreset;
+    this.losses = [...this.recentLosses(), { at: performance.now(), preset }];
+    let wait = COMEBACK_MS[this.losses.length - 1];
+    if (wait === undefined && preset && this.losses.every((loss) => loss.preset === preset)) {
+      failedPresets(plugin.id).add(preset);
+      this.losses = [];
+      wait = COMEBACK_MS[0];
+    }
+    // Not again the second time: Auto then goes on with another preset, in case this one is to blame.
+    this.resume = this.losses.length === 1 ? preset : "";
+    this.unmountExternal();
+    const slot: Mounted = { id: plugin.id, renderer: null, problem: wait === undefined ? "lost" : null };
+    this.external = slot;
+    if (wait === undefined) return;
+    this.comeback = window.setTimeout(() => {
+      if (this.external !== slot) return;
+      this.external = null;
+      this.prepareExternal();
+    }, wait);
+  }
+
+  private recentLosses(): { at: number; preset: string }[] {
+    return this.losses.filter((loss) => performance.now() - loss.at < MINUTE_MS);
+  }
+
   private unmountExternal(): void {
-    this.external?.renderer?.destroy();
+    const leaving = this.external?.renderer;
+    window.clearTimeout(this.comeback);
     this.external = null;
     this.canvas.hidden = false;
+    try {
+      leaving?.destroy();
+    } catch (error) {
+      console.warn("Closing a visualizer failed", error);
+      leaving?.canvas.remove();
+    }
   }
 
   private notifyPresets(): void {
@@ -434,7 +548,7 @@ export class VisualizerEngine {
     const renderer = slot?.renderer ?? null;
     this.shownPreset = renderer?.current() ?? "";
     if (renderer) this.recordShown(plugin.id, this.shownPreset, renderer.chosen());
-    const history = this.shown.get(plugin.id);
+    const presets = renderer?.presets() ?? [];
     const favoritesList = plugin.id === FAVORITES_VISUALIZER;
     // Favourites moved from the browser have no names yet: this visualizer's list has them.
     if (renderer && !favoritesList && favoriteEntries(plugin.id).some((favorite) => !favorite.label)) {
@@ -443,20 +557,21 @@ export class VisualizerEngine {
     }
     this.presetListener({
       pluginId: plugin.id,
-      presets: renderer?.presets() ?? [],
+      presets,
       groups: renderer?.presetGroups?.() ?? null,
-      chosen: renderer?.chosen() ?? "auto",
+      chosen: renderer?.chosen() ?? AUTO,
       current: this.shownPreset,
       // In "Ulubione" every entry is a favourite: the star there takes one out.
-      favorites: favoritesList ? renderer?.presets() ?? [] : favoritePresets(plugin.id),
+      favorites: favoritesList ? presets : favoritePresets(plugin.id),
       autoFavorites: !favoritesList && autoFavoritesOnly(plugin.id),
       favoritesList,
       pools: renderer?.pools?.() ?? [],
       pool: renderer?.pool?.() ?? "",
       poolsLabel: renderer?.poolsLabel?.(),
-      loading: !renderer && !slot?.failed,
-      failed: slot?.failed ?? false,
-      canGoBack: Boolean(renderer && history && history.at > 0),
+      loading: !renderer && !slot?.problem,
+      problem: slot?.problem ?? (renderer && !favoritesList && !presets.length ? "empty" : null),
+      skipped: failedPresets(plugin.id).size,
+      canGoBack: Boolean(renderer) && this.stepped(plugin.id, -1) >= 0,
       randomNext: this.randomNext,
       revision: renderer?.presetsRevision?.() ?? 0
     });
@@ -520,6 +635,9 @@ export class VisualizerEngine {
     this.previousTime = time;
     // "Auto" moved on (or a preset failed): the panel shows what is on screen.
     if (renderer.current() !== this.shownPreset) this.notifyPresets();
+    if (!renderer.lost?.()) return;
+    this.comeBack(plugin);
+    this.notifyPresets();
   }
 }
 

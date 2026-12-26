@@ -3,6 +3,15 @@ import { icon, type IconName } from "./icons";
 import { dismiss } from "./motion";
 import { placeMenu } from "./action-menu-place";
 
+/** One of several choices, of which one holds: it carries a tick instead of an icon. */
+export interface MenuChoice {
+  label: string;
+  /** A second, quieter line: what the choice does, where its name alone does not say. */
+  hint?: string;
+  checked: boolean;
+  run: () => void;
+}
+
 export interface MenuAction {
   label: string;
   icon: IconName;
@@ -17,7 +26,7 @@ export interface MenuAction {
 export interface ActionMenuOptions {
   /** What the menu is of, for a screen reader ("Więcej: Ritual"). */
   label: string;
-  actions: MenuAction[];
+  actions: (MenuAction | MenuChoice)[];
   /** Something to stand above the entries: a card too small for its stars carries them here. */
   header?: HTMLElement | null;
 }
@@ -38,7 +47,7 @@ let closeOpenMenu: (() => void) | null = null;
  */
 export function openActionMenu(anchor: HTMLElement, options: ActionMenuOptions, onClose?: () => void): () => void {
   closeOpenMenu?.();
-  const menu = el("div", { className: "action-menu", attrs: { role: "menu", "aria-label": options.label, "aria-hidden": "false" } });
+  const menu = el("div", { className: "action-menu", attrs: { role: "menu", "aria-label": options.label, "aria-hidden": "false" }, dataset: { modalExempt: "true" } });
   const events = new AbortController();
   let closed = false;
   const close = (returnFocus = false): void => {
@@ -54,16 +63,21 @@ export function openActionMenu(anchor: HTMLElement, options: ActionMenuOptions, 
 
   if (options.header) menu.append(el("div", { className: "action-menu__header" }, options.header));
   const entries: HTMLButtonElement[] = options.actions.map((action) => {
+    const choice = "checked" in action;
     const entry = el(
       "button",
       {
-        className: "action-menu__item" + (action.active ? " is-active" : ""),
-        attrs: { type: "button", role: "menuitem", tabindex: "-1" },
-        ...(action.turn ? { dataset: { turn: action.turn } } : {})
+        className: "action-menu__item" + (!choice && action.active ? " is-active" : ""),
+        attrs: {
+          type: "button",
+          tabindex: "-1",
+          ...(choice ? { role: "menuitemradio", "aria-checked": String(action.checked) } : { role: "menuitem" })
+        },
+        ...(!choice && action.turn ? { dataset: { turn: action.turn } } : {})
       },
-      icon(action.icon),
-      el("span", { text: action.label })
-    ) as HTMLButtonElement;
+      !choice ? icon(action.icon) : action.checked ? icon("check") : el("span", { className: "icon" }),
+      el("span", {}, action.label, choice && action.hint ? el("small", { text: action.hint }) : null)
+    );
     entry.addEventListener("click", () => {
       close(true);
       action.run();
@@ -82,7 +96,7 @@ export function openActionMenu(anchor: HTMLElement, options: ActionMenuOptions, 
   };
   place();
   anchor.setAttribute("aria-expanded", "true");
-  (entries[0] ?? menu).focus({ preventScroll: true });
+  (entries[Math.max(0, options.actions.findIndex((action) => "checked" in action && action.checked))] ?? menu).focus({ preventScroll: true });
 
   const { signal } = events;
   document.addEventListener("pointerdown", (event) => {

@@ -6,15 +6,12 @@ allow_remote_bind = false
 [security]
 # Instalator zastępuje tę wartość losowym kluczem AES-256.
 transfer_key = "GENERATE_WITH_INSTALLER"
-max_token_ttl_seconds = 900
 clock_skew_seconds = 30
-max_token_bytes = 65536
 
 [transfer]
 chunk_size_kib = 512
 max_concurrent_transfers = 8
 queue_timeout_seconds = 10
-max_archive_entries = 1000
 
 # Cache miniaturek i napisów trzymaj w drzewie projektu (runtime/ jest ignorowane
 # przez git); instalator podstawia pełne ścieżki automatycznie.

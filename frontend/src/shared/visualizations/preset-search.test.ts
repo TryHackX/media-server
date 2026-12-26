@@ -4,7 +4,7 @@ import test from "node:test";
 import { filterRows, foldText, queryWords, type PickerRow } from "../list-picker-model.ts";
 import {
   catalogFromGroups, concurrencyLimit, FOREIGN_LIMIT, FOREIGN_SLACK, foundRows, foundValue, listedCount, matchCatalog, moreValue,
-  parseFoundValue, parseMoreValue, prepareCatalog, storedIds, type FoundSource
+  parseFoundValue, parseMoreValue, prepareCatalog, type FoundSource
 } from "./preset-search.ts";
 import { GROUPS, PRESETS, soundformsPresetGroups } from "./soundforms/catalog.ts";
 
@@ -189,11 +189,4 @@ test("at most so many tasks run at once, the rest in turn as places free up — 
   // A task that throws before it returns a promise frees its place as well.
   const thrown = await Promise.allSettled([limit(() => { throw new Error("sync"); }), limit(async () => 7)]);
   assert.deepEqual(thrown.map((result) => result.status), ["rejected", "fulfilled"]);
-});
-
-test("the failures a visualizer keeps in storage are read as a list of ids, anything else as none", () => {
-  assert.deepEqual(storedIds('["a", 3, "b"]'), ["a", "b"]);
-  assert.deepEqual(storedIds(null), []);
-  assert.deepEqual(storedIds("{not json"), []);
-  assert.deepEqual(storedIds('{"a": 1}'), []);
 });

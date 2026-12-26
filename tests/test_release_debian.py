@@ -11,6 +11,7 @@ need symlinks and POSIX tools, so on Windows they are skipped rather than faked
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -473,25 +474,66 @@ def test_a_pruned_name_is_never_handed_to_a_later_release(deploy) -> None:
         assert names[-1] == current, names
 
 
+@pytest.fixture
+def answering(tmp_path: Path):
+    """A service that says which of its folders it cannot read."""
+    import http.server
+    import threading
+
+    class Ready(http.server.BaseHTTPRequestHandler):
+        body = b""
+
+        def do_GET(self) -> None:
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(Ready.body)
+
+        def log_message(self, *_arguments: object) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ready)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield lambda *roots: (
+        setattr(Ready, "body", json.dumps({"status": "not_ready", "unavailable_roots": list(roots)}, separators=(",", ":")).encode()),
+        f"http://127.0.0.1:{server.server_port}/health/ready")[1]
+    server.shutdown()
+
+
 @posix_only
-def test_a_rejected_release_does_not_steal_the_spare_slot(deploy) -> None:
-    """Found on a real Debian box, not here: `previous` can be older than a
-    release the smoke test rejected. Counting the protected releases while
-    walking newest-first gave the spare slot to the rejected directory before
-    the walk ever reached `previous`, and one release too many stayed."""
+@pytest.mark.parametrize(("unavailable", "accepted"), [(["usb"], True), (["filmy"], False), (["usb", "filmy"], False)])
+def test_a_disk_that_is_not_plugged_in_does_not_undo_a_release(
+    deploy, answering, tmp_path: Path, unavailable: list[str], accepted: bool
+) -> None:
+    if shutil.which("curl") is None:
+        pytest.skip("smoke test wymaga curl")
+    (tmp_path / "filmy").mkdir()
+    (tmp_path / "etc" / "config.local.toml").write_text(
+        f'[server]\nport = 8765\n[roots.usb]\npath = "{tmp_path / "usb"}"\n[roots.filmy]\npath = "{tmp_path / "filmy"}"\n', encoding="utf-8")
+    result = deploy("--health-url", answering(*unavailable), "--timeout", "0")
+    assert (result.returncode == 0) is accepted, result.stdout + result.stderr
+    assert ("bez folderów, których teraz nie ma: usb" in result.stdout) is accepted
+
+
+@posix_only
+def test_a_release_that_never_worked_is_no_spare(deploy) -> None:
     if shutil.which("curl") is None:
         pytest.skip("odrzucenie wydania wymaga curl")
-    assert deploy("--no-health").returncode == 0
-    assert deploy("--no-health").returncode == 0
-    # A rejected release: newer than `previous`, and never activated.
+    for _ in range(3):
+        assert deploy("--no-health").returncode == 0
+    good = sorted(path.name for path in (deploy.prefix / "releases").iterdir())
     assert deploy("--health-url", "http://127.0.0.1:9/health/ready", "--timeout", "0").returncode != 0
-    assert deploy("--no-health", "--keep", "2").returncode == 0
+    assert len(list((deploy.prefix / "releases").iterdir())) == 4, "zostaje do wglądu"
+    assert deploy("--no-health", "--keep", "3").returncode == 0
+    left = sorted(path.name for path in (deploy.prefix / "releases").iterdir())
+    assert left[:2] == good[1:] and len(left) == 3
+    assert not list((deploy.prefix / "releases").glob("*/.unproven"))
 
-    releases = sorted(p.name for p in (deploy.prefix / "releases").iterdir())
-    assert releases == [
-        Path(os.readlink(deploy.prefix / "previous")).name,
-        Path(os.readlink(deploy.prefix / "current")).name,
-    ], releases
+
+@posix_only
+def test_a_wrong_migration_configuration_is_named_before_anything_is_built(deploy, tmp_path: Path) -> None:
+    result = deploy("--no-health", "--migrate", "--migrate-config", str(tmp_path / "nie-ma.toml"), venv=True)
+    assert result.returncode != 0 and "nie-ma.toml" in result.stderr
+    assert not (deploy.prefix / "releases").exists()
 
 
 @posix_only

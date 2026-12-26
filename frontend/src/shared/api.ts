@@ -342,27 +342,34 @@ export async function browseLibrary(
   return response.library;
 }
 
+/** Which part of a listing: from a place in it, or the window a track stands in (`offset` then answers for a track that is not there). */
+export interface ListingPlace {
+  offset: number;
+  around?: number;
+}
+
+/** A window of a folder's tracks in the order they play: the listing's own, or a shuffle of it. */
 export async function getQueuePage(
   directoryId: number,
-  cursor = 0,
-  limit = 160,
-  direction: "before" | "after" = "after",
-  queryText = "",
-  options: { shuffleMode?: ShuffleMode; shuffleSeed?: string; offset?: number } = {}
+  place: ListingPlace,
+  options: { query?: string; filters?: LibraryFilters; sort?: LibrarySort; shuffleMode?: ShuffleMode; shuffleSeed?: string } = {}
 ): Promise<QueuePage> {
   const shuffleMode = options.shuffleMode ?? "off";
   const query = new URLSearchParams({
     action: "queue",
     kind: "music",
     directory_id: String(directoryId),
-    after: String(cursor),
-    limit: String(limit),
-    direction,
+    offset: String(place.offset),
+    limit: "160",
+    sort: options.sort ?? "path_asc",
     shuffle_mode: shuffleMode,
-    shuffle_seed: shuffleMode === "off" ? "" : (options.shuffleSeed ?? ""),
-    offset: String(options.offset ?? 0)
+    shuffle_seed: shuffleMode === "off" ? "" : (options.shuffleSeed ?? "")
   });
-  if (queryText.trim()) query.set("query", queryText.trim());
+  for (const [name, value] of Object.entries(options.filters ?? {})) {
+    if (value) query.set(name, value);
+  }
+  if (options.query?.trim()) query.set("query", options.query.trim());
+  if (place.around !== undefined) query.set("around", String(place.around));
   const response = await request<{ queue: QueuePage }>(apiBase + "?" + query);
   return response.queue;
 }
@@ -398,7 +405,7 @@ export function previewUrl(mediaItemId: number): string {
  */
 async function post<T>(action: string, payload: unknown, options: { keepalive?: boolean } = {}): Promise<T> {
   if (!csrfToken) {
-    await getSession();
+    await getAuthState();
   }
   return request<T>(`${apiBase}?action=${encodeURIComponent(action)}`, {
     method: "POST",
@@ -437,14 +444,16 @@ export async function createArchiveTransfer(
   return response.transfer;
 }
 
+/** What a searched or filtered listing holds, as one ZIP. */
 export async function createSearchArchive(
   kind: LibraryKind,
   directoryId: number,
   query: string,
+  filters: LibraryFilters,
   downloadName: string
 ): Promise<ArchiveTransfer> {
   const response = await post<{ transfer: ArchiveTransfer }>("search_archive", {
-    kind, directory_id: directoryId, query, download_name: downloadName
+    kind, directory_id: directoryId, query, filters, download_name: downloadName
   });
   return response.transfer;
 }
@@ -656,16 +665,18 @@ export async function saveVisualizerFavorites(
   return response.favorites;
 }
 
+/** `leaving`: the page is going away, and the request has to outlive it. */
 export async function recordPlayback(
   mediaItemId: number,
   event: "start" | "progress" | "complete",
-  positionMs = 0
+  positionMs = 0,
+  leaving = false
 ): Promise<void> {
   await post<{ success: true }>("playback", {
     media_item_id: mediaItemId,
     event,
     position_ms: Math.max(0, Math.round(positionMs))
-  });
+  }, { keepalive: leaving });
 }
 
 export async function saveMetadata(
@@ -782,7 +793,7 @@ export async function getCollection(
   collectionId: number,
   page = 1,
   limit = 100,
-  options: { sort?: CollectionItemSort; shuffleSeed?: string; offset?: number; signal?: AbortSignal } = {}
+  options: { sort?: CollectionItemSort; shuffleSeed?: string; signal?: AbortSignal } & Partial<ListingPlace> = {}
 ): Promise<CollectionPage> {
   const sort = options.sort ?? (options.shuffleSeed ? "random" : "position");
   const query = new URLSearchParams({
@@ -794,6 +805,7 @@ export async function getCollection(
     shuffle_seed: sort === "random" ? (options.shuffleSeed ?? "") : "",
     offset: String(options.offset ?? 0)
   });
+  if (options.around !== undefined) query.set("around", String(options.around));
   const response = await request<{ collection: CollectionPage }>(apiBase + "?" + query, { signal: options.signal });
   return response.collection;
 }

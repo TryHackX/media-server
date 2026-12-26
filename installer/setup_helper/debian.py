@@ -69,6 +69,7 @@ SELF_KEY = f"{CONFIG_DIR}/tls/selfsigned-key.pem"
 BUNDLE_DIR = f"{CONFIG_DIR}/vps-bundle"
 STATE_DIR = "/var/lib/tryhackx-media-server"
 LOG_DIR = "/var/log/tryhackx-media-server"
+CACHE_DIR = "/var/cache/tryhackx-media-server"
 BACKUP_ROOT = "/var/backups/tryhackx-media-server"
 ACME_WEBROOT = "/var/www/tryhackx-media"
 SITES_AVAILABLE = "/etc/apache2/sites-available"
@@ -105,7 +106,7 @@ FORBIDDEN_FOLDERS: dict[str, tuple[str, ...]] = {
     "home": ("/home", "/root", "/run/user"),
     "tmp": ("/tmp", "/var/tmp"),
     # Everything an uninstall may delete as a whole: media can never lie inside any of it.
-    "own": (PREFIX, CONFIG_DIR, STATE_DIR, LOG_DIR, BACKUP_ROOT, ACME_WEBROOT),
+    "own": (PREFIX, CONFIG_DIR, STATE_DIR, LOG_DIR, CACHE_DIR, BACKUP_ROOT, ACME_WEBROOT),
     "system": ("/proc", "/sys", "/dev", "/run", "/etc", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/usr",
                "/var/lib", "/var/log", "/var/cache", "/var/www"),
 }
@@ -521,6 +522,100 @@ def _inside(address: str, networks: Sequence[str]) -> bool:
     return any(parsed.version == net.version and parsed in net for net in map(ipaddress.ip_network, networks))
 
 
+# What `ufw status` prints instead of a port for the profiles Debian's web servers bring along.
+_UFW_HTTPS_PROFILES = frozenset({"apache full", "apache secure", "www full", "www secure", "nginx full", "nginx https"})
+
+
+def ufw_opens_https(status: str) -> bool:
+    """Whether a rule in ``ufw status`` lets anybody reach port 443. In doubt it does: the guide for the
+    VPS promises that nobody else gets in, and a warning too many is better than that promise broken."""
+    for line in status.splitlines():
+        rule = re.match(r"(?P<to>\S.*?)\s+(?:ALLOW|LIMIT)(?:\s+IN)?\s+Anywhere\b", line)
+        if rule is None:
+            continue
+        target = re.sub(r"\s+on \S+$", "", rule["to"].replace("(v6)", "").strip()).lower()
+        if target in _UFW_HTTPS_PROFILES or target.startswith("anywhere"):
+            return True
+        ports, _slash, protocol = target.split()[-1].partition("/")
+        if protocol not in {"", "tcp"}:
+            continue
+        for entry in ports.split(","):
+            first, _colon, last = entry.partition(":")
+            if first.isdigit() and int(first) <= 443 <= int(last if last.isdigit() else first):
+                return True
+    return False
+
+
+def other_ufw_rules(added: str) -> list[str]:
+    """The rules in ``ufw show added`` that this installer did not write, without their comments."""
+    rules = []
+    for line in added.splitlines():
+        rule, _comment, comment = line.partition(" comment ")
+        if rule.startswith("ufw ") and not comment.strip("'\"").startswith(FIREWALL_COMMENT):
+            rules.append(_ufw_words(rule.split()[1:]))
+    return rules
+
+
+def _ufw_words(rule: Sequence[str]) -> str:
+    """A rule the way ``ufw show added`` spells it: the protocol last."""
+    words = list(rule)
+    if "proto" in words:
+        at = words.index("proto")
+        words = words[:at] + words[at + 2:] + words[at:at + 2]
+    return " ".join(words)
+
+
+def _chains(ruleset: str) -> dict[str, dict[str, list[str]]]:
+    """``nft list ruleset`` as table -> chain -> lines."""
+    tables: dict[str, dict[str, list[str]]] = {}
+    table: dict[str, list[str]] = {}
+    chain: list[str] | None = None
+    for raw in ruleset.splitlines():
+        line = raw.strip()
+        if opened := re.fullmatch(r"table (\S+ \S+) \{", line):
+            table, chain = tables.setdefault(opened[1], {}), None
+        elif opened := re.fullmatch(r"chain (\S+) \{", line):
+            chain = table.setdefault(opened[1], [])
+        elif line == "}" or line.endswith(" {"):
+            chain = None
+        elif chain is not None:
+            chain.append(line)
+    return tables
+
+
+def filters_input(ruleset: str) -> bool:
+    """Whether an nftables rule set keeps anybody out of this machine.
+
+    Docker, libvirt and fail2ban load chains too. They forward, translate or ban single addresses;
+    a machine that has only those has no firewall. A ufw switched off leaves its chains loaded until
+    the next start (seen on Debian 13): asked about while ufw is off, they filter nothing either.
+    """
+    def blocks(chains: dict[str, list[str]], name: str, seen: frozenset[str]) -> bool:
+        if name in seen or name.startswith(("DOCKER", "LIBVIRT_", "f2b-", "ufw-", "ufw6-")):
+            return False
+        for line in chains.get(name, []):
+            if re.search(r"\b(?:docker0|br-|virbr)", line):
+                continue
+            rule = re.sub(r'"[^"]*"', "", line)
+            # The word alone: "jump ufw-reject-input" rejects nothing itself.
+            if re.search(r"(?<![\w-])(?:drop|reject)(?![\w-])", rule):
+                return True
+            onward = re.search(r"\b(?:jump|goto) (\S+)", rule)
+            if onward and blocks(chains, onward[1], seen | {name}):
+                return True
+        return False
+
+    return any(
+        blocks(chains, name, frozenset())
+        for table, chains in _chains(ruleset).items() if not table.endswith(" f2b-table")
+        for name, lines in chains.items() if lines and re.search(r"\bhook (?:input|prerouting)\b", lines[0])
+    )
+
+
+def has_docker(ruleset: str) -> bool:
+    return any(name.startswith("DOCKER") for chains in _chains(ruleset).values() for name in chains)
+
+
 def firewall_rules(
     *,
     mode: str,
@@ -749,7 +844,7 @@ def guess_kind(path: str, identifier: str = "") -> str:
 
 
 def folder_problems(
-    path: str, others: Sequence[str] = (), *, exists: Callable[[str], bool] = os.path.isdir
+    path: str, others: Sequence[str] = (), *, exists: Callable[[str], bool] = os.path.isdir, sysroot: str = ""
 ) -> tuple[str, list[Problem]]:
     """One media folder, checked the way the service will meet it."""
     clean, problems = check_folder_path(path, FORBIDDEN_FOLDERS)
@@ -757,10 +852,34 @@ def folder_problems(
         return clean, problems
     if not exists(clean):
         return clean, [problem("folder.missing", clean)]
-    return clean, nesting_problems([*others, clean])
+    return clean, nesting_problems([*others, clean]) or linked_folder_problems([*others, clean], sysroot)
 
 
 # -- an installation that is already there --------------------------------------------------------
+
+
+def linked_folder_problems(paths: Sequence[str], sysroot: str = "") -> list[Problem]:
+    """Folders that are links into a place the service cannot see, or two ways to one folder.
+
+    The text of a path says nothing about it: /srv/media/films may lead to /home/jan/Films, which the
+    unit's ProtectHome hides. ``sysroot`` stands for ``/`` in the tests.
+    """
+    problems: list[Problem] = []
+    real: list[str] = []
+    root = os.path.realpath(sysroot) if sysroot else ""
+    for path in paths:
+        target = os.path.realpath(sysroot + path)
+        if root and target.startswith(root):
+            target = target[len(root):]
+        target = target.replace(os.sep, "/") if os.sep in target and target[:1] in {"/", os.sep} else path
+        if target != path:
+            _clean, found = check_folder_path(target, FORBIDDEN_FOLDERS)
+            if found:
+                problems.append(problem("folder.link", path, target))
+        real.append(target)
+    if real != list(paths):
+        problems += nesting_problems(real)
+    return problems
 
 
 def infer_access(summary: Mapping[str, Any]) -> dict[str, Any]:
@@ -870,8 +989,17 @@ def plan(answers: Mapping[str, Any], environment: Mapping[str, Any]) -> dict[str
             elif not client and [peer for peer in peers if not _inside(peer, subnets)]:
                 outside = [peer for peer in peers if not _inside(peer, subnets)]
                 warnings.append(problem("plan.ssh_peers", ", ".join(outside)))
+    if _flag(environment.get("docker")) and mode != "local" and (manage or ufw_active):
+        warnings.append(problem("plan.docker"))
+    # A rule the owner added themselves is not added again: ufw would only put our comment on it, and
+    # the next change of ours would then delete it.
+    theirs = set(_text_lines(environment.get("ufw_rules")))
+    already = [" ".join(rule) for rule in rules if _ufw_words(rule[:rule.index("comment")]) in theirs]
+    rules = [rule for rule in rules if " ".join(rule) not in already]
 
     other_https = _text_list(environment.get("https_sites"))
+    # Switched off by an earlier run: they are not among the enabled ones above, and still in the way.
+    disabled_before = _text_list(environment.get("disabled_sites"))
     disable_sites: list[str] = []
     if mode == "vps" and other_https:
         # The home host answers under a neutral name, so a request for the public name
@@ -880,10 +1008,12 @@ def plan(answers: Mapping[str, Any], environment: Mapping[str, Any]) -> dict[str
             disable_sites += other_https
         else:
             problems.append(problem("plan.https_conflict", ", ".join(other_https)))
-    if mode in {"lan", "local"} and _flag(environment.get("default_site_enabled")):
-        # Debian's default site is read first and would answer every request made by address.
-        disable_sites.append("000-default")
+    if mode == "vps":
+        disable_sites += [site for site in disabled_before if site != "000-default" and site not in disable_sites]
     if mode in {"lan", "local"}:
+        # Debian's default site is read first and would answer every request made by address. Always on the
+        # list: on a fresh machine it arrives with the apache2 package, after this plan is made.
+        disable_sites.append("000-default")
         # Somebody's own site on port 80, read before ours (Apache reads sites-enabled in name
         # order): it answers http://<address>/ instead of the application. Not ours to switch
         # off - said, with the way out (audit P3-19).
@@ -953,6 +1083,7 @@ def plan(answers: Mapping[str, Any], environment: Mapping[str, Any]) -> dict[str
             "manage": manage,
             "enable": manage and not ufw_active,
             "rules": [" ".join(rule) for rule in rules],
+            "already": [rule.partition(" comment ")[0] for rule in already],
             "subnets": subnets,
         },
         "fail2ban": bool(options["fail2ban"]) and mode == "direct",
@@ -968,6 +1099,10 @@ def _flag(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return str(value or "").strip().lower() in {"1", "true", "yes", "tak"}
+
+
+def _text_lines(value: object) -> list[str]:
+    return [str(item) for item in value if str(item)] if isinstance(value, Sequence) and not isinstance(value, str) else []
 
 
 def _text_list(value: object) -> list[str]:
@@ -1019,7 +1154,10 @@ def merge_state(previous: Mapping[str, Any] | None, update: Mapping[str, Any], *
     """What the installer wrote or switched, so that a later run — or an uninstall — can find it. No secrets."""
     state: dict[str, Any] = dict(previous or {})
     for key, value in update.items():
-        if key in _ACCUMULATED:
+        if key == "sums":
+            # What each file looked like when this installer wrote it: an edit made since then is seen by it.
+            state[key] = list({entry["path"]: entry for entry in [*state.get(key, []), *value]}.values())
+        elif key in _ACCUMULATED:
             merged = [*state.get(key, []), *value]
             state[key] = list(dict.fromkeys(str(item) for item in merged if item))
         elif isinstance(value, Mapping) and isinstance(state.get(key), Mapping):

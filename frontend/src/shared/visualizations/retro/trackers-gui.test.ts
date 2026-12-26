@@ -16,7 +16,7 @@ test("OctaMED, AHX and ModPlug Tracker are presets of their own, fetched on firs
     assert.ok(preset, `${id} missing`);
     assert.equal(preset.name, name);
     assert.equal(preset.translate, false);
-    assert.equal(typeof preset.create, "function");
+    assert.equal(typeof preset.load, "function");
   }
 });
 

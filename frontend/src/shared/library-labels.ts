@@ -1,6 +1,6 @@
 /**
  * The library page's small answers that need no page: what an address
- * parameter means, how a decade or a picture is named, which queue is which.
+ * parameter means, how a decade or a picture is named.
  * No DOM and no translation in here, so Node can test it as it stands.
  */
 
@@ -15,11 +15,6 @@ export function positiveId(value: string | null): number | null {
 export function decadeLabel(decade: number | string): string {
   const start = Number(decade);
   return Number.isFinite(start) && String(decade).trim() !== "" ? `${start}–${start + 9}` : String(decade);
-}
-
-/** Identifies a prepared playlist queue: the order is part of it, so a re-sort rebuilds. */
-export function collectionQueueKey(id: number, sort: string, seed: string): string {
-  return "collection:" + id + "|" + sort + (sort === "random" ? ":" + seed : "");
 }
 
 /**

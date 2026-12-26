@@ -1,3 +1,4 @@
+import { attachActionMenu } from "../action-menu";
 import { appUrl } from "../config";
 import { el } from "../dom";
 import { formatBytes, formatDuration } from "../format";
@@ -7,7 +8,7 @@ import { openModal } from "../modal";
 import { flipFrom, prefersReducedMotion, pulse } from "../motion";
 import { DURATION, EASE_EXIT, EASE_OUT, flipInvert, flipTransform } from "../motion-math";
 import { can } from "../permissions";
-import { queueSourceView, type QueueSourceKind, type RepeatMode, type ShuffleMode } from "../player-state";
+import { queueSourceView, shuffleChoices, type QueueSourceKind, type RepeatMode, type ShuffleMode } from "../player-state";
 import type { MediaItem, QueueSourceState, SessionResponse } from "../types";
 import { DOCK_TWO_ROWS_REM, PHONE_PLAYER, type DockHandlers } from "./contracts";
 
@@ -23,6 +24,15 @@ function paintRange(input: HTMLInputElement): void {
   const max = Number(input.max) || 1;
   const fraction = max > min ? (Number(input.value) - min) / (max - min) : 0;
   input.style.setProperty("--fill", `${Math.min(100, Math.max(0, fraction * 100)).toFixed(2)}%`);
+}
+
+/** What a shuffle is called, and what it does where the name leaves that open. */
+function shuffleName(mode: ShuffleMode): { label: string; hint?: string } {
+  if (mode === "off") return { label: t("Wyłączone") };
+  if (mode === "current") return { label: t("Losowo"), hint: t("Każdy utwór raz") };
+  if (mode === "mixed") return { label: t("Losowo bez końca"), hint: t("Po ostatnim utworze losuje od nowa") };
+  if (mode === "folders") return { label: t("Losowe albumy po kolei"), hint: t("W albumie utwory grają w swojej kolejności") };
+  return { label: t("Cała biblioteka losowo") };
 }
 
 /**
@@ -63,6 +73,8 @@ export class PlayerDock {
   private technicalTimer = 0;
   /** "Playing from": the playlist, folder or search the queue was built from. */
   private readonly sourceLink: HTMLAnchorElement;
+  private source: QueueSourceState | null = null;
+  private shuffleMode: ShuffleMode = "off";
   private readonly artwork: HTMLElement;
   private readonly artworkImage: HTMLImageElement;
   /** The cover again, enlarged and blurred, behind the open sheet. */
@@ -142,12 +154,19 @@ export class PlayerDock {
     previous.classList.add("audio-dock__previous");
     const next = this.control("next", t("Następny"), () => this.handlers.next());
     next.classList.add("audio-dock__next");
-    this.shuffleButton = this.control("shuffle", t("Losowanie"), () => this.handlers.cycleShuffle());
-    this.shuffleButton.classList.add("audio-dock__shuffle");
-    this.shuffleButton.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      this.handlers.toggleShuffleWithinQueue();
-    });
+    this.shuffleButton = el(
+      "button",
+      { className: "player-control audio-dock__shuffle", attrs: { type: "button" } },
+      icon("shuffle")
+    );
+    attachActionMenu(this.shuffleButton, () => ({
+      label: t("Losowanie"),
+      actions: shuffleChoices(this.source?.kind ?? null).map((mode) => ({
+        ...shuffleName(mode),
+        checked: mode === this.shuffleMode,
+        run: () => this.handlers.setShuffle(mode)
+      }))
+    }));
     this.repeatButton = this.control("repeat", t("Powtarzanie"), () => this.handlers.cycleRepeat());
     this.repeatButton.classList.add("audio-dock__repeat");
     this.volume = el("input", {
@@ -258,7 +277,7 @@ export class PlayerDock {
         this.scheduleFit();
       }).observe(this.root);
     }
-    this.setShuffle("current", false);
+    this.setShuffle("current");
     this.setRepeat("off");
     this.restartTechnicalRotation();
   }
@@ -361,6 +380,7 @@ export class PlayerDock {
   }
 
   public setSource(source: QueueSourceState | null): void {
+    this.source = source;
     const view = queueSourceView(source);
     if (!view) {
       this.sourceLink.classList.add("hidden");
@@ -384,29 +404,14 @@ export class PlayerDock {
     this.sourceLink.classList.remove("hidden");
   }
 
-  public setShuffle(mode: ShuffleMode, withinQueue: boolean): void {
-    const labels: Record<ShuffleMode, string> = {
-      off: t("Wyłączone"),
-      current: t("Utwory w bieżącym folderze lub wyszukiwaniu"),
-      all: t("Wszystkie utwory"),
-      folders: t("Losowe foldery, utwory w albumie kolejno"),
-      mixed: t("Pełna losowość w bieżącej playliście")
-    };
-    const badges: Record<ShuffleMode, string> = { off: "", current: "C", all: "A", folders: "F", mixed: "M" };
-    const label = labels[mode];
+  public setShuffle(mode: ShuffleMode): void {
+    this.shuffleMode = mode;
     const button = this.shuffleButton;
     button.classList.toggle("is-active", mode !== "off");
-    button.dataset.mode = mode;
-    button.dataset.badge = badges[mode];
-    button.setAttribute("aria-label", t("Losowanie: {mode}", { mode: label }));
-    button.title = t("Losowanie: {mode}", { mode: label });
-    // The right-click shortcut is named only where there is a right button to
-    // click: on a phone "PPM" explained a gesture the screen does not have. The
-    // switch itself is in the queue panel for everybody.
-    const hasMouse = window.matchMedia("(any-pointer: fine)").matches;
-    button.dataset.tooltip = hasMouse
-      ? t("Losowanie: {mode}. PPM: losowanie w kolejce {state}.", { mode: label, state: withinQueue ? t("włączone") : t("wyłączone") })
-      : t("Losowanie: {mode}", { mode: label });
+    button.dataset.badge = mode === "mixed" ? "∞" : "";
+    const label = t("Losowanie: {mode}", { mode: shuffleName(mode).label });
+    button.setAttribute("aria-label", label);
+    button.dataset.tooltip = label;
   }
 
   public setRepeat(mode: RepeatMode): void {

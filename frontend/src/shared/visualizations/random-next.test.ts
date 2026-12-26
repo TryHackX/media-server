@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { RANDOM_NEXT_KEY, randomPreset } from "./random-next.ts";
+import { presetDeck, RANDOM_NEXT_KEY, randomPreset } from "./random-next.ts";
 
 /** A fixed sequence of "random" numbers in [0, 1). */
 function sequence(...values: number[]): () => number {
@@ -43,8 +43,9 @@ test("random next: among the favourites while \"Auto — tylko ulubione\" names 
   }
   // On a favourite: the other one.
   assert.equal(randomPreset(pool, { current: "d", chosen: "d", favorites, random: sequence(0.7) }), "b");
-  // No favourite left in this pack (or only the one on screen): the whole pack.
+  // One favourite in this pack is not a choice, wherever the listener stands: the whole pack.
   assert.equal(randomPreset(["a", "b", "c"], { current: "b", chosen: "b", favorites: ["b", "x"], random: sequence(0.99) }), "c");
+  assert.equal(randomPreset(["a", "b", "c"], { current: "a", chosen: "a", favorites: ["b", "x"], random: sequence(0.99) }), "c");
   assert.equal(randomPreset(pool, { current: "a", chosen: "a", favorites: null, random: sequence(0.99) }), "e");
 });
 
@@ -63,4 +64,25 @@ test("random next: a long run never shows a preset twice in a row and reaches ev
   assert.equal(seen.size, pool.length);
   // Kept per browser under its own key.
   assert.equal(RANDOM_NEXT_KEY, "media-visualizer-random-next");
+});
+
+test("auto mode deals every preset once before any comes back", () => {
+  const names = Array.from({ length: 30 }, (_, index) => `preset ${index}`);
+  let seed = 3;
+  const random = (): number => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const draw = presetDeck(names, random);
+  const first = Array.from({ length: names.length }, draw);
+  assert.equal(new Set(first).size, names.length);
+  const second = Array.from({ length: names.length }, draw);
+  assert.equal(new Set(second).size, names.length);
+  // The seam between two decks never repeats the preset just shown.
+  assert.notEqual(second[0], first.at(-1));
+});
+
+test("a single preset is simply shown again", () => {
+  const draw = presetDeck(["only"]);
+  assert.deepEqual([draw(), draw(), draw()], ["only", "only", "only"]);
 });

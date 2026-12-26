@@ -103,6 +103,14 @@ export class QueueSync {
     if (this.pending) void this.flush();
   }
 
+  /** Another tab of this browser plays now, and speaks for the device: nothing held here is news any more. */
+  public hush(): void {
+    window.clearTimeout(this.timer);
+    this.timer = 0;
+    this.pending = null;
+    this.owed = false;
+  }
+
   /** What changed decides how soon it is sent, not the caller. */
   public push(snapshot: QueueSnapshot): void {
     this.pending = snapshot;

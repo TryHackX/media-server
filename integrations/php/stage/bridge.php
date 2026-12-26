@@ -215,6 +215,26 @@ function bridgeDerivedKey(string $encodedTransferKey, string $purpose): string
 }
 
 /**
+ * The filters of a library view, from an address or a request body. What they
+ * may hold is LibraryBrowser's to say; here they only have to be text.
+ *
+ * @param array<string, mixed> $source
+ * @return array<string, string>
+ */
+function bridgeLibraryFilters(array $source): array
+{
+    $filters = [];
+    foreach (LibraryBrowser::FILTERS as $name) {
+        $value = $source[$name] ?? '';
+        if (!is_string($value)) {
+            throw new BridgeRequestException('Invalid library filter.');
+        }
+        $filters[$name] = $value;
+    }
+    return $filters;
+}
+
+/**
  * One line in the web server's error log for a refused sign-in, code or
  * challenge, and for a step-up pause or block — what a fail2ban jail reads
  * (deploy/fail2ban/). Only the event, the action and the first 16 hex digits
@@ -783,26 +803,7 @@ try {
             || !is_int($page) || !is_int($limit) || !is_string($query) || !is_string($sort) || !is_string($randomSeed)) {
             throw new BridgeRequestException('Invalid library parameters.');
         }
-        $filters = [
-            'resolution' => $_GET['resolution'] ?? '',
-            'hdr' => $_GET['hdr'] ?? '',
-            'video_codec' => $_GET['video_codec'] ?? '',
-            'audio_codec' => $_GET['audio_codec'] ?? '',
-            // What the work is about and when it came out. Films carry a
-            // catalogued genre, tracks carry whatever their tag says.
-            'genre' => $_GET['genre'] ?? '',
-            'tag_genre' => $_GET['tag_genre'] ?? '',
-            'decade' => $_GET['decade'] ?? '',
-            // Music: file format, whether every sample was kept, and hi-res masters.
-            'format' => $_GET['format'] ?? '',
-            'quality' => $_GET['quality'] ?? '',
-            'hires' => $_GET['hires'] ?? '',
-        ];
-        foreach ($filters as $value) {
-            if (!is_string($value)) {
-                throw new BridgeRequestException('Invalid library filter.');
-            }
-        }
+        $filters = bridgeLibraryFilters($_GET);
         $actions->assertLibraryAccess($identity, $kind);
         bridgeResponse(200, [
             'library' => $library->browse($identity, $kind, $directoryId, $query, $page, $limit, $sort, $randomSeed, $filters),
@@ -819,40 +820,41 @@ try {
     if ($method === 'GET' && $action === 'queue') {
         $kind = $_GET['kind'] ?? '';
         $directoryId = filter_var($_GET['directory_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-        $cursor = filter_var($_GET['after'] ?? '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+        $around = isset($_GET['around']) ? filter_var($_GET['around'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : null;
         $limit = filter_var($_GET['limit'] ?? '160', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 1000]]);
-        $direction = $_GET['direction'] ?? 'after';
+        $offset = filter_var($_GET['offset'] ?? '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1000000]]);
         $query = $_GET['query'] ?? '';
+        $sort = $_GET['sort'] ?? 'path_asc';
         $shuffleMode = $_GET['shuffle_mode'] ?? 'off';
         $shuffleSeed = $_GET['shuffle_seed'] ?? '';
-        $offset = filter_var($_GET['offset'] ?? '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1000000]]);
         if (
             !is_string($kind)
             || !is_int($directoryId)
-            || !is_int($cursor)
+            || $around === false
             || !is_int($limit)
-            || !is_string($direction)
+            || !is_int($offset)
             || !is_string($query)
+            || !is_string($sort)
             || !is_string($shuffleMode)
             || !is_string($shuffleSeed)
-            || !is_int($offset)
-            || !in_array($direction, ['before', 'after'], true)
         ) {
             throw new BridgeRequestException('Invalid queue parameters.');
         }
+        $filters = bridgeLibraryFilters($_GET);
         $actions->assertLibraryAccess($identity, $kind);
         bridgeResponse(200, [
             'queue' => $library->queue(
                 $identity,
                 $kind,
                 $directoryId,
-                $cursor,
+                $offset,
                 $limit,
-                $direction,
+                $around,
                 $query,
+                $filters,
+                $sort,
                 $shuffleMode,
-                $shuffleSeed,
-                $offset
+                $shuffleSeed
             ),
         ]);
     }
@@ -939,12 +941,13 @@ try {
         $shuffleSeed = $_GET['shuffle_seed'] ?? '';
         $offset = filter_var($_GET['offset'] ?? '0', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0, 'max_range' => 1000000]]);
         $sort = $_GET['sort'] ?? 'position';
+        $around = isset($_GET['around']) ? filter_var($_GET['around'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : null;
         if (!is_int($collectionId) || !is_int($page) || !is_int($limit) || !is_string($shuffleSeed)
-            || !is_int($offset) || !is_string($sort)) {
+            || !is_int($offset) || !is_string($sort) || $around === false) {
             throw new BridgeRequestException('Invalid collection parameters.');
         }
         bridgeResponse(200, [
-            'collection' => $actions->collectionPage($identity, $collectionId, $page, $limit, $shuffleSeed, $offset, $sort),
+            'collection' => $actions->collectionPage($identity, $collectionId, $page, $limit, $shuffleSeed, $offset, $sort, $around),
         ]);
     }
     if ($method === 'GET' && $action === 'collection_preview') {
@@ -1530,17 +1533,19 @@ try {
         $directoryId = $payload['directory_id'] ?? null;
         $kind = $payload['kind'] ?? null;
         $query = $payload['query'] ?? null;
+        $filters = $payload['filters'] ?? [];
         $name = $payload['download_name'] ?? 'wyniki-wyszukiwania.zip';
-        if (!is_int($directoryId) || !is_string($kind) || !is_string($query) || !is_string($name)) {
+        if (!is_int($directoryId) || !is_string($kind) || !is_string($query) || !is_array($filters) || !is_string($name)) {
             throw new BridgeRequestException('Invalid search archive request.');
         }
+        $filters = bridgeLibraryFilters($filters);
         // Rights first: a group that may not do this should hear so, not "too
         // many files" from the collector — and a library it cannot open should
         // not even be searched.
         $actions->assertLibraryAccess($identity, $kind);
         $gateway->assertDownloadScope($identity, 'selection');
         $appStepUp('download');
-        $ids = $library->archiveSearchItemIds($kind, $directoryId, $query);
+        $ids = $library->archiveSearchItemIds($kind, $directoryId, $query, $filters);
         // Results the caller narrowed down themselves: the same decision as
         // ticking files by hand.
         bridgeResponse(200, ['transfer' => $gateway->archive($identity, $ids, $name, 'selection')]);

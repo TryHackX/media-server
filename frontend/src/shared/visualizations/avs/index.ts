@@ -3,11 +3,14 @@ import presetsInfo from "virtual:avs-presets";
 
 import { formatCount } from "../../format";
 import { t } from "../../i18n";
-import { presetDeck } from "../milkdrop";
+import { NothingToPlay, PresetChoice } from "../choice";
+import { failedPresets } from "../failed-presets";
+import { fetchJson, FILE_LIMIT_MS } from "../fetching";
 import { chunkLoader, packPool, poolGroups, type PackInfo, type PackPreset } from "../milkdrop-packs";
+import { readStored, writeStored } from "../storage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup } from "../types";
 import { NodeAnalyser } from "./analyser";
-import { ALL_POOL, avsPackPresets, avsPool, avsPoolOptions, FAILED_KEY, storedFailures } from "./packs";
+import { ALL_POOL, avsPackPresets, avsPool, avsPoolOptions } from "./packs";
 import Main from "./webvs/Main";
 import { registerVendorPorts } from "./webvs/ape/apeHost";
 
@@ -17,15 +20,12 @@ import { registerVendorPorts } from "./webvs/ape/apeHost";
  * engine. Presets come from the build (scripts/avs-presets.mjs): an index of
  * every pack, and chunks of presets fetched when one of them is about to play.
  *
- * "Auto" deals the pack's presets like a shuffled deck and changes every 20
- * seconds through a short fade — AVS's own transitions blended two live
- * presets, which would mean running two renderers at once.
+ * "Auto" (choice.ts) changes the preset every 20 seconds through a short fade —
+ * AVS's own transitions blended two live presets, which would mean running two
+ * renderers at once.
  */
 
-const AUTO = "auto";
 const AUTO_SECONDS = 20;
-/** A chunk that did not arrive (the network): Auto tries again after this long. */
-const RETRY_SECONDS = 5;
 const FADE_MS = 260;
 /**
  * AVS presets were made for windows a few hundred lines tall: blurs, edge
@@ -38,27 +38,6 @@ const MAX_HEIGHT = 720;
 const FRAME_MS = 1000 / 60;
 const STORAGE_KEY = "media-visualizer-preset:avs";
 const POOL_KEY = "media-visualizer-pack:avs";
-
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-}
-
-function fetchJson(url: string): Promise<unknown> {
-  return fetch(url, { credentials: "same-origin" }).then((response) => {
-    if (!response.ok) throw new Error(`AVS presets: HTTP ${response.status} ${url}`);
-    return response.json() as Promise<unknown>;
-  });
-}
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -74,14 +53,14 @@ function vendorPorts(): Promise<void> {
 }
 
 export async function createAvs(analyser: AnalyserNode, options: ExternalOptions = {}): Promise<ExternalVisualizer> {
-  if (!presetsInfo) throw new Error("This build has no AVS presets");
+  if (!presetsInfo) throw new NothingToPlay("This build has no AVS presets");
   const indexUrl = presetsInfo.index;
   const packList: PackInfo[] = presetsInfo.packs.map((pack) => ({ ...pack, index: indexUrl }));
   const [index] = await Promise.all([fetchJson(indexUrl), vendorPorts()]);
   const loaded = avsPackPresets(packList, index, indexUrl);
   const byId = new Map<string, PackPreset>();
   for (const presets of loaded.values()) for (const preset of presets) byId.set(preset.id, preset);
-  const failed = new Set<string>(storedFailures(read(FAILED_KEY)));
+  const failed = failedPresets("avs");
   const labels = {
     builtin: "",
     all: t("Wszystkie paczki"),
@@ -91,36 +70,37 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   };
   const pools = avsPoolOptions(packList, labels);
   const persist = options.persist !== false;
-  // Not remembering (a favourite opened from "Ulubione"): every pack, the saved pack untouched.
-  let pool = avsPool(persist ? read(POOL_KEY) : null, packList);
+  let pool = "";
   let groups: PresetGroup[] = [];
   let members: string[] = [];
   let memberSet = new Set<string>();
   let failures = -1;
-  const rebuild = (): void => {
+  const setPool = (id: string): void => {
+    pool = id;
     groups = poolGroups(pool, [], packList, loaded, labels, failed);
     members = groups.flatMap((group) => group.presets.map((preset) => preset.id));
     memberSet = new Set(members);
     failures = failed.size;
   };
-  const current = (): void => {
-    if (failures !== failed.size) rebuild();
+  /** The list without what has failed since it was made. */
+  const refresh = (): void => {
+    if (failures !== failed.size) setPool(pool);
   };
-  rebuild();
-  if (members.length === 0 && pool !== ALL_POOL) {
-    pool = ALL_POOL;
-    rebuild();
-  }
-  // A preset to start on that this pack does not have (the panel's search found it in another):
+  // Not remembering (a favourite opened from "Ulubione"): every pack, the saved pack untouched.
+  setPool(avsPool(persist ? readStored(POOL_KEY) : null, packList));
+  if (!members.length) setPool(ALL_POOL);
+  const choosePool = (id: string): void => {
+    setPool(id);
+    if (persist) writeStored(POOL_KEY, pool);
+  };
+  // A preset this pack does not have (the panel's search found it in another, or ‹ goes back to it):
   // the pool becomes its pack, remembered as a pack chosen in the list would be.
-  const wanted = options.preset !== undefined ? byId.get(options.preset) : undefined;
-  if (wanted && !memberSet.has(wanted.id) && !failed.has(wanted.id)) {
-    pool = avsPool(packPool(wanted.pack), packList);
-    if (persist) write(POOL_KEY, pool);
-    rebuild();
-  }
-  if (members.length === 0) throw new Error("No playable AVS presets");
-  const chunk = chunkLoader(fetchJson, 8);
+  const reach = (id: string | undefined): void => {
+    const preset = id === undefined ? undefined : byId.get(id);
+    if (preset && !memberSet.has(preset.id) && !failed.has(preset.id)) choosePool(avsPool(packPool(preset.pack), packList));
+  };
+  reach(options.preset);
+  const chunk = chunkLoader((url) => fetchJson(url, FILE_LIMIT_MS), 8);
   const data = async (id: string): Promise<object> => {
     const preset = byId.get(id);
     if (!preset) throw new Error(`Unknown AVS preset ${id}`);
@@ -136,19 +116,25 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   let pending: (() => void) | null = null;
   // Left and right for AVS come from taps on the player's node (analyser.ts); let go of them at the end.
   const nodeAnalyser = new NodeAnalyser(analyser);
-  const main = new Main({
-    canvas,
-    analyser: nodeAnalyser,
-    // The engine owns the animation loop: webvs asks for a frame, the engine's
-    // next frame runs it.
-    requestAnimationFrame: (callback: () => void) => {
-      pending = callback;
-      return 1;
-    },
-    cancelAnimationFrame: () => {
-      pending = null;
-    }
-  });
+  let main: Main;
+  try {
+    main = new Main({
+      canvas,
+      analyser: nodeAnalyser,
+      // The engine owns the animation loop: webvs asks for a frame, the engine's
+      // next frame runs it.
+      requestAnimationFrame: (callback: () => void) => {
+        pending = callback;
+        return 1;
+      },
+      cancelAnimationFrame: () => {
+        pending = null;
+      }
+    });
+  } catch (error) {
+    nodeAnalyser.disconnect();
+    throw error;
+  }
   // The comparison and audit pages read the engine's state and step it frame by frame; nothing else sets this.
   if ((globalThis as { __avsExpose?: boolean }).__avsExpose) {
     const exposed = globalThis as { __avsMain?: unknown; __avsStep?: (time: number) => boolean };
@@ -164,42 +150,17 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   // gettime(-1) / gettime(-2): the track's position and length (Echolot stops on pause by them).
   if (options.playback) main.setPlayback(options.playback);
 
-  let deal = presetDeck(members);
-  // "Auto" over the listener's favourites only, when any of them is in this pack.
-  // The favourites Auto deals from are known before the first preset is drawn.
-  let autoFilter: Set<string> | null = options.autoFilter?.length ? new Set(options.autoFilter) : null;
-  const draw = (): string | undefined => {
-    current();
-    const dealable = (id: string): boolean => !failed.has(id) && (!autoFilter || autoFilter.has(id));
-    const filter = autoFilter && members.some(dealable) ? autoFilter : null;
-    const fits = (id: string): boolean => !failed.has(id) && (!filter || filter.has(id));
-    for (let attempt = 0; attempt < members.length * 2; attempt += 1) {
-      const id = deal();
-      if (fits(id) && memberSet.has(id)) return id;
-    }
-    return members.find(fits);
-  };
-  let chosen = (options.preset !== undefined && memberSet.has(options.preset) ? options.preset : null)
-    ?? read(STORAGE_KEY) ?? AUTO;
-  if (chosen !== AUTO && !memberSet.has(chosen)) chosen = AUTO;
-  let shown = "";
   let listener: (() => void) | null = null;
-  let switchAt = 0;
-  let fading = false;
-  // A preset that threw mid-frame is not drawn again while its replacement fades in.
-  let broken = false;
-
-  const fail = (id: string): void => {
-    if (!id || failed.has(id)) return;
-    failed.add(id);
-    write(FAILED_KEY, JSON.stringify([...failed].slice(-300)));
-    if (chosen === id) {
-      chosen = AUTO;
-      if (persist) write(STORAGE_KEY, chosen);
-    }
-    switchAt = 0;
-    listener?.();
-  };
+  let destroyed = false;
+  const lost = (): boolean => destroyed || Boolean(canvas.getContext("webgl")?.isContextLost());
+  const choice = new PresetChoice({
+    visualizer: "avs", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, lost, changed: () => listener?.(),
+    members() {
+      refresh();
+      return members;
+    },
+    has: (id) => memberSet.has(id)
+  });
 
   /**
    * A frame that threw half-way can leave an off-screen target bound; every
@@ -215,106 +176,58 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
   };
 
   /**
-   * Put a preset on screen; false (and remembered) when webvs cannot build it. It starts on the
-   * picture the preset before left, as in Winamp (webvs/Main.ts loadPreset).
+   * Puts a preset on screen, on the picture the one before left, as in Winamp (webvs/Main.ts
+   * loadPreset). When webvs cannot build it, the one before is gone all the same.
    */
-  const apply = (id: string, preset: object): boolean => {
+  const apply = (id: string, preset: object): void => {
     try {
-      main.loadPreset(preset, { carryFrame: true });
-      shown = id;
       main.stop();
+      main.loadPreset(preset, { carryFrame: true });
       main.start();
-      return true;
+      choice.shown(id);
     } catch (error) {
+      if (lost()) return;
       console.warn("AVS preset failed to load", id, error);
-      fail(id);
-      return false;
+      main.stop();
+      choice.reset();
+      choice.fail(id);
     }
   };
 
-  /**
-   * A preset whose chunk did not arrive: the network, not the preset, so it is
-   * not remembered as broken. The picture stays as it was; Auto tries again soon.
-   */
-  const unavailable = (id: string, error: unknown): void => {
-    console.warn("AVS preset unavailable", id, error);
-    if (chosen === id) {
-      chosen = AUTO;
-      if (persist) write(STORAGE_KEY, chosen);
-      listener?.();
-    }
-    switchAt = performance.now() + RETRY_SECONDS * 1000;
-  };
-
-  // A choice made while a preset is still on its way waits its turn; only the latest is kept.
-  let changing: Promise<void> | null = null;
-  let queued: string | null = null;
-
-  /** Fade out while the preset's chunk arrives, swap, fade in: no hard cut. */
-  const change = (id: string): void => {
-    if (changing) {
-      queued = id;
+  let turn = 0;
+  /** The preset's chunk first, then out, the swap and in again: the picture is never dark for longer than the fade. */
+  const change = async (id: string): Promise<void> => {
+    const mine = ++turn;
+    canvas.style.opacity = "1";
+    let preset: object;
+    try {
+      preset = await data(id);
+    } catch (error) {
+      console.warn("AVS preset unavailable", id, error);
+      if (!destroyed) choice.miss(id);
       return;
     }
-    changing = (async () => {
-      // Nobody sees a fade in a hidden tab, and its timer would be throttled there.
-      let fade = Promise.resolve();
-      if (!document.hidden) {
-        fading = true;
-        canvas.style.opacity = "0";
-        fade = sleep(FADE_MS);
-      }
-      let next: string | undefined = id;
-      for (let attempt = 0; attempt < 8 && next; attempt += 1) {
-        let preset: object;
-        try {
-          preset = await data(next);
-        } catch (error) {
-          unavailable(next, error);
-          break;
-        }
-        await fade;
-        if (apply(next, preset)) {
-          broken = false;
-          break;
-        }
-        next = draw();
-      }
-      await fade;
-      canvas.style.opacity = "1";
-      fading = false;
-    })().finally(() => {
-      changing = null;
-      const next = queued;
-      queued = null;
-      if (next && next !== shown) change(next);
-    });
+    // Nobody sees a fade in a hidden tab, and its timer would be throttled there.
+    if (mine === turn && choice.current && choice.wants(id) && !document.hidden) {
+      canvas.style.opacity = "0";
+      await sleep(FADE_MS);
+    }
+    if (mine !== turn || lost()) return;
+    if (choice.wants(id)) apply(id, preset);
+    canvas.style.opacity = "1";
   };
 
   // The first preset is on screen before the visualizer counts as mounted.
-  let first = chosen === AUTO ? draw() : chosen;
-  for (let attempt = 0; attempt < 8 && first && !shown; attempt += 1) {
-    try {
-      if (apply(first, await data(first))) break;
-    } catch (error) {
-      console.warn("AVS preset unavailable", first, error);
-    }
-    first = draw();
-  }
-  if (!shown) throw new Error("No AVS preset could be built");
-  if (chosen !== AUTO && chosen !== shown) chosen = AUTO;
-  switchAt = chosen === AUTO ? performance.now() + AUTO_SECONDS * 1000 : 0;
+  const first = choice.due(performance.now());
+  if (first !== null) await change(first);
 
   let size = "";
   let nextFrameAt = 0;
   return {
     canvas,
-    presets: () => {
-      current();
-      return members;
-    },
+    presets: () => choice.list(),
     presetGroups: () => {
-      current();
+      refresh();
       return groups;
     },
     pools: () => pools,
@@ -322,55 +235,26 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
     choosePool(id: string): void {
       const next = avsPool(id, packList);
       if (next === pool) return;
-      pool = next;
-      if (persist) write(POOL_KEY, pool);
-      rebuild();
-      deal = presetDeck(members);
-      if (chosen !== AUTO && !memberSet.has(chosen)) {
-        chosen = AUTO;
-        if (persist) write(STORAGE_KEY, chosen);
-      }
-      // A new pack shows itself at once.
-      if (chosen === AUTO) switchAt = 0;
-      listener?.();
+      choosePool(next);
+      choice.relist();
     },
-    chosen: () => chosen,
-    current: () => shown,
+    chosen: () => choice.chosen,
+    current: () => choice.current,
     setListener(next: (() => void) | null): void {
       listener = next;
     },
-    setAutoFilter(ids: readonly string[] | null): void {
-      autoFilter = ids && ids.length ? new Set(ids) : null;
-      // Showing something outside the new choice: Auto moves on now.
-      if (chosen === AUTO && autoFilter && !autoFilter.has(shown) && members.some((id) => autoFilter!.has(id))) switchAt = 0;
-    },
+    setAutoFilter: (favourites) => choice.setFavorites(favourites),
     choose(id: string): void {
-      current();
-      chosen = id === AUTO || (memberSet.has(id) && !failed.has(id)) ? id : AUTO;
-      if (persist) write(STORAGE_KEY, chosen);
-      if (chosen === AUTO) switchAt = 0;
-      else if (chosen !== shown) change(chosen);
+      reach(id);
+      choice.choose(id);
     },
-    next(): void {
-      if (chosen === AUTO) {
-        switchAt = 0;
-        return;
-      }
-      current();
-      const following = members[(members.indexOf(chosen) + 1) % members.length];
-      if (!following) return;
-      chosen = following;
-      if (persist) write(STORAGE_KEY, chosen);
-      change(chosen);
-      listener?.();
-    },
+    next: () => choice.next(),
+    lost,
     announce: () => undefined,
     render(time: number): void {
-      if (chosen === AUTO && time >= switchAt && !fading && !changing) {
-        switchAt = time + AUTO_SECONDS * 1000;
-        const id = draw();
-        if (id) change(id);
-      }
+      if (lost()) return;
+      const next = choice.due(time);
+      if (next !== null) void change(next);
       // At most 60 frames a second, on average, whatever the screen's rate — fewer when the
       // preset's Framerate Limiter ran in its last frame (webvs/trans/Extras.ts).
       if (time < nextFrameAt - 1) return;
@@ -378,20 +262,17 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
       nextFrameAt = time - nextFrameAt > interval * 3 ? time + interval : nextFrameAt + interval;
       const frame = pending;
       pending = null;
-      if (!frame || broken) return;
+      if (!frame) return;
       (main as unknown as { avsFrameTime: number }).avsFrameTime = time;
       try {
         frame();
       } catch (error) {
-        // A component that throws mid-frame would end webvs's loop for good.
-        console.warn("AVS frame failed", shown, error);
-        broken = true;
-        resetGl();
-        fail(shown);
-        const id = draw();
-        if (id) change(id);
+        // A component that throws mid-frame ends webvs's loop; the next preset starts it again.
+        if (lost()) return;
+        console.warn("AVS frame failed", choice.current, error);
         main.stop();
-        main.start();
+        resetGl();
+        choice.fail(choice.current);
       }
     },
     resize(width: number, height: number): void {
@@ -406,11 +287,13 @@ export async function createAvs(analyser: AnalyserNode, options: ExternalOptions
       main.notifyResize();
     },
     destroy(): void {
+      destroyed = true;
       listener = null;
+      choice.dispose();
       try {
         main.stop();
         main.destroy();
-      } catch { /* już zniszczony */ }
+      } catch { /* its context may be gone */ }
       nodeAnalyser.disconnect();
       canvas.remove();
     }

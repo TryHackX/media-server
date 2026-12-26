@@ -188,7 +188,7 @@ export function poolGroups(
   packs: readonly PackInfo[],
   loaded: ReadonlyMap<string, readonly PackPreset[]>,
   labels: Pick<PoolLabels, "builtin" | "pack">,
-  excluded: ReadonlySet<string> = new Set()
+  excluded: { has(id: string): boolean } = new Set()
 ): PresetGroup[] {
   const pool = parsePool(id, packs) ?? { kind: "builtin" };
   const groups: { label: string; presets: { id: string; label: string }[] }[] = [];

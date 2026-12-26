@@ -111,21 +111,23 @@ detect_network() {
 }
 
 detect_ssh() {
-    local port index=0 client=""
-    while IFS= read -r port; do
-        if [[ "$port" =~ ^[0-9]+$ ]]; then
-            E[ssh_ports.$index]="$port"
-            index=$((index + 1))
-        fi
-    done < <(probe sshd -T | awk '$1 == "port" && !seen[$2]++ { print $2 }')
+    local port index=0 client="" current=""
     if [[ -n "${SSH_CONNECTION:-}" ]]; then
         # client-address client-port server-address server-port
-        read -r client _ _ port <<< "$SSH_CONNECTION"
-        if [[ "$index" -eq 0 && "$port" =~ ^[0-9]+$ ]]; then
-            E[ssh_ports.0]="$port"
-            index=1
-        fi
-    else
+        read -r client _ _ current <<< "$SSH_CONNECTION"
+    fi
+    # The configuration alone is not enough: it may have been changed since sshd started, a second
+    # sshd may run on another port, and with ssh.socket it is systemd that listens.
+    while IFS= read -r port; do
+        E[ssh_ports.$index]="$port"
+        index=$((index + 1))
+    done < <({
+            printf '%s\n' "$current"
+            probe sshd -T | awk '$1 == "port" { print $2 }'
+            probe ss -H -tlnp | awk '/users:\(\("sshd"/ { n = split($4, part, ":"); print part[n] }'
+            systemctl is-active --quiet ssh.socket 2>/dev/null && probe systemctl show --property=Listen --value ssh.socket | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /:[0-9]+$/) { n = split($i, part, ":"); print part[n] } }'
+        } | awk '/^[0-9]+$/ && !seen[$1]++')
+    if [[ -z "$client" ]]; then
         # sudo drops SSH_CONNECTION; the terminal still knows where it was opened from.
         client="$(probe who am i | sed -n 's/.*(\([^)]*\)).*/\1/p' | head -n 1)"
     fi
@@ -230,7 +232,6 @@ free_service_port() {
 }
 
 detect_firewall() {
-    local status
     E[ufw_installed]=0
     E[ufw_active]=0
     E[ufw_open_443]=0
@@ -238,47 +239,37 @@ detect_firewall() {
         E[ufw_installed]=1
         # ufw is translated ("Stan: aktywny" on a Polish system); the question is put in the C
         # locale, or a firewall that is already on would be taken for one that is off - and widened.
-        status="$(LC_ALL=C probe ufw status)"
-        if grep -q '^Status: active' <<< "$status"; then E[ufw_active]=1; fi
-        # A rule somebody else made that lets anybody reach 443 ("Apache Full", "443/tcp ALLOW
-        # Anywhere"): the guide then must not say the VPS is the only one let in (audit P3-3).
-        if grep -Eiq '^(443(/tcp)?|Apache Full|Apache Secure|WWW Full|WWW Secure)( \(v6\))?[[:space:]]+ALLOW( IN)?[[:space:]]+Anywhere' <<< "$status"; then
-            E[ufw_open_443]=1
-        fi
+        LC_ALL=C probe ufw status > "$WORK_DIR/ufw-status"
+        LC_ALL=C probe ufw show added > "$WORK_DIR/ufw-added"
+        if grep -q '^Status: active' "$WORK_DIR/ufw-status"; then E[ufw_active]=1; fi
     fi
+    # Without root the rule set cannot be read (only a dry run gets that far).
+    if [[ "${E[is_root]:-0}" == "1" ]] && have nft; then probe nft list ruleset > "$WORK_DIR/nft-ruleset"; fi
+    req_new
+    if [[ -s "$WORK_DIR/nft-ruleset" ]]; then req ruleset "$WORK_DIR/nft-ruleset"; fi
+    if [[ -s "$WORK_DIR/ufw-status" ]]; then req ufw_status "$WORK_DIR/ufw-status"; fi
+    if [[ -s "$WORK_DIR/ufw-added" ]]; then req ufw_added "$WORK_DIR/ufw-added"; fi
+    ask_helper debian-firewall
+    # The guide for the VPS must not say that it is the only one let in when it is not (audit P3-3).
+    E[ufw_open_443]="${R[open_443]}"
+    E[docker]="${R[docker]}"
+    copy_list R ufw_rules E ufw_rules
     E[foreign_firewall]=""
-    if [[ "${E[ufw_active]}" -ne 1 ]]; then E[foreign_firewall]="$(other_firewall)"; fi
+    if [[ "${E[ufw_active]}" -ne 1 ]]; then E[foreign_firewall]="$(other_firewall "${R[filters]}")"; fi
     E[fail2ban_active]=0
     if systemctl is-active --quiet fail2ban >/dev/null 2>&1; then E[fail2ban_active]=1; fi
     return 0
 }
 
 other_firewall() {
-    # A firewall that already filters this machine while ufw is off: firewalld, or an nftables
-    # rule set somebody wrote (seen on a real Debian 13 server: its own tables for the services it
-    # runs). ufw on top of it would be a second "drop the rest" every packet must pass. Not counted:
-    # fail2ban's table (it only bans) and Debian's stock nftables.conf - chains with no rule and no
-    # drop policy filter nothing. Without root the rule set cannot be read, so an active nftables
-    # service counts (only a dry run gets that far without root).
-    local ruleset
+    # other_firewall FILTERS - a firewall that already filters this machine while ufw is off: firewalld,
+    # or an nftables rule set somebody wrote (seen on a real Debian 13 server: its own tables for the
+    # services it runs). ufw on top of it would be a second "drop the rest" every packet must pass.
     if systemctl is-active --quiet firewalld >/dev/null 2>&1; then
         printf 'firewalld'
         return 0
     fi
-    have nft || return 0
-    if [[ "${E[is_root]:-0}" != "1" ]]; then
-        if systemctl is-active --quiet nftables >/dev/null 2>&1; then printf 'nftables'; fi
-        return 0
-    fi
-    ruleset="$(nft list ruleset 2>/dev/null)" || ruleset=""
-    if awk '
-        /^table / { table = $3; next }
-        table == "f2b-table" { next }
-        /^\tchain / { chain = 1; next }
-        /^\t}/ { chain = 0; next }
-        chain && /policy drop/ { found = 1 }
-        chain && /^\t\t/ && !/^\t\ttype / { found = 1 }
-        END { exit found ? 0 : 1 }' <<< "$ruleset"; then
+    if [[ "$1" == "1" ]] || { [[ "${E[is_root]:-0}" != "1" ]] && systemctl is-active --quiet nftables >/dev/null 2>&1; }; then
         printf 'nftables'
     fi
     return 0
@@ -288,10 +279,6 @@ detect_apache() {
     local file name index=0
     E[apache_installed]=0
     if have apache2ctl; then E[apache_installed]=1; fi
-    E[default_site_enabled]=0
-    if [[ -e "$SYS$SITES_ENABLED/000-default.conf" || -L "$SYS$SITES_ENABLED/000-default.conf" ]]; then
-        E[default_site_enabled]=1
-    fi
     # Other sites that answer on 443: behind a VPS ours must be the one Apache reads first. And on
     # 80: in D and C a site read before ours answers every request made by address (audit P3-19).
     local plain=0
@@ -375,7 +362,8 @@ preflight_row() {
 }
 
 preflight() {
-    # The checks that do not depend on any answer. Returns 1 when the installation cannot go on.
+    # The checks that do not depend on any answer, as far as this run (FLOW) needs what they look at:
+    # only an installation and an update bring a whole release. Returns 1 when it cannot go on.
     local system="${E[os_name]:-${E[os_id]:-?}}" major minor
     PREFLIGHT_ERRORS=0
     PREFLIGHT_NEEDS_CONSENT=0
@@ -413,27 +401,36 @@ preflight() {
         preflight_row error preflight.python.old "${E[python_version]:-?}"
     fi
 
-    if [[ "${E[disk_opt_mb]}" =~ ^[0-9]+$ ]]; then
-        if [[ "${E[disk_opt_mb]}" -lt 1500 ]]; then
-            preflight_row error preflight.disk.low "$PREFIX" "${E[disk_opt_mb]}" 1500
-        else
-            preflight_row ok preflight.disk.ok "$PREFIX" "${E[disk_opt_mb]}"
+    if [[ "$FLOW" != "uninstall" ]]; then
+        if [[ "${E[disk_opt_mb]}" =~ ^[0-9]+$ ]]; then
+            if [[ "${E[disk_opt_mb]}" -lt 1500 && ( "$FLOW" == "install" || "$FLOW" == "update" ) ]]; then
+                preflight_row error preflight.disk.low "$PREFIX" "${E[disk_opt_mb]}" 1500
+            elif [[ "${E[disk_opt_mb]}" -lt 1500 ]]; then
+                preflight_row warn preflight.disk.low "$PREFIX" "${E[disk_opt_mb]}" 1500
+            else
+                preflight_row ok preflight.disk.ok "$PREFIX" "${E[disk_opt_mb]}"
+            fi
+        fi
+        if [[ "${E[disk_var_mb]}" =~ ^[0-9]+$ && "${E[disk_var_mb]}" -lt 2000 ]]; then
+            preflight_row warn preflight.disk.cache "$STATE_DIR" "${E[disk_var_mb]}"
         fi
     fi
-    if [[ "${E[disk_var_mb]}" =~ ^[0-9]+$ && "${E[disk_var_mb]}" -lt 2000 ]]; then
-        preflight_row warn preflight.disk.cache "$STATE_DIR" "${E[disk_var_mb]}"
-    fi
 
-    if [[ "${E[network_ok]}" -eq 1 ]]; then
-        preflight_row ok preflight.network.ok
-    else
-        preflight_row warn preflight.network.missing
-    fi
+    case "$FLOW" in
+        install|update|access|vps|rotate)
+            if [[ "${E[network_ok]}" -eq 1 ]]; then
+                preflight_row ok preflight.network.ok
+            else
+                preflight_row warn preflight.network.missing
+            fi ;;
+    esac
 
-    if [[ "${E[has_build]}" -eq 1 ]]; then
-        preflight_row ok preflight.build.ok
-    else
-        preflight_row warn preflight.build.missing
+    if [[ "$FLOW" == "install" || ( "$FLOW" == "update" && "${E[has_sources]:-0}" -ne 1 ) ]]; then
+        if [[ "${E[has_build]}" -eq 1 ]]; then
+            preflight_row ok preflight.build.ok
+        else
+            preflight_row warn preflight.build.missing
+        fi
     fi
 
     if [[ -n "${E[lan_address]}" ]]; then

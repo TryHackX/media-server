@@ -5,7 +5,7 @@ import { C4W_PRESETS } from "./cthugha4winamp/presets";
 import { C98_PRESETS } from "./cthugha98/presets";
 import { TRACKER_PRESETS } from "./trackers/presets";
 import type { PresetGroup } from "../types";
-import type { RetroScene } from "./types";
+import type { ScenePreset } from "./types";
 import { VSG_PRESETS } from "./vsg/presets";
 
 /**
@@ -18,15 +18,8 @@ import { VSG_PRESETS } from "./vsg/presets";
  * programs themselves), those take the recreations' places.
  */
 
-export interface RetroPreset {
-  /** What the panel, the remembered choice and the favourites store. */
-  id: string;
+export interface RetroPreset extends ScenePreset {
   group: string;
-  /** The name in the list: Polish source text when `translate`, else a proper name as it is. */
-  name: string;
-  translate: boolean;
-  /** The scene, its code fetched on first use. */
-  create(): Promise<RetroScene>;
 }
 
 /** The headings, in the order the list shows them (names are Polish source text for t()). */
@@ -67,7 +60,7 @@ export function retroPresets(): RetroPreset[] {
     ...TRACKER_PRESETS.map((preset) => ({ ...preset, group: "trackers" })),
     ...VSG_PRESETS.map((preset) => ({ ...preset, group: "vsg" })),
     // The credits: who made the originals, Cthugha's authors included in builds without its port.
-    { id: "retro-credits", group: "credits", name: "Autorzy", translate: true, create: async () => (await import("./credits")).createCredits() }
+    { id: "retro-credits", group: "credits", name: "Autorzy", translate: true, load: () => import("./credits").then(({ createCredits }) => createCredits) }
   ];
   if (!cthugha) return own;
   const vendor = cthugha;
@@ -78,7 +71,7 @@ export function retroPresets(): RetroPreset[] {
       group: preset.group ?? "cthugha",
       name: preset.name,
       translate: false,
-      create: async () => (await vendor.load()).createCthughaScene(preset.id)
+      load: () => vendor.load().then(({ createCthughaScene }) => () => createCthughaScene(preset.id))
     })),
     ...own.filter((preset) => !supplied.has(preset.group))
   ];

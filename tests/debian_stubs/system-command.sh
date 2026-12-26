@@ -36,7 +36,17 @@ last_argument() {
 }
 
 case "$name" in
-    apt-get|a2enmod|chown|chgrp|fail2ban-client|sleep|scp|python)
+    apt-get)
+        # THX_STUB_FRESH: the apache2 package brings its default site along, switched on.
+        if [[ "${THX_STUB_FRESH:-0}" == "1" && "${1:-}" == "install" && " $* " == *" apache2 "* ]]; then
+            for folder in sites-available sites-enabled; do
+                mkdir -p "$root/etc/apache2/$folder"
+                printf '# Debian default site\n' > "$root/etc/apache2/$folder/000-default.conf"
+            done
+        fi
+        exit 0 ;;
+
+    a2enmod|chown|chgrp|fail2ban-client|sleep|scp|python)
         exit 0 ;;
 
     dpkg-query)
@@ -102,6 +112,7 @@ case "$name" in
         exit 0 ;;
 
     ufw)
+        if [[ "$*" == "show added" ]]; then printf "Added user rules (see 'ufw status' for running firewall):\n%s\n" "${THX_STUB_UFW_ADDED:-(None)}"; fi
         if [[ "${1:-}" == "status" ]]; then
             # The real ufw is translated: only in the C locale is its answer the English one.
             if [[ "${LC_ALL:-}" == "C" ]]; then
@@ -146,6 +157,8 @@ case "$name" in
         exit 0 ;;
 
     certbot)
+        # THX_STUB_CERTBOT_SIGNAL: the connection drops (HUP) while certbot works.
+        if [[ -n "${THX_STUB_CERTBOT_SIGNAL:-}" ]]; then kill -s "$THX_STUB_CERTBOT_SIGNAL" "$PPID"; fi
         exit "${THX_STUB_CERTBOT:-0}" ;;
 
     runuser)
@@ -172,9 +185,24 @@ case "$name" in
             printf '%s' "$code"
             exit 0
         fi
-        if [[ "$url" == *"/health/ready" && "${THX_STUB_HEALTH:-0}" != "0" ]]; then exit 22; fi
+        if [[ "$url" == *"/health/ready" ]]; then
+            # THX_STUB_UNAVAILABLE: identifiers of folders the service cannot read, as its answer lists them.
+            unavailable="${THX_STUB_UNAVAILABLE:-}"
+            if [[ "${THX_STUB_HEALTH:-0}" != "0" || ( -n "$unavailable" && "$*" == *"--fail"* ) ]]; then exit 22; fi
+            if [[ -n "$unavailable" ]]; then
+                printf '{"status":"not_ready","unavailable_roots":["%s"]}' "${unavailable// /\",\"}"
+                exit 0
+            fi
+        fi
+        if [[ "$url" == */ && "${THX_STUB_FOREIGN_PAGE:-0}" == "0" ]]; then
+            printf '<meta name="media-app-base" content="/">\n'
+            exit 0
+        fi
         printf 'ready\n'
         exit 0 ;;
+
+    flock)
+        exit "${THX_STUB_FLOCK:-0}" ;;
 
     ss)
         if [[ "$*" == *"sport = :80"* ]]; then
@@ -186,7 +214,9 @@ case "$name" in
                 printf 'LISTEN 0 511 *:443 *:* users:(("%s",pid=812,fd=6))\n' "$THX_STUB_PORT443"
             fi
         elif [[ "$*" == *"sport = :"* ]]; then
-            :
+            # THX_STUB_BUSY: ports another program holds.
+            port="${*##*:}"
+            if listed "$port" "${THX_STUB_BUSY:-}"; then printf 'LISTEN 0 100 127.0.0.1:%s 0.0.0.0:* users:(("python",pid=900,fd=7))\n' "$port"; fi
         elif [[ "$*" == *"-uln"* ]]; then
             for port in ${THX_STUB_UDP_LISTENERS:-}; do
                 printf 'UNCONN 0 0 0.0.0.0:%s 0.0.0.0:*\n' "$port"
@@ -199,6 +229,9 @@ case "$name" in
         else
             printf 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n'
             printf 'LISTEN 0 80 127.0.0.1:3306 0.0.0.0:*\n'
+            for port in ${THX_STUB_SSHD_LISTENS:-}; do
+                printf 'LISTEN 0 128 [::]:%s [::]:* users:(("sshd",pid=700,fd=4))\n' "$port"
+            done
             for port in ${THX_STUB_LISTENERS:-}; do
                 printf 'LISTEN 0 50 0.0.0.0:%s 0.0.0.0:*\n' "$port"
             done
@@ -237,7 +270,7 @@ case "$name" in
         printf 'jan      pts/0        2026-11-12 22:10 (%s)\n' "${THX_STUB_SSH_CLIENT:-192.168.1.5}"
         exit 0 ;;
 
-    php)
+    php|php8.4)
         if [[ "$*" == *"PHP_MAJOR_VERSION"* ]]; then printf '8.4'; fi
         if [[ "$*" == *"extension_loaded"* ]]; then printf '%s' "${THX_STUB_PHP_MISSING:-}"; fi
         exit 0 ;;

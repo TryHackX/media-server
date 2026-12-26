@@ -1,5 +1,5 @@
 import type { AvmSettings } from "./avm";
-import type { RetroScene } from "./types";
+import type { ScenePreset } from "./types";
 
 /**
  * The Atari Video Music's presets: settings of its front panel. Their names are the panel's own
@@ -9,8 +9,8 @@ import type { RetroScene } from "./types";
  * HORIZONTAL DISPLAY 1, VERTICAL DISPLAY 1. COLOR in the middle gives its "rainbow of colors";
  * GAIN apart lets HOLE and RING cut one channel's diamond out of the other's.
  */
-function avm(id: string, name: string, settings: AvmSettings, translate = false): { id: string; name: string; translate: boolean; create(): Promise<RetroScene> } {
-  return { id, name, translate, create: async () => (await import("./avm")).createAvm(settings) };
+function avm(id: string, name: string, settings: AvmSettings, translate = false): ScenePreset {
+  return { id, name, translate, load: () => import("./avm").then(({ createAvm }) => () => createAvm(settings)) };
 }
 
 export const AVM_PRESETS = [

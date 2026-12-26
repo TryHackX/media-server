@@ -1,5 +1,4 @@
 import { t } from "../../i18n";
-import { storedIds } from "../preset-search";
 import type { PresetGroup } from "../types";
 import type { ShaderEntry, ShaderIndex } from "./types";
 
@@ -8,9 +7,6 @@ import type { ShaderEntry, ShaderIndex } from "./types";
  * (index.ts) and for the panel's search across visualizers, which reads it here from the build's
  * index without fetching the runner.
  */
-
-/** Shaders this browser would not compile, by URL, remembered (index.ts) and left out of the list. */
-export const FAILED_KEY = "media-visualizer-failed-shaders";
 
 /** The headings, in the list's order. */
 export const SHADER_GROUPS = ["volts-audio", "volts-vertex", "volts-fx", "volts-ambient", "mv"] as const;
@@ -51,15 +47,9 @@ export function shaderPresetGroups(ordered: readonly ShaderEntry[], ids: Readonl
   })).filter((group) => group.presets.length > 0);
 }
 
-/** For the panel's search: every shader the build has, as the list names it with every source, those that failed here left out. */
+/** For the panel's search: every shader the build has, as the list names it with every source. */
 export function shaderSearchCatalog(index: unknown): PresetGroup[] {
-  const presets = (index as Partial<ShaderIndex> | null)?.presets;
-  if (!Array.isArray(presets)) throw new Error("Shader index unreadable");
+  if (!Array.isArray((index as Partial<ShaderIndex> | null)?.presets)) throw new Error("Shader index unreadable");
   const { ordered } = shaderListing(index as ShaderIndex);
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem(FAILED_KEY);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-  const failed = new Set(storedIds(stored));
-  return shaderPresetGroups(ordered, new Set(ordered.filter((entry) => !failed.has(entry.url)).map((entry) => entry.id)));
+  return shaderPresetGroups(ordered, new Set(ordered.map((entry) => entry.id)));
 }

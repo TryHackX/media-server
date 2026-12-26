@@ -98,6 +98,26 @@ def test_environment_overrides_secrets(tmp_path: Path, monkeypatch: pytest.Monke
     assert loaded.security.transfer_key == bytes(range(32, 64))
 
 
+def test_settings_nothing_reads_any_more_are_named_and_change_nothing(tmp_path: Path) -> None:
+    """Every file written before 1.2.0 has them, with numbers that would refuse a film's ticket today."""
+    media = tmp_path / "media"
+    media.mkdir()
+    path = _write(tmp_path, "[transfer]\nmax_archive_entries = 5\nchunk_size_kib = 256", media)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("[security]\n", "[security]\nmax_token_ttl_seconds = 60\nmax_token_bytes = 1\n"), encoding="utf-8")
+    loaded = load_config(path)
+    assert loaded.retired == ("[security] max_token_ttl_seconds", "[security] max_token_bytes", "[transfer] max_archive_entries")
+    assert loaded.transfer.chunk_size == 256 * 1024
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert load_config(_write(plain, "", media)).retired == ()
+
+
+def test_the_example_names_no_retired_setting() -> None:
+    example = (Path(__file__).resolve().parents[1] / "config" / "config.example.toml").read_text(encoding="utf-8")
+    assert not any(name in example for name in ("max_token_ttl_seconds", "max_token_bytes", "max_archive_entries"))
+
+
 def test_remote_bind_requires_explicit_opt_in(tmp_path: Path) -> None:
     media = tmp_path / "media"
     media.mkdir()

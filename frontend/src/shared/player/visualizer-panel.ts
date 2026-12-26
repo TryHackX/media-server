@@ -4,15 +4,27 @@ import { t, tn } from "../i18n";
 import { ListPicker, type PickerRow } from "../list-picker";
 import { openModal } from "../modal";
 import { showToast } from "../toast";
-import type { PresetState, VisualizerEngine } from "../visualizations/engine";
+import type { PresetState, VisualizerEngine, VisualizerProblem } from "../visualizations/engine";
 import { canonicalVisualizerId } from "../visualizations/internal-plugin";
 import type { PresetSearch } from "../visualizations/preset-catalogs";
 import { parseFoundValue } from "../visualizations/preset-search";
 import type { PresetPool, VisualizerPlugin } from "../visualizations/types";
 import type { VisualizerHost } from "./contracts";
 
-/** The preset list's value for "Auto, over the favourites only". */
+/** The preset list's values for "Auto, over the favourites only" and for its last row, the presets left out. */
 const AUTO_FAVORITES = "auto:favorites";
+const RESTORE_SKIPPED = "restore:skipped";
+
+/** What the panel says over a picture that is not there. */
+function problemText(problem: VisualizerProblem): string {
+  switch (problem) {
+    case "unsupported": return t("Ta wizualizacja potrzebuje WebGL 2 i WebAssembly, a ta przeglądarka ich nie udostępnia.");
+    case "load": return t("Nie udało się wczytać wizualizacji. Sprawdź połączenie z internetem.");
+    case "reload": return t("Nadal nie udaje się wczytać wizualizacji. Odśwież stronę: mogła pojawić się jej nowa wersja.");
+    case "lost": return t("Karta graficzna przestała odpowiadać i wizualizacja się zatrzymała.");
+    case "empty": return t("Żaden preset z tej listy nie chciał się tu uruchomić.");
+  }
+}
 
 /** The visualizers themselves, fetched when the panel is first opened (visualizations/kit.ts). */
 type VisualizerKit = typeof import("../visualizations/kit");
@@ -60,6 +72,11 @@ export class VisualizerPanel {
   private readonly keep: HTMLButtonElement;
   /** The preset on screen into the favourites or out of them. */
   private readonly favorite: HTMLButtonElement;
+  /** Why nothing plays, over the empty picture, and the button that tries again. */
+  private readonly notice: HTMLElement;
+  private readonly noticeText = el("p");
+  private readonly noticeButton = el("button", { className: "button button--secondary", attrs: { type: "button" } }) as HTMLButtonElement;
+  private restoring = false;
   /** What the preset list was built from (plugin, pack, length, revision); rebuilt when it changes. */
   private listKey = "";
   /** The list below its head, the presets' names by id and the ids offered, kept with that key. */
@@ -126,6 +143,7 @@ export class VisualizerPanel {
       onChoose: (value, input) => {
         const found = parseFoundValue(value);
         if (found) this.chooseFoundPreset(found.visualizer, found.preset, input === "keyboard");
+        else if (value === RESTORE_SKIPPED) this.engine?.restoreSkipped();
         else if (value === AUTO_FAVORITES) this.engine?.setAutoFavorites(true);
         else if (value === "auto") this.engine?.setAutoFavorites(false);
         else this.engine?.choosePreset(value);
@@ -158,6 +176,11 @@ export class VisualizerPanel {
       onChoose: (value) => this.engine?.choosePool(value)
     });
     this.pack.setTitle(t("Paczka presetów: z niej biorą presety lista i tryb Auto"));
+    this.notice = el("div", { className: "visualizer-panel__notice hidden", attrs: { role: "status" } }, this.noticeText, this.noticeButton);
+    this.noticeButton.addEventListener("click", () => {
+      if (this.restoring) this.engine?.restoreSkipped();
+      else this.engine?.retry();
+    });
     const shift = (direction: 1 | -1): void => {
       const current = Math.max(0, this.plugins.findIndex((plugin) => plugin.id === this.mode.value));
       const nextIndex = (current + direction + this.plugins.length) % this.plugins.length;
@@ -174,6 +197,7 @@ export class VisualizerPanel {
         attrs: { role: "dialog", "aria-modal": "true", "aria-label": t("Wizualizacja"), "aria-hidden": "true", tabindex: "-1" }
       },
       this.canvas,
+      this.notice,
       el(
         "div",
         { className: "visualizer-panel__toolbar" },
@@ -222,7 +246,7 @@ export class VisualizerPanel {
     // mode it brings the next change forward. Nothing happens for the others.
     this.element.addEventListener("dblclick", (event) => {
       // Not on the toolbar, nor on a visualization's own controls over the picture.
-      if ((event.target as Element | null)?.closest(".visualizer-panel__toolbar, .visualizer-panel__overlay")) return;
+      if ((event.target as Element | null)?.closest(".visualizer-panel__toolbar, .visualizer-panel__overlay, .visualizer-panel__notice")) return;
       this.engine?.stepPresetForward();
     });
     document.addEventListener("fullscreenchange", () => this.scheduleResize(true));
@@ -385,11 +409,22 @@ export class VisualizerPanel {
   private renderPresetChoice(state: PresetState | null): void {
     const picker = this.preset;
     const packs = this.pack;
-    // A visualizer left with no presets (every one failed) has nothing to choose or skip.
-    const none = state !== null && !state.loading && !state.failed && state.presets.length === 0;
+    const problem = state?.problem ?? null;
+    const skipped = state?.skipped ?? 0;
+    this.notice.classList.toggle("hidden", problem === null);
+    this.restoring = problem === "empty" && skipped > 0;
+    if (problem !== null) {
+      this.noticeText.textContent = problemText(problem);
+      this.noticeButton.classList.toggle("hidden", problem === "unsupported");
+      this.noticeButton.replaceChildren(
+        icon("refresh"), this.restoring ? t("Przywróć pominięte ({count})", { count: skipped }) : t("Spróbuj ponownie")
+      );
+    }
+    // A visualizer with no presets has nothing to choose or skip: "Ulubione" without favourites, or one whose every preset failed.
+    const none = state !== null && !state.loading && state.presets.length === 0;
     picker.element.classList.toggle("hidden", state === null || none);
     if (state === null || none) picker.close();
-    const stepping = state === null || state.loading || state.failed || none;
+    const stepping = state === null || state.loading || none;
     this.presetNext.classList.toggle("hidden", stepping);
     this.presetPrevious.classList.toggle("hidden", stepping);
     this.presetPrevious.disabled = !state?.canGoBack;
@@ -402,7 +437,7 @@ export class VisualizerPanel {
       : t("Losowy następny preset: wyłączony. › i dwuklik biorą następny z listy.");
     const nextLabel = random ? t("Losowy preset (albo dwuklik na obrazie)") : t("Następny preset (albo dwuklik na obrazie)");
     this.presetNext.setAttribute("aria-label", nextLabel);
-    const ready = state !== null && !state.loading && !state.failed && Boolean(state.current);
+    const ready = state !== null && !state.loading && Boolean(state.current);
     this.keep.classList.toggle("hidden", !ready || state?.chosen !== "auto");
     this.favorite.classList.toggle("hidden", !ready);
     const favorite = ready && state!.favorites.includes(state!.current);
@@ -413,15 +448,15 @@ export class VisualizerPanel {
     this.favorite.title = favoriteLabel;
     // A pack choice only when there is something to choose: a build without
     // packs of its own shows the toolbar it always had.
-    const offerPacks = state !== null && !state.loading && !state.failed && state.pools.length > 1;
+    const offerPacks = state !== null && !state.loading && state.pools.length > 1;
     packs.element.classList.toggle("hidden", !offerPacks);
     if (!offerPacks) packs.close();
     if (!state) return;
-    picker.setDisabled(state.loading || state.failed);
-    if (state.failed || state.loading) {
+    picker.setDisabled(state.loading);
+    if (state.loading) {
       picker.setRows([]);
-      picker.setValue("auto", state.failed ? t("Niedostępne w tej przeglądarce") : t("Wczytywanie presetów…"));
-      picker.setTitle(state.failed ? t("Wymaga WebGL 2 i zgody na WebAssembly ('wasm-unsafe-eval' w CSP).") : "");
+      picker.setValue("auto", t("Wczytywanie presetów…"));
+      picker.setTitle("");
       this.listKey = "";
       this.headKey = "";
       return;
@@ -442,7 +477,7 @@ export class VisualizerPanel {
     // (Geiss: a slot saved over), not on every choice. Rows are plain objects
     // (the list draws only those in view), but 16 900 of them, their names by id
     // and the set of ids are still nothing to make again for nothing.
-    const list = `${state.pluginId}|${state.pool}|${state.presets.length}|${state.revision}`;
+    const list = `${state.pluginId}|${state.pool}|${state.presets.length}|${state.revision}|${skipped}`;
     if (this.listKey !== list) {
       const labels = new Map<string, string>();
       for (const group of state.groups ?? []) for (const preset of group.presets) labels.set(preset.id, preset.label);
@@ -455,6 +490,7 @@ export class VisualizerPanel {
             return grouped ? [{ kind: "heading", label: group.label }, ...options] : options;
           })
         : state.presets.map((name): PickerRow => ({ kind: "option", value: name, label: name }));
+      if (skipped) this.listRows.push({ kind: "option", value: RESTORE_SKIPPED, label: t("Przywróć pominięte ({count})", { count: skipped }), aside: true });
       this.listKey = list;
       this.headKey = "";
     }

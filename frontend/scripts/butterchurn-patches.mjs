@@ -1120,7 +1120,8 @@ export function engineHelpers() {
    * and the old preset's sprite is gone. A load with no blend happens at once ("do it all NOW!"), and
    * so do loads the page marks `mdLoadAtOnce` (a double preset's second half, part of the file read).
    * Resolves when the preset is applied — or `false` when a newer load took its place, as a second
-   * LoadPreset during the eight frames does. Only when the page asks for it (renderer.mdStageLoads).
+   * LoadPreset during the eight frames does. Rejects when the preset throws as it is applied. Only
+   * when the page asks for it (renderer.mdStageLoads).
    */
   function stagedLoad(renderer, preset, blendTime) {
     const pending = renderer.mdStaged;
@@ -1132,8 +1133,8 @@ export function engineHelpers() {
     }
     spriteStart(renderer, preset, blendTime);
     preset.mdSpriteStaged = Boolean(preset.md?.sprite);
-    return new Promise((done) => {
-      renderer.mdStaged = { preset, blendTime, frames: 0, done };
+    return new Promise((done, failed) => {
+      renderer.mdStaged = { preset, blendTime, frames: 0, done, failed };
     });
   }
 
@@ -1144,8 +1145,12 @@ export function engineHelpers() {
     staged.frames += 1;
     if (staged.frames < STAGED_FRAMES) return;
     renderer.mdStaged = null;
-    renderer.loadPreset(staged.preset, staged.blendTime);
-    staged.done(true);
+    try {
+      renderer.loadPreset(staged.preset, staged.blendTime);
+      staged.done(true);
+    } catch (error) {
+      staged.failed(error);
+    }
   }
 
   /**

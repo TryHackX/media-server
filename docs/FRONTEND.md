@@ -292,9 +292,11 @@ Druga fala etapu 4. Każdy punkt mówi, gdzie to jest i czego pilnować przy zmi
 
 ### Odtwarzacz: rdzeń i trzy powierzchnie
 
-- `shared/audio-player.ts` (ok. 1470 wierszy zamiast 2862) trzyma element audio, kolejkę i jej
+- `shared/audio-player.ts` trzyma element audio, kolejkę i jej
   stronicowanie, historię, zapisany stan, licznik odtworzeń i sesję mediów — i nic, co jest
-  rysowane. Rysują trzy moduły w `shared/player/`: `dock.ts`, `queue-panel.ts`,
+  rysowane. Folder, wyniki i playlistę gra się zawsze przez `playSource()` (`queue-loaders.ts`):
+  utwór rusza od razu, a okno listy dochodzi za nim. Z kart jednej przeglądarki gra i zapisuje
+  stan jedna (`player-tabs.ts`). Rysują trzy moduły w `shared/player/`: `dock.ts`, `queue-panel.ts`,
   `visualizer-panel.ts`; mówią z rdzeniem przez interfejsy z `contracts.ts` (`DockHandlers`,
   `QueueModel`, `VisualizerHost`). Publiczne API odtwarzacza się nie zmieniło.
 - Rdzeń ogłasza zmianę utworu zdarzeniem `media:track-changed` (`detail.id`) i trzyma na `<html>`
@@ -412,14 +414,12 @@ Stan po poprawkach z audytu (08.11.2026; pomiary w przeglądarce, kolejka 160 wi
 - **Panel kolejki jest modalny** (`openModal` z opcją `alsoActive`): strona pod nim jest `inert`,
   fokus wchodzi na listę, Escape zamyka, a fokus wraca do przycisku, który go otworzył. Dok i tło
   panelu zostają aktywne, bo dok celowo leży nad tłem.
-- **Budowanie kolejki w bibliotece** (`library-page.ts`) ma dwa żetony: `queueRequest` (najnowsze
-  żądanie; starsze, czekające na pierwszą stronę, odpada) i `installedQueue` (kolejka, którą
-  trzyma odtwarzacz; jej loadery działają, dopóki inna jej nie zastąpi). Nieudana albo pusta
-  nowa kolejka nie psuje już tej, która gra. „Odtwórz folder” czeka na wszystkie trwające
+- **Z dwóch szybkich startów wygrywa ostatni** (`latest` w `queue-loaders.ts`), a nieudana albo
+  pusta nowa kolejka nie psuje tej, która gra. „Odtwórz folder” czeka na wszystkie trwające
   budowania (licznik) i zawsze wraca do życia.
-- **Wyłączenie losowania na playliście** szuka grającego utworu poza wczytanym oknem: czyta
-  kolejne strony listy w jej porządku (najwyżej 10 × 100 pozycji, `findInPages`), a kolejka idzie
-  dalej od jego miejsca. Dalej niż to utwór gra na czele kolejki, a lista w porządku po nim.
+- **Losowanie idzie za grającym utworem, a jego wyłączenie gra dalej od miejsca utworu na liście**,
+  jakkolwiek jest długa: okno wokół niego podaje serwer. Które losowania mają sens, zależy od
+  źródła (`shuffleChoices`).
 - **Podgląd filmu:** Escape w trakcie przechodzenia do następnego odcinka wygrywa — `open()`
   po zatrzymaniu poprzedniego filmu (w trybie zgodnym czeka na anulowanie strumienia, do 4 s)
   sprawdza, czy podgląd nie został w tym czasie zamknięty (`openIntent`). Nieudane przewinięcie
@@ -472,12 +472,21 @@ Stan po poprawkach z audytu (08.11.2026; pomiary w przeglądarce, kolejka 160 wi
   przeglądarki (ok. 150 MB obrazu na komputerze, mniej na telefonie) obniża zapas zamiast
   przerywać. Kodeki do `addSourceBuffer` czyta `mp4-codecs.ts` z nagłówka (avcC, hvcC, av1C, vpcC,
   esds; testy na ręcznie zbudowanych pudełkach). Przewinięcie w obrębie wczytanego zapasu nie
-  zaczyna nowego strumienia: element przewija w miejscu (±10 s od razu); dalej — nowy strumień
-  jak dotąd. Zerwany strumień kończy źródło błędem, a obsługa błędów podglądu zaczyna nowy od tej
-  samej sekundy; strumień, którego kodeków Media Source nie przyjmie, i przeglądarka bez Media
-  Source (iPhone) grają jak dawniej (`src`). Sprawdzone na żywo (H.264 i HEVC, komputer i
-  emulowany telefon): zapas 60 s po kilku sekundach, +10 s bez nowego strumienia, skok o 3 min
-  z nowym, koniec filmu z „Co dalej”.
+  zaczyna nowego strumienia: element przewija w miejscu (±10 s od razu); dalej — nowy strumień.
+  Strumień, którego kodeków Media Source nie przyjmie, i przeglądarka bez Media Source (iPhone)
+  grają przez `src`.
+- **Zerwany strumień to nie koniec filmu** (`stream-recovery.ts`). To, co się wczytało, gra dalej,
+  a następny strumień jest zamawiany, gdy zostaje 5 s. Serwer, który nie odpowiada, jest pytany co
+  1, 3, 8 i 15 s, aż odpowie. Gdy trzy strumienie z rzędu urwą się w tym samym miejscu, film staje
+  z powodem i przyciskiem „Spróbuj ponownie”, bo uszkodzony plik uruchamiałby FFmpeg bez końca.
+  Koniec filmu to koniec strumienia blisko jego długości, a nie samo zdarzenie `ended`.
+- **Oryginalny plik i nagranie dla gościa** (`renewed-source.ts`) dostają nowy adres, gdy stary
+  wygaśnie, i idą dalej od tej samej sekundy. Druga awaria w ciągu minuty to już wina pliku: film
+  przechodzi na tryb zgodny. Obraz nieznanego kodeka Chrome i Firefox pomijają bez błędu i grają
+  sam dźwięk, dlatego strona sprawdza też `videoWidth` przy `loadeddata`.
+- **Miejsce w filmie** (`saved-place.ts`) zapisuje się co 20 s filmu w obie strony, przy pauzie
+  i przy znikaniu strony (`keepalive`). Karty rysują z niego linię postępu od razu, bez pytania
+  serwera (`media:place-changed`). „Od początku” kasuje je dopiero po dwóch minutach oglądania.
 - **„Moje konto” buduje się raz.** Zmiana odmalowuje tylko swój panel: widoczność profilu — okno
   udostępniania (bez zapytań), edycja, anulowanie i usunięcie listy — jej kartę (licznik
   kolekcji lokalnie), nowa lista z formularza albo z importu — jedno zapytanie `account`
@@ -589,6 +598,48 @@ a element `<audio>` gra na pełnej głośności (`audio-player.ts`, `applyVolume
 widzą więc muzykę taką, jaka jest, jak w Winampie (dane brane przed głośnością). Wcześniej
 suwak na 30 % dawał im trzecią część sygnału, a wyciszenie ciszę.
 
+## Wizualizacje: wspólne zasady wyboru, awarii i braku sieci
+
+Każda wizualizacja z presetami (`ExternalVisualizer` w `visualizations/types.ts`) korzysta z tych
+samych modułów, więc zachowuje się tak samo:
+
+| Plik (`frontend/src/shared/visualizations/`) | Co robi |
+|---|---|
+| `choice.ts` (`PresetChoice`) | Co ma być na ekranie: przypięty preset albo ten, który rozdaje Auto. Wizualizacja co klatkę pyta `due()`, uruchamia to, co dostanie, porzuca to, czego `wants()` już nie chce, i mówi, jak poszło: `shown`, `fail`, `miss` albo `gone`. |
+| `failed-presets.ts` | Presety, które zawiodły w tej przeglądarce (`media-visualizer-failed:<id>`). |
+| `stage.ts` (`FadingStage`) | Scena z przenikaniem dla Internal, Klasyki retro, VoltViz i „Ulubionych”. |
+| `engine.ts` | Montuje jedną wizualizację, pamięta historię ‹ ›, wraca po utracie karty graficznej. |
+| `fetching.ts`, `storage.ts` | Pobieranie plików z limitem czasu (`Unavailable`: wina sieci, nie presetu) i pamięć przeglądarki. |
+
+- **Auto** to talia: każdy preset raz, zanim któryś wróci. „Tylko ulubione” działa, gdy bieżąca
+  lista (paczka, kategoria, źródło) ma co najmniej dwa ulubione; inaczej gra cała lista, a tryb
+  wraca razem z paczką, która je ma.
+- **Kłódka, gwiazdka i powrót do poprzedniego** dotyczą presetu na ekranie. Preset, który się
+  jeszcze wczytuje, jest wtedy porzucany. Każde › w Auto daje kolejny preset, także naciśnięte
+  w trakcie zmiany.
+- **Preset, który zawiódł** (shader się nie kompiluje, równania rzucają), znika z listy, z Auto
+  i z wyszukiwania. Wraca z następną wersją strony, po 30 dniach albo od razu: ostatni wiersz listy
+  to „Przywróć pominięte”. W VoltViz, Klasyce retro, Formach dźwięku, Internal i „Ulubionych” błąd
+  może być winą przeglądarki (brak pamięci), więc pierwszy ukrywa preset tylko do końca wizyty, na
+  dłużej dopiero drugi, przy innym otwarciu strony; gdy w jednej wizycie zawiodą więcej niż trzy,
+  nic się nie zapisuje.
+- **Preset, którego nie da się pobrać**, zostaje na liście. Auto omija go przez minutę. Przypięty
+  jest pobierany ponownie po 5 i 10 s, potem wraca to, co grało, z krótkim komunikatem; zapisany
+  wybór się nie zmienia. Powrót sieci (`online`) znosi czekanie. Preset niegotowy w 20 s liczy się
+  jak niepobrany.
+- **Utrata karty graficznej** (restart sterownika, uśpienie) nie obciąża żadnego presetu. MilkDrop,
+  AVS, Shadery i Formy dźwięku zgłaszają ją przez `lost()`, a silnik uruchamia je od nowa po 1, 5
+  i 20 s, na tym samym presecie. Po czwartym razie w ciągu minuty panel pokazuje „Spróbuj ponownie”.
+  Presety Fable, VoltViz i „Ulubione” wracają same w obrębie swojej wizualizacji. Przypięty preset,
+  przy którym karta znika za każdym razem, trafia do pominiętych.
+- **Komunikat nad pustym obrazem** (`PresetState.problem`): brak WebGL 2 lub WebAssembly, nieudane
+  pobranie, utrata karty albo lista bez działającego presetu, zawsze z przyciskiem, gdy próba ma sens.
+  Ponowne otwarcie panelu też próbuje jeszcze raz.
+
+Testy uruchamiają prawdziwe wizualizacje na atrapie strony, karty graficznej i zegara
+(`frontend/scripts/test-fakes.mjs`): `choice`, `stage`, `failed-presets`, `engine`, `favorites`,
+`preset-catalogs`, `internal` oraz `*-player.test.ts`.
+
 ## Wizualizacje Fable w „Internal” (WebGL 2)
 
 Dziesięć własnych wizualizacji rysowanych w WebGL 2, każda z czterema presetami (razem 40), jako presety wizualizatora
@@ -627,11 +678,11 @@ z katalogiem wyszukiwania), `fable/core/adaptive.test.ts`, `fable/core/audio.tes
   gra dalej. Dopiero gotowy preset wchodzi na ekran.
 - **Przenikanie.** Fable→Fable: host rysuje oba presety do dwóch celów i miesza je w GL przez 1,2 s. Każda inna para
   (2D→Fable, Fable→2D, 2D→2D): płótno wchodzące narasta nad dotychczasowym przez `opacity` w CSS
-  (`.internal-stage__layer`), jak dotąd.
+  (`stage.ts`, `.fading-stage__layer`).
 - **Auto, ulubione, blokada, „›”.** Bez zmian w panelu: presety Fable są zwykłymi pozycjami `presets()`. Auto tasuje
   wszystkie 56; każde pokazanie presetu Fable dostaje nowe ziarno losowe, więc powrót do presetu nie powtarza obrazu.
-  Preset, którego nie udało się pobrać, skompilować ani narysować, jest w tej wizycie pomijany; jeśli był wybrany
-  ręcznie, obraz przejmuje Auto (zapisany wybór się nie zmienia).
+- **Utrata karty graficznej.** Host jest wyrzucany, a preset wraca po sekundzie na nowym płótnie. Trzecia utrata
+  w ciągu minuty: presety Fable wypadają z listy i grają wizualizacje 2D.
 - **Kompilacja bez zacięć.** Programy o kilku wyjściach są w `kit.ts` rozkładane na jeden program na wyjście, a rysowanie
   do celu o kilku załącznikach — na jeden przebieg na załącznik. Powód zmierzony: ANGLE na Direct3D kompiluje taki
   program dla jednego wyjścia przy linkowaniu, a drugi raz — w wątku GPU, przy pierwszym rysowaniu — i obraz całej
@@ -731,8 +782,7 @@ katedry **ok. 6 s** — przez ten czas gra dotychczasowy obraz.
 - Przeglądarek bez `KHR_parallel_shader_compile` — tam pierwsze rysowanie czeka na kompilację (zacięcie przy starcie
   presetu).
 - Urządzenia audio szybszego niż 48 kHz (ścieżka `audio-rate.ts` jest napisana jak w „Internal”, nie była uruchomiona).
-- Utraty kontekstu WebGL (presety Fable są wtedy pomijane do ponownego otwarcia panelu) i zapasowej ścieżki Mgławicy
-  bez `EXT_color_buffer_float`.
+- Zapasowej ścieżki Mgławicy bez `EXT_color_buffer_float`.
 - Okładki z innego pochodzenia bez nagłówków CORS — przewidziano obraz zastępczy, nie było na czym sprawdzić.
 - Zgodności ruchu z muzyką „na oko”: filmy oceniano po klatkach, nie oglądając ich z dźwiękiem.
 
@@ -749,8 +799,7 @@ uruchomiony przez [butterchurn](https://github.com/jberg/butterchurn) 3 (WebGL 2
 `butterchurn-presets` (paczki base, extra, md1 i image — 472 presety, od 08.11.2026 także 122
 z paczki image; Geiss to te, których autorem jest Ryan Geiss). Po wybraniu wtyczki pojawia się lista presetów (od 11.11.2026 nie `<select>`, tylko lista
 z wyszukiwaniem, niżej): **Auto — płynne przejścia**
-(domyślnie: preset gra ~24 s i przenika się w kolejny przez 2,7 s, kolejność to przetasowana talia
-bez powtórek) albo konkretny preset. Przy zmianie utworu tytuł przelatuje przez obraz, jak w
+(domyślnie: preset gra ~24 s i przenika się w kolejny przez 2,7 s) albo konkretny preset. Przy zmianie utworu tytuł przelatuje przez obraz, jak w
 Winampie. Rozdzielczość to rozmiar panelu × `devicePixelRatio` (do 2, najwyżej ~8 Mpx).
 butterchurn rysuje klatkę na własnym płótnie w rozmiarze podanym w `setRendererSize` i kopiuje ją
 1:1, a jego `pixelRatio` skaluje tylko tekstury. Dlatego dostaje piksele naszego płótna i
@@ -760,7 +809,7 @@ górnym rogu, a ekran 4K z przyciętą rozdzielczością — lewy górny wycinek
 - **CSP:** presety są kompilowane do **WebAssembly** (`onlyUseWASM`), więc polityka strony
   potrzebuje `script-src 'self' 'wasm-unsafe-eval'` — pozwala kompilować wasm i nic więcej.
   Ścieżki JS butterchurna (`new Function`, czyli `'unsafe-eval'`) nie używamy. Bez tego wpisu
-  select pokazuje „Niedostępne w tej przeglądarce”, a reszta wizualizacji działa normalnie.
+  panel mówi, że wizualizacja potrzebuje WebGL 2 i WebAssembly, a reszta działa normalnie.
 - **Rozmiar:** silnik ~240 KB i presety ~3,4 MB (≈ 0,6 MB po gzip; paczka image to 1 MB
   i 160 KB z tego) to osobne fragmenty ładowane dopiero przy pierwszym otwarciu tej wizualizacji.
 - **Tekstury** (`milkdrop-textures.ts`): preset dostaje tekstury, które nazywa
@@ -768,21 +817,21 @@ górnym rogu, a ekran 4K z przyciętą rozdzielczością — lewy górny wycinek
   sześć tekstur MilkDropa, które `butterchurn-presets` ma w `imageData` (MIT, ~200 KB, pobierane
   tylko wtedy, gdy któraś jest potrzebna). Czego nie ma nigdzie, dostaje clouds2 butterchurna,
   jak dotąd.
-- **Wadliwe presety:** `BROKEN_PRESETS` jest od 10.11.2026 pusty. Sześć z audytu 07.11.2026 (dwa
+- **Wadliwe presety:** żaden wbudowany nie jest wyłączony na stałe. Sześć z audytu 07.11.2026 (dwa
   czarne, w tym Geiss — Game of Life 3, cztery gasnące) psuła jedna rzecz: kropki prostej fali,
   których butterchurn nie rysował (łatka `basic-wave-dots`, niżej) — Game of Life 3 zasiewają
   tylko one. Flexi, Geiss and Rovastar — chaos layered tokamak z czarnej klatki gaśnie jak
   w MilkDropie (jego reakcja rośnie z obrazu, który zostawił poprzedni preset); w odtwarzaczu
   przed nim zawsze coś było, poza pierwszym presetem po otwarciu. Dwa, które rzucały
-  z WebAssembly, grają od 09.11 (łatki eel-wasm niżej). Preset, który rzuci u kogoś innego, jest
-  od razu zastępowany i zapamiętywany w `localStorage` (`media-visualizer-failed-presets`).
-  Czarny obraz przez 5 s przy grającej muzyce przełącza tryb auto dalej.
+  z WebAssembly, grają od 09.11 (łatki eel-wasm niżej). Czarny obraz przez 5 s przy grającej
+  muzyce przełącza tryb auto dalej.
 - **Obsługa:** małe ‹ i › tuż przy liście presetów chodzą po historii pokazanych presetów tej
   wizualizacji, jak przeglądarka (`VisualizerEngine.previousPreset`/`stepPresetForward`):
-  - ‹ wraca do poprzedniego, także po losowaniu w trybie Auto, i zostawia go wybranym;
+  - ‹ wraca do poprzedniego, także po losowaniu w trybie Auto, i zostawia go wybranym. Preset
+    z innej paczki przestawia listę na swoją paczkę, a ten, który tymczasem zawiódł, jest pomijany;
   - › idzie naprzód po tym, co ‹ cofnęło. Na końcu historii robi to, co dawny „następny”: w Auto
-    losuje dalej (a jeśli ‹ wyłączyło Auto, włącza je z powrotem), inaczej bierze następny
-    z listy;
+    losuje dalej (a jeśli ‹ wyłączyło Auto i nic potem nie wybrano, włącza je z powrotem),
+    inaczej bierze następny z listy;
   - działają na najniższym poziomie, czyli na presetach z wybranej paczki i kategorii. Duże ⏮ ⏭
     dalej zmieniają samą wizualizację.
   - **kostka obok ›** (losowy następny preset, `audio-player.ts`, `random-next.ts`): włączona
@@ -895,7 +944,8 @@ górnym rogu, a ekran 4K z przyciętą rozdzielczością — lewy górny wycinek
   - Ulubione są na koncie: tabela `visualizer_favorites` (migracja 040), akcje mostu
     `visualizer_favorites` (GET) i `visualizer_favorites_save` (POST: lista `{id, label,
     favorite}`), limit 500 na wizualizację. `visualizations/favorites.ts` pobiera je raz na
-    stronę i zmienia od razu; zapis idzie w tle, a odrzucony zapis wraca do stanu z serwera.
+    stronę i zmienia od razu; zapisy idą w tle po kolei, a odrzucony cofa gwiazdkę i mówi o tym.
+    Nieudany odczyt powtarza się po 5 i 30 s, po powrocie sieci i przy otwarciu panelu.
   - Przy pierwszym wejściu ulubione z przeglądarki (`media-visualizer-favorites:<id>`) przechodzą
     na konto i znikają z `localStorage`. Brakujące nazwy uzupełnia lista wizualizacji, gdy ta
     się pokaże (`nameFavorites`).
@@ -904,8 +954,8 @@ górnym rogu, a ekran 4K z przyciętą rozdzielczością — lewy górny wycinek
     przeglądarki.
   - „Tylko ulubione” obowiązuje od pierwszego presetu: silnik podaje listę ulubionych już przy
     starcie wizualizacji (`ExternalOptions.autoFilter`), a nie dopiero po nim.
-- **Wizualizacja, której nie został żaden preset** (wszystkie się wysypały), nie ma listy ani
-  przycisku „następny”: `presets()` zwraca pustą listę, a panel chowa po wczytaniu oba elementy.
+- **Wizualizacja, której nie został żaden preset**, nie ma listy ani przycisku „następny”: panel
+  pokazuje „Przywróć pominięte”.
 - **Internal** (`internal-plugin.ts`, `internal.ts`) to 16 własnych wizualizacji 2D jako presety
   jednej wtyczki:
   - kolejność w `INTERNAL_ORDER` (kuratorowana czwórka na początku);
@@ -923,8 +973,8 @@ górnym rogu, a ekran 4K z przyciętą rozdzielczością — lewy górny wycinek
     wczytuje się w warstwie nad ekranem i przenika przez 1 s;
   - wizualizacje otwierane są z `ExternalOptions.preset` i `persist: false` (nic nie
     zapamiętują; MilkDrop bierze wtedy wszystkie paczki naraz);
-  - ulubiony, którego już nie ma, i wizualizacja, która nie wstaje, są pomijane do końca
-    wizyty;
+  - ulubiony, którego jego wizualizacja już nie ma, znika z listy; wizualizacja, która nie
+    wstaje, jest odkładana na minutę;
   - gwiazdka zdejmuje preset z ulubionych jego wizualizacji (`favoriteOf`);
   - panel nie pokazuje tu grupy „★ Ulubione” ani „Auto — tylko ulubione”
     (`PresetState.favoritesList`);
@@ -1194,8 +1244,7 @@ zagrać, a teksturę, gdy preset jej używa; service worker zatrzymuje pobrane.
     pokazuje butterchurnowi 48 kHz); strony przeglądu mają teraz `AudioContext` 48 kHz.
 
   Wizualizacja wykrywa przy wczytaniu presetu albo w trakcie grania każdy preset, który się
-  nie skompiluje lub rzuci, i pomija go na stałe (`localStorage`), tak jak przy presetach
-  wbudowanych.
+  nie skompiluje lub rzuci, i pomija go („Wizualizacje: wspólne zasady” wyżej).
 
 ### Presety MilkDrop 3 (`.milk2` i sprite'y)
 
@@ -1531,16 +1580,18 @@ AVS-a, więc Geiss jej nie używa. Widmo czyta tylko mapa 10 w trybie „spectru
   paleta.
 - **Przypięta mapa** wraca z nowymi parametrami (środek, obrót, fala, efekty, przy 8 bitach
   paleta), jakby inne mapy nie miały gwiazdek.
-- **„Auto — tylko ulubione”** losuje wyłącznie spośród ulubionych map.
+- **„Auto — tylko ulubione”** losuje spośród ulubionych map i zapisanych presetów. Mapy wybiera Geiss
+  po gwiazdkach; gdy wypada kolej zapisanego presetu, wczytuje się on w miejsce mapy, na tym samym
+  uderzeniu.
+- **Kłódka** zostawia obraz co do parametru; dopiero następna mapa to znowu ta sama.
 - **„Następny”** w Auto to klawisz „n”: przygotowywana mapa od razu, zawsze inna niż bieżąca.
   Przy przypiętej mapie to kolejna mapa z listy.
 - **Twoje presety (GEISS.INI)**: grupa listy pod mapami, „Preset 07: 5. Superperspektywa”
   (identyfikator `preset-07`). Wybrany preset to `[07` z blokadą Geissa (klawisz L): mapa
   zostaje na ekranie, Auto jej nie zmienia, a wybór jest zapamiętany jak przypięta mapa
-  (`media-visualizer-preset:geiss-classic`). Działają ‹, ›, gwiazdka i „Ulubione”; „Auto —
-  tylko ulubione” losuje dalej same mapy. Nowy rozmiar obrazu albo głębia koloru wczytują
-  przypięty preset od nowa w nowym obrazie, jak `[##` by go tam wczytał (środek jest ułamkiem
-  szerokości i wysokości).
+  (`media-visualizer-preset:geiss-classic`). Działają ‹, ›, gwiazdka i „Ulubione”. Nowy rozmiar
+  obrazu albo głębia koloru wczytują preset z ekranu od nowa w nowym obrazie, jak `[##` by go tam
+  wczytał (środek jest ułamkiem szerokości i wysokości).
 - **Ramka „Presety i napisy”** w prawym dolnym rogu obrazu chowa się razem z paskiem
   (`.visualizer-panel__overlay`); na telefonie ma najwyżej 52% wysokości ekranu, żeby nie
   wchodziła pod trzy rzędy paska. Ma dwie zakładki (strzałki przełączają je z klawiatury) i pod
@@ -1736,12 +1787,9 @@ opisane słowem „Fork:”. Nasze są adapter (`voltviz/index.ts`, `catalog.ts`
 - **Lista i Auto:** 45 wizualizacji pod nazwami z voltviz (i Your Logo raz na każde logo
   właściciela, do sześciu z `vendor/voltviz-extra/`, a Halftone Pulse ze swoimi 51 wyborami, niżej),
   alfabetycznie. Auto rozdaje je jak przetasowaną talię co 30 s: nowa rysuje się 0,3 s niewidocznie (shadery), potem przez 0,5 s
-  przenika się z poprzednią. Wybór zapamiętuje `media-visualizer-preset:voltviz`, a ulubione
-  i „Auto — tylko ulubione” działają jak w MilkDropie. Wizualizacja, która rzuci wyjątek, wypada
-  z listy na stałe (`media-visualizer-failed-voltviz`). Taka, której nie dało się pobrać ani
-  uruchomić w 15 s (albo zabrakło kontekstu WebGL), wypada tylko do końca wizyty.
+  przenika się z poprzednią. Wybór zapamiętuje `media-visualizer-preset:voltviz`.
 - **WebGPU i WebGL 2:** Pulsar, Oscilloscope, Daybreak i Blob Tracker są w voltviz napisane
-  wprost w WebGPU i WGSL. Gdzie przeglądarka daje adapter WebGPU (strona HTTPS albo localhost),
+  wprost w WebGPU i WGSL. Gdzie przeglądarka daje urządzenie WebGPU (strona HTTPS albo localhost),
   rysują w WebGPU i nazywają się „… (WebGPU)”; gdzie nie (Firefox, starszy Safari, zwykłe HTTP
   w LAN), rysują w WebGL 2 jako „… (WebGL)”. Lista ma więc zawsze te same wizualizacje;
   sprawdzone z `navigator.gpu` usuniętym ze strony.
@@ -1959,14 +2007,13 @@ Pole `answers` w `catalog.ts` mówi, któremu wariantowi odpowiada preset.
     nie był potrzebny żaden model postaci.
 - **Auto, ulubione, „zostaw”, „następny”, `persist: false`, `autoFilter`** działają jak w Internal:
   talia co 30 s, nowy preset rysuje klatkę niewidocznie (kompilacja shaderów) i przenika się przez
-  1,2 s. Wybór: `media-visualizer-preset:soundforms`. Preset, którego shadery nie skompilują się na
-  danym GPU, wypada z listy do końca wizyty.
+  1,2 s. Wybór: `media-visualizer-preset:soundforms`.
 - **Obraz:** jeden canvas i jeden kontekst WebGL 2. Scena rysuje poza ekranem (half float, gdy GPU
   pozwala), a `pipeline.ts` ją wykańcza: poświata albo miękka ostrość, rybie oko i rozszczepienie
   barw, rozmycie promieniste, lustro, smugi, winieta. Programy kompilują się raz na wizytę.
   Rozdzielczość to panel × `devicePixelRatio` (do 2, najwyżej ~2,4 Mpx); linie i kropki skalują się
-  z obrazem, a telefon w pionie widzi scenę szerzej. Utrata kontekstu jest obsłużona, a `destroy()`
-  zwalnia wszystkie obiekty GPU i odłącza analizator.
+  z obrazem, a telefon w pionie widzi scenę szerzej. `destroy()` zwalnia wszystkie obiekty GPU
+  i odłącza analizator.
 - **Dźwięk:** własny `AnalyserNode` za analizatorem odtwarzacza (2048 próbek przy 44,1/48 kHz,
   przy 96/192 kHz `rateFactor`/`scaledFftSize`/`decimate`), 128 pasm 32 Hz–16 kHz w skali
   logarytmicznej, przebieg od zbocza, bas/środek/góra, beat i powolne wzmocnienie cichej muzyki
@@ -2049,13 +2096,12 @@ tekstowe shaderów i z `textures/` tylko 57 obrazów i filmów, które wymieniaj
   Auto rozdaje talię co 30 s (60 s dla `SwitchTimeHint=Double`) spośród presetów reagujących na
   muzykę albo z ulubionych; następny kompiluje się w tle i wchodzi jednym z 20 przejść Volt's
   Laboratory przez 2 s (bez nich zwykłym przenikaniem). Wybór: `media-visualizer-preset:shaders`.
-  Preset, którego przeglądarka nie skompiluje, wypada na stałe (`media-visualizer-failed-shaders`,
-  po adresie pliku — po zmianie w buildzie wraca); niepobrany albo niegotowy w 20 s — do końca
-  wizyty. Czarny obraz przy grającej muzyce przez 6 s: Auto idzie dalej.
+  Gdy zawiedzie wizualizacja pod efektem, efekt wchodzi na innej. Czarny obraz przy grającej
+  muzyce przez 6 s: Auto idzie dalej.
 - **Obraz:** canvas = panel × `devicePixelRatio` (do 2, najwyżej 1440p), każdy shader w swoim
   limicie rozdzielczości, mniejszy (do 35%), gdy klatki przychodzą za wolno; najwyżej 60 klatek na
-  sekundę (efekty ze sprzężeniem liczą na klatki). Utrata kontekstu jest obsłużona; `destroy()`
-  zwalnia programy, bufory, tekstury, węzły audio i sam kontekst.
+  sekundę (efekty ze sprzężeniem liczą na klatki). `destroy()` zwalnia programy, bufory, tekstury,
+  węzły audio i sam kontekst.
 - **Tekstury i filmy** z `volts-laboratory/textures/`: zdjęcia i szumy Shadertoy, cubemapy (krzyż
   4×3 krojony na ściany jak w Monkey Hi Hat), obrazy statku i filmy. Film gra w pętli bez dźwięku,
   nowa klatka trafia do tekstury, gdy film się przesunie, shader dostaje `<nazwa>_duration`,
@@ -3349,8 +3395,10 @@ panel ma 15 202):**
   i wzorzyste, w wzorzystych co drugi odcinek `tx` pikseli, wzór wyśrodkowany resztą z dzielenia;
   na beat skok do x2/y2 i powrót o (beatdur + 448)/512 na klatkę. Maski wierszy i kolumn liczy
   procesor, shader miesza w całych poziomach.
-- **Obrazek, który się nie wczyta** (404, sieć), jest pomijany (`ResourceManager.getImage`);
-  wcześniej loader czekał na niego bez końca i cała wizualizacja stawała na czarnej klatce.
+- **Obrazek, który się nie wczyta** (404, sieć, brak odpowiedzi przez 20 s), jest pomijany
+  (`ResourceManager.getImage`).
+- **Zmiana presetu:** najpierw pobranie, potem krótkie wygaszenie i podmiana, więc na wolnym łączu
+  poprzedni obraz gra do końca (`avs/index.ts`, `change`).
 - Nazwy opcji z webvsc są tłumaczone w `converterCompat.ts` i `avsBlend()`.
 - AVS nie jest już wersją testową (08.11.2026): etykieta to „AVS (Winamp)”, a na instalacji,
   która jeszcze go nie znała, przychodzi włączony jak każda nowa wizualizacja.
@@ -3390,8 +3438,8 @@ miejscu. Z fomalhauta nie wzięliśmy nic poza listą trybów; każdy tryb ma w�
   - Autorzy (1): napisy końcowe z twórcami pierwowzorów (niżej).
 - **Auto, ulubione, „zostaw”, „następny”, `persist: false`, `autoFilter`** działają jak w Formach
   dźwięku. Auto to talia co 30 s z przenikaniem 1,2 s, a wybór trafia do
-  `media-visualizer-preset:retro`. Scena, która się nie uruchomi, wypada z listy do końca wizyty.
-  Kod każdej sceny to osobny fragment, pobierany przy pierwszym pokazaniu.
+  `media-visualizer-preset:retro`. Kod każdej sceny to osobny fragment, pobierany przy pierwszym
+  pokazaniu.
 - **Obraz:** scena rysuje w rozdzielczości oryginału:
   - AVM: 192 × 240 linii TV;
   - trackery: 320 × 256 albo 640 × 256 (Amiga PAL), 640 × 400 (DOS), 800 × 600 (ModPlug),

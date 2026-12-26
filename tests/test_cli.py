@@ -120,6 +120,13 @@ def test_the_check_says_when_there_is_nowhere_to_keep_the_pictures(
     assert json.loads(told.out)["thumbnails"]["ready"] is True and str(folder) not in told.err
 
 
+def test_the_check_names_the_settings_that_do_nothing(app_config: AppConfig, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli._check(app_config, False) == 0
+    assert "nic już nie robią" not in capsys.readouterr().err
+    assert cli._check(replace(app_config, retired=("[security] max_token_bytes",)), False) == 0
+    assert "[security] max_token_bytes" in capsys.readouterr().err
+
+
 def test_the_command_line_module_runs_as_a_script() -> None:
     """`python -m media_server.cli` used to define main() and exit without running it."""
     import os

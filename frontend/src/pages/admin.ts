@@ -1588,6 +1588,7 @@ function iconSettings(settings: AdminSettings): {
 
 function settingsForm(settings: AdminSettings, previewVisualizer: (id: string) => void): HTMLElement {
   const sortOptions: Array<[LibrarySort, string]> = [
+    ["path_asc", t("Po kolei, jak w folderze")],
     ["title_asc", t("Nazwa A–Z")],
     ["title_desc", t("Nazwa Z–A")],
     ["plays_desc", t("Najwięcej odtworzeń")],

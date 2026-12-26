@@ -1,3 +1,4 @@
+import { Unavailable } from "../fetching";
 import { MvAudio, type ShaderAudio } from "./audio";
 import type { TextureBank, VideoTexture } from "./textures";
 import type { AudioName, DrawMode, Geometry, Pass, Program, TextureSpec, UniformValue } from "./types";
@@ -416,7 +417,8 @@ interface Buffer {
 /** One preset (or effect) playing: its programs, buffers, textures and clock. */
 export class Graph {
   public state: "loading" | "ready" | "failed" = "loading";
-  public error = "";
+  /** Why it failed: `Unavailable` for a file that did not come, any other error for the shader itself. */
+  public error: Error | null = null;
   private readonly compiled: (CompiledProgram | null)[] = [];
   private readonly buffers: Buffer[] = [];
   private readonly textures = new Map<string, { texture: WebGLTexture; cube: boolean }>();
@@ -488,7 +490,8 @@ export class Graph {
         },
         (error: unknown) => {
           this.state = "failed";
-          this.error = `texture ${spec.uniform}: ${error instanceof Error ? error.message : String(error)}`;
+          const text = `texture ${spec.uniform}: ${error instanceof Error ? error.message : String(error)}`;
+          this.error = error instanceof Unavailable ? new Unavailable(text) : new Error(text);
         }
       );
     }
@@ -508,14 +511,14 @@ export class Graph {
       if (!this.gpu.poll(compiled)) done = false;
       else if (compiled.state === "failed") {
         this.state = "failed";
-        this.error = compiled.error;
+        this.error = new Error(compiled.error);
         return false;
       }
     }
     if (this.primary && !this.primary.poll()) {
       if (this.primary.state === "failed") {
         this.state = "failed";
-        this.error = `under the effect: ${this.primary.error}`;
+        this.error = this.primary.error;
       }
       return false;
     }

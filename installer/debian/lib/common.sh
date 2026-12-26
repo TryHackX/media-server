@@ -38,6 +38,8 @@ SELF_KEY="$TLS_DIR/selfsigned-key.pem"
 BUNDLE_DIR="$CONFIG_DIR/vps-bundle"
 STATE_DIR="/var/lib/tryhackx-media-server"
 LOG_DIR="/var/log/tryhackx-media-server"
+# What scripts/release-debian.sh keeps between two builds of the interface.
+CACHE_DIR="/var/cache/tryhackx-media-server"
 # Copies of every system file the installer replaced or removed, by date.
 BACKUP_ROOT="/var/backups/tryhackx-media-server"
 ACME_WEBROOT="/var/www/tryhackx-media"
@@ -380,6 +382,38 @@ backup_file() {
     return 0
 }
 
+CHANGED_FILES=()
+
+remember_file() {
+    # remember_file PATH... - what this run is about to write or remove, as it is now. See restore_files.
+    local path
+    for path in "$@"; do
+        if [[ "$DRY_RUN" -eq 1 || " ${CHANGED_FILES[*]:-} " == *" $path "* ]]; then continue; fi
+        CHANGED_FILES+=("$path")
+        [[ -f "$SYS$path" ]] || continue
+        mkdir -p "$WORK_DIR/before${path%/*}"
+        cp -p "$SYS$path" "$WORK_DIR/before$path"
+    done
+    return 0
+}
+
+restore_files() {
+    # restore_files [PATH...] - these files, or every remembered one, as they were before this run;
+    # one that was not there goes away.
+    local path paths=("$@") left=()
+    if [[ $# -eq 0 ]]; then paths=("${CHANGED_FILES[@]}"); fi
+    for path in "${CHANGED_FILES[@]}"; do
+        if [[ " ${paths[*]:-} " != *" $path "* ]]; then left+=("$path"); continue; fi
+        if [[ -f "$WORK_DIR/before$path" ]]; then
+            cp -p "$WORK_DIR/before$path" "$SYS$path" || true
+        else
+            rm -f "$SYS$path" || true
+        fi
+    done
+    CHANGED_FILES=("${left[@]}")
+    return 0
+}
+
 show_file() {
     # The content a dry run would write - with anything secret starred out.
     local line
@@ -397,7 +431,9 @@ install_file() {
         show_file "$staged"
         return 0
     fi
+    remember_file "$target"
     backup_file "$target"
+    if edited_by_hand "$target"; then warn log.file.edited "$target" "$BACKUP_ROOT/$STAMP$target"; fi
     emit "    \$ $(t log.file.write "$target" "$mode" "$owner")"
     mkdir -p "$(dirname -- "$SYS$target")"
     install -m "$mode" "$staged" "$SYS$target"
@@ -418,6 +454,7 @@ remove_file() {
         emit "    (dry-run) rm $target"
         return 0
     fi
+    remember_file "$target"
     backup_file "$target"
     emit "    \$ rm $target"
     rm -f "$SYS$target"
@@ -436,6 +473,25 @@ make_dir() {
     chmod "$mode" "$SYS$path"
     chown "$owner" "$SYS$path"
     return 0
+}
+
+file_sum() {
+    local sum
+    sum="$(probe sha256sum "$SYS$1")"
+    printf '%s' "${sum%% *}"
+}
+
+edited_by_hand() {
+    # edited_by_hand PATH - whether a file of ours was changed since this installer wrote it. Nothing
+    # is known about one written before the sums were kept.
+    local position count="${ST[sums.count]:-0}"
+    for ((position = 0; position < count; position++)); do
+        if [[ "${ST[sums.$position.path]}" == "$1" ]]; then
+            [[ -f "$SYS$1" && "$(file_sum "$1")" != "${ST[sums.$position.sum]}" ]]
+            return
+        fi
+    done
+    return 1
 }
 
 is_ours() {
@@ -465,9 +521,11 @@ start_log() {
 
 take_lock() {
     # One run at a time: two at once would write the same files and state from both sides (audit P3-13).
-    local lock="$SYS/run/lock/tryhackx-media-setup.lock"
-    if [[ "$DRY_RUN" -eq 1 ]] || ! have flock || [[ ! -d "$(dirname -- "$lock")" ]]; then return 0; fi
-    exec 9> "$lock"
+    # Root's alone, and in /run: in /run/lock (1777) the kernel keeps root out of a file an ordinary
+    # account made there (fs.protected_regular), so one run without sudo locked every later one out.
+    local lock="$SYS/run/tryhackx-media-setup.lock"
+    if [[ "$DRY_RUN" -eq 1 || "${E[is_root]:-0}" -ne 1 ]] || ! have flock; then return 0; fi
+    { exec 9> "$lock"; } 2>/dev/null || stop_t error.lock "$lock"
     flock -n 9 || stop_t error.running
 }
 
@@ -483,10 +541,12 @@ start_work() {
 on_exit() {
     local code=$? hook="${FAILURE_HOOK:-}"
     trap - EXIT
+    # Undoing goes on without a terminal: the log file keeps what the screen cannot show.
+    trap '' HUP INT TERM PIPE
     if [[ "$code" -ne 0 && -n "$hook" ]]; then
         # A flow that changes several things at once says how to put them back.
         FAILURE_HOOK=""
-        "$hook" || true
+        ("$hook") || true
     fi
     if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" ]]; then
         rm -rf "$WORK_DIR"

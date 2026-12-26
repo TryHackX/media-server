@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import test from "node:test";
 
 import { english } from "../../i18n-en.ts";
@@ -8,10 +8,6 @@ import { INTERNAL_ORDER } from "../internal-plugin.ts";
 import { FABLE, fablePreset, fablePresetGroups, fablePresetId, fablePresetIds, presetMismatch } from "./catalog.ts";
 
 provideDictionary("en", english);
-
-// internal.ts and the visualizations import without extensions (bundler resolution), which
-// plain Node cannot load, so what they must agree on with the list is checked on their source.
-const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
 test("the list is ten visualizations with four presets each, every id plain and unique", () => {
   assert.equal(FABLE.length, 10);
@@ -73,24 +69,17 @@ test("every name has its English, save the ones that are the same in both", () =
   assert.equal(fablePresetGroups(t)[9]?.label, "Tunel hiperprzestrzeni");
 });
 
-test("each visualization's module says of itself what the list says of it", () => {
-  const files = readdirSync(new URL("./vis/", import.meta.url)).filter((name) => name.endsWith(".ts")).sort();
-  assert.equal(files.length, FABLE.length);
-  files.forEach((file, index) => {
-    const entry = FABLE[index]!;
-    const source = read(`./vis/${file}`);
-    const definition = source.slice(source.indexOf("export const definition"));
-    assert.ok(definition.length > 0 && source.includes("export const definition"), file);
-    assert.equal(/\bid: "([a-z0-9-]+)"/.exec(definition)?.[1], entry.id, file);
-    assert.equal(Number(/\border: (\d+)/.exec(definition)?.[1]), index + 1, file);
-    assert.equal(/\busesSource: (true|false)/.exec(definition)?.[1], String(entry.usesSource), file);
-    assert.equal(/\bgentleByDefault: (true|false)/.exec(definition)?.[1], String(entry.gentle), file);
-    assert.equal(/\blabelPl: "([^"]+)"/.exec(definition)?.[1], entry.label, file);
-    const presets = [...definition.matchAll(/\{ id: "([a-z0-9]+)", labelPl: "([^"]+)"/g)].map((match) => ({ id: match[1], label: match[2] }));
-    assert.deepEqual(presets, entry.presets.map((preset) => ({ id: preset.id, label: preset.label })), file);
-    // And the list fetches that module for it.
-    assert.ok(read("./catalog.ts").includes(`id: "${entry.id}"`) && String(entry.load).includes(file.replace(/\.ts$/, "")), file);
-  });
+test("each visualization's module says of itself what the list says of it", async () => {
+  assert.equal(readdirSync(new URL("./vis/", import.meta.url)).filter((name) => name.endsWith(".ts")).length, FABLE.length);
+  for (const [index, entry] of FABLE.entries()) {
+    const { definition } = await entry.load();
+    assert.deepEqual(presetMismatch(entry, definition), []);
+    assert.deepEqual(
+      { id: definition.id, order: definition.order, usesSource: definition.usesSource, gentle: definition.gentleByDefault, label: definition.labelPl },
+      { id: entry.id, order: index + 1, usesSource: entry.usesSource, gentle: entry.gentle, label: entry.label }
+    );
+    assert.deepEqual(definition.presets.map((preset) => preset.labelPl), entry.presets.map((preset) => preset.label));
+  }
 });
 
 test("a module that disagrees with the list is told apart", () => {
@@ -100,13 +89,3 @@ test("a module that disagrees with the list is told apart", () => {
     ["id:other", "opal", "ember", "abyss", "new"]);
 });
 
-test("Internal's list and the panel's search are made by the same function, Fable headings included", () => {
-  const internal = read("../internal.ts");
-  const plugin = read("../internal-plugin.ts");
-  assert.match(internal, /presetGroups: \(\): readonly PresetGroup\[\] => internalPresetGroups\(/);
-  assert.match(plugin, /catalog: async \(\) => \(await import\("\.\/internal"\)\)\.internalPresetGroups\(\)/);
-  assert.match(internal, /fable \? \[flat, \.\.\.fablePresetGroups\(t\)\] : \[flat\]/);
-  // Both ask the same question about the browser, so neither offers what the other does not.
-  assert.match(internal, /fable = fableSupported\(\)\): PresetGroup\[\]/);
-  assert.match(internal, /const fable = fableSupported\(\) \? await import\("\.\/fable\/host"\)/);
-});

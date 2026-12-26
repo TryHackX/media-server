@@ -21,7 +21,7 @@ test("Trackers: every preset once, a program's own name, its code fetched on fir
   assert.equal(new Set(names).size, names.length, "two presets share a name");
   for (const preset of TRACKER_PRESETS) {
     assert.equal(preset.translate, false, `${preset.id}: a proper name is not translated`);
-    assert.equal(typeof preset.create, "function");
+    assert.equal(typeof preset.load, "function");
   }
   for (const program of ["ProTracker", "Scream Tracker", "Fasttracker", "Impulse Tracker"]) {
     assert.ok(names.some((name) => name.startsWith(program)), `no preset for ${program}`);

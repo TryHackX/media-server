@@ -86,3 +86,13 @@ export interface RetroScene {
   /** Free what it holds; it is not used again. */
   dispose?(): void;
 }
+
+/** A preset as its family's table lists it. */
+export interface ScenePreset {
+  id: string;
+  /** Polish source text when `translate`, else a proper name as it is. */
+  name: string;
+  translate: boolean;
+  /** Fetches the scene's code on its first use; what comes back makes the scene. */
+  load(): Promise<() => RetroScene | Promise<RetroScene>>;
+}

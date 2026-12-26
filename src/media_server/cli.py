@@ -28,7 +28,7 @@ from .observability import configure_logging, default_log_dir
 from .priority import io_priority
 from .probe import ProbeError, ffprobe_for
 from .roots import list_roots, sync_roots
-from .security import GrantItem, seal_grant
+from .security import MAX_TOKEN_BYTES, GrantItem, seal_grant
 from .title_worker import TitleWorkerError, enqueue_only, run_title_lookups
 
 
@@ -299,6 +299,12 @@ def _check(config: AppConfig, with_database: bool) -> int:
             "Usługa spróbuje go założyć przy pierwszej miniaturze.",
             file=sys.stderr,
         )
+    if config.retired:
+        print(
+            f"Uwaga: te ustawienia nic już nie robią, można je usunąć z {config.source_path}:\n"
+            f"{', '.join(config.retired)}.",
+            file=sys.stderr,
+        )
     if app_base["agree"] is False:
         print(
             f"Uwaga: front zbudowany dla {app_base['built']}, a [app] base_url wskazuje\n"
@@ -481,7 +487,7 @@ def _diagnostic_token(args: argparse.Namespace, config: AppConfig) -> int:
         max_downloads=args.max_downloads,
         purpose=purpose,
     )
-    if len(token.encode("utf-8")) > config.security.max_token_bytes:
+    if len(token.encode("utf-8")) > MAX_TOKEN_BYTES:
         raise ValueError("Token przekracza skonfigurowany limit; użyj mniejszego zestawu")
     print(token)
     return 0

@@ -1,3 +1,4 @@
+import { fetchBlob, FILE_LIMIT_MS } from "../fetching";
 import type { TextureSpec } from "./types";
 
 /**
@@ -254,6 +255,8 @@ export class TextureBank {
     if (!pending) {
       const url = this.source.images[file];
       pending = spec.cube ? (url ? this.cube(url) : Promise.resolve(this.sky())) : this.image(file, spec.clamp);
+      // One that did not come is asked for again by the next preset that uses it.
+      pending.catch(() => this.cache.delete(key));
       this.cache.set(key, pending);
     }
     return pending;
@@ -270,9 +273,7 @@ export class TextureBank {
    * three high: +Y above, -X +Z +X -Z across the middle, -Y below — each face as the picture has it.
    */
   private async cube(url: string): Promise<WebGLTexture> {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`${response.status} ${url}`);
-    const picture = await createImageBitmap(await response.blob());
+    const picture = await createImageBitmap(await fetchBlob(url, FILE_LIMIT_MS));
     const size = Math.floor(picture.width / 4);
     const height = Math.floor(picture.height / 3);
     const gl = this.gl;
@@ -319,10 +320,8 @@ export class TextureBank {
     const url = this.source.images[file];
     let upload: (gl: WebGL2RenderingContext) => void;
     if (url) {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`${response.status} ${url}`);
       // Flipped as Monkey Hi Hat flips its images: the first row is the bottom one.
-      const bitmap = await createImageBitmap(await response.blob(), { imageOrientation: "flipY" });
+      const bitmap = await createImageBitmap(await fetchBlob(url, FILE_LIMIT_MS), { imageOrientation: "flipY" });
       upload = (gl) => {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
         bitmap.close();

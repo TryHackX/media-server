@@ -31,10 +31,7 @@ def test_php_bridge_token_is_compatible(transfer_key: bytes) -> None:
     grant = open_grant(
         result.stdout,
         key=transfer_key,
-        max_ttl_seconds=900,
         clock_skew_seconds=5,
-        max_token_bytes=65536,
-        max_archive_entries=100,
         now=int(time.time()),
     )
     assert grant.items[0].path == "Artist/Album/song.flac"
@@ -62,15 +59,7 @@ def test_php_bridge_seals_stream_and_download_caps(transfer_key: bytes) -> None:
     inline_video, attachment, archive = result.stdout.split()
 
     def opened(token: str):
-        return open_grant(
-            token,
-            key=transfer_key,
-            max_ttl_seconds=900,
-            clock_skew_seconds=5,
-            max_token_bytes=65536,
-            max_archive_entries=100,
-            now=int(time.time()),
-        )
+        return open_grant(token, key=transfer_key, clock_skew_seconds=5, now=int(time.time()))
 
     # A compatibility grant carries the stream cap but never the download cap.
     assert opened(inline_video).max_streams == 3
@@ -110,15 +99,7 @@ def test_php_bridge_seals_the_purpose_python_enforces(transfer_key: bytes) -> No
     play, download, thumb, compat, archive = lines[:5]
 
     def uses(token: str) -> frozenset[str]:
-        return open_grant(
-            token,
-            key=transfer_key,
-            max_ttl_seconds=900,
-            clock_skew_seconds=5,
-            max_token_bytes=65536,
-            max_archive_entries=100,
-            now=int(time.time()),
-        ).uses
+        return open_grant(token, key=transfer_key, clock_skew_seconds=5, now=int(time.time())).uses
 
     assert uses(play) == {"play"}
     assert uses(download) == {"download"}

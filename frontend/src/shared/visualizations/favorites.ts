@@ -1,4 +1,7 @@
 import { getVisualizerFavorites, saveVisualizerFavorites, type VisualizerFavorite } from "../api";
+import { t } from "../i18n";
+import { showToast } from "../toast";
+import { readStored as read, writeStored as write } from "./storage";
 
 /**
  * Favourite visualizer presets — the panel's star — kept with the account (migration 040,
@@ -9,8 +12,8 @@ import { getVisualizerFavorites, saveVisualizerFavorites, type VisualizerFavorit
  *
  * The panel reads them as it draws, so the account's list is fetched once (loadFavorites) and
  * kept here: a star changes it at once and is saved behind it; a save the server refuses is
- * undone by fetching the list again. What this browser had kept before goes to the account the
- * first time it is seen, then leaves the browser.
+ * undone. What this browser had kept before goes to the account the first time it is seen, then
+ * leaves the browser.
  */
 
 const FAVORITES_KEY = "media-visualizer-favorites:";
@@ -18,27 +21,16 @@ const AUTO_FAVORITES_KEY = "media-visualizer-auto-favorites:";
 /** As the server allows: more would only slow the list down. */
 const LIMIT = 500;
 
+/** An account whose list could not be read is asked again by itself after these. */
+const RETRY_MS = [5000, 30_000];
+
 /** The account's favourites by visualizer, when the account keeps them. */
 let accountFavorites: Map<string, VisualizerFavorite[]> | null = null;
 let loading: Promise<void> | null = null;
+/** The last try to read the account's list failed: what is shown is not the whole truth. */
+let unread = false;
+let retries = 0;
 const listeners = new Set<() => void>();
-
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, value: string | null): void {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
-  } catch {
-    /* private mode or full storage: the choice lasts for this page only */
-  }
-}
 
 function notify(): void {
   for (const listener of listeners) listener();
@@ -81,36 +73,53 @@ async function fetchAccountFavorites(): Promise<boolean> {
   return true;
 }
 
+/** What this browser kept before the account did moves there; what cannot be moved now waits for the next visit. */
+async function moveToAccount(favorites: Map<string, VisualizerFavorite[]>): Promise<void> {
+  for (const pluginId of browserPluginIds()) {
+    const known = new Set((favorites.get(pluginId) ?? []).map((favorite) => favorite.id));
+    const missing = browserFavorites(pluginId).filter((id) => !known.has(id)).slice(-LIMIT);
+    try {
+      if (missing.length) {
+        favorites.set(pluginId, await saveVisualizerFavorites(pluginId, missing.map((id) => ({ id, label: "", favorite: true }))));
+      }
+      write(FAVORITES_KEY + pluginId, null);
+    } catch (error) {
+      console.warn("Visualizer favourites not moved to the account", pluginId, error);
+    }
+  }
+}
+
 /**
- * The account's favourites, fetched once per page; what this browser kept before moves to the
- * account. Without an account that keeps them (a guest, no migration, a failed request) the
- * browser's own stay in use.
+ * The account's favourites, fetched once per page. Without an account that keeps them (a guest, no
+ * migration) the browser's own stay in use. A list that could not be read is asked for again: by
+ * itself, when the network is back, and by whoever calls this next.
  */
 export function loadFavorites(): Promise<void> {
   loading ??= (async () => {
     try {
-      if (!(await fetchAccountFavorites())) return;
-      for (const pluginId of browserPluginIds()) {
-        const known = new Set((accountFavorites!.get(pluginId) ?? []).map((favorite) => favorite.id));
-        const missing = browserFavorites(pluginId).filter((id) => !known.has(id)).slice(-LIMIT);
-        try {
-          if (missing.length) {
-            const saved = await saveVisualizerFavorites(pluginId, missing.map((id) => ({ id, label: "", favorite: true })));
-            accountFavorites!.set(pluginId, saved);
-          }
-          write(FAVORITES_KEY + pluginId, null);
-        } catch (error) {
-          // Kept in the browser; tried again on the next visit.
-          console.warn("Visualizer favourites not moved to the account", pluginId, error);
-        }
-      }
+      const stored = await fetchAccountFavorites();
+      unread = false;
+      if (stored) await moveToAccount(accountFavorites!);
     } catch (error) {
       console.warn("Visualizer favourites unavailable", error);
+      unread = true;
+      loading = null;
+      const again = (): void => {
+        if (unread) void loadFavorites();
+      };
+      window.addEventListener("online", again, { once: true });
+      if (retries < RETRY_MS.length) window.setTimeout(again, RETRY_MS[retries]);
+      retries += 1;
     } finally {
       notify();
     }
   })();
   return loading;
+}
+
+/** Whether the account's favourites could not be read, so an empty list says nothing. */
+export function favoritesUnread(): boolean {
+  return unread;
 }
 
 /** One visualizer's favourites, oldest first, with the names they were starred under. */
@@ -130,35 +139,53 @@ export function allFavorites(): ReadonlyMap<string, readonly VisualizerFavorite[
   return new Map(browserPluginIds().map((pluginId) => [pluginId, favoriteEntries(pluginId)] as const));
 }
 
-/**
- * Adds the preset, or removes it if it is already there; returns whether it is a favourite now.
- * `label` is the name the panel shows for it, kept for "Ulubione".
- */
-export function toggleFavoritePreset(pluginId: string, presetId: string, label = ""): boolean {
+type Change = { id: string; label: string; favorite: boolean };
+
+/** The saves under way by visualizer. They go out one after another: two at once could come back the other way round. */
+const saves = new Map<string, { waiting: number; last: Promise<void> }>();
+
+/** The change as it looks in the list, before the account has it. */
+function applyChange(pluginId: string, { id, label, favorite }: Change): void {
+  const others = favoriteEntries(pluginId).filter((entry) => entry.id !== id);
+  accountFavorites?.set(pluginId, favorite ? [...others, { id, label }] : others);
+}
+
+/** Saves changes already in the list; the account's answer replaces it once nothing else is on its way. */
+function saveChanges(pluginId: string, changes: Change[], refused: (error: unknown) => void): void {
+  const queue = saves.get(pluginId) ?? { waiting: 0, last: Promise.resolve() };
+  saves.set(pluginId, queue);
+  queue.waiting += 1;
+  queue.last = queue.last.then(() => saveVisualizerFavorites(pluginId, changes)).then((saved) => {
+    queue.waiting -= 1;
+    if (!queue.waiting) accountFavorites?.set(pluginId, saved);
+  }, (error: unknown) => {
+    queue.waiting -= 1;
+    refused(error);
+  }).finally(notify);
+}
+
+/** Adds the preset, or removes it if it is already there. `label`: the name the panel shows for it, kept for "Ulubione". */
+export async function toggleFavoritePreset(pluginId: string, presetId: string, label = ""): Promise<void> {
+  if (unread) await loadFavorites();
   const before = favoriteEntries(pluginId);
-  const index = before.findIndex((favorite) => favorite.id === presetId);
-  const favorite = index < 0;
-  if (favorite && before.length >= LIMIT) return false;
-  const after = favorite ? [...before, { id: presetId, label }] : before.filter((_, at) => at !== index);
-  if (!accountFavorites) {
-    write(FAVORITES_KEY + pluginId, JSON.stringify(after.map((entry) => entry.id)));
-    notify();
-    return favorite;
+  const change = { id: presetId, label, favorite: !before.some((entry) => entry.id === presetId) };
+  if (change.favorite && before.length >= LIMIT) {
+    showToast(t("Lista ulubionych presetów jest pełna ({count}).", { count: LIMIT }), "error");
+    return;
   }
-  accountFavorites.set(pluginId, after);
+  if (!accountFavorites) {
+    const ids = before.map((entry) => entry.id).filter((id) => id !== presetId);
+    write(FAVORITES_KEY + pluginId, JSON.stringify(change.favorite ? [...ids, presetId] : ids));
+    notify();
+    return;
+  }
+  applyChange(pluginId, change);
   notify();
-  saveVisualizerFavorites(pluginId, [{ id: presetId, label, favorite }]).then(
-    (saved) => {
-      accountFavorites?.set(pluginId, saved);
-      notify();
-    },
-    (error: unknown) => {
-      // Refused or lost: the account's list as it really is.
-      console.warn("Visualizer favourite not saved", pluginId, presetId, error);
-      fetchAccountFavorites().catch(() => accountFavorites?.set(pluginId, [...before])).finally(notify);
-    }
-  );
-  return favorite;
+  saveChanges(pluginId, [change], (error) => {
+    console.warn("Visualizer favourite not saved", pluginId, presetId, error);
+    applyChange(pluginId, { ...change, favorite: !change.favorite });
+    showToast(t("Nie udało się zapisać ulubionego presetu."), "error");
+  });
 }
 
 /** Visualizers whose unnamed favourites are being named right now. */
@@ -177,11 +204,8 @@ export function nameFavorites(pluginId: string, labels: ReadonlyMap<string, stri
   accountFavorites.set(pluginId, (accountFavorites.get(pluginId) ?? []).map((favorite) =>
     favorite.label ? favorite : { id: favorite.id, label: labels.get(favorite.id) ?? "" }));
   notify();
-  saveVisualizerFavorites(pluginId, unnamed.map((favorite) => ({ id: favorite.id, label: labels.get(favorite.id)!, favorite: true })))
-    .then((saved) => {
-      accountFavorites?.set(pluginId, saved);
-      notify();
-    }, (error: unknown) => console.warn("Visualizer favourites not named", pluginId, error));
+  saveChanges(pluginId, unnamed.map((favorite) => ({ id: favorite.id, label: labels.get(favorite.id)!, favorite: true })),
+    (error) => console.warn("Visualizer favourites not named", pluginId, error));
 }
 
 export function autoFavoritesOnly(pluginId: string): boolean {

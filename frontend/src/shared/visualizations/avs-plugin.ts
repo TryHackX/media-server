@@ -4,8 +4,7 @@ import type { CatalogFetch, PresetGroup, VisualizerPlugin } from "./types";
 
 /**
  * Every AVS preset, for the panel's search across visualizers: from the build's one index, named
- * as the list names them with every pack chosen ("pack · category · group" over each), the ones
- * that would not build on this browser left out as the list leaves them out.
+ * as the list names them with every pack chosen ("pack · category · group" over each).
  */
 async function avsCatalog(fetchJson: CatalogFetch): Promise<PresetGroup[]> {
   const info = presetsInfo;
@@ -13,12 +12,7 @@ async function avsCatalog(fetchJson: CatalogFetch): Promise<PresetGroup[]> {
   const [packs, { poolGroups }] = await Promise.all([import("./avs/packs"), import("./milkdrop-packs")]);
   const packList = info.packs.map((pack) => ({ ...pack, index: info.index }));
   const loaded = packs.avsPackPresets(packList, await fetchJson(info.index), info.index);
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem(packs.FAILED_KEY);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-  const failed = new Set(packs.storedFailures(stored));
-  return poolGroups(packs.ALL_POOL, [], packList, loaded, { builtin: "", pack: (pack) => pack.name }, failed);
+  return poolGroups(packs.ALL_POOL, [], packList, loaded, { builtin: "", pack: (pack) => pack.name });
 }
 
 /**

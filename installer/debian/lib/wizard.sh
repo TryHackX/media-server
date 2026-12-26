@@ -36,7 +36,7 @@ answers_defaults() {
     A[firewall.trust_lan]=1
     A[firewall.lan_subnets.count]=0
     A[firewall.extra_ports.count]=0
-    A[options.fail2ban]=0
+    A[options.fail2ban]=1
     A[options.start_scan]=1
     A[options.build_frontend]=0
     A[options.allow_unsupported_os]=0
@@ -69,6 +69,11 @@ set_list() {
     done
     _array[$prefix.count]="$index"
     return 0
+}
+
+default_answer() {
+    # default_answer NAME - what Enter means for a yes/no question: what is set already.
+    if [[ "${A[$1]:-0}" == "1" ]]; then printf 'yes'; else printf 'no'; fi
 }
 
 # ---------------------------------------------------------------- how the server is reached
@@ -142,7 +147,7 @@ ask_direct() {
         A[access.certificate]="$choice"
         break
     done
-    if ui_yesno "$(t fail2ban.title)" "$(t fail2ban.text)" yes; then A[options.fail2ban]=1; else A[options.fail2ban]=0; fi
+    if ui_yesno "$(t fail2ban.title)" "$(t fail2ban.text)" "$(default_answer options.fail2ban)"; then A[options.fail2ban]=1; else A[options.fail2ban]=0; fi
     return 0
 }
 
@@ -179,7 +184,7 @@ ask_vps() {
         fi
         ui_msg "$(t label.error)" "${R[error]}"
     done
-    if ui_yesno "$(t vps.lan.title)" "$(t vps.lan.text)" no; then A[access.allow_lan]=1; else A[access.allow_lan]=0; fi
+    if ui_yesno "$(t vps.lan.title)" "$(t vps.lan.text)" "$(default_answer access.allow_lan)"; then A[access.allow_lan]=1; else A[access.allow_lan]=0; fi
     ask_acme acme.tos.vps || return 1
     ui_menu "$(t vps.run.title)" "$(t vps.run.text)" "${A[vps.run]}" \
         ssh "$(t vps.run.ssh)" manual "$(t vps.run.manual)" || return 1
@@ -413,7 +418,7 @@ wizard_firewall() {
     else
         text="$(t firewall.text.home)"
     fi
-    if ui_yesno "$(t firewall.title)" "$text" yes; then A[firewall.manage]=1; else A[firewall.manage]=0; fi
+    if ui_yesno "$(t firewall.title)" "$text" "$(default_answer firewall.manage)"; then A[firewall.manage]=1; else A[firewall.manage]=0; fi
     return 0
 }
 
@@ -462,7 +467,7 @@ wizard_uninstall() {
     if ui_yesno "$(t uninstall.config.title)" "$(t uninstall.config.text "$CONFIG_DIR")" no; then
         A[uninstall.remove_config]=1
     fi
-    if ui_yesno "$(t uninstall.database.title)" "$(t uninstall.database.text "$name")" no; then
+    if [[ -n "$name" ]] && ui_yesno "$(t uninstall.database.title)" "$(t uninstall.database.text "$name")" no; then
         ui_input "$(t uninstall.database.title)" "$(t uninstall.database.confirm "$name")" "" || return 1
         if [[ "$UI_VALUE" == "$name" ]]; then
             A[uninstall.drop_database]=1

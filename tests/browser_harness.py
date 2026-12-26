@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -67,6 +68,30 @@ def subtitles(seconds: int) -> str:
     return "\n".join(lines)
 
 
+def picture_subtitles(seconds: int) -> bytes:
+    """The same as a Blu-ray keeps them: a bar drawn for every other second, as wide as the second says (see ``drawn_caption``)."""
+    def segment(at: float, kind: int, body: bytes = b"") -> bytes:
+        return b"PG" + struct.pack(">IIBH", int(at * 90000), 0, kind, len(body)) + body
+
+    def screen(at: float, number: int, objects: bytes) -> bytes:
+        state = 0x80 if objects else 0x00
+        return segment(at, 0x16, struct.pack(">HHBHBBBB", 320, 180, 0x10, number, state, 0, 0, 1 if objects else 0) + objects)
+
+    out = []
+    for second in range(0, seconds - 2, 2):
+        width = 8 + 2 * (second % 60)
+        window = struct.pack(">BBHHHH", 1, 0, 20, 140, width, 20)
+        line = bytes((0, 0xC0 | width >> 8, width & 0xFF, 1, 0, 0))
+        drawing = struct.pack(">HH", width, 20) + line * 20
+        out += [
+            screen(second, second, struct.pack(">HBBHH", 0, 0, 0, 20, 140)), segment(second, 0x17, window),
+            segment(second, 0x14, bytes((0, 0, 1, 235, 128, 128, 255))),
+            segment(second, 0x15, struct.pack(">HBB", 0, 0, 0xC0) + len(drawing).to_bytes(3, "big") + drawing), segment(second, 0x80),
+            screen(second + 1.8, second + 1, b""), segment(second + 1.8, 0x17, window), segment(second + 1.8, 0x80),
+        ]
+    return b"".join(out)
+
+
 def make_film(
     target: Path,
     *,
@@ -75,6 +100,7 @@ def make_film(
     keyframe_every: int = 10,
     tones: Iterable[str] = ("pol", "eng"),
     embedded_subtitles: bool = True,
+    drawn_subtitles: bool = False,
     size: str = "320x180",
     rate: int = 25,
     megabits: int = 0,
@@ -94,12 +120,17 @@ def make_film(
         command += ["-f", "lavfi", "-i", f"sine=frequency={TONES[language]}:sample_rate=48000:duration={seconds}"]
         maps += ["-map", f"{index + 1}:a"]
         codecs += [f"-metadata:s:a:{index}", f"language={language}"]
-    if embedded_subtitles:
+    source = None
+    if drawn_subtitles:
+        source = target.with_name(target.stem + ".napisy.sup")
+        source.write_bytes(picture_subtitles(seconds))
+    elif embedded_subtitles:
         source = target.with_name(target.stem + ".napisy.srt")
         source.write_text(subtitles(seconds), encoding="utf-8")
+    if source is not None:
         command += ["-i", str(source)]
         maps += ["-map", f"{len(tones) + 1}:s"]
-        codecs += ["-c:s", "srt", "-metadata:s:s:0", "language=pol"]
+        codecs += ["-c:s", "copy" if drawn_subtitles else "srt", "-metadata:s:s:0", "language=pol"]
     gop = str(keyframe_every * rate)
     if codec == "h264":
         rate_control = ["-b:v", f"{megabits}M", "-minrate", f"{megabits}M", "-maxrate", f"{megabits}M", "-bufsize", f"{megabits}M",
@@ -107,10 +138,10 @@ def make_film(
         picture = ["-c:v", "libx264", "-preset", "veryfast", *rate_control, "-pix_fmt", "yuv420p", "-sc_threshold", "0"]
     else:
         picture = ["-c:v", codec, "-q:v", "3"]
-    audio = ["-c:a", "aac" if target.suffix != ".avi" else "libmp3lame", "-ac", "2"]
+    audio = ["-c:a", {".avi": "libmp3lame", ".wmv": "wmav2"}.get(target.suffix, "aac"), "-ac", "2"]
     subprocess.run([*command, *maps, *picture, "-g", gop, "-keyint_min", gop, *audio, *codecs, str(target)],
                    check=True, capture_output=True)
-    if embedded_subtitles:
+    if source is not None:
         source.unlink()
     return target
 
@@ -376,7 +407,8 @@ class Viewer:
         self.page.fill("input[name=username]", username)
         self.page.fill("input[name=password]", TEST_PASSWORD)
         self.page.press("input[name=password]", "Enter")
-        self.page.wait_for_url(lambda url: "/login/" not in url)
+        # Not for the whole page: its pictures are made by FFmpeg the first time, and may take longer than a test waits.
+        self.page.wait_for_url(lambda url: "/login/" not in url, wait_until="domcontentloaded")
 
     def bridge(self, action: str, payload: dict[str, Any]) -> Any:
         return self.page.evaluate("""async ([action, payload]) => {
@@ -409,6 +441,13 @@ class Viewer:
             if time.monotonic() > deadline:
                 raise AssertionError(f"{otherwise} ({self.state()})")
             self.page.wait_for_timeout(100)
+
+    def wait_until(self, ready: Any, otherwise: str, timeout: float = 10) -> None:
+        """The same for what the page no longer has a part in."""
+        deadline = time.monotonic() + timeout
+        while not ready():
+            assert time.monotonic() < deadline, otherwise
+            time.sleep(0.1)
 
     def state(self) -> dict[str, Any]:
         return self.page.evaluate("""() => {
@@ -443,6 +482,22 @@ class Viewer:
         found = re.search(r"sekunda (\d+)", text)
         return int(found.group(1)) if found else -1
 
+    def drawn_caption(self) -> int:
+        """The second the picture subtitle on screen names (of its minute), or -1."""
+        width = int(self.page.evaluate("""() => {
+          const picture = document.querySelector(".viewer__subtitle-picture.is-visible");
+          if (!picture?.complete || !picture.naturalWidth) return -1;
+          const canvas = document.createElement("canvas");
+          canvas.width = picture.naturalWidth; canvas.height = picture.naturalHeight;
+          const context = canvas.getContext("2d");
+          context.drawImage(picture, 0, 0);
+          const row = context.getImageData(0, Math.round(canvas.height * 150 / 180), canvas.width, 1).data;
+          let opaque = 0;
+          for (let at = 3; at < row.length; at += 4) opaque += row[at] > 127 ? 1 : 0;
+          return Math.round(opaque * 320 / canvas.width);
+        }"""))
+        return round((width - 8) / 2) if width >= 8 else -1
+
     def tone(self) -> str | None:
         """Which sound track is heard."""
         heard = float(self.page.evaluate(TONE))
@@ -457,11 +512,14 @@ class Viewer:
                 assert abs((caption - picture + 30) % 60 - 30) <= 1.2, f"napis z sekundy {caption}, na obrazie {picture:.0f}"
             self.page.wait_for_timeout(400)
 
-    def seek(self, seconds: float) -> None:
-        """A press on the bar at that second, the way a mouse does it."""
+    def seek_blindly(self, seconds: float) -> None:
+        """A press on the bar at that second, the way a mouse does it, whatever comes of it."""
         self.page.hover(".viewer__video-stage")
         box = self.page.locator(".viewer-controls__progress").bounding_box()
         length = float(self.page.evaluate("() => Number(document.querySelector('.viewer-controls__progress').max)"))
         self.page.mouse.click(box["x"] + box["width"] * seconds / length, box["y"] + box["height"] / 2)
+
+    def seek(self, seconds: float) -> None:
+        self.seek_blindly(seconds)
         self.wait(lambda: abs(self.clock() - seconds) < 12 and not self.page.locator(".is-seeking").count(), f"przewinięcie do {seconds} s nie doszło")
         self.page.wait_for_timeout(600)

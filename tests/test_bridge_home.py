@@ -278,6 +278,57 @@ def test_continue_carries_progress_and_the_hero_is_the_latest_long_one(bridge_db
     assert home["hero"] == music[0]
 
 
+def _event(bridge_php, item: int, event: str, position: int = 0, user: str = "listener") -> None:
+    assert bridge_php.run(
+        "out((new CatalogActions($db))->playback(identity($db, %s), "
+        "['media_item_id' => %d, 'event' => %s, 'position_ms' => %d]));" % (json.dumps(user), item, json.dumps(event), position)
+    ) == {"success": True}
+
+
+def test_counting_a_play_does_not_lose_the_place(bridge_db, bridge_library, bridge_php) -> None:
+    """A film closed right after it counted as played was taken for one watched to the end."""
+    _library(bridge_db, bridge_library)
+    film = bridge_db.item_id("Dune (2021)/Dune (2021).mkv")
+    _event(bridge_php, film, "progress", FILM // 4)
+    _event(bridge_php, film, "start")
+    row = bridge_db.row("SELECT play_count, last_position_ms FROM playback_stats WHERE media_item_id = %s", (film,))
+    assert row == {"play_count": 1, "last_position_ms": FILM // 4}
+    assert _titles(_page(bridge_php)["shelves"]["continue_movies"]) == ["Dune (2021)/Dune (2021).mkv"]
+
+    _event(bridge_php, film, "progress", FILM // 10)
+    assert bridge_db.value("SELECT last_position_ms FROM playback_stats WHERE media_item_id = %s", (film,)) == FILM // 10
+    _event(bridge_php, film, "complete", FILM)
+    assert bridge_db.value("SELECT last_position_ms FROM playback_stats WHERE media_item_id = %s", (film,)) == 0
+    assert _page(bridge_php)["shelves"]["continue_movies"]["cards"] == []
+
+    # The first thing ever heard about a film may be that it counted: the place comes with it.
+    other = bridge_db.item_id("Heat (1995)/Heat (1995).mkv")
+    _event(bridge_php, other, "start", FILM // 5)
+    assert _titles(_page(bridge_php)["shelves"]["continue_movies"]) == ["Heat (1995)/Heat (1995).mkv"]
+
+
+def test_what_follows_a_film_opens_where_it_was_left(bridge_db, bridge_library, bridge_php) -> None:
+    _library(bridge_db, bridge_library)
+    first, second, third = (bridge_db.item_id(path) for path in MOVIES[2:5])
+    _event(bridge_php, second, "progress", EPISODE // 2)
+    _event(bridge_php, third, "progress", EPISODE * 99 // 100)
+    answer = bridge_php.run("out((new LibraryBrowser($db))->upNext(identity($db, 'listener'), %d));" % first)
+    assert answer["next"]["item"]["id"] == second
+    assert answer["next"]["item"]["position_ms"] == EPISODE // 2 and answer["next"]["item"]["progress"] == 0.5
+    assert answer["suggestions"][0]["item"]["id"] == third and "position_ms" not in answer["suggestions"][0]["item"]
+
+
+def test_a_film_taken_up_again_comes_first_at_once(bridge_db, bridge_library, bridge_php) -> None:
+    _library(bridge_db, bridge_library)
+    older = _play(bridge_db, "listener", "Dune (2021)/Dune (2021).mkv", position=FILM // 4, ago=5 * 86400)
+    newer = _play(bridge_db, "listener", "Heat (1995)/Heat (1995).mkv", position=FILM // 4, ago=3 * 86400)
+    assert _page(bridge_php)["hero"]["key"] == f"item:{newer}"
+    _event(bridge_php, older, "progress", FILM // 4 + 20_000)
+    home = _page(bridge_php)
+    assert home["hero"]["key"] == f"item:{older}"
+    assert [card["key"] for card in home["shelves"]["continue_movies"]["cards"]] == [f"item:{older}", f"item:{newer}"]
+
+
 def test_a_guest_account_gets_the_news_and_nothing_personal(bridge_db, bridge_library, bridge_php) -> None:
     _library(bridge_db, bridge_library)
     bridge_db.user("visitor", guest=True)

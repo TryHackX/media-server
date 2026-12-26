@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+
+import { card, fakeAnalyser, FakeCanvas, forget, loseCard, play } from "../../../scripts/test-fakes.mjs";
+import { stub } from "../../../scripts/test-hooks.mjs";
+import type { ExternalOptions, ExternalVisualizer } from "./types";
+
+stub(new URL("../toast.ts", import.meta.url), { showToast: () => undefined });
+const { failedPresets } = await import("./failed-presets.ts");
+const { createSoundForms } = await import("./soundforms/index.ts");
+
+beforeEach(() => {
+  forget();
+  failedPresets("soundforms").clear();
+});
+
+async function open(options: ExternalOptions = {}): Promise<ExternalVisualizer> {
+  const forms = await createSoundForms(fakeAnalyser() as never, options);
+  forms.resize(800, 400);
+  await play(forms, 200);
+  return forms;
+}
+
+test("every preset plays when it is chosen, and the graphics card holds no more after a round of them", async () => {
+  const forms = await open();
+  const { live } = (forms.canvas as unknown as FakeCanvas).gl!.state;
+  const all = [...forms.presets()];
+  const round = async (): Promise<number> => {
+    for (const id of all) {
+      forms.choose(id);
+      await play(forms, 1600, 40);
+      assert.equal(forms.current(), id);
+    }
+    return live.size;
+  };
+  assert.equal(await round(), await round());
+  assert.equal(failedPresets("soundforms").size, 0);
+});
+
+test("a preset whose shader the graphics card refuses is passed over", async () => {
+  const forms = await open();
+  const [first, ...others] = [...forms.presets()];
+  forms.choose(first!);
+  await play(forms, 2000);
+  card.refuse = () => true;
+  forms.choose(others.at(-1)!);
+  await play(forms, 100);
+  card.refuse = () => false;
+  await play(forms, 5000);
+  assert.ok(!forms.presets().includes(others.at(-1)!));
+  assert.ok(forms.current());
+});
+
+test("a lost graphics card blames no preset and closes without a word", async () => {
+  const forms = await open();
+  const count = forms.presets().length;
+  loseCard(forms.canvas as unknown as FakeCanvas);
+  await play(forms, 60_000, 200);
+  assert.ok(forms.lost!());
+  assert.equal(forms.presets().length, count);
+  forms.destroy();
+});

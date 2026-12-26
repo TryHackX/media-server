@@ -28,9 +28,8 @@ export class PixelPresenter {
   private pixels: PixelImage | null = null;
   private linesKey = "";
 
-  constructor(className: string) {
+  constructor() {
     this.canvas = document.createElement("canvas");
-    this.canvas.className = className;
     const context = this.canvas.getContext("2d", { alpha: false });
     this.source = document.createElement("canvas");
     this.scaled = document.createElement("canvas");

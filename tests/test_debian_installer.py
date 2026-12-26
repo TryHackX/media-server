@@ -21,9 +21,11 @@ the owner in ``docs/TESTING.md``.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -230,7 +232,7 @@ def test_the_helper_speaks_lines_to_the_shell_with_bare_line_feeds() -> None:
         "interactive=0", "answers.flow=install", "answers.access.mode=lan", "answers.folders.count=1",
         "answers.folders.0.path=/srv/media/filmy", "answers.folders.0.kind=movies", "answers.admin.username=jan",
         "answers.admin.password_file=/root/haslo", "env.lan_cidrs.count=1", "env.lan_cidrs.0=192.168.1.20/24",
-        "env.has_build=1", "env.default_site_enabled=1", "",
+        "env.has_build=1", "",
     ])
     result = subprocess.run(
         [sys.executable, "-I", "-X", "utf8", str(INSTALLER / "helper.py"), "--shell", "debian-plan"],
@@ -435,7 +437,7 @@ def test_the_installer_the_helper_the_release_script_and_the_units_agree_on_the_
         "PREFIX": debian.PREFIX, "CURRENT": debian.CURRENT, "CONFIG_DIR": debian.CONFIG_DIR, "CONFIG": debian.CONFIG,
         "MIGRATE_CONFIG": debian.MIGRATE_CONFIG, "STATE_FILE": debian.STATE_FILE, "ORIGIN_CERT": debian.ORIGIN_CERT,
         "ORIGIN_KEY": debian.ORIGIN_KEY, "SELF_CERT": debian.SELF_CERT, "SELF_KEY": debian.SELF_KEY,
-        "BUNDLE_DIR": debian.BUNDLE_DIR, "STATE_DIR": debian.STATE_DIR, "LOG_DIR": debian.LOG_DIR,
+        "BUNDLE_DIR": debian.BUNDLE_DIR, "STATE_DIR": debian.STATE_DIR, "LOG_DIR": debian.LOG_DIR, "CACHE_DIR": debian.CACHE_DIR,
         "BACKUP_ROOT": debian.BACKUP_ROOT, "ACME_WEBROOT": debian.ACME_WEBROOT, "SITES_AVAILABLE": debian.SITES_AVAILABLE, "HTTP_SITE": debian.HTTP_SITE,
         "HTTPS_SITE": debian.HTTPS_SITE, "SYSTEMD_DIR": debian.SYSTEMD_DIR, "SERVICE": debian.SERVICE,
         "FAIL2BAN_FILTER": debian.FAIL2BAN_FILTER, "FAIL2BAN_JAIL": debian.FAIL2BAN_JAIL, "RENEW_HOOK": debian.RENEW_HOOK,
@@ -445,6 +447,8 @@ def test_the_installer_the_helper_the_release_script_and_the_units_agree_on_the_
         assert shell[name] == expected, name
     for name in ("PREFIX", "CONFIG", "STATE_DIR", "LOG_DIR", "SERVICE", "SERVICE_USER"):
         assert release[name] == shell[name], name
+    assert f'MEDIA_BUILD_CACHE="${{MEDIA_BUILD_CACHE:-{debian.CACHE_DIR}/build}}"' in (PROJECT_ROOT / "scripts" / "release-debian.sh").read_text(encoding="utf-8")
+    assert release["BACKUP_DIR"] == f"{debian.BACKUP_ROOT}/database"
     units = sorted(path.name for path in (PROJECT_ROOT / "deploy" / "systemd").iterdir())
     assert sorted(debian.UNITS) == units, "instalator musi instalować (i usuwać) dokładnie te jednostki, które są w deploy/systemd"
     declared = re.search(r"^UNITS=\(([^)]*)\)", (INSTALLER / "debian" / "lib" / "common.sh").read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
@@ -943,7 +947,7 @@ def test_nothing_an_uninstall_may_delete_can_be_given_as_a_media_folder() -> Non
     allowed = re.search(r"remove_tree\(\) \{.*?case \"\$path\" in\n\s*([^\n]*?)\) ;;", flows, re.DOTALL)
     assert allowed is not None, "remove_tree ma listę katalogów wypisaną z nazwy"
     names = re.findall(r"\$([A-Z_]+)", allowed.group(1))
-    assert sorted(names) == ["ACME_WEBROOT", "BACKUP_ROOT", "CONFIG_DIR", "LOG_DIR", "PREFIX", "STATE_DIR"]
+    assert sorted(names) == ["ACME_WEBROOT", "BACKUP_ROOT", "CACHE_DIR", "CONFIG_DIR", "LOG_DIR", "PREFIX", "STATE_DIR"]
     # Every `remove_tree X` in the script names one of them - never a path that was typed or computed.
     called = set(re.findall(r"^\s*remove_tree \"\$([A-Z_]+)\"$", flows, re.MULTILINE))
     assert called and called <= set(names)
@@ -997,7 +1001,7 @@ def test_a_library_removed_earlier_keeps_its_identifier_out_of_reach(tmp_path: P
 # -- the plan ---------------------------------------------------------------------------------
 
 MACHINE = {"lan_cidrs": ["192.168.1.20/24"], "lan_address": "192.168.1.20", "ssh_ports": ["22"], "ssh_client": "192.168.1.5",
-           "ufw_active": "0", "has_build": "1", "default_site_enabled": "1", "https_sites": [], "listeners": ["445/tcp"]}
+           "ufw_active": "0", "has_build": "1", "https_sites": [], "listeners": ["445/tcp"]}
 
 
 def _plan(access: dict, environment: dict | None = None, **sections: dict) -> tuple[dict, list[str], list[str]]:
@@ -1054,7 +1058,8 @@ def test_the_plan_of_the_two_small_shapes() -> None:
     assert _plan({"mode": "lan"}, {"lan_cidrs": []}, firewall={"lan_subnets": ["10.0.0.0/24"]})[1] == []
 
     local, problems, _w = _plan({"mode": "local"})
-    assert problems == [] and local["firewall"] == {"manage": False, "enable": False, "rules": [], "subnets": ["192.168.1.0/24"]}
+    assert problems == [] and local["firewall"] == {
+        "manage": False, "enable": False, "rules": [], "already": [], "subnets": ["192.168.1.0/24"]}
     assert local["config"]["require_https"] is True and "ufw" not in local["packages"]
     assert local["addresses"] == [{"kind": "local", "url": "http://localhost/"}]
 
@@ -1079,6 +1084,145 @@ def test_a_firewall_somebody_else_runs_is_left_to_them() -> None:
     # A ufw that is already on is somebody's ufw, the case the plan knew before.
     plan, _p, warnings = _plan({"mode": "lan"}, {"foreign_firewall": "nftables", "ufw_active": "1"})
     assert "plan.firewall_foreign_lan" not in warnings and plan["firewall"]["manage"] is True
+
+
+NFT_DOCKER = """table ip nat {
+	chain DOCKER {
+		iifname "docker0" counter packets 0 bytes 0 return
+		iifname != "docker0" tcp dport 8080 counter packets 0 bytes 0 dnat to 172.17.0.2:80
+	}
+
+	chain PREROUTING {
+		type nat hook prerouting priority dstnat; policy accept;
+		fib daddr type local counter packets 9 bytes 540 jump DOCKER
+	}
+}
+table ip raw {
+	chain PREROUTING {
+		type filter hook prerouting priority raw; policy accept;
+		iifname != "docker0" ip daddr 172.17.0.2 counter packets 0 bytes 0 drop
+	}
+}
+table ip filter {
+	chain DOCKER-USER {
+		counter packets 0 bytes 0 return
+	}
+
+	chain FORWARD {
+		type filter hook forward priority filter; policy drop;
+		counter packets 0 bytes 0 jump DOCKER-USER
+	}
+}"""
+NFT_LIBVIRT = """table ip filter {
+	chain LIBVIRT_INP {
+		iifname "virbr0" udp dport 53 counter packets 0 bytes 0 accept
+	}
+
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		counter packets 90 bytes 7000 jump LIBVIRT_INP
+	}
+
+	chain LIBVIRT_FWI {
+		oifname "virbr0" counter packets 0 bytes 0 reject
+	}
+}"""
+NFT_IPTABLES_FAIL2BAN = """table ip filter {
+	chain f2b-sshd {
+		ip saddr 198.51.100.9 counter packets 1 bytes 60 reject
+		counter packets 5 bytes 300 return
+	}
+
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		tcp dport 22 counter packets 6 bytes 360 jump f2b-sshd
+	}
+}"""
+NFT_UFW_SWITCHED_OFF = """table ip filter {
+	chain ufw-reject-input {
+		counter packets 0 bytes 0 reject
+	}
+
+	chain ufw-after-input {
+		udp dport 137 counter packets 0 bytes 0 jump ufw-skip-to-policy-input
+	}
+
+	chain ufw-skip-to-policy-input {
+		counter packets 0 bytes 0 drop
+	}
+
+	chain INPUT {
+		type filter hook input priority filter; policy accept;
+		counter packets 0 bytes 0 jump ufw-after-input
+		counter packets 0 bytes 0 jump ufw-reject-input
+	}
+}"""
+NFT_OWN_BY_JUMP = """table inet home {
+	set trusted {
+		type ipv4_addr
+		elements = { 192.168.1.5,
+			     192.168.1.6 }
+	}
+
+	chain incoming {
+		ip saddr @trusted accept
+		log prefix "accept me not" counter packets 0 bytes 0
+		counter packets 0 bytes 0 drop
+	}
+
+	chain input {
+		type filter hook input priority filter; policy accept;
+		ct state established,related accept
+		jump incoming
+	}
+}"""
+
+
+def test_only_chains_that_keep_somebody_out_are_a_firewall() -> None:
+    for ruleset, filters in ((NFT_DOCKER, False), (NFT_LIBVIRT, False), (NFT_IPTABLES_FAIL2BAN, False), (NFT_STOCK, False), (NFT_FAIL2BAN, False),
+                             (NFT_UFW_SWITCHED_OFF, False),
+                             ("", False), (NFT_OWN_RULES, True), (NFT_OWN_BY_JUMP, True), (NFT_DOCKER + "\n" + NFT_OWN_RULES, True)):
+        assert debian.filters_input(ruleset) is filters, ruleset
+    assert debian.has_docker(NFT_DOCKER) and not debian.has_docker(NFT_LIBVIRT)
+    docker, _p, warnings = _plan({"mode": "lan"}, {"docker": "1"})
+    assert "plan.docker" in warnings and docker["firewall"]["enable"] is True
+    assert "plan.docker" not in _plan({"mode": "local"}, {"docker": "1"})[2]
+
+
+@pytest.mark.parametrize(("line", "opens"), [
+    ("443/tcp                    ALLOW       Anywhere", True),
+    ("443                        ALLOW IN    Anywhere", True),
+    ("80,443/tcp                 ALLOW       Anywhere                   # www", True),
+    ("443:445/tcp                ALLOW       Anywhere", True),
+    ("Nginx Full                 ALLOW       Anywhere", True),
+    ("Apache Secure (v6)         ALLOW       Anywhere (v6)", True),
+    ("443/tcp on eth0            LIMIT       Anywhere", True),
+    ("192.168.1.20 443/tcp       ALLOW       Anywhere", True),
+    ("Anywhere                   ALLOW       Anywhere", True),
+    ("443/tcp                    ALLOW       203.0.113.10", False),
+    ("443/udp                    ALLOW       Anywhere", False),
+    ("443/tcp                    DENY        Anywhere", False),
+    ("443/tcp                    ALLOW OUT   Anywhere", False),
+    ("8443,9000:9100/tcp         ALLOW       Anywhere", False),
+    ("Anywhere                   ALLOW       192.168.1.0/24", False),
+    ("Apache                     ALLOW       Anywhere", False),
+])
+def test_a_rule_that_lets_anybody_reach_443_is_seen_however_it_is_written(line: str, opens: bool) -> None:
+    assert debian.ufw_opens_https(f"Status: active\n\nTo                         Action      From\n--                         ------      ----\n{line}\n") is opens
+
+
+def test_a_rule_the_owner_made_is_neither_added_nor_recorded_as_ours() -> None:
+    added = ("Added user rules (see 'ufw status' for running firewall):\nufw allow 80/tcp\nufw limit 22/tcp comment 'my own'\n"
+             "ufw allow 443/tcp comment 'tryhackx-media'\n")
+    assert debian.other_ufw_rules(added) == ["allow 80/tcp", "limit 22/tcp"]
+    plan, _p, _w = _plan({"mode": "direct", "host_name": "media.example.org", "acme_agree_tos": True},
+                         {"ufw_active": "1", "ufw_rules": ["allow 80/tcp", "limit 22/tcp"]})
+    assert plan["firewall"]["rules"] == ["allow 443/tcp comment tryhackx-media"] and plan["firewall"]["already"] == ["allow 80/tcp"]
+    # ufw prints the protocol last, whichever way the rule was typed (0.36.2 on Debian 13).
+    printed = "ufw allow from 203.0.113.10 to any port 443 proto tcp\nufw allow from 203.0.113.9 to any port 443 proto tcp comment 'tryhackx-media'\n"
+    assert debian.other_ufw_rules(printed) == ["allow from 203.0.113.10 to any port 443 proto tcp"]
+    behind, _p, _w = _plan(VPS_ACCESS, {"ufw_active": "1", "ufw_rules": debian.other_ufw_rules(printed)})
+    assert behind["firewall"]["rules"] == [] and behind["firewall"]["already"] == ["allow proto tcp from 203.0.113.10 to any port 443"]
 
 
 def test_switching_ufw_on_names_what_it_closes_in_every_shape() -> None:
@@ -1858,7 +2002,7 @@ def test_the_installation_leaves_marked_files_a_private_configuration_and_a_reco
     assert state["access"]["mode"] == "vps" and state["access"]["vps_addresses"] == ["203.0.113.10"]
     assert state["access"]["certificate_file"] == debian.ORIGIN_CERT and state["bundle_dir"] == debian.BUNDLE_DIR
     assert state["database"] == {"name": "media_server", "user": "media_server", "ddl_user": "media_server_ddl", "created_by_installer": True}
-    assert state["firewall"] == {"managed": True, "enabled_by_installer": True, "rules": [
+    assert state["firewall"] == {"managed": True, "manage": True, "enabled_by_installer": True, "trust_lan": True, "lan_subnets": [], "extra_ports": [], "rules": [
         "allow from 192.168.1.0/24 comment tryhackx-media-reach", "allow proto tcp from 203.0.113.10 to any port 443 comment tryhackx-media"]}
     assert state["apache"] == {"sites": [debian.HTTPS_SITE], "disabled_sites": []}
     assert {f"{debian.SYSTEMD_DIR}/{unit}" for unit in debian.UNITS} <= set(state["files"])
@@ -1937,7 +2081,7 @@ def test_a_change_of_access_that_apache_refuses_is_undone_everywhere(lifecycle: 
     closed = next(i for i, line in enumerate(commands) if line == "ufw delete allow 443/tcp comment tryhackx-media")
     restored = next(i for i, line in enumerate(commands) if line == "ufw allow proto tcp from 203.0.113.10 to any port 443 comment tryhackx-media"
                     and i > opened)
-    assert opened < closed < restored, "zapora wraca do reguł poprzedniego kształtu"
+    assert opened < restored < closed, "zapora wraca do reguł poprzedniego kształtu, a nowe znikają dopiero potem"
     assert not [line for line in commands if line.startswith(("systemctl reload apache2", "systemctl restart apache2"))], \
         "Apache nie jest przeładowywany z odrzuconą konfiguracją"
 
@@ -1978,6 +2122,7 @@ def test_an_update_copies_the_database_first_and_brings_the_generated_files_alon
     out = result.stdout
     # The copy comes before the release, which is what migrates.
     assert out.index("Kopia bazy przed migracjami") < out.index("Wydanie programu")
+    assert "--no-backup" in next(line for line in lifecycle["update_commands"] if line.startswith("release-debian.sh")), "jedna kopia wystarczy"
     assert [name for name in lifecycle["backups_after_update"] if name.startswith("media_server-")], lifecycle["backups_after_update"]
     # The same package: the sites and the VPS bundle come out the same, and nothing is reloaded for them.
     assert "Strony Apache bez zmian" in out and "To, co działa na VPS-ie, się nie zmieniło" in out
@@ -2172,6 +2317,412 @@ def test_without_a_certificate_nothing_is_left_half_enabled(tmp_path: Path) -> N
     assert third.returncode == 1 and "Serwer jest już zainstalowany" in _said(third)
 
 
+RUNNING = {"THX_STUB_ACTIVE": "apache2 mariadb tryhackx-media-transfer", "TRYHACKX_ADMIN_PASSWORD": PASSWORD}
+
+
+def _change(machine: Machine, topic: str, text: str, **env: str) -> subprocess.CompletedProcess[str]:
+    """``--zmien TOPIC`` (or ``--odnow``, ``--odinstaluj``) with an answers file, on a machine whose service runs."""
+    machine.forget_commands()
+    arguments = [topic] if topic.startswith("--") else ["--zmien", topic]
+    return machine.install(*arguments, "--answers", _answers(machine, "change.toml", text), env={**RUNNING, **env})
+
+
+def _changed(machine: Machine) -> list[str]:
+    """What the last run did to the machine; asking the catalogue for its folders changes nothing."""
+    return [line for line in machine.mutations() if not line.endswith("roots list")]
+
+
+def _enabled(machine: Machine) -> list[str]:
+    return sorted(path.stem for path in machine.path("/etc/apache2/sites-enabled").iterdir())
+
+
+def _state(machine: Machine) -> dict:
+    return json.loads(machine.read(debian.STATE_FILE))
+
+
+ACCESS = 'flow = "access"\n\n[access]\n'
+
+
+def test_a_refused_certificate_leaves_the_firewall_off_and_the_next_shape_answers_itself(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    assert _install(machine, "C").returncode == 0
+    before = _state(machine)
+    assert _enabled(machine) == [debian.HTTP_SITE] and before["apache"]["disabled_sites"] == ["000-default"]
+
+    public = ACCESS + 'mode = "direct"\nhost_name = "media.example.org"\nacme_agree_tos = true\n'
+    refused = _change(machine, "dostep", public, THX_STUB_CERTBOT="1")
+    assert refused.returncode == 1 and "Let's Encrypt nie wydał certyfikatu" in _said(refused)
+    firewall = [line for line in machine.commands if line.startswith("ufw ") and line != "ufw status"]
+    enabled, disabled = firewall.index("ufw --force enable"), firewall.index("ufw disable")
+    assert enabled < disabled, "zapora włączona w tym przebiegu gaśnie przy cofaniu"
+    assert not [line for line in firewall[:disabled] if line.startswith("ufw delete")], "reguła SSH nie znika przy włączonej zaporze"
+    after = _state(machine)
+    assert after["firewall"] == {"rules": [], **before["firewall"]} and after["access"] == before["access"]
+    assert _enabled(machine) == [debian.HTTP_SITE]
+
+    # C -> D -> D: Debian's default page is read first, so it stays off every time, not every other time.
+    for _again in range(2):
+        changed = _change(machine, "dostep", ACCESS + 'mode = "lan"\n')
+        assert changed.returncode == 0, _said(changed)
+        assert _enabled(machine) == [debian.HTTP_SITE] and _state(machine)["apache"]["disabled_sites"] == ["000-default"]
+        assert "Strona odpowiada: http://127.0.0.1/" in changed.stdout
+    foreign = _change(machine, "dostep", ACCESS + 'mode = "lan"\n', THX_STUB_FOREIGN_PAGE="1")
+    assert foreign.returncode == 0 and "odpowiada inna strona, nie serwer multimediów" in foreign.stdout
+
+    removed = _change(machine, "--odinstaluj", 'flow = "uninstall"\n', THX_STUB_FREE_MB="900")
+    assert removed.returncode == 0, "mało miejsca nie zatrzymuje odinstalowania: " + _said(removed)
+    assert _enabled(machine) == ["000-default"]
+
+
+@pytest.mark.parametrize("shape", ["C", "D"])
+def test_the_first_installation_answers_itself_on_a_machine_without_apache(tmp_path: Path, shape: str) -> None:
+    """Seen on a clean Debian 13: the default site comes with the package, after the plan was made."""
+    machine = Machine(tmp_path)
+    for folder in ("sites-enabled", "sites-available"):
+        machine.path(f"/etc/apache2/{folder}/000-default.conf").unlink()
+    result = _install(machine, shape, env={"THX_STUB_FRESH": "1"})
+    assert result.returncode == 0, _said(result)
+    assert _enabled(machine) == [debian.HTTP_SITE] and _state(machine)["apache"]["disabled_sites"] == ["000-default"]
+
+
+def test_a_change_of_access_never_leaves_ssh_without_its_rule(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    for folder in ("sites-enabled", "sites-available"):
+        machine.path(f"/etc/apache2/{folder}/inna-ssl.conf").write_text("<VirtualHost *:443>\n</VirtualHost>\n", encoding="utf-8")
+    private = 'mode = "vps"\nhost_name = "media.example.org"\nvps_addresses = ["203.0.113.10"]\nhome_address = "%s"\n'
+    install = ('flow = "install"\n\n[access]\n' + private % "198.51.100.7" + 'disable_existing_https = true\n\n[[folders]]\n'
+               'path = "/srv/media/muzyka"\nkind = "music"\n\n[admin]\nusername = "jan"\n\n[firewall]\ntrust_lan = false\n')
+    first = machine.install("--answers", _answers(machine, "install.toml", install), env={"TRYHACKX_ADMIN_PASSWORD": PASSWORD})
+    assert first.returncode == 0, _said(first)
+    assert _enabled(machine) == ["000-default", debian.HTTPS_SITE]
+    reach = [rule for rule in _state(machine)["firewall"]["rules"] if "tryhackx-media-reach" in rule]
+    assert reach, "sieć domowa ma regułę dla SSH"
+
+    # Another home address, the rest as it was: the other site on 443 stays off and nothing is taken out of the firewall.
+    active = {"THX_STUB_UFW": "active"}
+    moved = _change(machine, "dostep", ACCESS + private % "198.51.100.8" + "\n[firewall]\ntrust_lan = false\n", **active)
+    assert moved.returncode == 0, _said(moved)
+    assert _enabled(machine) == ["000-default", debian.HTTPS_SITE] and _state(machine)["apache"]["disabled_sites"] == ["inna-ssl"]
+    assert not [line for line in machine.commands if line.startswith("ufw delete")]
+
+    # Public now: the new rules are there before the ones for the VPS go.
+    public = ACCESS + 'mode = "direct"\nhost_name = "media.example.org"\ncertificate = "selfsigned"\n'
+    opened = _change(machine, "dostep", public, **active)
+    assert opened.returncode == 0, _said(opened)
+    firewall = [line for line in machine.commands if line.startswith("ufw ") and line != "ufw status"]
+    added = [index for index, line in enumerate(firewall) if line.startswith("ufw allow")]
+    dropped = [index for index, line in enumerate(firewall) if line.startswith("ufw delete")]
+    assert added and dropped and max(added) < min(dropped), firewall
+    assert "ufw allow 22/tcp comment tryhackx-media-reach" in firewall and "ufw disable" not in firewall
+    assert _state(machine)["firewall"]["rules"] == ["allow 22/tcp comment tryhackx-media-reach", "allow 80/tcp comment tryhackx-media",
+                                                    "allow 443/tcp comment tryhackx-media"]
+
+
+def test_a_change_is_stopped_only_by_what_it_needs(tmp_path: Path) -> None:
+    """A clone without a built interface, a port another program holds, a disk that is not plugged in, little space."""
+    machine = Machine(tmp_path)
+    assert _install(machine, "P").returncode == 0
+    shutil.rmtree(machine.path("/srv/media/muzyka"))
+    machine.path("/root/.ssh").mkdir(parents=True)
+    machine.path("/root/.ssh/id_ed25519").write_text("stand-in\n", encoding="ascii")
+    ssh = ('[vps]\nrun = "ssh"\nssh_identity_file = "/root/.ssh/id_ed25519"\n'
+           'ssh_host_fingerprint = "SHA256:StandInFingerprintOfTheVpsForTestsOnly00000"\n')
+    trouble = {"TRYHACKX_SOURCE_LAYOUT": "clone", "THX_STUB_UFW": "active", "THX_STUB_UNAVAILABLE": "muzyka", "THX_STUB_FREE_MB": "900"}
+    away = "folder /srv/media/muzyka jest teraz niedostępny"
+    folders = ('flow = "folders"\n\n[[folders]]\npath = "/srv/media/muzyka"\nkind = "music"\n\n'
+               '[[folders]]\npath = "/srv/media/seriale"\nkind = "movies"\n')
+    access = ('flow = "access"\n\n[access]\nmode = "vps"\nhost_name = "media.example.org"\nvps_addresses = ["203.0.113.10"]\n'
+              'home_address = "198.51.100.9"\n')
+    for topic, text, port80 in (
+        ("admin", 'flow = "admin"\n\n[admin]\nusername = "ola"\n', "nginx"),
+        ("foldery", folders, "nginx"),
+        ("vps", 'flow = "vps"\n\n' + ssh, "nginx"),
+        ("--odnow", 'flow = "rotate"\n\n' + ssh, "nginx"),
+        ("dostep", access, ""),
+    ):
+        result = _change(machine, topic, text, **trouble, THX_STUB_PORT80=port80)
+        assert result.returncode == 0, f"{topic}: {_said(result)}"
+        assert result.stdout.split("Ostrzeżenia z tego przebiegu", 1)[1].count(away) == 1, topic
+        if topic == "foldery":
+            sync = machine.commands[machine.position("roots sync")]
+            assert "--kind seriale=movies" in sync and "muzyka" not in sync, "jeden brakujący folder odrzuciłby całe polecenie"
+    roots = tomllib.loads(machine.read(debian.CONFIG))["roots"]
+    assert roots == {"muzyka": {"path": "/srv/media/muzyka"}, "seriale": {"path": "/srv/media/seriale"}}
+    status = machine.install("--status", env={**RUNNING, **trouble})
+    assert "muzyka: /srv/media/muzyka  [Muzyka]  niedostępny" in status.stdout
+    assert "seriale: /srv/media/seriale  [Filmy]\n" in status.stdout
+
+    # A new folder still has to be there, and an update still needs its space.
+    missing = _change(machine, "foldery", folders.replace("seriale", "nie-ma"), **trouble)
+    assert missing.returncode == 2 and "folder /srv/media/nie-ma nie istnieje" in missing.stdout and away not in missing.stdout.split("[x]", 1)[1]
+    update = _change(machine, "aktualizacja", 'flow = "update"\n', **trouble)
+    assert update.returncode == 2 and "tylko 900 MB wolne" in update.stdout and _changed(machine) == []
+
+
+def test_only_a_folder_that_is_not_there_is_forgiven(tmp_path: Path) -> None:
+    """One the service may not read, or an answer that is no list, still stops the change."""
+    machine = Machine(tmp_path)
+    (machine.root / "srv/media/muzyka/utwor.flac").unlink()
+    machine.path("/srv/media/muzyka").rmdir()
+    script = machine.base / "away.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        "THX_INSTALLER=" + (PROJECT_ROOT / "installer").as_posix().join("''") + "\n"
+        "SYS=" + machine.root.as_posix().join("''") + "\ndeclare -A A=()\n"
+        'for library in common steps; do source "$THX_INSTALLER/debian/lib/$library.sh"; done\n'
+        "A[folders.count]=2; A[folders.0.id]=muzyka; A[folders.0.path]=/srv/media/muzyka; A[folders.1.id]=filmy; A[folders.1.path]=/srv/media/filmy\n"
+        'while IFS= read -r answer; do if only_away_folders "$answer"; then echo yes; else echo no; fi; done\n',
+        encoding="utf-8", newline="\n",
+    )
+    answers_ = ['{"status":"not_ready","unavailable_roots":["muzyka"]}', '{"status":"not_ready","unavailable_roots":["filmy"]}',
+                '{"status":"not_ready","unavailable_roots":["muzyka", "filmy"]}', '{"status":"not_ready","unavailable_roots":[]}', "Bad gateway", ""]
+    result = machine.script(script, stdin="\n".join(answers_) + "\n")
+    assert result.stdout.split() == ["yes", "no", "no", "no", "no", "no"], _said(result)
+
+
+def test_an_older_package_is_refused_and_the_question_names_both_versions(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    assert _install(machine, "C").returncode == 0
+    recorded, state = machine.path(debian.STATE_FILE), _state(machine)
+    here = state["product_version"]
+    recorded.write_text(json.dumps({**state, "product_version": "9.9.9"}), encoding="utf-8")
+    refused = _change(machine, "aktualizacja", 'flow = "update"\n')
+    assert refused.returncode == 2 and f"Ta paczka jest starsza ({here}) niż zainstalowany serwer (9.9.9)" in refused.stdout
+    assert "release-debian.sh --rollback" in refused.stdout and _changed(machine) == []
+
+    recorded.write_text(json.dumps({**state, "product_version": "0.9.0"}), encoding="utf-8")
+    asked = machine.install("--zmien", "aktualizacja", env={**RUNNING, "TRYHACKX_UI": "plain"}, stdin="n\n")
+    assert asked.returncode == 1 and f"Zainstalowana wersja: 0.9.0. Wersja w tej paczce: {here}." in asked.stdout
+    # The release that runs is asked first: the record misses an update made with release-debian.sh alone.
+    machine.path(debian.PREFIX + "/current/pyproject.toml").write_text('[project]\nversion = "9.9.9"\n', encoding="utf-8")
+    assert _change(machine, "aktualizacja", 'flow = "update"\n').returncode == 2
+
+
+def test_a_dropped_connection_undoes_a_half_made_change(tmp_path: Path) -> None:
+    """HUP while certbot works: bash ends with the code of the last command, and nothing was undone."""
+    machine = Machine(tmp_path)
+    assert _install(machine, "P").returncode == 0
+    before, state = machine.digest(), _state(machine)
+    public = ACCESS + 'mode = "direct"\nhost_name = "media.example.org"\nacme_agree_tos = true\n'
+    dropped = _change(machine, "dostep", public, THX_STUB_CERTBOT_SIGNAL="HUP", THX_STUB_UFW="active")
+    assert dropped.returncode == 129, _said(dropped)
+    after = machine.digest()
+    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+    kept = ("var/log/", "var/backups/", "etc/tryhackx-media-server/config.backup-", "etc/tryhackx-media-server/installer.json")
+    assert not {name for name in changed if not name.startswith(kept)}
+    now = _state(machine)
+    assert {key: now[key] for key in ("access", "apache")} == {key: state[key] for key in ("access", "apache")}
+    assert now["firewall"] == state["firewall"]
+    log = "".join(path.read_text(encoding="utf-8") for path in machine.path("/var/log").glob("tryhackx-media-setup-*.log"))
+    assert "Przywracam poprzednią konfigurację dostępu" in log
+
+
+def test_an_answers_file_changes_only_what_it_says(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    install = ('flow = "install"\n\n[access]\nmode = "lan"\n\n[[folders]]\npath = "/srv/media/muzyka"\nkind = "music"\n\n'
+               '[admin]\nusername = "jan"\n\n[firewall]\nmanage = false\n')
+    first = machine.install("--answers", _answers(machine, "install.toml", install), env={"TRYHACKX_ADMIN_PASSWORD": PASSWORD})
+    assert first.returncode == 0, _said(first)
+    # The running service holds 8765; the next free port is no answer to a question nobody asked.
+    busy = {"THX_STUB_BUSY": "8765"}
+    changed = _change(machine, "dostep", ACCESS + 'mode = "direct"\nhost_name = "media.example.org"\ncertificate = "selfsigned"\n', **busy)
+    assert changed.returncode == 0, _said(changed)
+    assert not [line for line in machine.commands if line.startswith("ufw ") and line not in ("ufw status", "ufw show added")]
+    assert "http://127.0.0.1:8765/" in machine.read(f"{debian.SITES_AVAILABLE}/{debian.HTTPS_SITE}.conf")
+    assert _state(machine)["firewall"]["manage"] is False
+
+    folders = 'flow = "folders"\n\n[[folders]]\npath = "/srv/media/filmy"\nkind = "movies"\n\n[options]\nservice_port = %s\n'
+    same = _change(machine, "foldery", folders % 8765, **busy)
+    assert same.returncode == 0 and "http://127.0.0.1:8765/health/ready" in same.stdout
+    other = _change(machine, "foldery", folders % 9000, **busy)
+    assert other.returncode == 2 and "port usługi jest ustalony przy instalacji (8765)" in other.stdout and _changed(machine) == []
+
+
+def test_enter_through_a_change_keeps_what_was_set(tmp_path: Path) -> None:
+    """Another domain, and Enter for the rest: an extra port, a refused fail2ban and a refused firewall stay as they were."""
+    machine = Machine(tmp_path)
+    install = ('flow = "install"\n\n[access]\n%s\n[[folders]]\npath = "/srv/media/muzyka"\nkind = "music"\n\n[admin]\nusername = "jan"\n\n%s')
+    public = install % ('mode = "direct"\nhost_name = "media.example.org"\nacme_agree_tos = true\n',
+                        '[firewall]\nextra_ports = ["8080/tcp"]\n\n[options]\nfail2ban = false\n')
+    assert machine.install("--answers", _answers(machine, "install.toml", public), env={"TRYHACKX_ADMIN_PASSWORD": PASSWORD}).returncode == 0
+    keys = "\n".join(["", "film.example.org", "", "", "", "", "", ""]) + "\n"
+    machine.forget_commands()
+    changed = machine.install("--zmien", "dostep", env={**RUNNING, "TRYHACKX_UI": "plain", "THX_STUB_UFW": "active"}, stdin=keys)
+    assert changed.returncode == 0, _said(changed)
+    state = _state(machine)
+    assert state["access"]["host_name"] == "film.example.org" and state["fail2ban"] == {"installed": False}
+    assert state["firewall"]["extra_ports"] == ["8080/tcp"] and "allow 8080/tcp comment tryhackx-media" in state["firewall"]["rules"]
+    assert not [line for line in machine.commands if line.startswith("ufw delete")]
+    # A record from before the ports were kept in it: read off the rules.
+    old = {**state, "firewall": {key: state["firewall"][key] for key in ("managed", "enabled_by_installer", "rules")}}
+    machine.path(debian.STATE_FILE).write_text(json.dumps(old), encoding="utf-8")
+    again = machine.install("--zmien", "dostep", env={**RUNNING, "TRYHACKX_UI": "plain", "THX_STUB_UFW": "active"}, stdin=keys)
+    assert again.returncode == 0 and _state(machine)["firewall"]["extra_ports"] == ["8080/tcp"], _said(again)
+
+    private = Machine(tmp_path / "private")
+    vps = install % ('mode = "vps"\nhost_name = "media.example.org"\nvps_addresses = ["203.0.113.10"]\nhome_address = "198.51.100.7"\nallow_lan = true\n',
+                     "[firewall]\nmanage = false\n")
+    assert private.install("--answers", _answers(private, "install.toml", vps), env={"TRYHACKX_ADMIN_PASSWORD": PASSWORD}).returncode == 0
+    private.forget_commands()
+    keys = "\n".join(["", "", "", "198.51.100.8", "", "", "", "", "", ""]) + "\n"
+    moved = private.install("--zmien", "dostep", env={**RUNNING, "TRYHACKX_UI": "plain"}, stdin=keys)
+    assert moved.returncode == 0, _said(moved)
+    state = _state(private)
+    assert state["access"]["home_address"] == "198.51.100.8" and state["access"]["allow_lan"] is True and state["firewall"]["manage"] is False
+    assert "ufw --force enable" not in private.commands
+
+
+def test_the_owners_firewall_rules_survive_an_uninstall(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    own = {"THX_STUB_UFW": "active", "THX_STUB_UFW_ADDED": "ufw allow 80/tcp"}
+    installed = _install(machine, "S", env=own)
+    assert installed.returncode == 0 and "ufw allow 80/tcp - taką regułę dodał już ktoś wcześniej" in installed.stdout
+    assert "ufw allow 443/tcp comment tryhackx-media" in machine.commands and "ufw allow 80/tcp comment tryhackx-media" not in machine.commands
+    removed = _change(machine, "--odinstaluj", 'flow = "uninstall"\n', **own)
+    assert removed.returncode == 0, _said(removed)
+    assert [line for line in machine.commands if line.startswith("ufw delete")] == ["ufw delete allow 443/tcp comment tryhackx-media"]
+
+
+def test_ssh_stays_open_on_every_port_it_answers_on(tmp_path: Path) -> None:
+    """`sshd -T` reads the file; the sshd that runs may still hold the port the file had before."""
+    machine = Machine(tmp_path)
+    result = _install(machine, "S", "--dry-run", password=False, env={"THX_STUB_SSH_PORT": "22", "THX_STUB_SSHD_LISTENS": "2222",
+                                                                      "SSH_CONNECTION": "198.51.100.4 50000 203.0.113.80 2200"})
+    for port in (22, 2200, 2222):
+        assert f"(dry-run) ufw allow {port}/tcp comment tryhackx-media-reach" in result.stdout, port
+
+
+def test_open_internal_routes_are_an_error_not_a_remark(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    result = _install(machine, "C", env={"THX_STUB_HTTP_INTERNAL": "200"})
+    assert result.returncode == 1 and "Gotowe. Serwer jest zainstalowany." not in result.stdout
+    assert "sprawdzenie wykazało błąd" in result.stdout and "odpowiada 200 zamiast 403" in result.stdout
+    assert _state(machine)["install_completed"] is True
+
+
+FOLDERS = 'flow = "folders"\n\n[[folders]]\npath = "/srv/media/muzyka"\nkind = "music"\n\n[[folders]]\npath = "/srv/media/seriale"\nkind = "movies"\n'
+
+
+def test_folders_the_service_does_not_accept_are_taken_back(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    assert _install(machine, "C").returncode == 0
+    before = machine.read(debian.CONFIG)
+    # The service cannot read the new folder; a disk that is not there would be another matter.
+    failed = _change(machine, "foldery", FOLDERS, THX_STUB_UNAVAILABLE="seriale", TRYHACKX_SERVICE_WAIT="0")
+    assert failed.returncode == 1 and "Przywracam poprzednią listę folderów" in failed.stdout
+    assert machine.read(debian.CONFIG) == before
+    assert machine.commands.count("systemctl restart tryhackx-media-transfer.service") == 2
+    assert not [line for line in machine.commands if "roots sync" in line]
+
+
+def test_a_file_edited_by_hand_survives_an_update(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    assert _install(machine, "S").returncode == 0
+    jail, site = machine.path(debian.FAIL2BAN_JAIL), machine.path(f"{debian.SITES_AVAILABLE}/{debian.HTTP_SITE}.conf")
+    jail.write_text(jail.read_text(encoding="utf-8") + "ignoreip = 198.51.100.4\n", encoding="utf-8", newline="\n")
+    kept = _change(machine, "aktualizacja", 'flow = "update"\n', THX_STUB_UFW="active")
+    assert kept.returncode == 0, _said(kept)
+    assert "ignoreip = 198.51.100.4" in jail.read_text(encoding="utf-8") and "zmieniono ręcznie, więc zostaje" in kept.stdout
+    assert "ignoreip = 198" not in jail.with_name(jail.name + ".new").read_text(encoding="utf-8")
+    assert "systemctl reload fail2ban" not in machine.commands
+
+    # A file nobody edited follows the new version: as if the last one had written another line.
+    old = site.read_text(encoding="utf-8").replace("ServerName", "# starsza wersja\n    ServerName", 1)
+    site.write_text(old, encoding="utf-8", newline="\n")
+    recorded = _state(machine)
+    entry = next(item for item in recorded["sums"] if item["path"].endswith(site.name))
+    entry["sum"] = hashlib.sha256(site.read_bytes()).hexdigest()
+    machine.path(debian.STATE_FILE).write_text(json.dumps(recorded), encoding="utf-8")
+    followed = _change(machine, "aktualizacja", 'flow = "update"\n', THX_STUB_UFW="active")
+    assert followed.returncode == 0 and "starsza wersja" not in site.read_text(encoding="utf-8"), _said(followed)
+
+
+def test_a_change_finishes_an_installation_that_stopped(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    assert _install(machine, "S", env={"THX_STUB_CERTBOT": "1"}).returncode == 1
+    alone = _change(machine, "dostep", ACCESS + 'mode = "lan"\n')
+    assert alone.returncode == 1 and "Instalacja nie doszła do końca" in _said(alone) and _changed(machine) == []
+    keys = "\n".join(["3", "", "1", "/srv/media/muzyka", "", "", "jan", "", PASSWORD, PASSWORD, "", ""]) + "\n"
+    machine.forget_commands()
+    finished = machine.install("--zmien", "dostep", env={**RUNNING, "TRYHACKX_UI": "plain"}, stdin=keys)
+    assert finished.returncode == 0, _said(finished)
+    assert "najpierw ją dokończę" in finished.stdout and _state(machine)["install_completed"] is True
+    assert "systemctl enable --now tryhackx-media-maintenance.timer tryhackx-media-digest.timer" in machine.commands
+
+
+def test_an_uninstall_without_the_configuration_still_knows_the_database(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    drop = 'flow = "uninstall"\n\n[uninstall]\ndrop_database = true\nconfirm_database = "media_server"\n'
+    assert _install(machine, "C").returncode == 0
+    record = machine.read(debian.STATE_FILE)
+    machine.path(debian.CONFIG).unlink()
+    machine.path(debian.STATE_FILE).unlink()
+    unknown = _change(machine, "--odinstaluj", drop)
+    assert unknown.returncode == 1 and "nie wiadomo, jak nazywa się baza" in _said(unknown) and _changed(machine) == []
+    machine.path(debian.STATE_FILE).write_text(record, encoding="utf-8")
+    removed = _change(machine, "--odinstaluj", drop)
+    assert removed.returncode == 0, _said(removed)
+    assert "DROP DATABASE media_server; DROP USER media_server, media_server_ddl" in removed.stdout
+    assert not machine.path(debian.PREFIX).exists()
+
+
+def test_a_second_administrator_does_not_replace_the_first_in_the_record(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    assert _install(machine, "C").returncode == 0
+    assert _change(machine, "admin", 'flow = "admin"\n\n[admin]\nusername = "ola"\n').returncode == 0
+    assert _state(machine)["admin"] == "jan"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="dowiązania")
+def test_a_link_into_a_home_folder_is_seen_through(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    (machine.root / "home/jan/filmy").mkdir()
+    (machine.root / "mnt/dysk/filmy").mkdir(parents=True)
+    for name, target in (("dom", "home/jan/filmy"), ("dysk", "mnt/dysk/filmy"), ("drugi", "mnt/dysk/filmy")):
+        (machine.root / "srv/media" / name).symlink_to(machine.root / target)
+    sysroot = machine.root.as_posix()
+    assert debian.linked_folder_problems(["/srv/media/dysk"], sysroot) == []
+    assert debian.linked_folder_problems(["/srv/media/dom"], sysroot) == [answers.problem("folder.link", "/srv/media/dom", "/home/jan/filmy")]
+    assert [entry["code"] for entry in debian.linked_folder_problems(["/srv/media/dysk", "/srv/media/drugi"], sysroot)] == ["folder.duplicate"]
+    text = 'flow = "install"\n\n[access]\nmode = "local"\n\n[[folders]]\npath = "/srv/media/dom"\nkind = "movies"\n\n[admin]\nusername = "jan"\n'
+    refused = machine.install("--answers", _answers(machine, "link.toml", text), env={"TRYHACKX_ADMIN_PASSWORD": PASSWORD})
+    assert refused.returncode == 2 and "to dowiązanie do /home/jan/filmy" in refused.stdout
+
+
+def test_the_configuration_is_replaced_whole_and_five_copies_stay(tmp_path: Path) -> None:
+    config = tmp_path / "config.local.toml"
+    config.write_text('[server]\nport = 8765\n[roots.a]\npath = "/srv/0"\n', encoding="utf-8")
+    if os.name != "nt":
+        config.chmod(0o640)
+    seen = config.stat().st_ino
+    for number in range(1, 8):
+        answer = helper_cli.run("config-roots", {"config": str(config), "project_root": str(PROJECT_ROOT), "roots": [{"id": "a", "path": f"/srv/{number}"}]})
+        assert answer["ok"] and answer["changed"], answer
+    copies = sorted(tmp_path.glob("config.backup-*.local.toml"))
+    assert len(copies) == 5 and not list(tmp_path.glob(".*.tmp"))
+    assert {re.search(r"/srv/(\d)", copy.read_text(encoding="utf-8"))[1] for copy in copies} == {"2", "3", "4", "5", "6"}
+    assert tomllib.loads(config.read_text(encoding="utf-8"))["roots"] == {"a": {"path": "/srv/7"}}
+    if os.name != "nt":
+        assert config.stat().st_mode & 0o777 == 0o640 and config.stat().st_ino != seen
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="test uruchomiony jako root")
+def test_a_run_without_root_leaves_no_lock_behind(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    lock = machine.path("/run/tryhackx-media-setup.lock")
+    refused = _install(machine, "C", env={"TRYHACKX_ASSUME_ROOT": "0"})
+    assert refused.returncode == 2 and "instalator trzeba uruchomić jako root" in refused.stdout
+    assert not lock.exists() and "flock" not in " ".join(machine.commands)
+
+    busy = _install(machine, "C", env={"THX_STUB_FLOCK": "1"})
+    assert busy.returncode == 1 and "Instalator już działa w innym oknie" in _said(busy) and machine.mutations() == []
+    lock.unlink()
+    lock.mkdir()
+    closed = _install(machine, "C")
+    assert closed.returncode == 1 and "Nie można założyć pliku blokady" in _said(closed)
+    assert "tryhackx-media-setup.lock" in _said(closed) and "common.sh" not in _said(closed)
+
+
 def test_an_answers_file_with_a_password_or_a_typo_stops_before_anything_is_looked_at(tmp_path: Path) -> None:
     machine = Machine(tmp_path)
     bad = _answers(machine, "bad.toml", 'flow = "install"\n\n[access]\nmode = "lan"\nhost = "x"\n\n[[folders]]\npath = "/home/jan/muzyka"\n'
@@ -2264,7 +2815,7 @@ def test_the_same_questions_are_asked_through_whiptail_when_it_is_there(tmp_path
     ]) + "\n", encoding="utf-8", newline="\n")
     # A firewall somebody already switched on (and a ufw that answers in the system's language).
     result = machine.install("--dry-run", "--lang", "en", env={
-        "TRYHACKX_UI": "whiptail", "THX_STUB_WHIPTAIL": replies.as_posix(), "THX_STUB_UFW": "active"})
+        "TRYHACKX_UI": "whiptail", "THX_STUB_WHIPTAIL": replies.as_posix(), "THX_STUB_UFW": "active", "THX_STUB_NFT_RULESET": NFT_DOCKER})
     assert result.returncode == 0, _said(result)
     assert replies.read_text(encoding="utf-8") == "", "każda odpowiedź została zużyta przez swoje okno"
     dialogs = [line for line in machine.commands if line.startswith("whiptail ")]
@@ -2272,6 +2823,10 @@ def test_the_same_questions_are_asked_through_whiptail_when_it_is_there(tmp_path
     assert kinds == ["--msgbox", "--menu", "--inputbox", "--menu", "--inputbox", "--yesno", "--yesno", "--menu", "--inputbox", "--menu",
                      "--menu", "--inputbox", "--inputbox", "--passwordbox", "--passwordbox", "--yesno", "--yesno"]
     assert PASSWORD not in "\n".join(dialogs), "hasło nie jest argumentem żadnego okna"
+    # What the plan warns of stands at the top of the window that asks for consent (its text spans lines in the log).
+    calls = machine.log.read_text(encoding="utf-8")
+    consent = calls[calls.rindex("--title What will be done"):]
+    assert consent.index("- Docker runs on this computer") < consent.index("What will be done:") < consent.index("Access: S - ")
     assert "certbot certonly --webroot -w /var/www/tryhackx-media -d media.example.org" in result.stdout
     assert machine.mutations() == []
     # Asked for in English, everything a person reads is English: the windows and the transcript.

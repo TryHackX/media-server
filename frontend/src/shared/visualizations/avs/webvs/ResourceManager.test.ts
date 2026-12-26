@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { clock } from "../../../../../scripts/test-fakes.mjs";
 import { stub } from "../../../../../scripts/test-hooks.mjs";
 
 stub("virtual:avs-presets", {
@@ -36,4 +37,14 @@ test("a bitmap no pack has is drawn as a soft dot", () => {
   const dot = "/assets/avs/resources/0123456789/avsres_texer_circle_heavyblur_21x21.bmp";
   assert.equal(address("gone.bmp"), dot);
   assert.equal(address("toString"), dot);
+});
+
+test("a bitmap that never comes does not hold the preset for ever", async () => {
+  const manager = new ResourceManager(builtinPack);
+  let given = false;
+  manager.getImage("Raz sonic #1.bmp", () => { given = true; });
+  await clock.pass(10_000, 1000);
+  assert.equal(manager.ready, false);
+  await clock.pass(15_000, 1000);
+  assert.deepEqual([manager.ready, given], [true, false]);
 });

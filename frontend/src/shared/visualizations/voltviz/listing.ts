@@ -2,7 +2,6 @@ import extraCatalog from "virtual:voltviz-extra";
 import logoFiles from "virtual:voltviz-logos";
 
 import { t } from "../../i18n";
-import { storedIds } from "../preset-search";
 import type { PresetGroup } from "../types";
 import { voltvizCatalog, type VoltVizEntry } from "./catalog";
 import { halftoneVariants, type HalftoneVariant } from "./halftone";
@@ -14,28 +13,25 @@ import { halftoneVariants, type HalftoneVariant } from "./halftone";
  */
 
 export const HALFTONE = "halftonepulse";
-/** Visualizations that would not start on this browser, remembered (index.ts) and left out of the list. */
-export const FAILED_KEY = "media-visualizer-failed-voltviz";
 
 /** What the list needs of an entry: its names, its heading, what it is a choice of. */
 export type ListedEntry = Pick<VoltVizEntry, "id" | "name" | "webgpu" | "label" | "family" | "variantOf" | "group">;
 
 let webgpuCheck: Promise<boolean> | null = null;
 
-/** Whether the browser hands out a WebGPU adapter (asked once per page). */
+interface Gpu {
+  requestAdapter(): Promise<{ requestDevice(): Promise<{ destroy(): void }> } | null>;
+}
+
+/** Whether the browser really hands out a WebGPU device (asked once per page): after a driver failure it may have an adapter and no device. */
 export function webgpuAvailable(): Promise<boolean> {
   webgpuCheck ??= (async (): Promise<boolean> => {
-    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
-    if (!gpu) return false;
-    try {
-      const adapter = await Promise.race([
-        gpu.requestAdapter(),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3000))
-      ]);
-      return Boolean(adapter);
-    } catch {
-      return false;
-    }
+    const gpu = (navigator as Navigator & { gpu?: Gpu }).gpu;
+    const device = gpu?.requestAdapter().then((adapter) => adapter?.requestDevice()).then((made) => {
+      made?.destroy();
+      return Boolean(made);
+    }, () => false);
+    return await Promise.race([device ?? false, new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 3000))]);
   })();
   return webgpuCheck;
 }
@@ -84,16 +80,11 @@ export function voltvizGroups(ids: readonly string[], entries: ReadonlyMap<strin
   return groups;
 }
 
-/** For the panel's search: VoltViz's whole list as it shows it on this browser, what failed here left out. */
+/** For the panel's search: VoltViz's whole list as it shows it on this browser. */
 export async function voltvizSearchCatalog(): Promise<PresetGroup[]> {
   const webgpu = await webgpuAvailable();
   const { entries, ids } = voltvizListing<ListedEntry>([
     ...voltvizCatalog, ...halftoneVariants().map(halftoneListed), ...extraCatalog, ...logoFiles.map(logoListed)
   ], webgpu);
-  let stored: string | null = null;
-  try {
-    stored = localStorage.getItem(FAILED_KEY);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-  const failed = new Set(storedIds(stored));
-  return voltvizGroups(ids.filter((id) => !failed.has(id)), entries);
+  return voltvizGroups(ids, entries);
 }

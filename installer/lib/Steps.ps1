@@ -350,7 +350,8 @@ function Step-BuildFrontend {
     $folder = Join-Path $State.SourceRoot 'frontend'
     $nodeDir = Split-Path -Parent $node.Exe
     # NO_COLOR: the log window shows text, not the terminal colour codes Vite would add.
-    $environment = @{ npm_config_update_notifier = 'false'; npm_config_fund = 'false'; npm_config_audit = 'false'; NO_COLOR = '1' }
+    # MEDIA_BUILD_STRICT: a pack of which nothing is left stops the build.
+    $environment = @{ npm_config_update_notifier = 'false'; npm_config_fund = 'false'; npm_config_audit = 'false'; NO_COLOR = '1'; MEDIA_BUILD_STRICT = '1' }
     if (@($env:Path.Split(';') | Where-Object { $_.TrimEnd('\') -ieq $nodeDir.TrimEnd('\') }).Count -eq 0) { $environment['PATH'] = $nodeDir + ';' + $env:Path }
     Invoke-SetupCommand -File $node.Exe -Arguments @($node.Npm, 'ci', '--no-audit', '--no-fund') -WorkingDirectory $folder -Environment $environment -TimeoutSeconds 1800 | Out-Null
     Invoke-SetupCommand -File $node.Exe -Arguments @($node.Npm, 'run', 'build') -WorkingDirectory $folder -Environment $environment -TimeoutSeconds 3600 | Out-Null

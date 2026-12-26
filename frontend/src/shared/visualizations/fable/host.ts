@@ -100,11 +100,14 @@ export interface FableHost {
   shown(): string;
   /** The preset being fetched or compiled, not yet seen; "" when none. */
   pending(): string;
+  /** Nobody waits for that one any more; one already fading in stays. */
+  cancel(): void;
   /** Draws a frame of what is shown; false when there is nothing to draw yet (or any more). */
   render(time: number, width: number, height: number): boolean;
-  /** The presets that could not be fetched, compiled or drawn since this was last asked. */
+  /** The presets that could not be compiled or drawn since this was last asked, and those whose code did not come. */
   takeFailures(): string[];
-  /** The context is gone (the driver reset, too many contexts): nothing more can be drawn. */
+  takeMissed(): string[];
+  /** The graphics card was taken away: nothing more can be drawn, and that is no preset's failure. */
   lost(): boolean;
   /** Everything shown or prepared is let go; the canvas and its context stay for the next one. */
   clear(): void;
@@ -113,7 +116,6 @@ export interface FableHost {
 
 export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHost {
   const canvas = document.createElement("canvas");
-  canvas.className = "internal-stage__layer";
   const context = canvas.getContext("webgl2", {
     alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance", preserveDrawingBuffer: false
   });
@@ -145,12 +147,12 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
   let incoming: Slot | null = null;
   const spare: Post[] = [];
   const failures: string[] = [];
+  const missed: string[] = [];
   let older: Target | null = null;
   let newer: Target | null = null;
   let previous = 0;
   let gpuMs: number | null = null;
   let settledAt = 0;
-  let contextLost = false;
   let destroyed = false;
 
   // The picture: the listener's own, else the track's cover, else the painting.
@@ -263,11 +265,19 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
   };
 
   const fail = (slot: Slot, error: unknown): void => {
-    console.warn("Fable preset failed", slot.id, error);
-    failures.push(slot.id);
+    if (!gl.isContextLost()) {
+      console.warn("Fable preset failed", slot.id, error);
+      failures.push(slot.id);
+    }
     if (incoming === slot) incoming = null;
     if (current === slot) current = null;
     discard(slot);
+  };
+
+  const cancel = (): void => {
+    if (!incoming || incoming.fadeAt) return;
+    discard(incoming);
+    incoming = null;
   };
 
   /** The incoming preset takes the screen; the one under it goes. */
@@ -296,28 +306,15 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
     return true;
   };
 
-  canvas.addEventListener("webglcontextlost", (event) => {
-    event.preventDefault();
-    contextLost = true;
-  });
-
   return {
     canvas,
     picture,
     show(id: string): void {
       const found = fablePreset(id);
-      if (!found || destroyed || contextLost) {
-        failures.push(id);
-        return;
-      }
-      if (incoming) {
-        // A change cut short: what already fades in stays, what is still unseen goes.
-        if (incoming.fadeAt) settle(performance.now());
-        else {
-          discard(incoming);
-          incoming = null;
-        }
-      }
+      if (!found || destroyed || gl.isContextLost()) return;
+      // A change cut short: what already fades in stays, what is still unseen goes.
+      if (incoming?.fadeAt) settle(performance.now());
+      cancel();
       const post = spare.pop() ?? new Post(gl);
       post.reset();
       const slot: Slot = { id, entry: found.entry, instance: null, post, state: "loading", began: 0, frames: 0, fadeAt: 0 };
@@ -335,15 +332,20 @@ export function createFableHost(analyser: AnalyserNode, fadeMs: number): FableHo
           fail(slot, error);
         }
       }, (error: unknown) => {
-        if (incoming === slot) fail(slot, error);
+        if (incoming !== slot) return;
+        console.warn("Fable preset unavailable", slot.id, error);
+        missed.push(slot.id);
+        cancel();
       });
     },
     shown: () => (incoming?.fadeAt ? incoming.id : current?.id ?? ""),
     pending: () => (incoming && !incoming.fadeAt ? incoming.id : ""),
+    cancel,
     takeFailures: () => failures.splice(0),
-    lost: () => contextLost,
+    takeMissed: () => missed.splice(0),
+    lost: () => gl.isContextLost(),
     render(time: number, width: number, height: number): boolean {
-      if (destroyed || contextLost || !width || !height) return false;
+      if (destroyed || gl.isContextLost() || !width || !height) return false;
       let ratio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
       const pixels = width * height * ratio * ratio;
       if (pixels > MAX_PIXELS) ratio *= Math.sqrt(MAX_PIXELS / pixels);

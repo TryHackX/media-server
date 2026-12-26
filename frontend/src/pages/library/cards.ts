@@ -20,6 +20,7 @@ import { itemIconName, resolutionBadge } from "../../shared/library-labels";
 import { supportsThumbnail } from "../../shared/library-state";
 import { pulse } from "../../shared/motion";
 import { ratingPicker, starVisual } from "../../shared/rating";
+import type { SavedPlace } from "../../shared/saved-place";
 import { showToast } from "../../shared/toast";
 import type { ArchiveTransfer, LibraryDirectory, LibraryKind, MediaItem, UserCollection } from "../../shared/types";
 import type { Previews } from "./previews";
@@ -415,6 +416,32 @@ function listenForRatings(): void {
   });
 }
 
+const placeUpdaters = new WeakMap<Element, (place: SavedPlace) => void>();
+let placesListening = false;
+
+/** The line along the foot of a film's picture: how far this account got into it, also when it is watched on this page. */
+function placeLine(item: MediaItem): HTMLElement {
+  if (!placesListening) {
+    placesListening = true;
+    document.addEventListener("media:place-changed", (event) => {
+      const place = (event as CustomEvent<SavedPlace>).detail;
+      for (const line of Array.from(document.querySelectorAll(`[data-place-of="item:${place.id}"]`))) placeUpdaters.get(line)?.(place);
+    });
+  }
+  const fill = el("span", { className: "media-card__progress-fill" });
+  const line = el("span", { className: "media-card__progress", attrs: { "aria-hidden": "true" }, dataset: { placeOf: `item:${item.id}` } }, fill);
+  const paint = (): void => {
+    line.classList.toggle("hidden", !item.progress);
+    fill.style.setProperty("--progress", String(Math.min(1, item.progress ?? 0)));
+  };
+  placeUpdaters.set(line, (place) => {
+    Object.assign(item, place);
+    paint();
+  });
+  paint();
+  return line;
+}
+
 function itemRating(context: CardContext, item: MediaItem): HTMLElement {
   const key = `item:${item.id}`;
   listenForRatings();
@@ -516,12 +543,7 @@ export function itemCard(context: CardContext, item: MediaItem, options: ItemCar
     );
     if (marks.childElementCount > 0) picture.append(marks);
     if (item.duration_ms) picture.append(el("span", { className: "media-card__length", text: formatDuration(item.duration_ms) }));
-    // Where this account left it (the bridge sends `progress` only between 2 % and 95 %).
-    if (typeof item.progress === "number" && item.progress > 0) {
-      const fill = el("span", { className: "media-card__progress-fill" });
-      fill.style.setProperty("--progress", String(Math.min(1, item.progress)));
-      picture.append(el("span", { className: "media-card__progress", attrs: { "aria-hidden": "true" } }, fill));
-    }
+    picture.append(placeLine(item));
   }
 
   const footer = el("div", { className: "media-card__footer" });

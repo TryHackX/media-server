@@ -153,15 +153,12 @@ def _build_config(
         "",
         "[security]",
         f"transfer_key = {_toml_string(key)}",
-        "max_token_ttl_seconds = 900",
         "clock_skew_seconds = 30",
-        "max_token_bytes = 65536",
         "",
         "[transfer]",
         "chunk_size_kib = 512",
         "max_concurrent_transfers = 8",
         "queue_timeout_seconds = 10",
-        "max_archive_entries = 1000",
         "",
         "# Ścieżki wewnątrz drzewa projektu są zapisywane względnie (rozwiązywane względem",
         "# katalogu projektu), więc przeniesienie całego katalogu nie wymaga edycji.",
@@ -341,7 +338,8 @@ def _build_frontend() -> None:
         raise InstallError("Nie znaleziono npm; zainstaluj wspieraną wersję Node.js")
 
     subprocess.run([npm, "ci", "--no-audit", "--no-fund"], cwd=frontend, check=True)
-    subprocess.run([npm, "run", "build"], cwd=frontend, check=True)
+    # A pack of which nothing is left stops the build instead of leaving a site without it.
+    subprocess.run([npm, "run", "build"], cwd=frontend, check=True, env={"MEDIA_BUILD_STRICT": "1", **os.environ})
 
 
 def _parser() -> argparse.ArgumentParser:

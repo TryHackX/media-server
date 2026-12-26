@@ -137,6 +137,8 @@ export const english: Record<string, string> = {
   "Sortowanie playlisty": "Playlist order",
   "Ścieżka folderu": "Folder path",
   "Ładowanie biblioteki…": "Loading the library…",
+  "Po kolei": "In order",
+  "Po kolei, jak w folderze": "In order, as in the folder",
   "A–Z": "A–Z",
   "Z–A": "Z–A",
   "Najwięcej odtworzeń": "Most played",
@@ -196,6 +198,8 @@ export const english: Record<string, string> = {
   "Odtwórz": "Play",
   "Podgląd": "Preview",
   "Odtwórz folder": "Play folder",
+  "Odtwórz wyniki": "Play results",
+  "Nie udało się pobrać kolejki.": "The queue could not be loaded.",
   "Pobierz folder": "Download folder",
   "Pobierz wybrane": "Download selected",
   "Otwórz {title}": "Open {title}",
@@ -307,7 +311,6 @@ export const english: Record<string, string> = {
   "Ta biblioteka jest niedostępna dla Twojej grupy uprawnień.":
     "This library is not available to your permission group.",
   "Ten folder nie zawiera utworów.": "This folder holds no tracks.",
-  "Nie udało się pobrać playlisty.": "The playlist could not be loaded.",
   "Nie udało się pobrać biblioteki. Spróbuj ponownie za chwilę.":
     "The library could not be loaded. Try again in a moment.",
   "Nie udało się przygotować pobierania.": "The download could not be prepared.",
@@ -342,8 +345,6 @@ export const english: Record<string, string> = {
   "Przełączanie…": "Switching…",
   "Nie udało się uruchomić wybranego trybu.": "The chosen mode could not be started.",
   "Nie udało się uruchomić filmu od wybranego miejsca.": "The film could not be started from that point.",
-  "Nie udało się uruchomić filmu. Twoje konto może mieć otwartych najwyżej {limit} strumieni naraz — zamknij inny odtwarzacz i spróbuj ponownie.":
-    "The film could not be started. Your account may have at most {limit} open streams — close another player and try again.",
   "Wykrywanie ścieżek…": "Detecting tracks…",
   "Ścieżka domyślna": "Default track",
   "Ścieżka dźwiękowa": "Audio track",
@@ -467,16 +468,17 @@ export const english: Record<string, string> = {
 
   // Player dock: shuffle and repeat
   "Losowanie: {mode}": "Shuffle: {mode}",
-  "Losowanie: {mode}. PPM: losowanie w kolejce {state}.":
-    "Shuffle: {mode}. Right-click: shuffle inside the queue {state}.",
+  "Każdy utwór raz": "Every track once",
+  "Losowo bez końca": "Random without end",
+  "Po ostatnim utworze losuje od nowa": "After the last track it shuffles again",
+  "Losowe albumy po kolei": "Random albums, in order",
+  "W albumie utwory grają w swojej kolejności": "An album's tracks play in their own order",
+  "Cała biblioteka losowo": "The whole library, random",
+  "Losuj w tej kolejce": "Shuffle within this queue",
+  "Nie udało się zmienić losowania.": "The shuffle could not be changed.",
+  "Nie udało się wczytać poprzedniego utworu.": "The previous track could not be loaded.",
   "Powtarzanie: {mode}": "Repeat: {mode}",
-  "Mieszanie załadowanego okna: {state}": "Shuffle within the loaded window: {state}",
-  "włączone": "on",
-  "wyłączone": "off",
   "Wyłączone": "Off",
-  "Utwory w bieżącym folderze lub wyszukiwaniu": "Tracks in the current folder or search",
-  "Losowe foldery, utwory w albumie kolejno": "Random folders, album tracks in order",
-  "Pełna losowość w bieżącej playliście": "Fully random inside the current playlist",
   "Powtórz bieżący jeszcze raz": "Repeat the current one once more",
   "Powtarzaj bieżący utwór": "Repeat the current track",
   "Powtarzaj bieżącą kolejkę": "Repeat the current queue",
@@ -722,6 +724,23 @@ export const english: Record<string, string> = {
   // Admin panel
   "Aktywność": "Activity",
   "Brak uprawnień administratora.": "No administrator rights.",
+  "Wznowiono od {time}": "Resumed from {time}",
+  "Od początku": "From the beginning",
+  "Tej przeglądarce nie udaje się odtworzyć tego filmu.": "This browser cannot play this film.",
+  "Film urwał się w tym miejscu.": "The film breaks off here.",
+  "Ta przeglądarka nie odtwarza tego pliku wprost, więc włączam tryb zgodny.":
+    "This browser does not play this file directly, so compatibility mode takes over.",
+  "Ta przeglądarka nie pokazuje obrazu tego filmu. Spróbuj go pobrać.": "This browser does not show the picture of this film. Try downloading it.",
+  "Tej przeglądarce brakuje dekodera tego filmu.": "This browser has no decoder for this film.",
+  "Możesz go pobrać.": "You can download it.",
+  "Naciśnij odtwarzanie.": "Press play.",
+  "Brak połączenia z serwerem. Próbuję ponownie…": "No connection to the server. Trying again…",
+  "Twoje konto może mieć otwartych najwyżej {limit} strumieni naraz. Zamknij inny odtwarzacz i spróbuj ponownie.":
+    "Your account can have at most {limit} streams open at once. Close another player and try again.",
+  "Serwer nie może teraz uruchomić tego filmu. Spróbuj ponownie za chwilę.":
+    "The server cannot start this film right now. Try again in a moment.",
+  "Obejrzyj jeszcze raz": "Watch again",
+  "Zmiana ścieżki dźwiękowej…": "Changing the sound track…",
   "Usługa serwera multimediów nie odpowiada. Sprawdź, czy jest uruchomiona.":
     "The media server's service does not answer. Check that it is running.",
   "Usunąć klucz publiczny?": "Remove the public key?",
@@ -1589,18 +1608,29 @@ export const english: Record<string, string> = {
   "Auto — tylko ulubione": "Auto — favourites only",
   "Auto, ulubione: {name}": "Auto, favourites: {name}",
   "★ Ulubione": "★ Favourites",
-  "Brak ulubionych presetów. Dodaj je gwiazdką w dowolnej wizualizacji — tutaj zagrają wszystkie po kolei.":
-    "No favourite presets yet. Star them in any visualizer — here they all play in turn.",
+  "Brak ulubionych presetów. Dodaj je gwiazdką w dowolnej wizualizacji, a tutaj zagrają po kolei.":
+    "No favourite presets yet. Star them in any visualizer, and here they play in turn.",
   "Zostaw ten preset (koniec trybu Auto)": "Keep this preset (leave Auto)",
   "Dodaj preset do ulubionych": "Add the preset to favourites",
+  "Lista ulubionych presetów jest pełna ({count}).": "The list of favourite presets is full ({count}).",
+  "Nie udało się zapisać ulubionego presetu.": "The favourite preset could not be saved.",
+  "Nie udało się wczytać ulubionych.": "Your favourites could not be loaded.",
   "Usuń preset z ulubionych": "Remove the preset from favourites",
   "Następny preset (albo dwuklik na obrazie)": "Next preset (or double-click the picture)",
   "Poprzedni preset": "Previous preset",
   "Poprzednia wizualizacja": "Previous visualiser",
-  "Niedostępne w tej przeglądarce": "Not available in this browser",
+  "Ta wizualizacja potrzebuje WebGL 2 i WebAssembly, a ta przeglądarka ich nie udostępnia.":
+    "This visualizer needs WebGL 2 and WebAssembly, which this browser does not provide.",
+  "Nie udało się wczytać wizualizacji. Sprawdź połączenie z internetem.": "The visualizer could not be loaded. Check your internet connection.",
+  "Nadal nie udaje się wczytać wizualizacji. Odśwież stronę: mogła pojawić się jej nowa wersja.":
+    "The visualizer still cannot be loaded. Refresh the page: there may be a new version of it.",
+  "Karta graficzna przestała odpowiadać i wizualizacja się zatrzymała.": "The graphics card stopped responding and the visualizer has stopped.",
+  "Żaden preset z tej listy nie chciał się tu uruchomić.": "None of the presets in this list would start here.",
+  "Przywróć pominięte ({count})": "Bring back the skipped ones ({count})",
+  "Nie udało się pobrać presetu. Sprawdź połączenie z internetem.": "The preset could not be fetched. Check your internet connection.",
+  "Nie udało się pobrać części presetów. Spróbuj ponownie.": "Some of the presets could not be fetched. Try again.",
   "Preset wizualizacji": "Visualizer preset",
   "Wczytywanie presetów…": "Loading presets…",
-  "Wymaga WebGL 2 i zgody na WebAssembly ('wasm-unsafe-eval' w CSP).": "Needs WebGL 2 and permission to run WebAssembly ('wasm-unsafe-eval' in the CSP).",
 
   // 07.11.2026 — MilkDrop preset packs beside butterchurn's own
   "Paczka presetów": "Preset pack",

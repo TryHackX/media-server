@@ -42,6 +42,10 @@ USE_VENV=1
 DRY_RUN=0
 MODE="deploy"
 SWITCH_TO=""
+# Pamięć budowania strony: następna aktualizacja nie przerabia tych samych paczek jeszcze raz.
+export MEDIA_BUILD_CACHE="${MEDIA_BUILD_CACHE:-/var/cache/tryhackx-media-server/build}"
+# Plik w katalogu wydania, które nigdy nie zadziałało: przerwanego albo odrzuconego.
+UNPROVEN=".unproven"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -278,6 +282,32 @@ PY
     return 0
 }
 
+missing_roots() {
+    # Źródła, których folderu teraz nie ma (odłączony dysk). Usługa odpowiada z ich powodu 503
+    # także przed wydaniem, więc nie jest to powód, żeby nowe wydanie cofnąć.
+    python3 - "$CONFIG" <<'PY' 2>/dev/null || true
+import sys, tomllib
+from pathlib import Path
+
+roots = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8")).get("roots", {})
+print(" ".join(root_id for root_id, root in roots.items() if not Path(root["path"]).is_dir()))
+PY
+}
+
+only_missing_roots() {
+    # only_missing_roots ODPOWIEDŹ — czy usłudze brakuje wyłącznie folderów, których nie ma.
+    # Folder, który jest, ale którego nie wolno jej czytać, dalej zatrzymuje wydanie.
+    local unavailable missing root
+    unavailable="$(sed -n 's/.*"unavailable_roots":\[\([^]]*\)\].*/\1/p' <<< "$1" | tr -d '" ' | tr ',' ' ')"
+    [[ -n "$unavailable" ]] || return 1
+    missing=" $(missing_roots) "
+    for root in $unavailable; do
+        [[ "$missing" == *" $root "* ]] || return 1
+    done
+    note "  bez folderów, których teraz nie ma: $unavailable"
+    return 0
+}
+
 wait_for_health() {
     if [[ "$USE_HEALTH" -ne 1 ]]; then
         if [[ "$USE_SERVICE" -ne 1 ]]; then
@@ -303,7 +333,8 @@ wait_for_health() {
         if [[ "$attempt" -gt 5 || "$attempt" -lt 1 ]]; then
             attempt=5
         fi
-        if curl --fail --silent --max-time "$attempt" "$HEALTH_URL" >/dev/null 2>&1; then
+        if curl --fail --silent --max-time "$attempt" "$HEALTH_URL" >/dev/null 2>&1 \
+           || only_missing_roots "$(curl --silent --max-time "$attempt" "$HEALTH_URL" 2>/dev/null || true)"; then
             note "  $HEALTH_URL odpowiada po $((SECONDS - started))s"
             return 0
         fi
@@ -331,11 +362,7 @@ prune_releases() {
     # --keep to liczba wydań, które mają zostać na dysku. current i previous
     # liczą się do niej i nigdy nie idą pod nóż, więc przy domyślnym 3 zostają
     # one dwa oraz jedno wydanie zapasowe.
-    #
-    # Chronione trzeba policzyć z góry, a nie po drodze: `previous` bywa starsze
-    # niż wydanie odrzucone przez smoke test, a wtedy przy liczeniu w kolejności
-    # od najnowszego miejsce zapasowe dostawał odrzucony katalog, zanim licznik
-    # w ogóle doszedł do `previous` — i na dysku zostawało o jedno za dużo.
+    # Wydanie odrzucone albo przerwane nie jest zapasem i znika przy najbliższym udanym.
     if [[ -n "$current" && -d "$RELEASES/$current" ]]; then
         kept=$((kept + 1))
     fi
@@ -350,6 +377,11 @@ prune_releases() {
         fi
         if [[ ! "$name" =~ $RELEASE_NAME_RE ]]; then
             note "  pominięto obcy katalog: $name"
+            continue
+        fi
+        if [[ -e "$path/$UNPROVEN" ]]; then
+            note "  usuwanie wydania, które nie zadziałało: $name"
+            run rm -rf -- "$path"
             continue
         fi
         if [[ "$kept" -lt "$KEEP" ]]; then
@@ -402,6 +434,7 @@ if [[ "$MODE" == "rollback" || "$MODE" == "switch" ]]; then
     if ! activate "$target"; then
         die "Wydanie $(basename -- "$target") nie odpowiada; \`current\` wskazuje na nie — sprawdź journalctl -u $SERVICE"
     fi
+    run rm -f -- "$target/$UNPROVEN"
     note "Gotowe: current -> $(basename -- "$target")"
     exit 0
 fi
@@ -410,6 +443,9 @@ fi
 [[ -f "$SOURCE/pyproject.toml" && -d "$SOURCE/src/media_server" ]] \
     || die "To nie wygląda na drzewo projektu: $SOURCE"
 [[ -f "$CONFIG" ]] || die "Brak prywatnej konfiguracji: $CONFIG (utwórz ją instalatorem, docs/INSTALL-DEBIAN.md)"
+if [[ "$DO_MIGRATE" -eq 1 && ! -r "$MIGRATE_CONFIG" ]]; then
+    die "Nie można odczytać konfiguracji do migracji: $MIGRATE_CONFIG"
+fi
 command -v python3 >/dev/null 2>&1 || die "Brak python3"
 command -v tar >/dev/null 2>&1 || die "Brak tar"
 # Brakujące narzędzie smoke testu ma zatrzymać wydanie tutaj, a nie w środku
@@ -459,6 +495,7 @@ copy_excludes=(
     --exclude=./logs
     --exclude=./backups
     --exclude=./frontend/node_modules
+    --exclude=./frontend/.cache
     --exclude=./config/config.local.toml
     --exclude=./integrations/php/stage/config.local.php
     --exclude='*.pyc'
@@ -480,6 +517,7 @@ else
         # --no-overwrite-dir: archiwum niesie wpis `./` z prawami katalogu
         # źródłowego, więc bez tego rozpakowanie nadpisałoby tryb i właściciela
         # katalogu wydania, założonego chwilę wcześniej jako 0750.
+    : > "$release/$UNPROVEN"
 fi
 
 if [[ "$USE_VENV" -eq 1 ]]; then
@@ -493,6 +531,13 @@ if [[ "$USE_VENV" -eq 1 ]]; then
         # Interfejs jest już w public/assets/build. Zależności npm i paczki z frontend/vendor
         # były potrzebne tylko do budowania; zostawione, ważyłyby kilka GB w każdym z trzymanych
         # wydań (domyślnie trzech). Działające wydanie ich nie czyta.
+        for family in milkdrop-presets avs-presets shader-visualizers; do
+            skipped="$MEDIA_BUILD_CACHE/$family/failed.txt"
+            if [[ -s "$skipped" ]]; then
+                note "  pominięte pliki z paczki $family: $(wc -l < "$skipped"), całość w $skipped"
+                head -n 20 -- "$skipped" | sed 's/^/    /'
+            fi
+        done
         step "Sprzątanie po budowaniu interfejsu"
         run rm -rf -- "$release/frontend/node_modules" "$release/frontend/vendor"
     fi
@@ -558,6 +603,7 @@ if [[ -n "$HEALTH_URL" ]]; then
     note "  health: $HEALTH_URL"
 fi
 if activate "$release"; then
+    run rm -f -- "$release/$UNPROVEN"
     if [[ -n "$previous" ]]; then
         atomic_link "$previous" "$PREVIOUS_LINK"
     fi

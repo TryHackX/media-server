@@ -27,7 +27,7 @@ test("Oktalyzer, Future Composer and SidMon II are presets of their own, fetched
     assert.ok(preset, `${id} missing`);
     assert.equal(preset.name, name);
     assert.equal(preset.translate, false);
-    assert.equal(typeof preset.create, "function");
+    assert.equal(typeof preset.load, "function");
   }
 });
 

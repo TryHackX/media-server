@@ -181,6 +181,11 @@ main() {
     if [[ -z "$LANG_CODE" ]]; then LANG_CODE="pl"; fi
     load_language
     trap on_exit EXIT
+    # Without these a dropped SSH connection ends bash with the code of the last command - 0 - and
+    # on_exit takes a change broken off in the middle for a finished one.
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     start_work
     # --status only reads: no log left in /var/log for it (seen on a real Debian 13), and no lock -
     # it may be asked while an installation runs.
@@ -197,8 +202,8 @@ main() {
     if [[ "$DRY_RUN" -eq 1 ]]; then say banner.dry; fi
     if [[ -n "$LOG_FILE" ]]; then say banner.log "$LOG_FILE"; fi
 
-    if [[ "$MODE" != "status" ]]; then take_lock; fi
     detect_machine
+    if [[ "$MODE" != "status" ]]; then take_lock; fi
     load_state
     # A dry run needs no root - but without it an installation that is here cannot be seen.
     if [[ "${E[unreadable]:-0}" -eq 1 && "$MODE" != "status" ]]; then warn status.needRoot "$CONFIG_DIR"; fi
@@ -215,6 +220,12 @@ main() {
             flow="$TOPIC"
             if [[ -z "$flow" && "$UNATTENDED" -eq 1 ]]; then flow="${A[flow]:-}"; fi
             if [[ "$flow" == "install" ]]; then stop_t error.alreadyInstalled "$CONFIG"; fi
+            if installation_unfinished; then
+                # Nothing after the step that stopped was done: no timers, no catalogue. A change alone would hide that.
+                if [[ "$UNATTENDED" -eq 1 ]]; then stop_t error.unfinished; fi
+                say install.finishFirst
+                flow="install"
+            fi
             if [[ -n "$flow" ]]; then dispatch "$flow"; else flow_maintain; fi ;;
         install)
             if [[ "$UNATTENDED" -eq 1 ]]; then

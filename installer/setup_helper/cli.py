@@ -331,34 +331,73 @@ def _password_settled(request: dict[str, Any]) -> bool:
     return bool(os.environ.get("TRYHACKX_ADMIN_PASSWORD")) or _flag(request.get("password_optional"))
 
 
+def _given(raw: dict[str, Any], prefix: str = "") -> list[str]:
+    """The dotted names an answers file really holds; a list counts as one answer."""
+    names: list[str] = []
+    for key, value in raw.items():
+        names += _given(value, f"{prefix}{key}.") if isinstance(value, dict) else [f"{prefix}{key}"]
+    return names
+
+
 def debian_answers(request: dict[str, Any]) -> dict[str, Any]:
-    """An answers file as checked, complete answers."""
+    """An answers file as checked, complete answers, and the names of those it gives itself."""
     raw = answers.load(_need(request, "path"))
     normal, problems = answers.normalise(
         raw, forbidden_folders=debian.FORBIDDEN_FOLDERS, password_in_environment=_password_settled(request)
     )
-    return {"answers": normal, "problems": problems}
+    return {"answers": normal, "problems": problems, "given": _given(raw)}
+
+
+def debian_firewall(request: dict[str, Any]) -> dict[str, Any]:
+    """What the firewall commands of this machine printed, as facts for the plan."""
+    ruleset, status, added = (_read(str(request[name])) if request.get(name) else "" for name in ("ruleset", "ufw_status", "ufw_added"))
+    return {
+        "filters": debian.filters_input(ruleset),
+        "docker": debian.has_docker(ruleset),
+        "open_443": debian.ufw_opens_https(status),
+        "ufw_rules": debian.other_ufw_rules(added),
+    }
 
 
 def debian_plan(request: dict[str, Any]) -> dict[str, Any]:
-    """The answers checked once more, and what they mean on this machine."""
+    """The answers checked once more, and what they mean on this machine.
+
+    What stands in the way depends on what is being done: a taken port or a clone without a built
+    interface stops an installation, never a new administrator. ``existing`` holds the folders the
+    configuration already has.
+    """
     normal, problems = answers.normalise(
         request.get("answers") or {},
         forbidden_folders=debian.FORBIDDEN_FOLDERS,
         interactive=_flag(request.get("interactive")),
         password_in_environment=_password_settled(request),
     )
+    flow = normal["flow"]
+    warnings: list[answers.Problem] = []
     if _flag(request.get("check_folders")):
         sysroot = str(request.get("sysroot") or "")
+        known = {str(folder.get("path")) for folder in request.get("existing") or []}
+        present = [folder["path"] for folder in normal["folders"] if folder["path"].startswith("/") and os.path.isdir(sysroot + folder["path"])]
+        # A folder the configuration has already is served the way its owner arranged it.
+        if flow == "install" or set(present) - known:
+            problems.extend(debian.linked_folder_problems(present, sysroot))
         for folder in normal["folders"]:
-            if folder["path"].startswith("/") and not os.path.isdir(sysroot + folder["path"]):
+            if not folder["path"].startswith("/") or folder["path"] in present:
+                continue
+            if flow != "install" and folder["path"] in known:
+                warnings.append(answers.problem("folder.away", folder["path"]))
+            else:
                 problems.append(answers.problem("folder.missing", folder["path"]))
     plan = debian.plan(normal, request.get("env") or {})
+
+    def concerns(entry: answers.Problem) -> bool:
+        return flow == "install" or flow == "access" and entry["code"] not in {"plan.no_build", "plan.stale_build"}
+
     return {
         "answers": normal,
         "plan": {key: value for key, value in plan.items() if key not in {"problems", "warnings"}},
-        "problems": [*problems, *plan["problems"]],
-        "warnings": plan["warnings"],
+        "problems": [*problems, *filter(concerns, plan["problems"])],
+        "warnings": [*warnings, *filter(concerns, plan["warnings"])],
     }
 
 
@@ -369,6 +408,7 @@ def debian_folder(request: dict[str, Any]) -> dict[str, Any]:
         _need(request, "path"),
         [str(item) for item in request.get("others") or []],
         exists=lambda path: os.path.isdir(sysroot + path),
+        sysroot=sysroot,
     )
     return {"path": clean, "problems": problems, "kind": debian.guess_kind(clean)}
 
@@ -462,10 +502,15 @@ def debian_sql(request: dict[str, Any]) -> dict[str, Any]:
     Names and passwords are read from the two configuration files themselves, so
     no password ever passes through the shell.
     """
-    database = debian._database_of(_read(_need(request, "config")), "Konfiguracja")
-    name, user = str(database.get("name", "")), str(database.get("user", ""))
-    ddl_user = debian.migrate_user(user)
     action = str(request.get("action") or "create")
+    if action == "drop" and request.get("name"):
+        # The configuration is gone; the record of the installation still knows the names.
+        name, user = str(request["name"]), str(request.get("user") or "")
+        ddl_user = str(request.get("ddl_user") or debian.migrate_user(user))
+    else:
+        database = debian._database_of(_read(_need(request, "config")), "Konfiguracja")
+        name, user = str(database.get("name", "")), str(database.get("user", ""))
+        ddl_user = debian.migrate_user(user)
     if action == "drop":
         sql = debian.drop_sql(name=name, user=user, ddl_user=ddl_user)
     else:
@@ -517,7 +562,7 @@ def debian_marked(request: dict[str, Any]) -> dict[str, Any]:
 
 
 _STATE_FLAGS = frozenset({
-    "managed", "enabled_by_installer", "allow_lan", "created_by_installer", "installed", "inferred",
+    "managed", "manage", "enabled_by_installer", "allow_lan", "trust_lan", "created_by_installer", "installed", "inferred",
     "acme_agree_tos", "install_completed",
 })
 _STATE_NUMBERS = frozenset({"service_port", "ssh_port"})
@@ -575,6 +620,7 @@ COMMANDS: dict[str, Handler] = {
     "vps-bundle": vps_bundle,
     "validate-access": validate_access,
     "debian-answers": debian_answers,
+    "debian-firewall": debian_firewall,
     "debian-plan": debian_plan,
     "debian-folder": debian_folder,
     "debian-kinds": debian_kinds,

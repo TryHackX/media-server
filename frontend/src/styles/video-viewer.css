@@ -40,6 +40,50 @@
     transform: translateY(-50%) scale(1);
   }
 
+  /* A line over the picture, seen in full screen as well (media-viewer.ts). */
+  .viewer__note {
+    position: absolute;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2) var(--space-4);
+    width: fit-content;
+    max-width: min(36rem, calc(100% - 2rem));
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid rgb(var(--color-highlight-rgb) / 14%);
+    border-radius: var(--radius-lg);
+    background: rgb(var(--color-overlay-rgb) / 74%);
+    color: var(--color-white);
+    text-align: center;
+    -webkit-backdrop-filter: blur(0.6rem);
+    backdrop-filter: blur(0.6rem);
+  }
+
+  .viewer__note p {
+    margin: 0;
+  }
+
+  .viewer__note--resumed {
+    top: clamp(0.75rem, 2vw, 2rem);
+    left: clamp(0.75rem, 2vw, 2rem);
+    padding: 0.4rem 0.4rem 0.4rem var(--space-4);
+    font-size: 0.92rem;
+  }
+
+  /* One word at a time: on a phone the two would lie on each other. */
+  .viewer__video-frame:has(.viewer__note--stopped) .viewer__note--resumed {
+    display: none;
+  }
+
+  .viewer__note--stopped {
+    right: 0;
+    bottom: clamp(1rem, 12%, 9rem);
+    left: 0;
+    margin-inline: auto;
+  }
+
   .viewer__video-stage:fullscreen {
     position: relative;
     display: grid;

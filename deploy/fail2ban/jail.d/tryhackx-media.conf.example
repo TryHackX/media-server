@@ -28,6 +28,7 @@ bantime  = 1h
 # Repeat offenders stay out longer each time.
 bantime.increment = true
 bantime.maxtime = 1w
-# Your own networks and any proxy in front of this host; addresses go here, not
-# in the repository's tracked files.
-# ignoreip = 127.0.0.1/8 ::1
+# Your own networks and any proxy in front of this host go into a file of yours, which an
+# update never touches: /etc/fail2ban/jail.d/tryhackx-media.local
+#   [tryhackx-media-auth]
+#   ignoreip = 127.0.0.1/8 ::1 192.168.1.0/24

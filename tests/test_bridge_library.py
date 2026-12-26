@@ -82,8 +82,8 @@ def test_a_folders_queue_archive_and_search_stay_inside_it(bridge_db, bridge_lib
     $folders = json_decode((string) getenv('FOLDERS'), true);
     $answer = [];
     foreach ($folders as $name => $id) {
-        $queue = $browser->queue($me, 'music', $id, 0, 100);
-        $shuffled = $browser->queue($me, 'music', $id, 0, 100, 'after', '', 'current', 'seed1234');
+        $queue = $browser->queue($me, 'music', $id);
+        $shuffled = $browser->queue($me, 'music', $id, shuffleMode: 'current', shuffleSeed: 'seed1234');
         $answer[$name] = [
             'queue' => $titles($queue['items']), 'total' => $queue['total'],
             'shuffled' => count($shuffled['items']),
@@ -107,8 +107,7 @@ def test_a_folders_queue_archive_and_search_stay_inside_it(bridge_db, bridge_lib
     }
     for name, paths in expected.items():
         answer = result[name]
-        # The queue runs in catalogue order (by id), listings by title: compared as sets.
-        assert sorted(answer["queue"]) == paths, name
+        assert answer["queue"] == paths, name
         assert answer["total"] == len(paths), name
         assert answer["shuffled"] == len(paths), name
         assert sorted(answer["filtered"]) == paths, name
@@ -121,6 +120,82 @@ def test_a_folders_queue_archive_and_search_stay_inside_it(bridge_db, bridge_lib
     assert "Abba/Arrival/cover.jpg" in _paths(bridge_db, result["Abba"]["archive"])
 
 
+ALBUM = [
+    # Catalogued last disc first, and inside a folder in whatever order the disk gave them.
+    "Album/CD2/02 - Koda.flac", "Album/CD2/01 - Wstęp.mp3", "Album/CD1/03 - Echo.mp3", "Album/CD1/01 - Zorza.flac",
+    "Album/CD1/02 - Afisz.mp3", "Album/b - Dodatek.mp3", "Album/a - Zapowiedź.flac", "Album/okładka.jpg", "Inne/Obcy.mp3",
+]
+
+
+def test_a_queue_plays_what_the_page_shows_in_the_order_it_shows_it(bridge_db, bridge_library, bridge_php) -> None:
+    for path in ALBUM:
+        bridge_library.scan("music", "music", [path])
+    listener = bridge_db.user("listener")
+    titles = {"Album/a - Zapowiedź.flac": "Zapowiedź", "Album/b - Dodatek.mp3": "Dodatek", "Album/CD1/01 - Zorza.flac": "Zorza",
+              "Album/CD1/02 - Afisz.mp3": "Afisz", "Album/CD1/03 - Echo.mp3": "Echo", "Album/CD2/01 - Wstęp.mp3": "Wstęp",
+              "Album/CD2/02 - Koda.flac": "Koda"}
+    for path, title in titles.items():
+        bridge_db.tag(path, title=title, duration_ms=1000 * len(path))
+    for path, rating in {"Album/CD1/03 - Echo.mp3": 5.0, "Album/a - Zapowiedź.flac": 4.0, "Album/CD2/01 - Wstęp.mp3": 4.0}.items():
+        bridge_db.insert("user_ratings", user_id=listener, media_item_id=bridge_db.item_id(path), rating=rating)
+    bridge_db.insert("media_play_totals", media_item_id=bridge_db.item_id("Album/CD2/02 - Koda.flac"), play_count=7)
+    result = bridge_php.run(SETUP + r"""
+    $audio = static fn (array $items): array => array_values(array_filter($titles($items), static fn (string $p): bool => !str_ends_with($p, '.jpg')));
+    $queue = static fn (mixed ...$how): array => $titles($browser->queue($me, 'music', ALBUM, ...$how)['items']);
+    $seen = static fn (string $sort, string $query, array $filters): array =>
+        [$audio($browser->browse($me, 'music', ALBUM, $query, 1, 48, $sort, 'seed1234', $filters)['items']),
+         $queue(query: $query, filters: $filters, sort: $sort)];
+    $answer = ['folder' => $queue(), 'by_title' => $queue(sort: 'title_asc')];
+    foreach (LibraryBrowser::SORTS as $sort) {
+        $answer['flat'][$sort] = [$seen($sort, '', ['quality' => 'lossless']), $seen($sort, 'o', []), $seen($sort, 'o', ['format' => 'mp3'])];
+    }
+    $answer['zip'] = $browser->archiveSearchItemIds('music', ALBUM, '', ['format' => 'flac']);
+    $answer['nothing'] = attempt(fn () => $browser->archiveSearchItemIds('music', ALBUM, ''));
+    out($answer);
+    """.replace("ALBUM", str(bridge_db.directory_id("Album", "music"))))
+    discs = ["Album/CD1/01 - Zorza.flac", "Album/CD1/02 - Afisz.mp3", "Album/CD1/03 - Echo.mp3",
+             "Album/CD2/01 - Wstęp.mp3", "Album/CD2/02 - Koda.flac"]
+    # The subfolders stand above the folder's own files on the page, and play before them.
+    assert result["folder"] == [*discs, "Album/a - Zapowiedź.flac", "Album/b - Dodatek.mp3"]
+    assert result["by_title"] == [*discs, "Album/b - Dodatek.mp3", "Album/a - Zapowiedź.flac"]
+    for sort, views in result["flat"].items():
+        for listed, queued in views:
+            assert len(listed) > 1 and queued == listed, sort
+    assert _paths(bridge_db, result["zip"]) == sorted(path for path in ALBUM if path.endswith(".flac"))
+    assert result["nothing"]["ok"] is False
+
+
+def test_a_queue_is_paged_from_any_track_without_a_gap_or_a_repeat(bridge_db, bridge_library, bridge_php) -> None:
+    paths = [f"Lista/{number:02} - Utwór.mp3" for number in range(1, 41)]
+    bridge_library.scan("music", "music", [*reversed(paths), "Obok/Inny.mp3"])
+    bridge_db.user("listener")
+    result = bridge_php.run(SETUP + r"""
+    $answer = [];
+    foreach ([['off', ''], ['current', 'seed1234'], ['folders', 'seed1234'], ['all', 'seed1234']] as [$mode, $seed]) {
+        $window = static fn (int $offset, ?int $around = null): array =>
+            $browser->queue($me, 'music', LISTA, $offset, 9, $around, shuffleMode: $mode, shuffleSeed: $seed);
+        $all = [];
+        for ($offset = 0, $more = true; $more; $offset += 9) {
+            $page = $window($offset);
+            $all = [...$all, ...$titles($page['items'])];
+            $more = $page['has_more'];
+        }
+        $middle = $window(0, TRACK);
+        $answer[$mode] = ['all' => $all, 'total' => $middle['total'], 'offset' => $middle['offset'], 'window' => $titles($middle['items']),
+                          'last' => $window(0, (int) end($page['items'])['id'])['offset'], 'gone' => $window(5, 999999)['offset']];
+    }
+    out($answer);
+    """.replace("LISTA", str(bridge_db.directory_id("Lista", "music"))).replace("TRACK", str(bridge_db.item_id(paths[24]))))
+    for mode, answer in result.items():
+        count = 41 if mode == "all" else 40
+        assert answer["total"] == count and len(answer["all"]) == len(set(answer["all"])) == count, mode
+        assert answer["window"] == answer["all"][answer["offset"]:answer["offset"] + 9], mode
+        assert paths[24] in answer["window"], mode
+        assert answer["last"] == count - 9 and answer["gone"] == 5, mode
+    assert result["off"]["all"] == paths and result["off"]["offset"] == 21
+    assert result["current"]["all"] != paths
+
+
 def test_the_root_reaches_the_whole_library_and_a_search_archive_follows_matching_folders(
     bridge_db, bridge_library, bridge_php
 ) -> None:
@@ -128,7 +203,7 @@ def test_the_root_reaches_the_whole_library_and_a_search_archive_follows_matchin
     root = bridge_db.directory_id("", "music")
     result = bridge_php.run(SETUP + r"""
     $root = (int) getenv('ROOT');
-    $queue = $browser->queue($me, 'music', $root, 0, 100);
+    $queue = $browser->queue($me, 'music', $root);
     out(['queue' => count($queue['items']), 'total' => $queue['total'],
          'scope' => [$browser->directoryScope('music', $root), $browser->directoryScope('music', (int) getenv('ABBA'))],
          'search_arrival' => $browser->archiveSearchItemIds('music', $root, 'arrival'),
@@ -173,6 +248,28 @@ def test_a_library_the_group_cannot_open_is_refused_everywhere(bridge_db, bridge
     for key in ("rate_film", "play_film", "file_film", "thumb_film", "archive_mixed"):
         assert result[key]["ok"] is False, key
     assert result["file_track"] == {"ok": True, "value": "audio"}
+
+
+def test_a_film_may_be_read_for_hours_and_everything_else_for_minutes(bridge_db, bridge_library, bridge_php) -> None:
+    _library(bridge_db, bridge_library)
+    result = bridge_php.run(r"""
+    $gateway = new CatalogTransferGateway($db, $transferKey);
+    $me = identity($db, 'listener');
+    $hours = static function (array $transfer) use ($transferKey): int {
+        $raw = base64_decode(strtr(substr($transfer['token'], 3), '-_', '+/'));
+        $grant = json_decode(openssl_decrypt(substr($raw, 12, -16), 'aes-256-gcm', base64_decode(strtr($transferKey, '-_', '+/')),
+            OPENSSL_RAW_DATA, substr($raw, 0, 12), substr($raw, -16), 'tryhackx-media-transfer:v1'), true);
+        return $grant['exp'] - $grant['iat'];
+    };
+    out([
+        'film' => $hours($gateway->file($me, FILM, true)),
+        'film_compatible' => $hours($gateway->stereo($me, FILM)),
+        'track' => $hours($gateway->file($me, TRACK, true)),
+        'picture' => $hours($gateway->thumbnail($me, FILM)),
+        'download' => $hours($gateway->file($me, FILM, false)),
+    ]);
+    """.replace("FILM", str(bridge_db.item_id("Dune (2021)/Dune (2021).mkv"))).replace("TRACK", str(bridge_db.item_id("Loose.mp3"))))
+    assert result == {"film": 21600, "film_compatible": 21600, "track": 900, "picture": 900, "download": 300}
 
 
 def test_folder_ratings_and_the_orders_built_on_them(bridge_db, bridge_library, bridge_php) -> None:
@@ -248,7 +345,7 @@ def test_search_finds_a_file_by_name_path_tags_and_corrected_tags(bridge_db, bri
     $answers = [];
     foreach (json_decode((string) getenv('QUERIES'), true) as $query) {
         $listing = $browser->browse($me, 'music', null, $query);
-        $answers[$query] = ['items' => $titles($listing['items']), 'queue' => $browser->queue($me, 'music', ROOT, 0, 100, 'after', $query)['total']];
+        $answers[$query] = ['items' => $titles($listing['items']), 'queue' => $browser->queue($me, 'music', ROOT, query: $query)['total']];
     }
     out($answers);
     """.replace("getenv('QUERIES')", "'" + json.dumps(queries) + "'").replace("ROOT", str(bridge_db.directory_id("", "music"))))
@@ -323,7 +420,7 @@ def test_a_second_source_and_a_mixed_one_are_reachable_from_the_top_of_the_libra
     out([
         'music_top' => $top('music'), 'movies_top' => $top('movies'),
         'second' => [array_column($second['directories'], 'name'), array_column($second['breadcrumbs'], 'name')],
-        'second_queue' => $titles($browser->queue($me, 'music', SECOND, 0, 10)['items']),
+        'second_queue' => $titles($browser->queue($me, 'music', SECOND)['items']),
         'both_as_music' => $both('music'), 'both_as_movies' => $both('movies'),
         'first_page_only' => array_column($browser->browse($me, 'music', null, '', 2, 3)['directories'], 'name'),
         'not_in_a_search' => in_array('Music2', array_column($browser->browse($me, 'music', null, 'abba')['directories'], 'name'), true),

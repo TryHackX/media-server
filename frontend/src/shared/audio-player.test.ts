@@ -53,8 +53,21 @@ setMaxListeners(0, page, document);
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 performance.now = () => clock.now;
 
+/** The channel the tabs of one browser talk through, without the thread Node's own would keep open. */
+class Channel extends EventTarget {
+  static all = new Set<Channel>();
+  constructor() {
+    super();
+    Channel.all.add(this);
+  }
+  postMessage(data: unknown) {
+    for (const other of Channel.all) if (other !== this) setImmediate(() => other.dispatchEvent(new MessageEvent("message", { data })));
+  }
+}
+(globalThis as { BroadcastChannel: unknown }).BroadcastChannel = Channel;
+
 /** What the dock shows, as the player last told it. */
-const dock = { title: "", status: null as string | null, playing: false, busy: false, favorite: false };
+const dock = { title: "", status: null as string | null, playing: false, busy: false, favorite: false, shuffle: "" };
 let press: Record<string, (...args: never[]) => void> = {};
 let queueRow: { playAt(index: number): void; loadPage(direction: string): Promise<number> };
 const silent = new Proxy(class {}, {
@@ -71,7 +84,8 @@ stub(new URL("./player/dock.ts", import.meta.url), {
     setBusy(busy: boolean) { dock.busy = busy; }
     setFavorite(favorite: boolean) { dock.favorite = favorite; }
     flashStatus(text: string) { dock.status = text; }
-    show() {} setProgress() {} setSource() {} setShuffle() {} setRepeat() {} setVolume() {} setVolumeControllable() {}
+    setShuffle(mode: string) { dock.shuffle = mode; }
+    show() {} setProgress() {} setSource() {} setRepeat() {} setVolume() {} setVolumeControllable() {}
     setEditable() {} setRating() {} setVisualizerAvailable() {}
   }
 });
@@ -114,11 +128,29 @@ stub(new URL("./api.ts", import.meta.url), {
     favorites.push(id);
     return { user_favorite: change.favorite, user_rating: null, avg_rating: 0, rating_count: 0 };
   },
-  getQueuePage: async () => { throw new Error("not in this test"); },
-  getCollection: async () => { throw new Error("not in this test"); }
+  getQueuePage: (_id: number, place: Place, source: { shuffleMode?: string }) => listing(place, source.shuffleMode !== "off"),
+  getCollection: (_id: number, _page: number, limit: number, options: Place & { sort: string }) => listing(options, options.sort === "random", limit)
 });
 
+type Place = { offset: number; around?: number };
+/** The folder or playlist behind the queue: tracks 1…size, and their shuffle, as the bridge would page them. */
+const folder = { size: 0, broken: false, hold: null as (() => void)[] | null };
+async function listing(place: Place, shuffled: boolean, limit = 160) {
+  if (folder.broken) throw new TypeError("Failed to fetch");
+  if (folder.hold) await new Promise<void>((resolve) => folder.hold!.push(resolve));
+  const ids = Array.from({ length: folder.size }, (_, index) => index + 1);
+  if (shuffled) ids.sort((a, b) => ((a * 7919) % 1009) - ((b * 7919) % 1009));
+  const at = place.around === undefined ? -1 : ids.indexOf(place.around);
+  const offset = at < 0 ? place.offset : Math.max(0, Math.min(ids.length - limit, at - Math.floor(limit / 3)));
+  const items = ids.slice(offset, offset + limit).map((id) => {
+    FakeAudio.files.set(`/stream/${id}`, { duration: 200 });
+    return track(id);
+  });
+  return { items, offset, total: ids.length, has_more: offset + items.length < ids.length };
+}
+
 const { AudioPlayer } = await import("./audio-player.ts");
+const { playSource, restoreQueueWindows } = await import("./queue-loaders.ts");
 type Player = InstanceType<typeof AudioPlayer>;
 
 const track = (id: number) => ({ id, title: `Utwór ${id}`, media_kind: "audio", duration_ms: 200_000, rating: null, favorite: false }) as never;
@@ -135,6 +167,7 @@ async function playing(t: TestContext, count: number, start = 1): Promise<{ play
   refusals.clear();
   heldTickets = null;
   FakeAudio.files.clear();
+  Channel.all.clear();
   for (let id = 1; id <= count; id += 1) FakeAudio.files.set(`/stream/${id}`, { duration: 200 });
   let audio!: FakeAudio;
   const Real = FakeAudio;
@@ -237,6 +270,22 @@ test("the network gone and back: the same second, by itself", async (t) => {
   assert.equal(dock.status, null);
 });
 
+test("a queue dealt anew while the track waits for the network keeps its second", async (t) => {
+  const { audio } = await playingFrom(t, 300, 20);
+  audio.playTo(73);
+  await settled();
+  refusals.set(20, Array.from({ length: 6 }, () => new TypeError("Failed to fetch")));
+  audio.breakOff(2);
+  await settled();
+  press.setShuffle!("current" as never);
+  await settled();
+  refusals.clear();
+  page.dispatchEvent(new Event("online"));
+  await clock.pass(5_000);
+  assert.equal(audio.paused, false);
+  assert.equal(audio.currentTime, 73);
+});
+
 test("a pause ends the waiting, and play starts it again from the same second", async (t) => {
   const { audio } = await playing(t, 3);
   audio.playTo(73);
@@ -299,23 +348,241 @@ test("a track on its way shows as such, and the button takes the wish back", asy
   assert.equal(dock.busy, false);
 });
 
-test("a track picked while more of the queue loads stays the one that plays", async (t) => {
-  const { player, audio } = await playing(t, 3);
-  let deliver!: (page: unknown) => void;
-  player.setQueuePaging(() => new Promise((resolve) => { deliver = resolve as never; }), false, true);
-  const more = queueRow.loadPage("after");
-  queueRow.playAt(2);
+const source = (kind: "directory" | "collection" = "directory", shuffleMode = "off") =>
+  ({ kind, id: 9, query: "", sort: "path_asc", shuffleMode, shuffleSeed: "seed", label: "Lista" }) as never;
+/** Track `start` of a listing of `size`, playing in its window. */
+async function playingFrom(t: TestContext, size: number, start: number, from = source()): Promise<{ player: Player; audio: FakeAudio }> {
+  const held = await playing(t, 1);
+  press.setShuffle!((from as { shuffleMode: string }).shuffleMode as never);
+  folder.size = size;
+  folder.broken = false;
+  folder.hold = null;
+  FakeAudio.files.set(`/stream/${start}`, { duration: 200 });
+  assert.equal(await playSource(held.player, from, { start: track(start), context: "Folder: Lista" }), "playing");
   await settled();
-  deliver({ items: [track(4), track(5)], next_cursor: 5, has_more: false, offset: 3, total: 5 });
+  return held;
+}
+const endOf = async (audio: FakeAudio): Promise<void> => { audio.finish(); await settled(); };
+
+test("a track picked while more of the queue loads stays the one that plays", async (t) => {
+  const { player, audio } = await playingFrom(t, 400, 1);
+  folder.hold = [];
+  const more = queueRow.loadPage("after");
+  queueRow.playAt(9);
+  await settled();
+  folder.hold.splice(0).forEach((arrive) => arrive());
+  folder.hold = null;
   await more;
-  assert.equal(player.currentItem()?.id, 3);
+  assert.equal(player.currentItem()?.id, 10);
   press.toggleFavorite!();
   await settled();
-  assert.deepEqual(favorites, [3]);
-  FakeAudio.files.set("/stream/4", { duration: 200 });
-  audio.finish();
+  assert.deepEqual(favorites, [10]);
+  await endOf(audio);
+  assert.equal(player.currentItem()?.id, 11);
+});
+
+test("a track picked in a folder sounds at once and goes on with its neighbours", async (t) => {
+  const held = await playing(t, 1);
+  folder.size = 300;
+  folder.hold = [];
+  FakeAudio.files.set("/stream/150", { duration: 200 });
+  const started = playSource(held.player, source(), { start: track(150), context: "" });
   await settled();
-  assert.equal(player.currentItem()?.id, 4);
+  assert.equal(held.audio.currentSrc, "/stream/150");
+  assert.equal(held.audio.paused, false);
+  held.audio.playTo(30);
+  folder.hold.splice(0).forEach((arrive) => arrive());
+  folder.hold = null;
+  assert.equal(await started, "playing");
+  assert.equal(held.audio.currentTime, 30);
+  await endOf(held.audio);
+  assert.equal(held.player.currentItem()?.id, 151);
+});
+
+test("a listing is played through without a gap or a repeat, in order and shuffled", async (t) => {
+  for (const mode of ["off", "current"]) {
+    const { player, audio } = await playingFrom(t, 420, mode === "off" ? 1 : 250, source("directory", mode));
+    const heard: number[] = [];
+    while (dock.playing && heard.length < 500) {
+      heard.push(player.currentItem()!.id);
+      await endOf(audio);
+    }
+    assert.equal(heard.length, 420, mode);
+    assert.equal(new Set(heard).size, 420, mode);
+  }
+});
+
+test("shuffle switched off goes on from the track that plays, in a folder and in a playlist", async (t) => {
+  for (const kind of ["directory", "collection"] as const) {
+    const { player, audio } = await playingFrom(t, 300, 250, source(kind, "current"));
+    press.setShuffle!("off" as never);
+    await settled();
+    assert.equal(player.currentItem()?.id, 250);
+    const next: number[] = [];
+    for (let turn = 0; turn < 3; turn += 1) {
+      await endOf(audio);
+      next.push(player.currentItem()!.id);
+    }
+    assert.deepEqual(next, [251, 252, 253], kind);
+    assert.ok(await queueRow.loadPage("before") > 0, kind);
+  }
+});
+
+test("of two quick choices of shuffle the last one holds, whichever answer comes first", async (t) => {
+  const { player, audio } = await playingFrom(t, 300, 100);
+  folder.hold = [];
+  press.setShuffle!("current" as never);
+  await settled();
+  press.setShuffle!("off" as never);
+  await settled();
+  const [first, second] = folder.hold.splice(0);
+  second!();
+  await settled();
+  first!();
+  await settled();
+  folder.hold = null;
+  assert.equal(player.queueSourceInfo()?.shuffleMode, "off");
+  await endOf(audio);
+  assert.equal(player.currentItem()?.id, 101);
+});
+
+test("a shuffle that did not arrive changes neither the queue nor what is said about it", async (t) => {
+  const { player, audio } = await playingFrom(t, 300, 100);
+  folder.broken = true;
+  press.setShuffle!("current" as never);
+  await settled();
+  folder.broken = false;
+  assert.equal(dock.shuffle, "off");
+  assert.equal(player.queueSourceInfo()?.shuffleMode, "off");
+  assert.equal(dock.status, "Nie udało się zmienić losowania.");
+  await endOf(audio);
+  assert.equal(player.currentItem()?.id, 101);
+});
+
+test("the end of the loaded part is no end of the music, and a press of next no silence, when the rest does not come", async (t) => {
+  const { player, audio } = await playingFrom(t, 400, 1);
+  folder.broken = true;
+  queueRow.playAt(159);
+  await settled();
+  press.next!();
+  await settled();
+  assert.equal(dock.status, "Nie udało się wczytać następnego utworu.");
+  assert.equal(audio.paused, false);
+  await endOf(audio);
+  assert.equal(dock.playing, false);
+  assert.equal(dock.status, "Nie udało się wczytać następnego utworu.");
+  folder.broken = false;
+  press.next!();
+  await settled();
+  assert.equal(player.currentItem()?.id, 161);
+  assert.equal(dock.playing, true);
+});
+
+test("a queue scrolled far away from the track that plays still goes on after it", async (t) => {
+  for (const mode of ["off", "current"]) {
+    const { player, audio } = await playingFrom(t, 2000, 5, source("directory", mode));
+    await endOf(audio);
+    const left = player.currentItem()!.id;
+    const order = (await listing({ offset: 0 }, mode !== "off", 2000)).items.map((item) => (item as { id: number }).id).filter((id) => id !== 5);
+    for (let page = 0; page < 8; page += 1) assert.ok(await queueRow.loadPage("after") > 0);
+    assert.equal(player.currentItem()?.id, left);
+    assert.equal(JSON.parse(storage.get("media-player-state-v1:1")!).queue[0].id, left);
+    await endOf(audio);
+    assert.equal(player.currentItem()?.id, order[order.indexOf(left) + 1], mode);
+  }
+});
+
+test("a list played in a loop starts over from its beginning, not from the loaded part's", async (t) => {
+  const { player, audio } = await playingFrom(t, 900, 899);
+  for (let turn = 0; turn < 3; turn += 1) press.cycleRepeat!();
+  await endOf(audio);
+  assert.equal(player.currentItem()?.id, 900);
+  await endOf(audio);
+  assert.equal(player.currentItem()?.id, 1);
+});
+
+test("a queue stored by an older version finds its place in the folder's order", async (t) => {
+  storage.clear();
+  FakeAudio.files.clear();
+  folder.size = 300;
+  FakeAudio.files.set("/stream/200", { duration: 200 });
+  storage.set("media-player-state-v1:1", JSON.stringify({
+    version: 1, queue: [track(77), track(200), track(3)], index: 1, offset: 0, total: 300, position: 50, playing: false,
+    shuffleMode: "off", repeat: "off", playbackHistory: [], savedAt: Date.now(),
+    source: { kind: "directory", id: 9, query: "", shuffleMode: "off", shuffleSeed: "", label: "Lista" }
+  }));
+  let audio!: FakeAudio;
+  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio = this as never; } };
+  const player = new AudioPlayer(session);
+  t.after(() => player.pause());
+  await player.ready();
+  restoreQueueWindows(player);
+  await settled();
+  await clock.pass(200);
+  assert.equal(audio.paused, true);
+  assert.equal(audio.currentTime, 50);
+  press.playPause!();
+  await settled();
+  assert.equal(audio.currentTime, 50);
+  await endOf(audio);
+  assert.equal(player.currentItem()?.id, 201);
+});
+
+test("of the tabs of one browser one sounds, and only that one writes", async (t) => {
+  const first = await playing(t, 3);
+  const pressFirst = press;
+  const stored = () => JSON.parse(storage.get("media-player-state-v1:1")!).queue.length;
+  assert.equal(stored(), 3);
+  let audio!: FakeAudio;
+  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio = this as never; } };
+  const second = new AudioPlayer(session);
+  t.after(() => second.pause());
+  await second.ready();
+  await settled();
+  await clock.pass(200);
+  assert.equal(second.currentItem()?.id, 1);
+  assert.equal(audio.paused, true);
+  assert.equal(first.audio.paused, false);
+  await second.setQueue([track(1), track(2)], 2);
+  await settled();
+  assert.equal(audio.paused, false);
+  assert.equal(first.audio.paused, true);
+  assert.equal(stored(), 2);
+  first.player.setQueueSource(null);
+  assert.equal(stored(), 2);
+  pressFirst.playPause!();
+  await settled();
+  assert.equal(audio.paused, true);
+  assert.equal(first.audio.paused, false);
+});
+
+test("a tab nobody has pressed play in remembers its modes, unless another one plays", async (t) => {
+  const first = await playing(t, 3);
+  const repeat = () => JSON.parse(storage.get("media-player-state-v1:1")!).repeat;
+  const open = async (): Promise<void> => {
+    (globalThis as { Audio?: unknown }).Audio = FakeAudio;
+    await new AudioPlayer(session).ready();
+    await settled();
+    await clock.pass(200);
+    press.cycleRepeat!();
+  };
+  await open();
+  assert.equal(repeat(), "off");
+  first.player.pause();
+  await open();
+  assert.notEqual(repeat(), "off");
+});
+
+test("a tab opened after the one that played was closed carries on by itself", async (t) => {
+  await playing(t, 3);
+  Channel.all.clear();
+  let audio!: FakeAudio;
+  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio = this as never; } };
+  const next = new AudioPlayer(session);
+  t.after(() => next.pause());
+  await next.ready();
+  await clock.pass(200);
+  assert.equal(audio.paused, false);
 });
 
 test("a track repeated three times was listened to three times", async (t) => {
@@ -337,8 +604,6 @@ test("a track repeated three times was listened to three times", async (t) => {
 
 test("a track picked by hand ends the way back through the ones played before", async (t) => {
   const { player, audio } = await playing(t, 7);
-  press.cycleShuffle!();
-  for (let turn = 0; turn < 4; turn += 1) press.cycleShuffle!();
   audio.finish();
   await settled();
   audio.finish();
@@ -368,7 +633,7 @@ test("music left running yesterday waits for a press today; a page reloaded a mi
     const player = new AudioPlayer(session);
     t.after(() => player.pause());
     await player.ready();
-    await settled();
+    await clock.pass(200);
     assert.equal(audio.paused, !plays);
     assert.equal(audio.currentTime, 50);
     assert.equal(dock.playing, plays);

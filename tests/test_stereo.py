@@ -118,6 +118,8 @@ def test_compatible_command_copies_video_and_downmixes_audio(tmp_path: Path) -> 
     assert len(transcode_positions) == 1
     assert transcoded_seek[transcode_positions[0] + 1] == "321.250"
     assert transcode_positions[0] < transcoded_seek.index("-i")
+    # A picture encoded anew can start at the very request, and the player is told it does.
+    assert "-noaccurate_seek" not in transcoded_seek
 
 
 def test_compatible_command_transcodes_legacy_video_and_builds_webvtt(tmp_path: Path) -> None:
@@ -237,22 +239,15 @@ def test_stereo_endpoint_streams_one_compatible_media_response(
     monkeypatch.setattr(app_module, "extract_subtitle_webvtt", fake_subtitles)
     with TestClient(create_app(config)) as client:
         info = client.get(f"/v1/stereo-info/{token}")
-        head = client.head(f"/v1/stereo/{token}")
         response = client.get(f"/v1/stereo/{token}?start_seconds=120.5&audio_track=0")
         cancelled = client.delete(f"/v1/stereo/{token}?stream_id=test-viewer-123")
         subtitles = client.get(f"/v1/subtitles/{token}?subtitle_track=0&start_seconds=120.5")
 
     assert info.status_code == 200
     assert info.json()["audio_tracks"][0]["channel_layout"] == "5.1"
-    assert head.status_code == 200
-    assert head.headers["x-media-duration-seconds"] == "5432.250"
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("video/mp4")
     assert response.headers["cache-control"] == "no-store"
-    assert response.headers["x-compatible-start-seconds"] == "120.500"
-    assert response.headers["x-compatible-audio-track"] == "0"
-    assert response.headers["x-compatible-audio-profile"] == "stereo_standard"
-    assert response.headers["x-compatible-video-profile"] == "native_copy"
     assert response.content == b"fragment-onefragment-two"
     assert cancelled.status_code == 204
     assert subtitles.status_code == 200
@@ -293,6 +288,35 @@ def test_stereo_endpoint_reports_startup_failure_before_sending_200(
 
     assert response.status_code == 503
 
+
+def test_one_seek_looks_for_the_place_to_start_once(app_config: AppConfig, media_root: Path, monkeypatch) -> None:
+    (media_root / "movie.mkv").write_bytes(b"video-source")
+    config = replace(app_config, stereo=StereoConfig(ffmpeg_path="ffmpeg"))
+    token = _token(config, "movie.mkv")
+    asked: list[float] = []
+    started: list[float] = []
+
+    async def fake_plan(_source, _config, target: float, _duration) -> tuple[float, float]:
+        asked.append(target)
+        return target, target - 4
+
+    async def fake_chunks(_source, _config, _chunk_size, start_seconds: float, *_args, **_kwargs):
+        started.append(start_seconds)
+        yield b"fragment"
+
+    async def fake_info(*_args, **_kwargs) -> dict[str, object]:
+        return {"duration_seconds": 600.0, "video_codec": "h264", "audio_tracks": [], "subtitle_tracks": []}
+
+    monkeypatch.setattr(app_module, "resolve_seek_plan", fake_plan)
+    monkeypatch.setattr(app_module, "compatible_media_chunks", fake_chunks)
+    monkeypatch.setattr(app_module, "probe_media_info", fake_info)
+    with TestClient(create_app(config)) as client:
+        plan = client.get(f"/v1/stereo-keyframe/{token}?start_seconds=300").json()
+        assert plan["start_seconds"] == 296
+        assert client.get(f"/v1/stereo/{token}?start_seconds={plan['seek_seconds']}").status_code == 200
+    assert asked == [300] and started == [300]
+
+
 def test_stereo_endpoint_is_disabled_without_ffmpeg(
     app_config: AppConfig,
     media_root: Path,
@@ -301,7 +325,7 @@ def test_stereo_endpoint_is_disabled_without_ffmpeg(
     token = _token(app_config, "movie.mkv")
 
     with TestClient(create_app(app_config)) as client:
-        response = client.head(f"/v1/stereo/{token}")
+        response = client.get(f"/v1/stereo/{token}")
 
     assert response.status_code == 503
 

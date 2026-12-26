@@ -239,15 +239,16 @@ export interface LibraryFilterOptions {
   unidentified?: number;
 }
 
+/** A window of a queue: `offset` is the place of its first track in the whole listing. */
 export interface QueuePage {
   items: MediaItem[];
-  next_cursor: number | null;
   has_more: boolean;
   offset: number;
   total: number;
 }
 
 export type LibrarySort =
+  | "path_asc"
   | "title_asc"
   | "title_desc"
   | "plays_desc"
@@ -420,6 +421,9 @@ export interface QueueSourceState {
   query: string;
   shuffleMode: ShuffleMode;
   shuffleSeed: string;
+  /** A folder's order and filters, as the page showed them; without an order the queue was stored by an older version. */
+  sort?: LibrarySort;
+  filters?: LibraryFilters;
   /**
    * A playlist's order, when the queue came from one and is not shuffled.
    * Without it a rebuilt queue can fetch the first page and nothing after it:

@@ -1,0 +1,85 @@
+"""What somebody without an account hears and sees behind a shared link.
+
+Run by hand before a release that touches the guest page or the tickets (see browser_harness.py).
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+from typing import Any
+
+import pytest
+from browser_harness import Site, Viewer, ffmpeg_binary, make_film
+
+MEDIA = ".guest-player__media"
+
+
+@pytest.fixture(scope="module")
+def shared(_site_session: Site) -> None:
+    music = _site_session.media / "music" / "Trzy krótkie"
+    music.mkdir(parents=True, exist_ok=True)
+    for number in (1, 2, 3):
+        subprocess.run([ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"sine=frequency={300 * number}:duration=2",
+                        "-metadata", f"title=Utwór {number}", str(music / f"{number:02}.mp3")], check=True)
+    movies = _site_session.media / "movies" / "Dla gościa"
+    make_film(movies / "Film.mp4", seconds=150, megabits=4, tones=["pol"], embedded_subtitles=False)
+    make_film(movies / "Obcy.mp4", seconds=20, codec="mpeg4", tones=["pol"], embedded_subtitles=False)
+
+
+def _open(site: Site, viewer: Viewer, folder: str, kind: str) -> None:
+    site.catalogue()
+    site.database.user("gospodarz")
+    site.database.setting("guest_links_enabled", "1")
+    link = site.runner.run(
+        "$links = new GuestLinks($db);"
+        "out($links->issue(identity($db, 'gospodarz'), ['target_kind' => 'directory', 'target_id' => %d, 'days' => 1], %s)['token']);"
+        % (site.database.directory_id(folder, kind), json.dumps(site.url))
+    )
+    viewer.page.goto(f"{site.url}/guest/?token={link}")
+    viewer.page.wait_for_selector(".guest-item")
+
+
+def _press(viewer: Viewer, title: str) -> None:
+    viewer.page.locator(".guest-item", has_text=title).get_by_role("button", name="Odtwórz").click()
+
+
+def _media(viewer: Viewer) -> dict[str, Any]:
+    return viewer.page.evaluate("""(selector) => {
+      const media = document.querySelector(selector);
+      return {
+        time: media?.currentTime ?? -1, running: Boolean(media) && !media.paused && media.readyState >= 3,
+        title: document.querySelector(".guest-player__title")?.textContent ?? "",
+        said: document.querySelector(".guest-header .form-status")?.textContent ?? "",
+        same: media === window.__first
+      };
+    }""", MEDIA)
+
+
+def test_an_album_goes_on_by_itself_in_one_player(shared: None, site: Site, viewer: Viewer) -> None:
+    """A phone lets a page start sound by itself only on the element a finger has started."""
+    _open(site, viewer, "Trzy krótkie", "music")
+    _press(viewer, "Utwór 1")
+    viewer.wait_until(lambda: _media(viewer)["running"], "pierwszy utwór nie ruszył")
+    viewer.page.evaluate("(selector) => { window.__first = document.querySelector(selector); }", MEDIA)
+    for title in ("Utwór 2", "Utwór 3"):
+        viewer.wait_until(lambda: _media(viewer)["title"] == title and _media(viewer)["running"], f"nie gra {title}")
+        assert _media(viewer)["same"]
+
+
+def test_a_shared_film_outlives_its_ticket(shared: None, site: Site, viewer: Viewer) -> None:
+    _open(site, viewer, "Dla gościa", "movies")
+    _press(viewer, "Film")
+    viewer.wait_until(lambda: _media(viewer)["running"] and _media(viewer)["time"] > 1, "film nie ruszył")
+    site.expire_tickets()
+    site.cut()
+    viewer.page.evaluate("(selector) => { document.querySelector(selector).currentTime = 120; }", MEDIA)
+    viewer.wait_until(lambda: _media(viewer)["time"] > 122 and _media(viewer)["running"], "film nie gra dalej od wybranego miejsca", 20)
+    assert _media(viewer)["said"] == ""
+
+
+def test_a_file_no_browser_plays_is_named_and_the_next_one_plays(shared: None, site: Site, viewer: Viewer) -> None:
+    _open(site, viewer, "Dla gościa", "movies")
+    _press(viewer, "Obcy")
+    viewer.wait_until(lambda: "nie pokazuje obrazu tego filmu" in _media(viewer)["said"], "brak komunikatu")
+    _press(viewer, "Film")
+    viewer.wait_until(lambda: _media(viewer)["running"] and _media(viewer)["said"] == "", "następny film nie ruszył")

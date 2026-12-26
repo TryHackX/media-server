@@ -1,4 +1,11 @@
+import { formatCount } from "../format";
+import { t } from "../i18n";
+import { showToast } from "../toast";
+import { AUTO, NothingToPlay, PresetChoice } from "./choice";
+import { failedPresets, type FailedPresets } from "./failed-presets";
+import { fetchJson, FILE_LIMIT_MS } from "./fetching";
 import type { DoublePreset, PackInfo, PackPreset } from "./milkdrop-packs";
+import { readStored, writeStored } from "./storage";
 import type {
   CatalogFetch, ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool, VisualizerPlugin
 } from "./types";
@@ -22,8 +29,7 @@ import type {
  * the few butterchurn-presets carries, else butterchurn's clouds2 as before.
  *
  * "Auto" is what Winamp did: a preset plays for a while, then blends into the
- * next one. The order is a shuffled deck — every preset once before any comes
- * back — for the same reason the music shuffle no longer draws with replacement.
+ * next one (choice.ts deals them).
  *
  * A build may also carry packs of its own (projectM's, converted from
  * vendor/milkdrop-presets — see milkdrop-packs.ts). They sit beside
@@ -34,12 +40,9 @@ import type {
 
 type PresetMap = Record<string, object>;
 
-export const AUTO_PRESET = "auto";
 /** Seconds a preset plays in auto mode, and seconds two presets blend. */
 const AUTO_SECONDS = 24;
 const BLEND_SECONDS = 2.7;
-/** After a pack's preset could not be fetched, auto mode tries another this much later. */
-const RETRY_SECONDS = 5;
 /**
  * A sharper picture costs fill rate and memory: butterchurn keeps half a dozen
  * full-size textures, so the internal picture is capped at 1440p — the device's
@@ -49,24 +52,6 @@ const MAX_PIXEL_RATIO = 2;
 const MAX_PIXELS = 2560 * 1440;
 /** How long a picture may stay black while music plays before auto mode moves on. */
 const DARK_SECONDS = 5;
-
-/**
- * Presets that fail in butterchurn 3 whatever is patched, never offered. Empty since 10.11.2026.
- *
- * The audit of 07.11.2026 (every preset, ten seconds of the same synthetic music, from a black
- * frame) put six here: two never drew a pixel — Geiss's Game of Life 3 among them — and four went
- * black within seconds. The cause was butterchurn's simple waveform drawn as dots, which set no
- * point size and drew nothing in Chrome (the "basic-wave-dots" patch in
- * scripts/butterchurn-patches.mjs): Game of Life 3 is seeded by those dots alone, and the others
- * fade without them. Flexi, Geiss and Rovastar's "chaos layered tokamak" still goes flat from a
- * black frame, as it does in MilkDrop — its reaction grows out of the picture the preset before it
- * left. (The two that threw from WebAssembly, astral projection and FractalDrop (Spark Machine
- * v2.0), play since 09.11.2026.) What misbehaves on a particular machine is caught while it plays.
- */
-export const BROKEN_PRESETS: ReadonlySet<string> = new Set<string>();
-
-/** Presets that threw on this browser, remembered so auto mode stops dealing them. */
-const FAILED_KEY = "media-visualizer-failed-presets";
 
 let presetsPromise: Promise<PresetMap> | null = null;
 
@@ -95,68 +80,25 @@ function loadPresets(): Promise<PresetMap> {
   return presetsPromise;
 }
 
-function readStored(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeStored(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-}
-
-function failedPresets(): Set<string> {
-  try {
-    const stored: unknown = JSON.parse(readStored(FAILED_KEY) ?? "[]");
-    return new Set(Array.isArray(stored) ? stored.filter((name): name is string => typeof name === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-
-/** The presets a pool may offer: known failures and this browser's failures left out. */
-export function playablePresets(
-  names: readonly string[],
-  pool: (name: string) => boolean,
-  failed: ReadonlySet<string> = new Set()
-): string[] {
-  return names
-    .filter((name) => pool(name) && !BROKEN_PRESETS.has(name) && !failed.has(name))
-    .sort((left, right) => left.localeCompare(right));
-}
-
-/** Every name once, in random order, then a new order — never the same name twice in a row. */
-export function presetDeck(names: readonly string[], random: () => number = Math.random): () => string {
-  let deck: string[] = [];
-  let last = "";
-  return () => {
-    if (deck.length === 0) {
-      deck = [...names];
-      for (let index = deck.length - 1; index > 0; index -= 1) {
-        const swap = Math.floor(random() * (index + 1));
-        [deck[index], deck[swap]] = [deck[swap]!, deck[index]!];
-      }
-      if (deck.length > 1 && deck.at(-1) === last) [deck[0], deck[deck.length - 1]] = [deck[deck.length - 1]!, deck[0]!];
-    }
-    last = deck.pop()!;
-    return last;
-  };
+/** butterchurn's presets of a pool, in the list's order. */
+export function builtinPresets(names: readonly string[], pool: (name: string) => boolean): string[] {
+  return names.filter(pool).sort((left, right) => left.localeCompare(right));
 }
 
 /** Where a visualizer's list and presets come from: butterchurn's alone, or with the build's packs. */
 interface PresetSource {
   pools(): readonly PresetPool[];
   pool(): string;
-  /** Another pool; resolves once its list is there, at once for one already fetched. */
+  /** Another pool; resolves once its list is there, and the one before stays in use until then. */
   setPool(id: string): Promise<void>;
   /** The pool's presets in list order. */
   members(): readonly string[];
   groups(): readonly PresetGroup[] | null;
   has(id: string): boolean;
+  /** The pool a preset is at home in, or null for one nobody has. */
+  home(id: string): string | null;
+  /** Changes with the list. */
+  revision(): number;
   data(id: string): Promise<object>;
 }
 
@@ -170,6 +112,8 @@ function builtinSource(names: readonly string[], all: PresetMap): PresetSource {
     members: () => names,
     groups: () => null,
     has: (id) => known.has(id),
+    home: () => null,
+    revision: () => 0,
     data: (id) => Promise.resolve(all[id]!)
   };
 }
@@ -185,13 +129,6 @@ export function packLabel(pack: Pick<PackInfo, "id" | "name">, t: (text: string)
   return pack.name;
 }
 
-function fetchJson(url: string): Promise<unknown> {
-  return fetch(url).then((response) => {
-    if (!response.ok) throw new Error(`${response.status} ${url}`);
-    return response.json() as Promise<unknown>;
-  });
-}
-
 /**
  * butterchurn's presets and the build's packs, one pool at a time. The pool
  * chosen last is remembered; butterchurn's presets are the pool until then.
@@ -203,12 +140,12 @@ async function packSource(
   packList: readonly PackInfo[],
   names: readonly string[],
   all: PresetMap,
-  failed: ReadonlySet<string>,
+  failed: FailedPresets,
   poolKey: string,
   persist = true,
   wanted?: string
 ): Promise<PresetSource> {
-  const [packs, { t }, { formatCount }] = await Promise.all([import("./milkdrop-packs"), import("../i18n"), import("../format")]);
+  const packs = await import("./milkdrop-packs");
   const labels = {
     builtin: t("Wbudowane (butterchurn)"),
     all: t("Wszystkie paczki"),
@@ -220,7 +157,7 @@ async function packSource(
   const loaded = new Map<string, PackPreset[]>();
   const byId = new Map<string, PackPreset>();
   const fetching = new Map<string, Promise<void>>();
-  const chunk = packs.chunkLoader(fetchJson);
+  const chunk = packs.chunkLoader((url) => fetchJson(url, FILE_LIMIT_MS));
   const loadPack = (id: string): Promise<void> => {
     let pending = fetching.get(id);
     const pack = packList.find((candidate) => candidate.id === id);
@@ -236,55 +173,69 @@ async function packSource(
     }
     return pending ?? Promise.resolve();
   };
+  /** The pool chosen, and the one the list is from: they differ while the pack's index is on its way. */
   let current = packs.BUILTIN_POOL;
+  let listed = packs.BUILTIN_POOL;
   let groups: PresetGroup[] = [];
   let members: string[] = [];
   let memberSet = new Set<string>();
   let failures = -1;
+  let revision = 0;
   const rebuild = (): void => {
-    groups = packs.poolGroups(current, names, packList, loaded, labels, failed);
+    groups = packs.poolGroups(listed, names, packList, loaded, labels, failed);
     members = groups.flatMap((group) => group.presets.map((preset) => preset.id));
     memberSet = new Set(members);
     failures = failed.size;
+    revision += 1;
+  };
+  const refresh = (): void => {
+    if (failures !== failed.size) rebuild();
   };
   const setPool = async (requested: string): Promise<void> => {
     const id = packs.parsePool(requested, packList) ? requested : packs.BUILTIN_POOL;
     current = id;
     if (persist) writeStored(poolKey, id);
-    // What is there already: an empty list until the pack's index arrives.
-    rebuild();
-    try {
-      await Promise.all(packs.poolPacks(id, packList).map(loadPack));
-    } catch (error) {
-      console.warn("MilkDrop pack unavailable", error);
-      // For now, not for good: the choice stays remembered for the next visit.
-      if (current === id) current = packs.BUILTIN_POOL;
+    const needed = packs.poolPacks(id, packList);
+    const missing = (await Promise.allSettled(needed.map(loadPack))).filter((result) => result.status === "rejected");
+    if (current !== id) return;
+    if (missing.length) {
+      console.warn("MilkDrop packs unavailable", missing.map((result) => result.reason as unknown));
+      showToast(t("Nie udało się pobrać części presetów. Spróbuj ponownie."), "error");
     }
+    // Without its only pack the list stays as it was; the choice is remembered for the next visit.
+    if (missing.length && missing.length === needed.length && id !== packs.ALL_POOL) current = listed;
+    else listed = id;
     rebuild();
   };
   // Not remembering (a favourite from any pack): every pack at once, the saved pool untouched.
   await setPool(persist ? readStored(poolKey) ?? packs.BUILTIN_POOL : packs.ALL_POOL);
+  const home = (id: string): string | null => packs.presetPool(id, names, packList);
   // A preset to start on that this pool does not have: the pool becomes its pack (or
   // butterchurn's presets), remembered as a pool chosen in the list would be.
   if (wanted !== undefined && !memberSet.has(wanted) && !failed.has(wanted)) {
-    const home = packs.presetPool(wanted, names, packList);
-    if (home && home !== current) await setPool(home);
+    const other = home(wanted);
+    if (other && other !== current) await setPool(other);
   }
   return {
     pools: () => pools,
     pool: () => current,
     setPool,
     members() {
-      if (failures !== failed.size) rebuild();
+      refresh();
       return members;
     },
     groups() {
-      if (failures !== failed.size) rebuild();
+      refresh();
       return groups;
     },
     has(id) {
-      if (failures !== failed.size) rebuild();
+      refresh();
       return memberSet.has(id);
+    },
+    home,
+    revision() {
+      refresh();
+      return revision;
     },
     async data(id) {
       const preset = byId.get(id);
@@ -311,358 +262,328 @@ async function buildInfo(): Promise<BuildInfo | null> {
   }
 }
 
-function milkdrop(pool: (name: string) => boolean, storageKey: string, withPacks = false) {
+/** Which of butterchurn's presets a visualizer plays, where it keeps its choice, and whether the build's packs belong to it. */
+interface MilkdropKind {
+  id: string;
+  pool: (name: string) => boolean;
+  storageKey: string;
+  withPacks: boolean;
+}
+
+function milkdrop(kind: MilkdropKind) {
   return async (analyser: AnalyserNode, options: ExternalOptions = {}): Promise<ExternalVisualizer> => {
-    const [{ default: butterchurn }, all, info, { textureBinder }] = await Promise.all([
-      import("butterchurn"),
-      loadPresets(),
-      buildInfo(),
-      import("./milkdrop-textures")
-    ]);
-    const packList = withPacks && info?.packs.length ? info.packs : null;
-    const failed = failedPresets();
-    const persist = options.persist !== false;
-    const names = playablePresets(Object.keys(all), pool, failed);
-    if (names.length === 0) throw new Error("No MilkDrop presets in this pool");
-    const remember = (name: string): void => {
-      failed.add(name);
-      writeStored(FAILED_KEY, JSON.stringify([...failed].slice(-200)));
+    /** What has been taken so far, to be let go of at the end or when the start fails half-way. */
+    const taken: (() => void)[] = [];
+    const release = (): void => {
+      for (const letGo of taken.splice(0).reverse()) {
+        try {
+          letGo();
+        } catch { /* already gone with the graphics card or the sound */ }
+      }
     };
-    let source = builtinSource(names, all);
-    if (packList) {
-      try {
-        source = await packSource(packList, names, all, failed, storageKey.replace("-preset:", "-pack:"), persist, options.preset);
-      } catch (error) {
-        console.warn("MilkDrop packs unavailable", error);
-      }
+    try {
+      return await openMilkdrop(kind, analyser, options, taken, release);
+    } catch (error) {
+      release();
+      throw error;
     }
-    const canvas = document.createElement("canvas");
-    canvas.className = "visualizer-panel__canvas visualizer-panel__canvas--webgl";
-    // Above 48 kHz butterchurn is handed samples read down to 48 kHz, and told that rate
-    // (its bass, mid and treble bands are set from it); at 44.1/48 it reads its own.
-    const { atRate, rateFactor, stereoTap } = await import("./audio-rate");
-    const factor = rateFactor(analyser.context.sampleRate);
-    const tap = factor > 1 ? stereoTap(analyser, BUTTERCHURN_SAMPLES, factor) : null;
-    const audioLevels = tap
-      ? (): { timeByteArray: Uint8Array; timeByteArrayL: Uint8Array; timeByteArrayR: Uint8Array } => {
-          const { mono, left, right } = tap.read();
-          return { timeByteArray: mono, timeByteArrayL: left, timeByteArrayR: right };
-        }
+  };
+}
+
+async function openMilkdrop(
+  { id: visualizerId, pool, storageKey, withPacks }: MilkdropKind,
+  analyser: AnalyserNode,
+  options: ExternalOptions,
+  taken: (() => void)[],
+  release: () => void
+): Promise<ExternalVisualizer> {
+  const [{ default: butterchurn }, all, info, { textureBinder }, { atRate, rateFactor, stereoTap }] = await Promise.all([
+    import("butterchurn"),
+    loadPresets(),
+    buildInfo(),
+    import("./milkdrop-textures"),
+    import("./audio-rate")
+  ]);
+  const packList = withPacks && info?.packs.length ? info.packs : null;
+  const failed = failedPresets(visualizerId);
+  const names = builtinPresets(Object.keys(all), pool);
+  let source = builtinSource(names, all);
+  if (packList) {
+    try {
+      source = await packSource(packList, names, all, failed, storageKey.replace("-preset:", "-pack:"), options.persist !== false, options.preset);
+    } catch (error) {
+      console.warn("MilkDrop packs unavailable", error);
+    }
+  }
+  let destroyed = false;
+  let listener: (() => void) | null = null;
+  taken.push(() => {
+    destroyed = true;
+    listener = null;
+  });
+  const canvas = document.createElement("canvas");
+  canvas.className = "visualizer-panel__canvas visualizer-panel__canvas--webgl";
+  // Above 48 kHz butterchurn is handed samples read down to 48 kHz, and told that rate
+  // (its bass, mid and treble bands are set from it); at 44.1/48 it reads its own.
+  const factor = rateFactor(analyser.context.sampleRate);
+  const tap = factor > 1 ? stereoTap(analyser, BUTTERCHURN_SAMPLES, factor) : null;
+  if (tap) taken.push(() => tap.disconnect());
+  const audioLevels = tap
+    ? (): { timeByteArray: Uint8Array; timeByteArrayL: Uint8Array; timeByteArrayR: Uint8Array } => {
+        const { mono, left, right } = tap.read();
+        return { timeByteArray: mono, timeByteArrayL: left, timeByteArrayR: right };
+      }
+    : null;
+  const visualizer = butterchurn.createVisualizer(tap ? atRate(analyser.context, factor) : analyser.context, canvas, {
+    width: 960,
+    height: 540,
+    pixelRatio: 1,
+    onlyUseWASM: true
+  });
+  const gl = visualizer.gl;
+  const lost = (): boolean => destroyed || (gl?.isContextLost?.() ?? false);
+  taken.push(() => {
+    canvas.remove();
+    if (!gl?.isContextLost?.()) visualizer.loseGLContext?.();
+  });
+  if (!tap) {
+    visualizer.connectAudio(analyser);
+    taken.push(() => visualizer.disconnectAudio(analyser));
+  }
+  const choice = new PresetChoice({
+    visualizer: visualizerId, key: storageKey, options, seconds: AUTO_SECONDS, lost,
+    members: () => source.members(), has: (name) => source.has(name), changed: () => listener?.()
+  });
+  taken.push(() => choice.dispose());
+  // The patched engine (scripts/butterchurn-patches.mjs) asks for these: float samples for
+  // BeatDrop's get_fft()/get_wave() textures, once a preset reads them, and the pointer.
+  const engine = (visualizer as { renderer?: EngineInputs }).renderer ?? null;
+  const shaderAudio = shaderAudioSource(analyser, factor);
+  const pointer = pointerInput(canvas);
+  taken.push(() => shaderAudio.disconnect(), () => pointer.detach());
+  if (engine) {
+    engine.mdShaderAudio = shaderAudio.read;
+    engine.mdPointer = pointer.state;
+    // A preset loaded with a blend is applied after eight more frames of the old one, as MilkDrop
+    // 2 and 3 load it (LoadPresetTick); loadPreset resolves then.
+    engine.mdStageLoads = true;
+    // MilkDrop's `progress`: through the preset's auto turn, 0 → 1; a preset picked by hand
+    // is MilkDrop's locked preset, whose progress stays 0.
+    engine.mdProgress = () => choice.progress();
+  }
+  // A pack's shader that this GPU will not compile draws nothing, and
+  // butterchurn never asks: the context it draws with tells us instead, and a
+  // pack preset whose shader failed is dropped like one that throws.
+  // butterchurn's own presets are left to the checks they always had.
+  let shaderFailed = false;
+  if (gl && typeof gl.compileShader === "function") {
+    const compile = gl.compileShader.bind(gl);
+    gl.compileShader = (shader: WebGLShader): void => {
+      compile(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) shaderFailed = true;
+    };
+  }
+  // Each preset is given the textures it names before it loads (a random
+  // slot drawn anew each time); one that is slow to arrive shows up the
+  // frame it is there.
+  const textures = textureBinder(visualizer, info?.textures ?? null, () => import("butterchurn-presets/dist/imageData.min.js"));
+
+  /** Puts a preset on screen, blended over the one there; throws when it will not play. */
+  const apply = async (name: string, preset: object, blend: number): Promise<void> => {
+    const double = (preset as Partial<DoublePreset>).double;
+    const halves = double
+      ? [await textures.prepare(double.first), (await textures.prepare(double.second)) as { md?: object }] as const
       : null;
-    const visualizer = butterchurn.createVisualizer(tap ? atRate(analyser.context, factor) : analyser.context, canvas, {
-      width: 960,
-      height: 540,
-      pixelRatio: 1,
-      onlyUseWASM: true
-    });
-    if (!tap) visualizer.connectAudio(analyser);
-    // The patched engine (scripts/butterchurn-patches.mjs) asks for these: float samples for
-    // BeatDrop's get_fft()/get_wave() textures, once a preset reads them, and the pointer.
-    const engine = (visualizer as { renderer?: EngineInputs }).renderer ?? null;
-    const shaderAudio = shaderAudioSource(analyser, factor);
-    const pointer = pointerInput(canvas);
-    if (engine) {
-      engine.mdShaderAudio = shaderAudio.read;
-      engine.mdPointer = pointer.state;
-      // A preset loaded with a blend is applied after eight more frames of the old one, as MilkDrop
-      // 2 and 3 load it (LoadPresetTick); loadPreset resolves then.
-      engine.mdStageLoads = true;
-      // MilkDrop's `progress`: through the preset's auto turn, 0 → 1; a preset picked by hand
-      // is MilkDrop's locked preset, whose progress stays 0.
-      engine.mdProgress = () => (chosen === AUTO_PRESET && switchAt > 0
-        ? Math.max(0, 1 - (switchAt - performance.now()) / (AUTO_SECONDS * 1000))
-        : 0);
-    }
-    // A pack's shader that this GPU will not compile draws nothing, and
-    // butterchurn never asks: the context it draws with tells us instead, and a
-    // pack preset whose shader failed is dropped like one that throws.
-    // butterchurn's own presets are left to the checks they always had.
-    let shaderFailed = false;
-    const gl = visualizer.gl;
-    if (gl && typeof gl.compileShader === "function") {
-      const compile = gl.compileShader.bind(gl);
-      gl.compileShader = (shader: WebGLShader): void => {
-        compile(shader);
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) shaderFailed = true;
-      };
-    }
-    // Each preset is given the textures it names before it loads (a random
-    // slot drawn anew each time); one that is slow to arrive shows up the
-    // frame it is there.
-    const textures = textureBinder(visualizer, info?.textures ?? null, () => import("butterchurn-presets/dist/imageData.min.js"));
-    const loadChecked = async (name: string, preset: object, blend: number): Promise<void> => {
-      const double = (preset as Partial<DoublePreset>).double;
-      const halves = double
-        ? [await textures.prepare(double.first), (await textures.prepare(double.second)) as { md?: object }] as const
-        : null;
-      const ready = halves ? null : await textures.prepare(preset);
-      // Leaving a double preset blends it out as MilkDrop 3 does: its first half goes into the
-      // second, then the next preset comes in as usual.
-      const releasing = blend > 0 ? engine?.mdReleaseDouble?.(blend) ?? 0 : 0;
-      if (releasing > 0) await sleep(releasing);
+    const ready = halves ? halves[0] : await textures.prepare(preset);
+    // Leaving a double preset blends it out as MilkDrop 3 does: its first half goes into the
+    // second, then the next preset comes in as usual.
+    const releasing = blend > 0 ? engine?.mdReleaseDouble?.(blend) ?? 0 : 0;
+    if (releasing > 0) await sleep(releasing);
+    if (destroyed) return;
+    const load = async (value: object): Promise<void> => {
       shaderFailed = false;
-      if (halves && double) {
-        // MilkDrop 3's double preset: the first half, then the second blended over it — a
-        // transition the patched engine moves to the file's progress, in its pattern, and holds.
-        // The file is staged as one (the first half's load waits its eight frames); the second
-        // half is part of what was read, so it goes in at once.
-        await visualizer.loadPreset(halves[0], blend);
-        if (blend > 0) await sleep(blend);
-        await visualizer.loadPreset({ ...halves[1], md: { ...halves[1].md, blend: double.blend }, mdLoadAtOnce: true }, blend);
-      } else {
-        await visualizer.loadPreset(ready!, blend);
-      }
+      await visualizer.loadPreset(value, blend);
       if (shaderFailed && !Object.hasOwn(all, name)) throw new Error(`MilkDrop shader did not compile: ${name}`);
     };
-    let deal = presetDeck(source.members());
-    // Deals only what has not failed since the deck was shuffled; nothing while
-    // a pack's list is still on its way.
-    // "Auto" over the listener's favourites only, when any of them is in this pack.
-    // The favourites Auto deals from are known before the first preset is compiled.
-    let autoFilter: Set<string> | null = options.autoFilter?.length ? new Set(options.autoFilter) : null;
-    const draw = (): string | undefined => {
-      const offered = source.members();
-      const dealable = (name: string): boolean => !failed.has(name) && (!autoFilter || autoFilter.has(name));
-      const filter = autoFilter && offered.some(dealable) ? autoFilter : null;
-      const fits = (name: string): boolean => !failed.has(name) && (!filter || filter.has(name));
-      for (let attempt = 0; attempt < offered.length * 2; attempt += 1) {
-        const name = deal();
-        if (fits(name) && source.has(name)) return name;
-      }
-      return offered.find(fits) ?? offered.find((name) => !failed.has(name));
-    };
-    let chosen = (options.preset !== undefined && source.has(options.preset) ? options.preset : null)
-      ?? readStored(storageKey) ?? AUTO_PRESET;
-    if (chosen !== AUTO_PRESET && !source.has(chosen)) chosen = AUTO_PRESET;
-    let loaded = "";
-    let loading: Promise<void> | null = null;
-    let listener: (() => void) | null = null;
-    let switchAt = 0;
-    // A choice made while a preset is still compiling waits its turn rather
-    // than being lost; only the latest one is kept.
-    let queued: { name: string; blend: number } | null = null;
+    await load(ready);
+    if (destroyed) return;
+    choice.shown(name);
+    if (!halves || !double) return;
+    // MilkDrop 3's double preset: the first half, then the second blended over it — a
+    // transition the patched engine moves to the file's progress, in its pattern, and holds.
+    // The file is staged as one (the first half's load waits its eight frames); the second
+    // half is part of what was read, so it goes in at once.
+    if (blend > 0) await sleep(blend);
+    if (destroyed) return;
+    await load({ ...halves[1], md: { ...halves[1].md, blend: double.blend }, mdLoadAtOnce: true });
+  };
 
-    /**
-     * A preset that throws is dropped for good on this browser and replaced at
-     * once. Before this, the exception left the animation loop, so the picture
-     * froze black and auto mode — which lives in that loop — never moved on.
-     */
-    const fail = (name: string): void => {
-      if (!name || failed.has(name)) return;
-      remember(name);
-      if (chosen === name) {
-        chosen = AUTO_PRESET;
-        if (persist) writeStored(storageKey, chosen);
-      }
-      switchAt = 0;
-      listener?.();
-    };
-
-    const load = (name: string, blend: number): void => {
-      if (loading) {
-        queued = { name, blend };
+  /** One preset at a time goes into the engine; those nobody waits for any more are passed over. */
+  let turn: Promise<void> = Promise.resolve();
+  const load = (name: string): void => {
+    turn = turn.then(async () => {
+      if (destroyed || !choice.wants(name)) return;
+      let preset: object;
+      try {
+        preset = await source.data(name);
+      } catch (error) {
+        console.warn("MilkDrop preset unavailable", name, error);
+        if (!destroyed) choice.miss(name);
         return;
       }
-      const previous = loaded;
-      loaded = name;
-      loading = source.data(name)
-        .then(
-          (preset) => loadChecked(name, preset, blend).catch(() => fail(name)),
-          (error: unknown) => {
-            // A pack's chunk did not arrive: the network, not the preset, so it
-            // is not remembered as broken. The picture stays as it was.
-            console.warn("MilkDrop preset unavailable", name, error);
-            loaded = previous;
-            if (chosen === name) {
-              chosen = AUTO_PRESET;
-              if (persist) writeStored(storageKey, chosen);
-              listener?.();
-            }
-            switchAt = performance.now() + RETRY_SECONDS * 1000;
-          }
-        )
-        .finally(() => {
-          loading = null;
-          const next = queued;
-          queued = null;
-          if (next && next.name !== loaded) load(next.name, next.blend);
-        });
-    };
-
-    // The first preset is compiled before the visualizer counts as mounted. A
-    // page whose policy refuses WebAssembly fails here — and the panel says so —
-    // instead of mounting a canvas that stays black. That test is made with one
-    // of butterchurn's presets: a pack's preset that will not load says nothing
-    // about the page, so it is dropped and one of butterchurn's tried instead.
-    let first = chosen === AUTO_PRESET ? draw() : chosen;
-    const firstPreset = first === undefined ? null : await source.data(first).catch(() => null);
-    try {
-      if (first === undefined || !firstPreset) throw new Error("No pack preset to start with");
-      await loadChecked(first, firstPreset, 0);
-    } catch (error) {
-      if (first !== undefined && Object.hasOwn(all, first)) {
-        visualizer.loseGLContext?.();
-        throw error;
-      }
-      if (first !== undefined && firstPreset) remember(first);
-      first = presetDeck(names)();
-      chosen = AUTO_PRESET;
+      if (destroyed || !choice.wants(name)) return;
       try {
-        await visualizer.loadPreset(await textures.prepare(all[first]!), 0);
-      } catch (fallbackError) {
-        visualizer.loseGLContext?.();
-        throw fallbackError;
+        await apply(name, preset, choice.current ? BLEND_SECONDS : 0);
+      } catch (error) {
+        console.warn("MilkDrop preset failed", name, error);
+        choice.fail(name);
       }
+    });
+  };
+
+  // The first preset is compiled before the visualizer counts as mounted. A
+  // page whose policy refuses WebAssembly fails here — and the panel says so —
+  // instead of mounting a canvas that stays black. That test is made with one
+  // of butterchurn's presets: a pack's preset that will not load says nothing
+  // about the page, so it is dropped and one of butterchurn's tried instead.
+  const first = choice.due(performance.now());
+  if (first !== null) {
+    const preset = await source.data(first).catch((error: unknown) => {
+      console.warn("MilkDrop preset unavailable", first, error);
+      choice.miss(first);
+      return null;
+    });
+    if (preset) {
+      await apply(first, preset, 0).catch((error: unknown) => {
+        if (Object.hasOwn(all, first)) throw error;
+        console.warn("MilkDrop preset failed", first, error);
+        choice.fail(first);
+      });
     }
-    loaded = first;
-    switchAt = chosen === AUTO_PRESET ? performance.now() + AUTO_SECONDS * 1000 : 0;
+  }
+  if (!choice.current) {
+    const working = names.filter((name) => !failed.has(name));
+    const name = working[Math.floor(Math.random() * working.length)];
+    if (name === undefined) throw new NothingToPlay("No MilkDrop preset left");
+    await apply(name, all[name]!, 0);
+  }
 
-    // Black while the music plays: auto mode moves on rather than waiting out
-    // the preset's turn. Silence is left alone — fading out with it is what many
-    // presets are meant to do.
-    const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
-    let samples = new Uint8Array(new ArrayBuffer(analyser.fftSize));
-    let probedAt = 0;
-    let darkSince = 0;
-    const watchForDark = (time: number): void => {
-      if (!probe || chosen !== AUTO_PRESET || time - probedAt < 1000) return;
-      probedAt = time;
-      probe.canvas.width = 16;
-      probe.canvas.height = 9;
-      probe.drawImage(canvas, 0, 0, 16, 9);
-      const pixels = probe.getImageData(0, 0, 16, 9).data;
-      let brightest = 0;
-      for (let index = 0; index < pixels.length; index += 4) {
-        brightest = Math.max(brightest, pixels[index]!, pixels[index + 1]!, pixels[index + 2]!);
-      }
-      if (samples.length !== analyser.fftSize) samples = new Uint8Array(new ArrayBuffer(analyser.fftSize));
-      analyser.getByteTimeDomainData(samples);
-      let loudest = 0;
-      for (const sample of samples) loudest = Math.max(loudest, Math.abs(sample - 128));
-      if (brightest < 24 && loudest > 6) {
-        darkSince ||= time;
-        if (time - darkSince > DARK_SECONDS * 1000) {
-          darkSince = 0;
-          switchAt = 0;
-        }
-      } else {
+  // Black while the music plays: auto mode moves on rather than waiting out
+  // the preset's turn. Silence is left alone — fading out with it is what many
+  // presets are meant to do.
+  const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  let samples = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+  let probedAt = 0;
+  let darkSince = 0;
+  const watchForDark = (time: number): void => {
+    if (!probe || !choice.auto || time - probedAt < 1000) return;
+    probedAt = time;
+    probe.canvas.width = 16;
+    probe.canvas.height = 9;
+    probe.drawImage(canvas, 0, 0, 16, 9);
+    const pixels = probe.getImageData(0, 0, 16, 9).data;
+    let brightest = 0;
+    for (let index = 0; index < pixels.length; index += 4) {
+      brightest = Math.max(brightest, pixels[index]!, pixels[index + 1]!, pixels[index + 2]!);
+    }
+    if (samples.length !== analyser.fftSize) samples = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+    analyser.getByteTimeDomainData(samples);
+    let loudest = 0;
+    for (const sample of samples) loudest = Math.max(loudest, Math.abs(sample - 128));
+    if (brightest < 24 && loudest > 6) {
+      darkSince ||= time;
+      if (time - darkSince > DARK_SECONDS * 1000) {
         darkSince = 0;
+        choice.hurry();
       }
-    };
+    } else {
+      darkSince = 0;
+    }
+  };
 
-    let size = "";
-    return {
-      canvas,
-      presets: () => source.members().filter((name) => !failed.has(name)),
-      presetGroups: () => source.groups(),
-      pools: () => source.pools(),
-      pool: () => source.pool(),
-      choosePool(id: string): void {
-        if (id === source.pool()) return;
-        void source.setPool(id).then(() => {
-          deal = presetDeck(source.members());
-          if (chosen !== AUTO_PRESET && !source.has(chosen)) {
-            chosen = AUTO_PRESET;
-            if (persist) writeStored(storageKey, chosen);
-          }
-          // A new pack shows itself at once.
-          if (chosen === AUTO_PRESET) switchAt = 0;
-          listener?.();
-        });
-      },
-      chosen: () => chosen,
-      current: () => loaded,
-      setListener(next: (() => void) | null): void {
-        listener = next;
-      },
-      setAutoFilter(ids: readonly string[] | null): void {
-        autoFilter = ids && ids.length ? new Set(ids) : null;
-        // Showing something outside the new choice: Auto moves on now.
-        if (chosen === AUTO_PRESET && autoFilter && !autoFilter.has(loaded) && source.members().some((name) => autoFilter!.has(name))) {
-          switchAt = 0;
-        }
-      },
-      choose(id: string): void {
-        chosen = id === AUTO_PRESET || (source.has(id) && !failed.has(id)) ? id : AUTO_PRESET;
-        if (persist) writeStored(storageKey, chosen);
-        if (chosen === AUTO_PRESET) switchAt = 0;
-        else if (chosen !== loaded) load(chosen, BLEND_SECONDS);
-      },
-      next(): void {
-        if (chosen === AUTO_PRESET) {
-          switchAt = 0;
-          return;
-        }
-        // Pinned: the next one in the list, still pinned.
-        const offered = source.members().filter((name) => !failed.has(name));
-        const following = offered[(offered.indexOf(chosen) + 1) % offered.length];
-        if (!following) return;
-        chosen = following;
-        if (persist) writeStored(storageKey, chosen);
-        load(chosen, BLEND_SECONDS);
-        listener?.();
-      },
-      announce(text: string): void {
-        try {
-          visualizer.launchSongTitleAnim?.(text);
-        } catch { /* napis to ozdoba */ }
-      },
-      render(time: number): void {
-        if (chosen === AUTO_PRESET && time >= switchAt && !loading) {
-          switchAt = time + AUTO_SECONDS * 1000;
-          const next = draw();
-          if (next === undefined) {
-            switchAt = time + 1000;
-          } else {
-            const broken = failed.has(loaded);
-            load(next, loaded && !broken ? BLEND_SECONDS : 0);
-          }
-        }
-        try {
-          visualizer.render(audioLevels ? { audioLevels: audioLevels() } : undefined);
-        } catch {
-          fail(loaded);
-          return;
-        }
-        pointer.frame();
-        watchForDark(time);
-      },
-      resize(width: number, height: number): void {
-        const ratio = Math.min(
-          MAX_PIXEL_RATIO,
-          window.devicePixelRatio || 1,
-          Math.sqrt(MAX_PIXELS / Math.max(1, width * height))
-        );
-        const key = `${width}x${height}@${ratio.toFixed(3)}`;
-        if (key === size) return;
-        size = key;
-        // butterchurn 3 draws into a canvas of its own and copies the frame
-        // here, so this canvas's buffer is ours to size; left alone it stays
-        // 300 × 150 and the picture is stretched from that.
-        const pixelWidth = Math.max(1, Math.round(width * ratio));
-        const pixelHeight = Math.max(1, Math.round(height * ratio));
-        canvas.width = pixelWidth;
-        canvas.height = pixelHeight;
-        // Its own canvas takes the size given here as it is; pixelRatio only
-        // scales the textures inside, and the frame is copied over 1 : 1. So it
-        // is given this canvas's pixels and a ratio of 1. Given the panel's CSS
-        // size and the ratio, a phone (ratio 2) saw a quarter of the picture in
-        // the top left corner, and a 4K screen (ratio below 1) the top left of
-        // a picture too big for the canvas. The textures come out the same size.
-        visualizer.setRendererSize(pixelWidth, pixelHeight, { pixelRatio: 1 });
-      },
-      destroy(): void {
-        listener = null;
-        try {
-          if (tap) tap.disconnect();
-          else visualizer.disconnectAudio(analyser);
-        } catch { /* już odłączony */ }
-        shaderAudio.disconnect();
-        pointer.detach();
-        visualizer.loseGLContext?.();
-        canvas.remove();
+  /** A preset chosen in another pack, until that pack's list is there. */
+  let wish: string | null = null;
+  let size = "";
+  return {
+    canvas,
+    presets: () => choice.list(),
+    presetGroups: () => source.groups(),
+    presetsRevision: () => source.revision(),
+    pools: () => source.pools(),
+    pool: () => source.pool(),
+    choosePool(id: string): void {
+      if (id === source.pool()) return;
+      wish = null;
+      void source.setPool(id).then(() => {
+        if (!destroyed) choice.relist();
+      });
+    },
+    chosen: () => wish ?? choice.chosen,
+    current: () => choice.current,
+    setListener(next: (() => void) | null): void {
+      listener = next;
+    },
+    setAutoFilter: (ids) => choice.setFavorites(ids),
+    choose(id: string): void {
+      const home = id === AUTO || choice.offers(id) || failed.has(id) ? null : source.home(id);
+      wish = home === null ? null : id;
+      if (home === null) {
+        choice.choose(id);
+        return;
       }
-    };
+      void source.setPool(home).then(() => {
+        if (destroyed || wish !== id) return;
+        wish = null;
+        if (choice.offers(id)) choice.choose(id);
+        listener?.();
+      });
+    },
+    next: () => choice.next(),
+    lost,
+    announce(text: string): void {
+      try {
+        visualizer.launchSongTitleAnim?.(text);
+      } catch { /* napis to ozdoba */ }
+    },
+    render(time: number): void {
+      if (lost()) return;
+      const next = choice.due(time);
+      if (next !== null) load(next);
+      try {
+        visualizer.render(audioLevels ? { audioLevels: audioLevels() } : undefined);
+      } catch (error) {
+        if (choice.current) console.warn("MilkDrop frame failed", choice.current, error);
+        choice.fail(choice.current);
+        return;
+      }
+      pointer.frame();
+      watchForDark(time);
+    },
+    resize(width: number, height: number): void {
+      const ratio = Math.min(
+        MAX_PIXEL_RATIO,
+        window.devicePixelRatio || 1,
+        Math.sqrt(MAX_PIXELS / Math.max(1, width * height))
+      );
+      const key = `${width}x${height}@${ratio.toFixed(3)}`;
+      if (key === size) return;
+      size = key;
+      // butterchurn 3 draws into a canvas of its own and copies the frame
+      // here, so this canvas's buffer is ours to size; left alone it stays
+      // 300 × 150 and the picture is stretched from that.
+      const pixelWidth = Math.max(1, Math.round(width * ratio));
+      const pixelHeight = Math.max(1, Math.round(height * ratio));
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+      // Its own canvas takes the size given here as it is; pixelRatio only
+      // scales the textures inside, and the frame is copied over 1 : 1. So it
+      // is given this canvas's pixels and a ratio of 1. Given the panel's CSS
+      // size and the ratio, a phone (ratio 2) saw a quarter of the picture in
+      // the top left corner, and a 4K screen (ratio below 1) the top left of
+      // a picture too big for the canvas. The textures come out the same size.
+      visualizer.setRendererSize(pixelWidth, pixelHeight, { pixelRatio: 1 });
+    },
+    destroy: release
   };
 }
 
@@ -805,47 +726,35 @@ const isGeiss = (name: string): boolean => /^geiss\b/i.test(name);
  * Every preset the visualizer can play, for the panel's search across visualizers, named as its list
  * names them where it lists every pack ("Wszystkie paczki"): butterchurn's under their own names —
  * read from butterchurn-presets' list of names, not its 3.4 MB of presets — and each pack's from its
- * index, under "pack · category · group". Presets that failed on this browser are left out, as the
- * list leaves them out; a pack whose index cannot be had lists nothing.
+ * index, under "pack · category · group"; a pack whose index cannot be had lists nothing.
  */
-function milkdropCatalog(pool: (name: string) => boolean, withPacks: boolean) {
-  return async (fetchJson: CatalogFetch): Promise<PresetGroup[]> => {
-    const [meta, info, packs, { t }] = await Promise.all([
+function milkdropCatalog({ pool, withPacks }: MilkdropKind) {
+  return async (read: CatalogFetch): Promise<PresetGroup[]> => {
+    const [meta, info, packs] = await Promise.all([
       import("butterchurn-presets/dist/presetPackMeta.min.js"),
       withPacks ? buildInfo() : Promise.resolve(null),
-      import("./milkdrop-packs"),
-      import("../i18n")
+      import("./milkdrop-packs")
     ]);
-    const failed = failedPresets();
-    const names = playablePresets(packs.builtinPresetNames(meta), pool, failed);
+    const names = builtinPresets(packs.builtinPresetNames(meta), pool);
     const packList = info?.packs ?? [];
     const loaded = new Map<string, PackPreset[]>();
     await Promise.all(packList.map(async (pack) => {
       try {
-        loaded.set(pack.id, packs.packPresets(pack, await fetchJson(pack.index)));
+        loaded.set(pack.id, packs.packPresets(pack, await read(pack.index)));
       } catch (error) {
         console.warn("MilkDrop pack index unavailable", pack.id, error);
       }
     }));
     const labels = { builtin: t("Wbudowane (butterchurn)"), pack: (pack: PackInfo) => packLabel(pack, t) };
-    return packs.poolGroups(packs.ALL_POOL, names, packList, loaded, labels, failed);
+    return packs.poolGroups(packs.ALL_POOL, names, packList, loaded, labels);
   };
 }
 
+// butterchurn's presets, and the build's own packs beside them when it has any.
+const MILKDROP: MilkdropKind = { id: "milkdrop", pool: () => true, storageKey: "media-visualizer-preset:milkdrop", withPacks: true };
+const GEISS: MilkdropKind = { id: "geiss", pool: isGeiss, storageKey: "media-visualizer-preset:geiss", withPacks: false };
+
 export const milkdropVisualizers: VisualizerPlugin[] = [
-  {
-    id: "milkdrop",
-    label: "MilkDrop",
-    // butterchurn's presets, and the build's own packs beside them when it has any.
-    external: milkdrop(() => true, "media-visualizer-preset:milkdrop", true),
-    catalog: milkdropCatalog(() => true, true),
-    render: () => undefined
-  },
-  {
-    id: "geiss",
-    label: "Geiss (MilkDrop)",
-    external: milkdrop(isGeiss, "media-visualizer-preset:geiss"),
-    catalog: milkdropCatalog(isGeiss, false),
-    render: () => undefined
-  }
+  { id: MILKDROP.id, label: "MilkDrop", external: milkdrop(MILKDROP), catalog: milkdropCatalog(MILKDROP), render: () => undefined },
+  { id: GEISS.id, label: "Geiss (MilkDrop)", external: milkdrop(GEISS), catalog: milkdropCatalog(GEISS), render: () => undefined }
 ];

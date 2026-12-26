@@ -13,16 +13,17 @@ final class CatalogTransferGateway
     /** Largest file list sealed into an archive token itself; past it the list goes to archive_manifests. */
     private const INLINE_ARCHIVE_BYTES = 32768;
 
-    private const ARCHIVE_TTL_SECONDS = 300;
+    /** A download starts at once, and what is running goes on after its grant has ended. */
+    private const DOWNLOAD_TTL_SECONDS = 300;
+    private const SHORT_TTL_SECONDS = 900;
 
     /**
-     * How long a preview grant lives, and for how long the bridge lets a browser
-     * keep the redirect that carries it: the grant's life less two minutes, so a
-     * kept redirect never points at a grant that has run out (the two clocks may
-     * differ, and the picture has to be fetched after the redirect was).
+     * For how long the bridge lets a browser keep the redirect to a preview: the
+     * grant's life less two minutes, so a kept redirect never points at a grant
+     * that has run out (the two clocks may differ, and the picture has to be
+     * fetched after the redirect was).
      */
-    private const THUMBNAIL_TTL_SECONDS = 900;
-    public const THUMBNAIL_REDIRECT_SECONDS = 780;
+    public const THUMBNAIL_REDIRECT_SECONDS = TransferToken::MAX_TTL_SECONDS[TransferToken::PURPOSE_THUMB] - 120;
 
     private ?PermissionGroups $groups = null;
 
@@ -71,8 +72,7 @@ final class CatalogTransferGateway
             $identity,
             $mediaItemId,
             TransferToken::PURPOSE_THUMB,
-            '/v1/thumbnails/',
-            self::THUMBNAIL_TTL_SECONDS
+            '/v1/thumbnails/'
         );
     }
 
@@ -84,7 +84,6 @@ final class CatalogTransferGateway
         int $mediaItemId,
         string $purpose,
         string $route,
-        int $ttlSeconds = 300,
         int $maxStreams = 0
     ): array {
         if ($mediaItemId < 1) {
@@ -103,6 +102,12 @@ final class CatalogTransferGateway
         }
 
         $name = self::fileName($item['relative_path']);
+        // A film is watched for hours, with jumps and pauses that each read the file anew; a track is over in minutes.
+        $ttlSeconds = match (true) {
+            $purpose === TransferToken::PURPOSE_DOWNLOAD => self::DOWNLOAD_TTL_SECONDS,
+            $purpose === TransferToken::PURPOSE_PLAY && $item['media_kind'] !== 'video' => self::SHORT_TTL_SECONDS,
+            default => TransferToken::MAX_TTL_SECONDS[$purpose],
+        };
         try {
             $token = TransferToken::file(
                 $this->encodedTransferKey,
@@ -153,7 +158,6 @@ final class CatalogTransferGateway
             $mediaItemId,
             TransferToken::PURPOSE_COMPAT,
             '/v1/stereo/',
-            900,
             $this->maxConcurrentStreams($identity)
         );
         if ($transfer['media_kind'] !== 'video') {
@@ -246,7 +250,7 @@ final class CatalogTransferGateway
                 $this->encodedTransferKey,
                 $items,
                 $name,
-                self::ARCHIVE_TTL_SECONDS,
+                self::DOWNLOAD_TTL_SECONDS,
                 $identity->subject(),
                 $maxDownloads
             );
@@ -265,7 +269,7 @@ final class CatalogTransferGateway
         $insert->bindValue(':items_json', $list, PDO::PARAM_LOB);
         // A minute past the token, so a clock a little ahead of the other
         // never finds the list gone while the token still opens.
-        $insert->bindValue(':ttl', self::ARCHIVE_TTL_SECONDS + 60, PDO::PARAM_INT);
+        $insert->bindValue(':ttl', self::DOWNLOAD_TTL_SECONDS + 60, PDO::PARAM_INT);
         $insert->execute();
         return TransferToken::archiveManifest(
             $this->encodedTransferKey,
@@ -273,7 +277,7 @@ final class CatalogTransferGateway
             hash('sha256', $list),
             count($items),
             $name,
-            self::ARCHIVE_TTL_SECONDS,
+            self::DOWNLOAD_TTL_SECONDS,
             $identity->subject(),
             $maxDownloads
         );

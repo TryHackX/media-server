@@ -10,7 +10,6 @@ use RuntimeException;
 final class TransferToken
 {
     private const AAD = 'tryhackx-media-transfer:v1';
-    private const MAX_TTL = 900;
     private const MAX_TOKEN_BYTES = 65536;
 
     /**
@@ -25,6 +24,18 @@ final class TransferToken
     public const PURPOSE_PLAY = 'play';
     public const PURPOSE_THUMB = 'thumb';
     public const PURPOSE_COMPAT = 'compat';
+
+    /**
+     * How long a grant for each purpose may live, in seconds: the same numbers as
+     * MAX_TTL_SECONDS in src/media_server/security.py. One grant serves a film for as
+     * long as it is watched; everything else is asked for at once.
+     */
+    public const MAX_TTL_SECONDS = [
+        self::PURPOSE_DOWNLOAD => 900,
+        self::PURPOSE_PLAY => 21600,
+        self::PURPOSE_THUMB => 900,
+        self::PURPOSE_COMPAT => 21600,
+    ];
 
     /**
      * @param array<int, array{root:string,path:string,archive_name?:string}> $items
@@ -50,7 +61,7 @@ final class TransferToken
             'aud' => 'transfer',
             'kind' => 'archive',
             'iat' => $now,
-            'exp' => $now + self::ttl($ttlSeconds),
+            'exp' => $now + self::ttl($ttlSeconds, self::PURPOSE_DOWNLOAD),
             'name' => self::cleanText($downloadName, 512),
             'disposition' => 'attachment',
             'purpose' => self::PURPOSE_DOWNLOAD,
@@ -93,7 +104,7 @@ final class TransferToken
             'aud' => 'transfer',
             'kind' => 'archive',
             'iat' => $now,
-            'exp' => $now + self::ttl($ttlSeconds),
+            'exp' => $now + self::ttl($ttlSeconds, self::PURPOSE_DOWNLOAD),
             'name' => self::cleanText($downloadName, 512),
             'disposition' => 'attachment',
             'purpose' => self::PURPOSE_DOWNLOAD,
@@ -160,7 +171,7 @@ final class TransferToken
             'aud' => 'transfer',
             'kind' => 'file',
             'iat' => $now,
-            'exp' => $now + self::ttl($ttlSeconds),
+            'exp' => $now + self::ttl($ttlSeconds, $purpose),
             'name' => self::cleanText($downloadName, 512),
             'disposition' => $inline ? 'inline' : 'attachment',
             'purpose' => $purpose,
@@ -251,10 +262,11 @@ final class TransferToken
         return $value;
     }
 
-    private static function ttl(int $ttl): int
+    private static function ttl(int $ttl, string $purpose): int
     {
-        if ($ttl < 1 || $ttl > self::MAX_TTL) {
-            throw new InvalidArgumentException('TTL tokenu musi mieścić się w zakresie 1..900 sekund.');
+        $maximum = self::MAX_TTL_SECONDS[$purpose];
+        if ($ttl < 1 || $ttl > $maximum) {
+            throw new InvalidArgumentException("TTL tokenu musi mieścić się w zakresie 1..{$maximum} sekund.");
         }
         return $ttl;
     }

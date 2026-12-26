@@ -22,9 +22,9 @@
  */
 import type { AudioFrame } from '../../audio/types';
 import { beatHit, beatStrength, STRONG_BEAT } from '../lib/audio';
-import { BUF, compileShader, noWebGPUReason, TEX, webgpuFallback as fallback } from '../lib/webgpu';
+import { BUF, compileShader, DeviceLost, TEX } from '../lib/webgpu';
 import { webgl2Gpu } from '../lib/webgl2';
-import type { VisualizerFactory, VisualizerInstance } from '../runtime/types';
+import type { VisualizerFactory } from '../runtime/types';
 
 // ---------------------------------------------------------------------------------------------
 // WGSL
@@ -405,9 +405,9 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
   // Fork: the canvas first, for WebGL 2's context; WebGPU unless the adapter asks for WebGL.
   const canvas = document.createElement('canvas');
   const gpu = gpuBackend === 'webgl' ? await webgl2Gpu(canvas, () => import('./gl/Oscilloscope')) : navigator.gpu;
-  if (!gpu) return fallback(container, noWebGPUReason());
+  if (!gpu) throw new DeviceLost('no WebGPU'); // Fork
   const adapter = await gpu.requestAdapter().catch(() => null);
-  if (!adapter) return fallback(container, 'No WebGPU adapter: enable hardware acceleration.');
+  if (!adapter) throw new DeviceLost('no WebGPU adapter'); // Fork
   const device = await adapter.requestDevice();
 
   canvas.className = 'w-full h-full block';
@@ -417,13 +417,8 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
   context.configure({ device, format, alphaMode: 'opaque' });
 
   let disposed = false;
-  let lost: VisualizerInstance | null = null;
-  void device.lost.then(info => {
-    if (disposed) return;
-    canvas.remove();
-    lost = fallback(container, `WebGPU device lost (${info.reason || 'unknown'}).`);
-    lost.resize?.(container.clientWidth, container.clientHeight, Math.min(2, window.devicePixelRatio || 1));
-  });
+  let lost = false;
+  void device.lost.then(() => { lost = true; }); // Fork: reported by frame()
 
   // --- shaders and pipelines -----------------------------------------------------------------
   device.pushErrorScope('validation');
@@ -1075,12 +1070,12 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
 
   return {
     resize(w, h, dpr) {
-      if (lost) { lost.resize?.(w, h, dpr); return; }
-      build(w, h, dpr);
+      if (!lost) build(w, h, dpr);
     },
 
     frame({ audio, settings, dt, time }) {
-      if (disposed || lost) return;
+      if (disposed) return;
+      if (lost) throw new DeviceLost('WebGPU device lost'); // Fork
       const sens = settings.sensitivity, scale = settings.scale, speed = settings.speed;
       readAudio(audio, sens, dt, time, speed);
       analyse(audio, dt);
@@ -1144,7 +1139,6 @@ const Oscilloscope: VisualizerFactory = async ({ container, gpuBackend }) => {
 
     dispose() {
       disposed = true;
-      lost?.dispose();
       for (const t of targets) t.destroy();
       uniformBuf.destroy();
       segBuf.destroy();

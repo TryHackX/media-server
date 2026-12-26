@@ -4,6 +4,70 @@ Najwyżej kilkanaście linii na wydanie: co zauważy użytkownik i co trzeba zro
 
 ## Niewydane
 
+## 1.2.0 (26.12.2026)
+
+**Filmy**
+- Film w trybie zgodnym (mkv, avi, ts) kończy się, kiedy trzeba, i proponuje następny odcinek. Po każdej pauzie rusza po jednym naciśnięciu, a krótką przerwę w sieci przechodzi na zapasie i sam gra dalej. Gdy naprawdę nie da się grać dalej, mówi dlaczego i ma przycisk „Spróbuj ponownie”.
+- Zmiana ścieżki dźwiękowej działa od razu, a obraz, dźwięk, napisy i zegar zgadzają się także po wznowieniu i w starych filmach avi.
+- Film z biblioteki rusza tam, gdzie go przerwano, z przyciskiem „Od początku”. Miejsce zapisuje się też po cofnięciu, przy pauzie i po zamknięciu strony, a przerwany film jest pierwszy w „Kontynuuj”.
+- Film, napisy i nagranie z linku dla gościa nie urywają się po kilku minutach pauzy albo przewinięciu, a playlista z linku sama przechodzi do następnego utworu.
+- Pliki wmv, mpg, vob, flv i podobne, a także mp4 z obrazem, którego przeglądarka nie zna, ruszają same w trybie zgodnym. Konto bez tego trybu widzi, czego brakuje.
+
+**Muzyka i strona**
+- Kreator Windows: gdy zmiana się nie uda albo zamkniesz okno w połowie, wracają pliki Apache, prywatna konfiguracja i certyfikat sprzed tej jednej zmiany. Wcześniejsze, udane zmiany z tego samego okna zostają.
+- Aktualizacja na Windows pobiera paczki Pythona, zanim cokolwiek zatrzyma. Przerwaną da się dokończyć: kreator sam to zaproponuje przy następnym uruchomieniu, a ekran stanu powie, czego brakuje w bazie.
+- W czasie aktualizacji strona pisze „Trwa aktualizacja serwera” i sama wraca, gdy serwer ruszy.
+- Ze starszej paczki nie da się już zaktualizować nowszej instalacji.
+- Strona końcowa kreatora nie mówi „Serwer działa”, gdy sprawdzenie wykazało kłopot.
+- `scripts\stop-stage-windows.bat` zatrzymuje usługę także wtedy, gdy ta właśnie wstaje, i nie rusza zadania z innego folderu.
+- Gdy usługa na Windows nie wstaje, powód jest w `logs\supervisor.log`.
+- Zatrzymanie serwera trwa najwyżej kilka sekund, także w czasie filmu.
+- Instalacja na Windows działa także na koncie z polską literą w nazwie, na przykład Łukasz albo Użytkownik.
+- `python scripts\install.py` pyta o muzykę i filmy osobno i wystarczy mu jedna biblioteka. Zła ścieżka, zła nazwa biblioteki albo brak internetu to jedno zdanie, a nie ślad błędu.
+- Nocny przebieg czeka na bazę, gdy komputer dopiero wstał, i zgłasza błąd, gdy po aktualizacji WampServera zniknie jego wersja PHP.
+- Debian: gdy zmiana sposobu dostępu się nie uda, zapora włączona w tym przebiegu gaśnie, a reguły wracają. Reguła dla SSH nie znika nawet na chwilę.
+- Debian: zerwane połączenie w połowie zmiany dostępu cofa ją, zamiast zostawiać pół starego i pół nowego. Wraca też certyfikat i pliki Apache.
+- Debian: zmiana dostępu pamięta dodatkowe porty, zaufanie do sieci domowej, odmowę zapory i fail2ban. Plik odpowiedzi zmienia tylko to, co w nim jest.
+- Debian: reguły `ufw`, które właściciel dodał sam, zostają jego także przy odinstalowaniu. Docker i libvirt nie uchodzą już za zaporę komputera.
+- Debian: ostrzeżenia widać na górze okna zgody, a trasa wewnętrzna otwarta dla sieci jest błędem, nie uwagą.
+- Debian: po instalacji z klona, przy zajętym porcie 80, małej ilości miejsca albo odłączonym dysku działa każda zmiana, której to nie dotyczy. Odłączony dysk nie cofa też aktualizacji; `--status` pokazuje, którego folderu brakuje.
+- Debian: po instalacji na czystym systemie odpowiada serwer multimediów, a nie domyślna strona Apache. Druga i kolejna zmiana dostępu już jej nie włącza.
+- Debian: niedokończoną instalację każda zmiana najpierw dokańcza. Folder, którego usługa nie może czytać, jest odrzucany przed zmianą, razem z gotowym poleceniem; dowiązanie do `/home` też.
+- Debian: pliki instalatora poprawione ręcznie przeżywają aktualizację, a nowa wersja leży obok z końcówką `.new`. Własne adresy dla fail2ban wpisuje się w `/etc/fail2ban/jail.d/tryhackx-media.local`.
+- Debian: zostaje pięć ostatnich kopii prywatnej konfiguracji, a sama konfiguracja nigdy nie jest zapisana w połowie.
+- Debian: uruchomienie bez `sudo` nie blokuje już następnych. Starsza paczka na nowszy serwer jest odrzucana.
+- Debian: wydanie, które nie zadziałało, nie zajmuje już miejsca zapasowego. Przerobione paczki wizualizacji zostają w `/var/cache/tryhackx-media-server`, więc kolejna aktualizacja z klona trwa krócej.
+- Aktualizację bazy można przerwać i powtórzyć: program czeka tak długo, jak trzeba, zapisuje każdy krok i po przerwie rusza od następnego. Komunikat podaje, na czym stanęło.
+- Pakiet starszy niż baza jest odrzucany z numerami obu wersji. Gdy baza nie jest zaktualizowana, strona i panel mówią to wprost.
+- „Zapisz” w sekcji Bezpieczeństwo nie kasuje już klucza publicznego ochrony przed robotami. Po aktualizacji sprawdź tę sekcję: jeśli klucz zniknął wcześniej, wpisz go jeszcze raz.
+- Link do strony logowania nie przeniesie już po zalogowaniu na obcą stronę.
+- Na Debianie powstają miniatury filmów i okładki utworów: brakowało folderu na nie.
+- Gdy usługa serwera nie działa, panel mówi to wprost.
+- Zaszyfrowana kopia ustawień, kluczy i bazy powstaje teraz także przy MariaDB i na Debianie, i nie gubi plików o tej samej nazwie. Nowy poradnik `BACKUP.md` prowadzi od kopii do działającego serwera, także po nieudanej aktualizacji.
+- Skrypt wydania na Debianie sam kopiuje bazę przed migracjami.
+- Budowanie strony na Debianie 13 (Node 20) nie gubi już własnych paczek MilkDropa.
+- Jeden zepsuty plik w paczce nie usuwa już wszystkich presetów ani nie zawiesza budowania: jest pomijany i wypisany w `frontend/.cache/.../failed.txt`. Zapamiętane konwersje zostają po `npm ci`. `MEDIA_BUILD_STRICT=1` zatrzymuje budowanie, gdy z całej paczki nic nie zostało.
+- Obrazki paczek AVS mają adres zależny od treści, więc po podmianie przeglądarka bierze nowy. Obrazek z paczki wygrywa z wbudowanym o tej samej nazwie.
+- `npm run dev` i `npm run preview` zniknęły, bo pokazywały stronę bez serwera.
+- Muzyka przeskakuje plik, którego przeglądarka nie zna, a po przerwie w sieci sama gra dalej od tej samej sekundy. Serce, pobieranie i licznik dotyczą zawsze utworu, który słychać.
+- Kolejka gra dokładnie to, co pokazuje lista: w tej samej kolejności, z tymi samymi filtrami i wyszukiwaniem. Utwory w folderze stoją teraz „Po kolei”, jak pliki na dysku; inne ustawienie domyślne wybiera się w panelu.
+- Losowanie wybiera się z listy z nazwami, a jego wyłączenie gra dalej od bieżącego utworu.
+- Menu reaguje od razu, także przy wolnym serwerze, a „Wstecz” wraca w to samo miejsce strony. Wyszukiwanie jest w adresie, więc przetrwa odświeżenie.
+- Brak sieci i nowa wersja strony nie ucinają już muzyki ani filmu.
+- Szybkie zalogowanie na wolnym łączu nie kończy się już komunikatem o złym haśle.
+- Z kilku kart tej samej przeglądarki gra jedna. Przejęcie muzyki przez telefon zatrzymuje tylko urządzenie, które naprawdę grało.
+
+**Wizualizacje**
+- Po uśpieniu komputera albo awarii karty graficznej wizualizacja wraca sama po chwili, na tym samym presecie, i żaden preset nie znika przez to z listy.
+- Pominięte presety można przywrócić: służy do tego ostatni wiersz listy presetów. Wracają też same po aktualizacji strony albo po 30 dniach. Dotychczasowe listy pominiętych są kasowane, bo zbierały też dobre presety.
+- Krótka przerwa w sieci nie skreśla presetów i nie zapomina wyboru. Gdy wizualizacja się nie wczyta, panel mówi dlaczego i ma przycisk „Spróbuj ponownie”.
+- Kłódka, gwiazdka i strzałki ‹ › dotyczą presetu, który widać, także w trakcie zmiany i po zmianie paczki. Szybkie przełączanie nie przyciemnia ekranu.
+- „Auto, tylko ulubione” nie gra już w kółko jednego presetu po zmianie paczki, a w Geissie losuje także Twoje zapisane presety.
+- „Ulubione” zawsze podają nazwę tego, co gra, a dwie gwiazdki dodane jedna po drugiej zostają obie.
+
+**Aktualizacja**
+- Ustawienia `max_token_ttl_seconds`, `max_token_bytes` i `max_archive_entries` z pliku konfiguracji nic już nie robią. Można je usunąć; polecenie `check` podaje, które jeszcze tam są.
+
 ## 1.1.0 (26.12.2026)
 
 **Muzyka**

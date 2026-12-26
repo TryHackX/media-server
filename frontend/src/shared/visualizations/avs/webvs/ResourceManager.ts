@@ -3,6 +3,7 @@ import clone from "lodash-es/clone";
 import extend from "lodash-es/extend";
 import isArray from "lodash-es/isArray";
 import pickBy from "lodash-es/pickBy";
+import { FILE_LIMIT_MS } from "../../fetching";
 import Model from "./Model";
 
 /**
@@ -174,6 +175,8 @@ export default class ResourceManager extends Model {
         this._loadStart();
         image.src = uri;
         this.waitImages[fileName] = image;
+        // Fork: a connection that hangs counts as a failure in the end.
+        window.setTimeout(() => image.onerror?.(null), FILE_LIMIT_MS);
     }
 
     protected setAttribute(key: string, value: any, options: any) {

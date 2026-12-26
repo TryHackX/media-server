@@ -1,4 +1,4 @@
-import { ApiError, createFileTransfer, createStereoTransfer, getUpNext, previewUrl, recordPlayback, updateRating } from "./api";
+import { ApiError, createFileTransfer, createStereoTransfer, failureText, getUpNext, previewUrl, recordPlayback, updateRating } from "./api";
 import { el } from "./dom";
 import { formatBytes, formatDuration } from "./format";
 import { fileTitle } from "./home-model";
@@ -11,19 +11,53 @@ import { can, canStreamCompat } from "./permissions";
 import { storedLevel } from "./player-state";
 import { randomId } from "./random-id";
 import { ratingPicker } from "./rating";
+import { RenewedSource } from "./renewed-source";
+import { announcePlace } from "./saved-place";
 import { fineScrubLabel, fineScrubSpeed } from "./seek-gesture";
 import { StreamBuffer } from "./stream-buffer";
+import { StreamRecovery } from "./stream-recovery";
 import { showToast } from "./toast";
 import type { MediaItem, MediaProbeDetails, MediaProbeTrack, SessionResponse, UpNextEntry } from "./types";
 
 const textExtensions = new Set(["ass", "cue", "nfo", "srt", "txt", "vtt"]);
-const compatibilityExtensions = new Set(["avi", "m2ts", "mkv", "mts", "ts"]);
+/** What a browser may play straight from the file; every other film needs compatibility mode. */
+const originalExtensions = new Set(["3gp", "m4v", "mov", "mp4", "ogv", "webm"]);
 
 /** How long the credits panel waits before rolling into the next episode. */
 const UP_NEXT_SECONDS = 12;
 type VideoMode = "original" | "compatible";
 /** Dispatched on the video element when a compatibility-mode restart (a seek) failed. */
 const SEEK_FAILED_EVENT = "media:compatible-seek-failed";
+/** A film whose stream ends this many seconds before its length has not ended: the stream broke. */
+const ENDING_SECONDS = 5;
+/** A subtitle picture that fails this soon after a new ticket is not there at all. */
+const SAME_PICTURE_FAULT_MS = 60_000;
+/** What is left to play of an interrupted stream when the next one is asked for, in seconds. */
+const REFILL_SECONDS = 5;
+/** Watched from the beginning for this long, a resumed film gives up the place it was resumed from. */
+const PLACE_KEPT_SECONDS = 120;
+/** A film resumed from its first seconds says nothing about it. */
+const RESUME_NOTE_FROM_SECONDS = 10;
+const RESUME_NOTE_MS = 15_000;
+
+/** The answer to a request for a stream when it was not a stream; null when there was no answer. */
+class StreamRefused extends Error {
+  public constructor(public readonly status: number | null) {
+    super(`stream refused: ${status ?? "no answer"}`);
+  }
+}
+
+interface RestartRequest {
+  item: MediaItem;
+  /** Null: wherever the film is by the time its new stream is ready to take over. */
+  targetSeconds: number | null;
+  /** A new stream even when that second is loaded (another sound track, a broken stream), landing on it exactly. */
+  fresh: boolean;
+  /** The film still plays meanwhile: nothing is said and nothing is laid over it. */
+  quiet: boolean;
+  /** Milliseconds to wait before asking. */
+  delay: number;
+}
 
 type OrientationLock = ScreenOrientation & { lock?: (orientation: string) => Promise<void>; unlock?: () => void };
 
@@ -559,10 +593,21 @@ export class MediaViewer {
   private videoRevision = 0;
   private compatibleOffset = 0;
   private compatibleSource = "";
+  private sourceRenewal: Promise<void> | null = null;
+  /** The original file on the element, whose address is renewed when it runs out. */
+  private originalSource: RenewedSource | null = null;
   private compatibleInfo: CompatibleInfo | null = null;
   private audioTrack = 0;
   private subtitleTrack = -1;
   private lastProgressSent = 0;
+  /** Writes about what is played, one after another: "complete" has to arrive last. */
+  private playbackWrites: Promise<void> = Promise.resolve();
+  /** How many of them the server has not confirmed: a page that leaves takes them with it. */
+  private unwritten = 0;
+  /** The place a film was resumed from and then left for its beginning: kept until PLACE_KEPT_SECONDS of it are watched. */
+  private placeKept: { seconds: number; listened: number } | null = null;
+  private resumeNote: HTMLElement | null = null;
+  private resumeNoteTimer = 0;
   private playbackStarted = false;
   private listenedSeconds = 0;
   private playbackTick = 0;
@@ -573,7 +618,17 @@ export class MediaViewer {
   private frameRevealGeneration = 0;
   private restartTimer = 0;
   private controlsTimer = 0;
-  private compatibleRetries = 0;
+  private readonly recovery = new StreamRecovery();
+  /** The stream broke off; what is loaded still plays (followInterruptedStream). */
+  private streamInterrupted = false;
+  /** A stream is taking over from one that ran out: the last picture stands for a moment, with no spinner over it. */
+  private quietSwap = false;
+  /** The element was paused to wait for its next stream, not by anybody's wish. */
+  private holding = false;
+  /** Where the film goes on once the stream being started gets there; the timeline shows it meanwhile. */
+  private restartGoal: number | null = null;
+  /** What stands over a film that stopped: why, and a button to go on. */
+  private stopNote: HTMLElement | null = null;
   private forceH264Fallback = false;
   /** The compatibility stream loaded ahead through Media Source (stream-buffer.ts), when it is. */
   private streamBuffer: StreamBuffer | null = null;
@@ -581,7 +636,7 @@ export class MediaViewer {
   private streamBufferRefused = false;
   private restartInFlight = false;
   private desiredVideoPlaying = false;
-  private pendingRestart: { item: MediaItem; targetSeconds: number } | null = null;
+  private pendingRestart: RestartRequest | null = null;
   private suppressVideoErrors = false;
   private subtitleObjectUrl = "";
   private subtitleRevision = 0;
@@ -611,7 +666,12 @@ export class MediaViewer {
    */
   private openIntent = 0;
 
-  public constructor(private readonly session: SessionResponse, private readonly onVideoOpen?: () => void) {
+  public constructor(
+    private readonly session: SessionResponse,
+    private readonly onVideoOpen?: () => void,
+    /** A film was closed, and what was to be remembered of it is stored. */
+    private readonly onVideoClosed?: () => void
+  ) {
     const titleId = `viewer-title-${++viewerSequence}`;
     this.title = el("h2", { text: t("Podgląd"), attrs: { id: titleId } });
     this.body = el("div", { className: "viewer__body" });
@@ -650,17 +710,17 @@ export class MediaViewer {
   }
 
   /**
-   * ``startSeconds`` resumes a film where it was left. Compatibility mode gets it
-   * as the stream's starting point (the server cuts from there), while a natively
-   * played file seeks once its metadata is known.
+   * ``startSeconds`` resumes a film where it was left: where its card says, unless told
+   * otherwise. Compatibility mode gets it as the stream's starting point (the server cuts
+   * from there), while a natively played file seeks once its metadata is known.
    */
-  public async open(item: MediaItem, startSeconds = 0): Promise<void> {
+  public async open(item: MediaItem, startSeconds = (item.position_ms ?? 0) / 1000): Promise<void> {
     const intent = ++this.openIntent;
     if (item.media_kind === "video") this.onVideoOpen?.();
     this.dismissUpNext();
     // Compatibility mode is a group right (it costs FFmpeg time on the server).
     const compatAllowed = canStreamCompat(this.session);
-    const wantsCompat = item.media_kind === "video" && compatibilityExtensions.has(item.file_extension ?? "");
+    const wantsCompat = item.media_kind === "video" && !originalExtensions.has(item.file_extension ?? "");
     const mode: VideoMode = wantsCompat && compatAllowed ? "compatible" : "original";
     // An episode that follows another in full screen stays in full screen. The
     // stage is the full-screen element, and the browser leaves full screen the
@@ -678,6 +738,7 @@ export class MediaViewer {
     const revision = ++this.videoRevision;
     this.current = item;
     this.compatibleInfo = null;
+    this.recovery.reset();
     this.forceH264Fallback = false;
     this.streamBufferRefused = false;
     this.audioTrack = 0;
@@ -685,6 +746,7 @@ export class MediaViewer {
     this.playbackStarted = false;
     this.listenedSeconds = 0;
     this.playbackTick = 0;
+    this.placeKept = null;
     this.title.textContent = item.media_kind === "video" ? fileTitle(item.title) : item.title;
     // The heading shows two lines of it at most (styles/library.css); the whole name is here.
     this.title.title = item.title;
@@ -716,7 +778,12 @@ export class MediaViewer {
         // yields an empty stream, and three minutes left is not worth resuming.
         const duration = (item.duration_ms ?? 0) / 1000;
         const resume = duration > 0 ? Math.min(Math.max(0, startSeconds), Math.max(0, duration - 5)) : Math.max(0, startSeconds);
-        this.mountVideo(item, transfer.url, mode, resume, true, resume, keptStage);
+        const plan = mode === "compatible"
+          ? await this.resolveCompatiblePlan(transfer.url, resume)
+          : { seek: resume, start: resume };
+        if (revision !== this.videoRevision) return;
+        this.mountVideo(item, transfer.url, mode, plan.start, true, plan.seek, keptStage);
+        if (resume >= RESUME_NOTE_FROM_SECONDS) this.showResumeNote(item, resume);
         return;
       }
       const transfer = await createFileTransfer(item.id, true);
@@ -919,6 +986,7 @@ export class MediaViewer {
   }
 
   public async close(): Promise<void> {
+    const watched = this.current?.media_kind === "video";
     this.openIntent += 1;
     this.dismissUpNext();
     this.root.setAttribute("aria-hidden", "true");
@@ -927,6 +995,7 @@ export class MediaViewer {
     this.releaseModal = null;
     this.body.replaceChildren();
     await this.stopVideo();
+    if (watched) void this.playbackWrites.then(this.onVideoClosed);
   }
 
   public async destroy(): Promise<void> {
@@ -949,6 +1018,11 @@ export class MediaViewer {
     /** A stage that is full screen right now and stays (see open()); otherwise a new one is built. */
     keptStage: HTMLElement | null = null
   ): void {
+    this.clearStopNote();
+    this.clearResumeNote();
+    this.quietSwap = false;
+    this.holding = false;
+    this.restartGoal = null;
     const video = el("video", { className: "viewer__video", attrs: { controls: mode === "original", playsinline: true } });
     const playbackState = el("div", {
       className: "viewer__playback-state",
@@ -959,9 +1033,23 @@ export class MediaViewer {
     this.compatibleOffset = mode === "compatible" ? Math.max(0, startSeconds) : 0;
     this.compatibleSource = mode === "compatible" ? source : "";
     if (mode === "compatible") {
-      this.attachCompatibleStream(video, compatibleUrl(source, Math.max(0, seekSeconds), this.audioTrack, this.session.settings.compatibility_audio_profile, this.activeVideoProfile(), this.compatibleStreamId));
+      this.attachCompatibleStream(
+        item,
+        video,
+        compatibleUrl(source, Math.max(0, seekSeconds), this.audioTrack, this.session.settings.compatibility_audio_profile, this.activeVideoProfile(), this.compatibleStreamId),
+        (error) => this.streamFailed(item, video, startSeconds, error)
+      );
     } else {
-      video.src = source;
+      this.originalSource = new RenewedSource(video, {
+        address: () => createFileTransfer(item.id, true).then((transfer) => transfer.url),
+        unplayable: () => this.originalUnplayable(item, video),
+        // A file that was read and has no picture is only heard anywhere.
+        pictureless: () => { if (!item.probe || item.video_codec) this.originalUnplayable(item, video); },
+        refused: (error) => this.showStopNote(failureText(error, t("Nie udało się otworzyć podglądu.{reason}", { reason: "" }))),
+        unreachable: () => this.showStopNote(t("Brak połączenia z serwerem. Próbuję ponownie…")),
+        resumed: () => this.clearStopNote()
+      });
+      this.originalSource.start(source, startSeconds);
     }
     video.preload = mode === "compatible" ? "auto" : "metadata";
     let storedVolume: string | null = null;
@@ -973,42 +1061,51 @@ export class MediaViewer {
       if (!this.restartInFlight) this.desiredVideoPlaying = true;
       this.playbackTick = performance.now();
       if (!this.restartInFlight) this.showPlaybackState("play");
+      this.followInterruptedStream(item, video);
     });
     video.addEventListener("playing", () => {
       this.playbackTick = performance.now();
       if (!this.freezeFrame) this.clearBufferingState();
     });
     video.addEventListener("pause", () => {
-      if (!this.restartInFlight) this.desiredVideoPlaying = false;
       this.playbackTick = 0;
-      if (!this.restartInFlight && !video.ended) this.showPlaybackState("pause");
+      // The browser pauses a film by itself when it breaks and when it ends; that is nobody's wish.
+      if (this.restartInFlight || this.holding || video.error !== null || video.ended) return;
+      this.desiredVideoPlaying = false;
+      this.showPlaybackState("pause");
+      this.saveProgress(item, video, 5);
     });
     video.addEventListener("waiting", () => {
       this.playbackTick = 0;
-      this.showPlaybackState("loading", true);
+      if (!this.quietSwap) this.showPlaybackState("loading", true);
+      if (this.recovery.unanswered) this.showStopNote(t("Brak połączenia z serwerem. Próbuję ponownie…"));
+      this.followInterruptedStream(item, video);
     });
-    video.addEventListener("stalled", () => this.showPlaybackState("loading", true));
     video.addEventListener("seeking", () => {
       this.playbackTick = 0;
-      this.showPlaybackState("loading", true);
+      if (!this.quietSwap) this.showPlaybackState("loading", true);
     });
     video.addEventListener("seeked", () => {
       if (!this.restartInFlight && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) this.clearBufferingState();
     });
     video.addEventListener("timeupdate", () => {
       this.captureListenedTime(video, item);
-      const position = this.globalVideoTime(video);
-      if (position - this.lastProgressSent >= 20) {
-        this.lastProgressSent = position;
-        void recordPlayback(item.id, "progress", position * 1000).catch(() => undefined);
-      }
+      this.followInterruptedStream(item, video);
+      this.saveProgress(item, video, 20);
     });
     video.addEventListener("ended", () => {
       this.captureListenedTime(video, item);
       this.qualifyPlayback(video, item);
       const duration = (item.duration_ms ?? 0) / 1000;
-      if (duration === 0 || this.globalVideoTime(video) >= duration - 3) {
-        void recordPlayback(item.id, "complete").catch(() => undefined);
+      const position = this.globalVideoTime(video);
+      if (mode === "compatible" && position < duration - ENDING_SECONDS) {
+        this.streamBroke(item, video, position);
+        return;
+      }
+      this.desiredVideoPlaying = false;
+      if (position >= duration - ENDING_SECONDS) {
+        this.lastProgressSent = 0;
+        this.record(item, "complete", 0);
       }
       void this.showUpNext(item, video);
     });
@@ -1019,16 +1116,14 @@ export class MediaViewer {
       el("p", { text: this.compatDeniedNote ?? this.modeDescription(mode) })
     );
     this.activeVideo = video;
-    video.addEventListener("playing", () => {
-      this.compatibleRetries = 0;
-    });
     video.addEventListener("error", () => {
-      if (this.suppressVideoErrors || this.restartInFlight || this.videoMode !== "compatible" || this.activeVideo !== video || this.compatibleRetries >= 2) return;
-      this.compatibleRetries += 1;
-      if (this.activeVideoProfile() === "native_copy") {
-        this.forceH264Fallback = true;
+      if (this.suppressVideoErrors || this.restartInFlight || this.videoMode !== "compatible" || this.activeVideo !== video) return;
+      const position = this.globalVideoTime(video);
+      if (video.error?.code === MediaError.MEDIA_ERR_NETWORK) {
+        this.streamBroke(item, video, position);
+        return;
       }
-      this.scheduleCompatibleRestart(item, this.globalVideoTime(video), 650 * this.compatibleRetries);
+      this.decoderFailed(item, video, position);
     });
     this.updateCompatibilityButton();
     const frame = el("div", { className: "viewer__video-frame" }, video, playbackState);
@@ -1041,7 +1136,14 @@ export class MediaViewer {
     stage.replaceChildren(frame);
     this.activeStage = stage;
     this.activeFrame = frame;
+    // The page is closed, or put away on a phone, which may never come back to it: the last moment there is.
+    const leaving = (): void => {
+      if (document.visibilityState === "hidden") this.saveProgress(item, video, 5, true);
+    };
+    window.addEventListener("pagehide", () => this.saveProgress(item, video, 5, true), { signal: this.stageAbort.signal });
+    document.addEventListener("visibilitychange", leaving, { signal: this.stageAbort.signal });
     if (mode === "compatible") {
+      window.addEventListener("online", () => this.reconnectNow(), { signal: this.stageAbort.signal });
       stage.append(this.compatibleControls(item, video, source, stage, this.stageAbort.signal));
       const closeFullscreen = el("button", { className: "viewer__fullscreen-close icon-button", attrs: { type: "button", "aria-label": t("Zamknij pełny ekran") } }, icon("close"));
       closeFullscreen.addEventListener("click", () => void document.exitFullscreen().catch(() => undefined));
@@ -1067,11 +1169,6 @@ export class MediaViewer {
         ? video
         : stage.querySelector<HTMLElement>(".player-control--primary");
       focusTarget?.focus({ preventScroll: true });
-    }
-    if (mode === "original" && startSeconds > 0) {
-      video.addEventListener("loadedmetadata", () => {
-        if (Number.isFinite(video.duration)) video.currentTime = Math.min(startSeconds, Math.max(0, video.duration - 0.25));
-      }, { once: true });
     }
     if (autoplay) {
       // A browser that refuses autoplay leaves the button claiming the film is
@@ -1114,9 +1211,9 @@ export class MediaViewer {
     const fullscreen = el("button", { className: "player-control viewer-controls__fullscreen", attrs: { type: "button", "aria-label": t("Pełny ekran"), title: t("Pełny ekran") } }, icon("fullscreen"));
     const tracks = el("div", { className: "viewer-controls__tracks" });
     /** What the play button last showed. `timeupdate` runs this four times a second; the icon changes twice a film. */
-    let paintedPaused: boolean | null = null;
+    let painted: "play" | "pause" | "again" | null = null;
     const paint = (): void => {
-      const actualPosition = Math.min(duration || Number.MAX_SAFE_INTEGER, this.globalVideoTime(video));
+      const actualPosition = Math.min(duration || Number.MAX_SAFE_INTEGER, this.restartGoal ?? this.globalVideoTime(video));
       const position = scrubbing || requestedPosition !== null ? Number(progress.value) : actualPosition;
       if (!scrubbing && requestedPosition === null) progress.value = String(actualPosition);
       time.textContent = `${clock(position)} / ${clock(duration)}`;
@@ -1124,11 +1221,13 @@ export class MediaViewer {
       // Intent, not `video.paused`: the element still reports "paused" while the
       // promise from play() is in flight, and the play/pause listeners in
       // mountVideo write real state back into desiredVideoPlaying anyway.
-      const paused = !this.desiredVideoPlaying;
-      if (paused === paintedPaused) return;
-      paintedPaused = paused;
-      play.replaceChildren(icon(paused ? "play" : "pause"));
-      play.setAttribute("aria-label", paused ? t("Odtwórz") : t("Pauza"));
+      const action = this.desiredVideoPlaying ? "pause" : video.ended ? "again" : "play";
+      if (action === painted) return;
+      painted = action;
+      const label = { play: t("Odtwórz"), pause: t("Pauza"), again: t("Obejrzyj jeszcze raz") }[action];
+      play.replaceChildren(icon(action === "again" ? "refresh" : action));
+      play.setAttribute("aria-label", label);
+      play.title = action === "again" ? label : "";
     };
     const applyInfo = (info: CompatibleInfo): void => {
       if (typeof info.duration_seconds === "number" && info.duration_seconds > 0) {
@@ -1180,15 +1279,25 @@ export class MediaViewer {
         video.pause();
         return;
       }
+      if (video.ended) {
+        // The beginning is long gone from what the browser keeps, and play() would wait for it for ever.
+        this.playbackStarted = false;
+        this.listenedSeconds = 0;
+        commitSeek(0, 0);
+        return;
+      }
+      if (video.error !== null || this.stopNote) {
+        this.recovery.reset();
+        this.scheduleCompatibleRestart(item, this.globalVideoTime(video), { fresh: true, delay: 0 });
+        return;
+      }
       // Playing again is left to the restart when one is under way: the element
       // is being reloaded, and play() on a source mid-`load()` only aborts. The
       // restart reads the same intent when its stream is ready.
       if (!this.restartInFlight) void video.play().catch(() => undefined);
     };
     play.addEventListener("click", togglePlayback);
-    video.addEventListener("play", paint);
-    video.addEventListener("pause", paint);
-    video.addEventListener("timeupdate", paint);
+    for (const name of ["play", "pause", "ended", "timeupdate"]) video.addEventListener(name, paint);
     const clampTime = (seconds: number): number => Math.max(0, duration > 0 ? Math.min(duration - 0.25, seconds) : seconds);
     /** A position on the bar while it is being chosen (finger, mouse or keys), not yet asked for. */
     const showScrub = (target: number, hint = ""): void => {
@@ -1206,7 +1315,8 @@ export class MediaViewer {
       progress.value = String(requestedPosition);
       progressWrap.classList.remove("is-scrubbing", "is-hovering");
       progressWrap.classList.add("is-seeking");
-      this.scheduleCompatibleRestart(item, requestedPosition, delay);
+      this.recovery.reset();
+      this.scheduleCompatibleRestart(item, requestedPosition, { delay });
     };
     /** ± seconds from where playback is headed: a seek already asked for counts, so presses add up. */
     const seekBy = (seconds: number): void => {
@@ -1490,7 +1600,8 @@ export class MediaViewer {
     audio.disabled = info.audio_tracks.length <= 1;
     audio.addEventListener("change", () => {
       this.audioTrack = Number(audio.value);
-      this.scheduleCompatibleRestart(item, this.activeVideo ? this.globalVideoTime(this.activeVideo) : this.compatibleOffset);
+      this.scheduleCompatibleRestart(item, null, { fresh: true });
+      this.setCompatibilityStatus("working", t("Zmiana ścieżki dźwiękowej…"));
     });
 
     const subtitles = el("select", { className: "input input--compact", attrs: { "aria-label": t("Napisy") } });
@@ -1566,12 +1677,8 @@ export class MediaViewer {
   private async applyPictureSubtitle(video: HTMLVideoElement, revision: number): Promise<void> {
     if (!this.compatibleSource || !this.activeFrame) return;
     this.setCompatibilityStatus("working", t("Przygotowywanie napisów… Film odtwarza się dalej."));
-    const source = this.compatibleSource;
     const track = this.subtitleTrack;
-    const response = await fetch(subtitlePicturesUrl(source, track), {
-      credentials: "same-origin",
-      cache: "no-store"
-    });
+    const response = await this.fetchFromFilm((source) => subtitlePicturesUrl(source, track));
     if (revision !== this.subtitleRevision || this.activeVideo !== video) return;
     // 202: the track is being rendered. Tens of seconds for a whole film, so the
     // film keeps playing and this asks again instead of blocking on it.
@@ -1596,19 +1703,35 @@ export class MediaViewer {
     }) as HTMLImageElement;
     this.pictureOverlay = overlay;
     this.activeFrame.append(overlay);
+    // The pictures are read one by one to the end of the film, which may outlive its ticket.
+    let renewedAt = -Infinity;
+    overlay.addEventListener("error", () => {
+      const index = this.pictureCueIndex;
+      if (index < 0 || this.pictureOverlay !== overlay) return;
+      if (performance.now() - renewedAt < SAME_PICTURE_FAULT_MS) {
+        this.setCompatibilityStatus("error", t("Nie udało się wczytać wybranych napisów."));
+        return;
+      }
+      renewedAt = performance.now();
+      void this.renewCompatibleSource().then(() => {
+        if (this.pictureOverlay !== overlay || this.pictureCueIndex !== index) return;
+        overlay.src = subtitlePictureUrl(this.compatibleSource, track, cues[index]!.frame);
+      }).catch(() => undefined);
+    });
     // Ten times a second: finer than a viewer can notice, coarse enough to cost
     // nothing. A timer rather than the video's own events, because `timeupdate`
     // fires about four times a second and would show cues visibly late.
-    this.pictureTimer = window.setInterval(() => this.drawPictureCue(video, source, track), 100);
-    this.drawPictureCue(video, source, track);
+    this.pictureTimer = window.setInterval(() => this.drawPictureCue(video, track), 100);
+    this.drawPictureCue(video, track);
     this.setCompatibilityStatus("ready", this.modeDescription("compatible", this.compatibleInfo));
   }
 
   /** Put the cue for this instant on screen, and warm the next few. */
-  private drawPictureCue(video: HTMLVideoElement, source: string, track: number): void {
+  private drawPictureCue(video: HTMLVideoElement, track: number): void {
     const cues = this.pictureCues;
     const overlay = this.pictureOverlay;
     if (!cues || !overlay) return;
+    const source = this.compatibleSource;
     const index = cueAt(cues, this.globalVideoTime(video));
     if (index === this.pictureCueIndex) return;
     this.pictureCueIndex = index;
@@ -1624,6 +1747,28 @@ export class MediaViewer {
     for (const ahead of cues.slice(index + 1, index + 4)) {
       new Image().src = subtitlePictureUrl(source, track, ahead.frame);
     }
+  }
+
+  /** A new ticket for the film being watched; asked for once however many need it. */
+  private renewCompatibleSource(): Promise<void> {
+    const item = this.current;
+    if (!item) return Promise.resolve();
+    const revision = this.videoRevision;
+    this.sourceRenewal ??= createStereoTransfer(item.id)
+      .then((transfer) => { if (revision === this.videoRevision) this.compatibleSource = transfer.url; })
+      .finally(() => { this.sourceRenewal = null; });
+    return this.sourceRenewal;
+  }
+
+  /** Something that belongs to the film, asked for with its ticket, and again with a new one when that has run out. */
+  private async fetchFromFilm(address: (source: string) => string, signal?: AbortSignal): Promise<Response> {
+    const ask = (): Promise<Response> => fetch(address(this.compatibleSource), {
+      credentials: "same-origin", cache: "no-store", ...(signal ? { signal } : {})
+    });
+    const response = await ask();
+    if (response.status !== 403) return response;
+    await this.renewCompatibleSource();
+    return ask();
   }
 
   private async applySubtitle(video: HTMLVideoElement): Promise<void> {
@@ -1645,11 +1790,9 @@ export class MediaViewer {
     this.subtitleAbortController = abortController;
     this.setCompatibilityStatus("working", t("Przygotowywanie napisów… Film odtwarza się dalej."));
     try {
-      const response = await fetch(subtitleUrl(this.compatibleSource, this.subtitleTrack, this.compatibleOffset), {
-        credentials: "same-origin",
-        cache: "no-store",
-        signal: abortController.signal
-      });
+      const track = this.subtitleTrack;
+      const offset = this.compatibleOffset;
+      const response = await this.fetchFromFilm((source) => subtitleUrl(source, track, offset), abortController.signal);
       if (!response.ok) throw new Error(`subtitle ${response.status}`);
       const content = await response.text();
       const selected = this.compatibleInfo?.subtitle_tracks.find((candidate) => candidate.index === this.subtitleTrack);
@@ -1657,20 +1800,20 @@ export class MediaViewer {
       if (revision !== this.subtitleRevision || this.activeVideo !== video) return;
       const objectUrl = URL.createObjectURL(new Blob([content], { type: "text/vtt;charset=utf-8" }));
       this.subtitleObjectUrl = objectUrl;
-      const track = document.createElement("track");
-      track.kind = "subtitles";
-      track.label = selected ? compatibleTrackLabel(selected, t("Wybrane napisy")) : t("Wybrane napisy");
-      track.srclang = selected?.language || "und";
-      track.default = true;
-      track.dataset.compatibleSubtitle = "true";
-      track.src = objectUrl;
-      track.addEventListener("load", () => {
-        track.track.mode = "showing";
+      const element = document.createElement("track");
+      element.kind = "subtitles";
+      element.label = selected ? compatibleTrackLabel(selected, t("Wybrane napisy")) : t("Wybrane napisy");
+      element.srclang = selected?.language || "und";
+      element.default = true;
+      element.dataset.compatibleSubtitle = "true";
+      element.src = objectUrl;
+      element.addEventListener("load", () => {
+        element.track.mode = "showing";
         this.setCompatibilityStatus("ready", this.modeDescription("compatible", this.compatibleInfo));
       }, { once: true });
-      track.addEventListener("error", () => this.setCompatibilityStatus("error", t("Nie udało się wczytać wybranych napisów.")), { once: true });
-      video.append(track);
-      window.setTimeout(() => { if (track.track) track.track.mode = "showing"; }, 0);
+      element.addEventListener("error", () => this.setCompatibilityStatus("error", t("Nie udało się wczytać wybranych napisów.")), { once: true });
+      video.append(element);
+      window.setTimeout(() => { if (element.track) element.track.mode = "showing"; }, 0);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       if (revision === this.subtitleRevision) this.setCompatibilityStatus("error", t("Nie udało się wczytać wybranych napisów."));
@@ -1703,17 +1846,148 @@ export class MediaViewer {
     }
   }
 
-  private scheduleCompatibleRestart(item: MediaItem, targetSeconds: number, delay = 360): void {
-    if (!Number.isFinite(targetSeconds)) return;
-    this.pendingRestart = { item, targetSeconds };
+  private scheduleCompatibleRestart(
+    item: MediaItem,
+    targetSeconds: number | null,
+    { delay = 360, fresh = false, quiet = false }: Partial<Omit<RestartRequest, "item" | "targetSeconds">> = {}
+  ): void {
+    if (targetSeconds !== null && !Number.isFinite(targetSeconds)) return;
+    // A jump asked for right after another sound track was chosen must not lose the track.
+    this.pendingRestart = { item, targetSeconds, fresh: fresh || (this.pendingRestart?.fresh ?? false), quiet, delay };
     window.clearTimeout(this.restartTimer);
-    window.clearTimeout(this.frameRevealTimer);
-    this.frameRevealGeneration += 1;
-    this.activeStage?.classList.add("is-seeking", "is-controls-visible");
-    this.showPlaybackState("loading", true);
-    this.setCompatibilityStatus("working", t("Przewijanie do {time}…", { time: clock(targetSeconds) }));
+    if (!quiet) {
+      window.clearTimeout(this.frameRevealTimer);
+      this.frameRevealGeneration += 1;
+      this.clearStopNote();
+      this.activeStage?.classList.add("is-seeking", "is-controls-visible");
+      this.showPlaybackState("loading", true);
+      if (targetSeconds !== null) this.setCompatibilityStatus("working", t("Przewijanie do {time}…", { time: clock(targetSeconds) }));
+    }
     if (this.restartInFlight) return;
     this.restartTimer = window.setTimeout(() => void this.restartCompatible(), delay);
+  }
+
+  /** The network is back: no need to sit out the rest of the wait. */
+  private reconnectNow(): void {
+    if (!this.pendingRestart || this.restartInFlight) return;
+    window.clearTimeout(this.restartTimer);
+    void this.restartCompatible();
+  }
+
+  /**
+   * The rest of a stream whose connection broke is played before another one is asked for.
+   *
+   * A pause longer than the web server's patience breaks every connection, and most of a minute is loaded
+   * by then: asked for at once, the next stream would only be broken by the same pause.
+   */
+  private followInterruptedStream(item: MediaItem, video: HTMLVideoElement): void {
+    if (!this.streamInterrupted || !this.desiredVideoPlaying || this.restartInFlight || this.pendingRestart || this.activeVideo !== video) return;
+    const left = this.streamBuffer?.ahead() ?? 0;
+    if (this.recovery.exhausted ? this.stillPlaying(video) : left > REFILL_SECONDS * Math.max(1, video.playbackRate)) return;
+    this.streamBroke(item, video, this.globalVideoTime(video) + left);
+  }
+
+  /** Whether the film still runs on what is loaded; the last half a second of a broken stream never plays. */
+  private stillPlaying(video: HTMLVideoElement): boolean {
+    return !video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && (this.streamBuffer?.ahead() ?? 0) > 0.5;
+  }
+
+  /** The stream stopped before the end of the film. Another follows, unless they keep stopping there. */
+  private streamBroke(item: MediaItem, video: HTMLVideoElement, position: number): void {
+    const playing = this.stillPlaying(video);
+    if (this.recovery.exhausted || !this.recovery.brokeAt(position)) {
+      if (!playing) this.stopFilm(item, video, this.globalVideoTime(video), t("Film urwał się w tym miejscu."));
+      return;
+    }
+    this.streamInterrupted = false;
+    this.scheduleCompatibleRestart(item, playing ? null : this.globalVideoTime(video), { fresh: true, quiet: playing, delay: 0 });
+  }
+
+  /** The browser could not decode what came: H.264 next time, and the third failure in a minute is the last. */
+  private decoderFailed(item: MediaItem, video: HTMLVideoElement, position: number): void {
+    if (!this.recovery.decoderFailed(performance.now())) {
+      this.stopFilm(item, video, position, t("Tej przeglądarce nie udaje się odtworzyć tego filmu."));
+      return;
+    }
+    this.forceH264Fallback = true;
+    this.scheduleCompatibleRestart(item, position, { fresh: true });
+  }
+
+  /**
+   * No stream came: asked for again for as long as nobody answers, given up with a word when somebody did.
+   * `goal` is the second the film was to go on from, null when that is wherever it is by then.
+   */
+  private streamFailed(item: MediaItem, video: HTMLVideoElement, goal: number | null, error: unknown): void {
+    const status = error instanceof StreamRefused || error instanceof ApiError ? error.status : error instanceof TypeError ? null : 0;
+    // 502 and 504 are the web server speaking for a service that does not answer (a restart).
+    if (status === null || status === 502 || status === 504) {
+      this.scheduleCompatibleRestart(item, goal, { fresh: true, quiet: true, delay: this.recovery.reconnectDelay() * 1000 });
+      if (goal === null && this.stillPlaying(video)) return;
+      this.holdPicture(video);
+      this.showPlaybackState("loading", true);
+      this.showStopNote(t("Brak połączenia z serwerem. Próbuję ponownie…"));
+      return;
+    }
+    const position = goal ?? this.globalVideoTime(video);
+    if (status === 0 && video.error !== null) {
+      this.decoderFailed(item, video, position);
+      return;
+    }
+    const limit = this.session.permissions?.max_concurrent_streams ?? 0;
+    this.stopFilm(item, video, position, status === 429 && limit > 0
+      ? t("Twoje konto może mieć otwartych najwyżej {limit} strumieni naraz. Zamknij inny odtwarzacz i spróbuj ponownie.", { limit })
+      : status === 503
+        ? t("Serwer nie może teraz uruchomić tego filmu. Spróbuj ponownie za chwilę.")
+        : failureText(error, t("Nie udało się uruchomić filmu od wybranego miejsca.")));
+  }
+
+  /** The film stands still for good: why, and the way on. */
+  private stopFilm(item: MediaItem, video: HTMLVideoElement, position: number, reason: string): void {
+    window.clearTimeout(this.restartTimer);
+    this.pendingRestart = null;
+    this.streamInterrupted = false;
+    this.quietSwap = false;
+    this.holding = true;
+    this.restartGoal = null;
+    this.hidePlaybackState();
+    this.activeStage?.classList.remove("is-seeking");
+    this.desiredVideoPlaying = false;
+    video.pause();
+    // The controls hold the position that was asked for until the new stream can play; this one never will,
+    // so they have to let go of it (see compatibleControls) — or the timeline stays frozen on that second.
+    video.dispatchEvent(new Event(SEEK_FAILED_EVENT));
+    this.setCompatibilityStatus("error", reason);
+    this.showStopNote(reason, () => {
+      this.recovery.reset();
+      this.desiredVideoPlaying = true;
+      this.scheduleCompatibleRestart(item, position, { fresh: true, delay: 0 });
+    });
+  }
+
+  /** A line over the picture, seen in full screen as well, with "try again" when there is something to press. */
+  private showStopNote(text: string, retry?: () => void): void {
+    this.clearStopNote();
+    const again = retry
+      ? el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("refresh"), el("span", { text: t("Spróbuj ponownie") }))
+      : null;
+    again?.addEventListener("click", () => retry?.());
+    this.stopNote = el("div", { className: "viewer__note viewer__note--stopped", attrs: { role: "status" } }, el("p", { text }), again);
+    this.activeFrame?.append(this.stopNote);
+  }
+
+  private clearStopNote(): void {
+    this.stopNote?.remove();
+    this.stopNote = null;
+  }
+
+  /** The last picture stands still while the next stream takes over the element. */
+  private holdPicture(video: HTMLVideoElement): void {
+    this.suppressVideoErrors = true;
+    this.holding = true;
+    this.captureFreezeFrame(video);
+    this.subtitleRevision += 1;
+    this.clearSubtitles(video);
+    video.pause();
   }
 
   private async restartCompatible(): Promise<void> {
@@ -1724,10 +1998,13 @@ export class MediaViewer {
     // Already loaded ahead (or just behind): the element seeks inside it, with no
     // new stream — ±10 s and short jumps are instant. The controls let go of the
     // asked-for second on `seeked`.
-    const local = request.targetSeconds - this.compatibleOffset;
-    if (local >= 0 && this.streamBuffer?.covers(local)) {
+    const local = (request.targetSeconds ?? this.globalVideoTime(video)) - this.compatibleOffset;
+    if (!request.fresh && local >= 0 && this.streamBuffer?.covers(local)) {
       this.pendingRestart = null;
       video.currentTime = local;
+      if (this.holding) void this.applySubtitle(video);
+      this.holding = false;
+      this.removeFreezeFrame();
       this.hidePlaybackState();
       this.setCompatibilityStatus("ready", this.modeDescription("compatible", this.compatibleInfo));
       this.activeStage?.classList.remove("is-seeking");
@@ -1736,28 +2013,34 @@ export class MediaViewer {
     }
     this.pendingRestart = null;
     this.restartInFlight = true;
-    this.showPlaybackState("loading", true);
+    this.quietSwap = request.quiet && this.stillPlaying(video);
+    if (!request.quiet) this.showPlaybackState("loading", true);
     const revision = this.videoRevision;
     this.desiredVideoPlaying = this.desiredVideoPlaying || !video.paused;
+    let goal = request.targetSeconds;
     try {
       const transfer = await createStereoTransfer(request.item.id);
       if (revision !== this.videoRevision || this.activeVideo !== video) return;
-      this.suppressVideoErrors = true;
-      this.captureFreezeFrame(video);
-      this.subtitleRevision += 1;
-      this.clearSubtitles(video);
-      video.pause();
+      this.recovery.answered();
       const latest = this.pendingRestart ?? request;
       this.pendingRestart = null;
+      const follows = latest.targetSeconds === null;
+      const exact = request.fresh || latest.fresh;
+      // A film that goes on from where it is keeps playing until its new stream is known; a jump stops it here.
+      if (!follows) this.holdPicture(video);
       const duration = Math.max(0, (latest.item.duration_ms ?? 0) / 1000);
-      const requested = Math.max(0, Math.min(latest.targetSeconds, duration > 0 ? duration - 0.25 : latest.targetSeconds));
-      const plan = await this.resolveCompatiblePlan(transfer.url, requested);
+      const inside = (seconds: number): number => Math.max(0, Math.min(seconds, duration > 0 ? duration - 0.25 : seconds));
+      goal = latest.targetSeconds;
+      const plan = await this.resolveCompatiblePlan(transfer.url, inside(goal ?? this.globalVideoTime(video)));
       if (revision !== this.videoRevision || this.activeVideo !== video) return;
+      if (follows) this.holdPicture(video);
+      const landing = inside(goal ?? this.globalVideoTime(video));
+      goal = landing;
       // The timeline follows where playback really starts; the stream request
       // carries the seek value that produces it.
+      this.restartGoal = exact ? Math.max(landing, plan.start) : plan.start;
       this.compatibleOffset = plan.start;
       this.compatibleSource = transfer.url;
-      this.lastProgressSent = plan.start;
       await new Promise<void>((resolve, reject) => {
         let settled = false;
         const finish = (error?: Error): void => {
@@ -1774,9 +2057,20 @@ export class MediaViewer {
         const timeout = window.setTimeout(() => finish(new Error("compatible stream timeout")), 20000);
         video.addEventListener("canplay", ready, { once: true });
         video.addEventListener("error", failed, { once: true });
-        this.attachCompatibleStream(video, compatibleUrl(transfer.url, plan.seek, this.audioTrack, this.session.settings.compatibility_audio_profile, this.activeVideoProfile(), this.compatibleStreamId));
+        this.attachCompatibleStream(
+          latest.item,
+          video,
+          compatibleUrl(transfer.url, plan.seek, this.audioTrack, this.session.settings.compatibility_audio_profile, this.activeVideoProfile(), this.compatibleStreamId),
+          finish
+        );
       });
+      // A copied picture starts at a key frame before the goal: a film going on from its own second steps over the rest.
+      const ahead = landing - plan.start;
+      if (exact && ahead > 0.25 && await this.streamBuffer?.whenLoaded(ahead, 8000)) video.currentTime = ahead;
       if (revision !== this.videoRevision || this.activeVideo !== video) return;
+      this.restartGoal = null;
+      this.holding = false;
+      this.clearStopNote();
       this.setCompatibilityStatus("ready", this.modeDescription("compatible", this.compatibleInfo));
       this.revealAfterVideoFrame(video, revision);
       void this.applySubtitle(video);
@@ -1784,32 +2078,19 @@ export class MediaViewer {
         await video.play().catch(() => undefined);
         if (!this.desiredVideoPlaying) video.pause();
       }
-    } catch {
-      if (revision === this.videoRevision) {
-        this.removeFreezeFrame();
-        this.hidePlaybackState();
-        // The button says what the element does: a stream that never started is
-        // not playing, whatever was asked of it.
-        if (video.paused) this.desiredVideoPlaying = false;
-        // The controls hold the position that was asked for until the new stream
-        // can play; this one never will, so they have to let go of it (see
-        // compatibleControls) — or the timeline stays frozen on that second.
-        video.dispatchEvent(new Event(SEEK_FAILED_EVENT));
-        const streamLimit = this.session.permissions?.max_concurrent_streams ?? 0;
-        this.setCompatibilityStatus(
-          "error",
-          streamLimit > 0
-            ? t("Nie udało się uruchomić filmu. Twoje konto może mieć otwartych najwyżej {limit} strumieni naraz — zamknij inny odtwarzacz i spróbuj ponownie.", { limit: streamLimit })
-            : t("Nie udało się uruchomić filmu od wybranego miejsca.")
-        );
-      }
+    } catch (error) {
+      // A jump asked for in the meantime is what matters now.
+      if (revision === this.videoRevision && !this.pendingRestart) this.streamFailed(request.item, video, goal, error);
     } finally {
       this.suppressVideoErrors = false;
       this.restartInFlight = false;
-      if (this.pendingRestart && revision === this.videoRevision) {
-        this.restartTimer = window.setTimeout(() => void this.restartCompatible(), 180);
+      const queued = this.pendingRestart as RestartRequest | null;
+      if (queued && revision === this.videoRevision) {
+        this.restartTimer = window.setTimeout(() => void this.restartCompatible(), Math.max(180, queued.delay));
       } else if (revision === this.videoRevision) {
         this.activeStage?.classList.remove("is-seeking");
+        // The new stream may have broken off already, and a film standing still raises no more events.
+        this.followInterruptedStream(request.item, video);
       }
     }
   }
@@ -1820,6 +2101,7 @@ export class MediaViewer {
     const reveal = (): void => {
       if (generation !== this.frameRevealGeneration || revision !== this.videoRevision || this.activeVideo !== video) return;
       window.clearTimeout(this.frameRevealTimer);
+      this.quietSwap = false;
       this.removeFreezeFrame();
       this.hidePlaybackState();
     };
@@ -1830,7 +2112,8 @@ export class MediaViewer {
         if (generation !== this.frameRevealGeneration || revision !== this.videoRevision || this.activeVideo !== video) return;
         if (firstFrameAt === 0) firstFrameAt = now;
         frames += 1;
-        if (frames >= 4 && now - firstFrameAt >= 180) {
+        // A paused film shows one new picture and no more.
+        if (!this.desiredVideoPlaying || (frames >= 4 && now - firstFrameAt >= 180)) {
           reveal();
           return;
         }
@@ -1843,17 +2126,31 @@ export class MediaViewer {
     window.requestAnimationFrame(reveal);
   }
 
-  private async toggleCompatibility(): Promise<void> {
+  /** The file itself cannot be played here: compatibility mode takes over, or the viewer is told what is left. */
+  private originalUnplayable(item: MediaItem, video: HTMLVideoElement): void {
+    if (this.activeVideo !== video) return;
+    if (item.media_kind === "video" && canStreamCompat(this.session)) {
+      showToast(t("Ta przeglądarka nie odtwarza tego pliku wprost, więc włączam tryb zgodny."));
+      void this.toggleCompatibility({ second: this.originalSource?.second ?? 0, playing: true });
+      return;
+    }
+    const reason = t("Tej przeglądarce brakuje dekodera tego filmu.");
+    this.showStopNote(this.canDownload() ? `${reason} ${t("Możesz go pobrać.")}` : reason);
+  }
+
+  /** `from`: where the film goes on in the other mode, and whether by itself; unless told, as it stands in this one. */
+  private async toggleCompatibility(from?: { second: number; playing: boolean }): Promise<void> {
     const item = this.current;
     const video = this.activeVideo;
     if (!item || !video || item.media_kind !== "video") return;
     const revision = ++this.videoRevision;
+    window.clearTimeout(this.restartTimer);
+    this.pendingRestart = null;
     const nextMode: VideoMode = this.videoMode === "original" ? "compatible" : "original";
     const previousSource = this.compatibleSource;
     const previousStreamId = this.compatibleStreamId;
     if (nextMode === "compatible") this.compatibleStreamId = randomId();
-    const position = this.globalVideoTime(video);
-    const wasPaused = video.paused;
+    const { second: position, playing } = from ?? { second: this.globalVideoTime(video), playing: !video.paused };
     this.compatibilityButton.disabled = true;
     this.compatibilityLabel.textContent = t("Przełączanie…");
     try {
@@ -1871,7 +2168,7 @@ export class MediaViewer {
         if (revision !== this.videoRevision) return;
       }
       this.activeVideo = null;
-      this.mountVideo(item, transfer.url, nextMode, plan.start, !wasPaused, plan.seek);
+      this.mountVideo(item, transfer.url, nextMode, plan.start, playing, plan.seek);
     } catch {
       if (revision === this.videoRevision) this.setCompatibilityStatus("error", t("Nie udało się uruchomić wybranego trybu."));
     } finally {
@@ -1910,7 +2207,57 @@ export class MediaViewer {
     const percent = Math.max(1, Math.min(100, Number(this.session.settings.playback_threshold_percent) || 15));
     if (this.listenedSeconds + 0.05 < duration * percent / 100) return;
     this.playbackStarted = true;
-    void recordPlayback(item.id, "start").catch(() => undefined);
+    this.record(item, "start", this.globalVideoTime(video));
+  }
+
+  private record(item: MediaItem, event: "start" | "progress" | "complete", seconds: number, leaving = false): void {
+    const write = (): Promise<void> => recordPlayback(item.id, event, seconds * 1000, leaving)
+      .catch(() => undefined)
+      .finally(() => { this.unwritten -= 1; });
+    this.unwritten += 1;
+    // A page that is going away has no time to wait for its turn.
+    if (leaving) void write();
+    else this.playbackWrites = this.playbackWrites.then(write);
+    if (event !== "start") announcePlace(item, seconds * 1000);
+  }
+
+  /** Remembers where the film stands once it is `step` seconds away, either way, from what was remembered last. */
+  private saveProgress(item: MediaItem, video: HTMLVideoElement, step: number, leaving = false): void {
+    if (this.restartGoal !== null || video.ended || video.readyState === HTMLMediaElement.HAVE_NOTHING) return;
+    const position = this.globalVideoTime(video);
+    if (Math.abs(position - this.lastProgressSent) < step && !(leaving && this.unwritten > 0)) return;
+    if (this.placeKept) {
+      if (position < this.placeKept.seconds && this.listenedSeconds - this.placeKept.listened < PLACE_KEPT_SECONDS) return;
+      this.placeKept = null;
+    }
+    this.lastProgressSent = position;
+    this.record(item, "progress", position, leaving);
+  }
+
+  /** "Resumed from 1:10:00", with the way back to the beginning, for as long as somebody may want it. */
+  private showResumeNote(item: MediaItem, resumedAt: number): void {
+    const video = this.activeVideo;
+    if (!video) return;
+    const restart = el("button", { className: "button button--secondary", attrs: { type: "button" } }, icon("seek-back"), el("span", { text: t("Od początku") }));
+    restart.addEventListener("click", () => {
+      this.clearResumeNote();
+      // Pressed by mistake, or for a look: the place is given up only for a film really watched anew.
+      this.placeKept = { seconds: resumedAt, listened: this.listenedSeconds };
+      this.lastProgressSent = 0;
+      if (this.videoMode === "compatible") this.scheduleCompatibleRestart(item, 0, { delay: 0 });
+      else video.currentTime = 0;
+      if (video.paused) void video.play().catch(() => undefined);
+    });
+    this.resumeNote = el("div", { className: "viewer__note viewer__note--resumed", attrs: { role: "status" } },
+      el("p", { text: t("Wznowiono od {time}", { time: clock(resumedAt) }) }), restart);
+    this.activeFrame?.append(this.resumeNote);
+    this.resumeNoteTimer = window.setTimeout(() => this.clearResumeNote(), RESUME_NOTE_MS);
+  }
+
+  private clearResumeNote(): void {
+    window.clearTimeout(this.resumeNoteTimer);
+    if (this.resumeNote) dismiss(this.resumeNote);
+    this.resumeNote = null;
   }
 
   private globalVideoTime(video: HTMLVideoElement): number {
@@ -2001,6 +2348,8 @@ export class MediaViewer {
     this.clearSubtitles(video);
     this.streamBuffer?.destroy();
     this.streamBuffer = null;
+    this.originalSource?.stop();
+    this.originalSource = null;
     video.pause();
     video.removeAttribute("src");
     video.load();
@@ -2011,9 +2360,12 @@ export class MediaViewer {
    * administrator's lead (stream-buffer.ts), or — no lead set, no Media Source,
    * or a stream whose codecs it refused — as a plain src, as before.
    */
-  private attachCompatibleStream(video: HTMLVideoElement, url: string): void {
+  private attachCompatibleStream(item: MediaItem, video: HTMLVideoElement, url: string, failed: (error: Error) => void): void {
     this.streamBuffer?.destroy();
     this.streamBuffer = null;
+    this.streamInterrupted = false;
+    // A new source takes the speed back to the default one.
+    video.defaultPlaybackRate = video.playbackRate;
     const ahead = this.session.settings.video_buffer_seconds ?? 60;
     if (ahead <= 0 || this.streamBufferRefused || !StreamBuffer.supported()) {
       video.src = url;
@@ -2027,6 +2379,14 @@ export class MediaViewer {
         this.streamBuffer = null;
         this.streamBufferRefused = true;
         video.src = url;
+      },
+      onRefused: (status) => {
+        if (this.streamBuffer === buffer && this.activeVideo === video) failed(new StreamRefused(status));
+      },
+      onInterrupted: () => {
+        if (this.streamBuffer !== buffer || this.activeVideo !== video) return;
+        this.streamInterrupted = true;
+        this.followInterruptedStream(item, video);
       }
     });
     this.streamBuffer = buffer;
@@ -2068,6 +2428,7 @@ export class MediaViewer {
     const previousStreamId = this.compatibleStreamId;
     const previousMode = this.videoMode;
     const previousVideo = this.activeVideo;
+    if (previousVideo && this.current) this.saveProgress(this.current, previousVideo, 5);
     if (!keepFullscreen && document.fullscreenElement === this.activeStage) void document.exitFullscreen().catch(() => undefined);
     this.suppressVideoErrors = true;
     if (previousVideo) this.releaseVideo(previousVideo);
@@ -2077,6 +2438,9 @@ export class MediaViewer {
     this.activeFrame = null;
     this.playbackState = null;
     this.removeFreezeFrame();
+    this.clearStopNote();
+    this.clearResumeNote();
+    this.streamInterrupted = false;
     this.compatibleSource = "";
     this.compatibleOffset = 0;
     if (previousMode === "compatible") await this.cancelCompatibleStream(previousSource, previousStreamId);

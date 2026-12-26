@@ -90,7 +90,9 @@ export function parseColorNorm(color: string | Color): Color {
  * @param src source of the shader
  * @param error error message
  */
-export function logShaderError(src: string, error: string): void {
+export function logShaderError(src: string, error: string | null): void {
+    // Fork: a context that was taken away has no log to give.
+    error = String(error || "");
     const lines = src.split("\n");
     const ndigits = lines.length.toString().length;
 

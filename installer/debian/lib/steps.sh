@@ -15,14 +15,19 @@ NEW_FILES=()
 MODULES_ENABLED_NOW=()
 PACKAGES_INSTALLED_NOW=()
 SITES_DISABLED_NOW=()
+SITES_ENABLED_NOW=()
 APACHE_NEEDS_RESTART=0
 FIREWALL_ENABLED_NOW=0
 DATABASE_CREATED_NOW=0
+DATABASE_COPIED=0
 ADMIN_CREATED_NOW=""
 BUNDLE_WRITTEN=0
 CERTIFICATE_FINGERPRINT=""
 
 FIREWALL_CHANGED=0
+FIREWALL_REFUSED=""
+# What the last look found that must not stay as it is: the run ends with an error.
+BROKEN=()
 FAILURE_HOOK=""
 
 service_port() {
@@ -87,6 +92,7 @@ step_database_backup() {
     chmod 0600 "$SYS$file"
     find "$SYS$folder" -maxdepth 1 -name "$name-*.sql.gz" -type f -printf '%T@ %p\n' 2>/dev/null \
         | sort -rn | tail -n +6 | cut -d' ' -f2- | while IFS= read -r old; do rm -f -- "$old"; done
+    DATABASE_COPIED=1
     ok log.dbBackup "$file"
 }
 
@@ -356,8 +362,19 @@ refresh_migrate_config() {
     return 0
 }
 
+folders_rollback() {
+    # The service did not come back with the new folders: the old list again, or every later release
+    # would be undone because of a folder that never worked.
+    if [[ "$DRY_RUN" -eq 1 ]]; then return 0; fi
+    emit "  [!]  $(t log.folders.rollback)"
+    restore_files "$CONFIG"
+    refresh_migrate_config || true
+    run systemctl restart "$SERVICE.service" || true
+}
+
 step_config_roots() {
     step step.configRoots
+    remember_file "$CONFIG"
     apply_roots_config
     refresh_migrate_config
     ensure_migration_account
@@ -382,10 +399,8 @@ apply_roots_config() {
 
 step_config_access() {
     step step.configAccess
-    if [[ "$DRY_RUN" -eq 0 && -f "$SYS$CONFIG" ]]; then
-        # Kept until the new shape stands: see access_rollback.
-        cp -p "$SYS$CONFIG" "$WORK_DIR/config-before.toml"
-    fi
+    # Kept until the new shape stands: see access_rollback.
+    remember_file "$CONFIG"
     apply_access_config
     refresh_migrate_config
     ensure_migration_account
@@ -457,8 +472,11 @@ step_release() {
     local arguments=(--source "$THX_ROOT" --migrate --migrate-config "$SYS$MIGRATE_CONFIG")
     step step.release
     if [[ -n "$SYS" ]]; then
-        arguments+=(--prefix "$SYS$PREFIX" --config "$SYS$CONFIG" --state-dir "$SYS$STATE_DIR" --log-dir "$SYS$LOG_DIR")
+        arguments+=(--prefix "$SYS$PREFIX" --config "$SYS$CONFIG" --state-dir "$SYS$STATE_DIR" --log-dir "$SYS$LOG_DIR"
+            --backup-dir "$SYS$BACKUP_ROOT/database")
     fi
+    # The copy of this run is made already, or the database is minutes old and empty.
+    if [[ "$DATABASE_COPIED" -eq 1 || "$DATABASE_CREATED_NOW" -eq 1 ]]; then arguments+=(--no-backup); fi
     if [[ "${P[build_frontend]:-0}" == "1" ]]; then arguments+=(--build-frontend); fi
     if [[ ! -f "$SYS$SYSTEMD_DIR/$SERVICE.service" ]]; then
         # No unit yet, so nothing to restart and nothing to ask whether it is healthy.
@@ -489,6 +507,21 @@ restart_service() {
     wait_for_service || die_t error.service.health "$(service_port)" "$SERVICE"
 }
 
+only_away_folders() {
+    # only_away_folders ANSWER - whether health/ready misses nothing but folders that are not there at
+    # all: a disk that is not plugged in. One that is there and cannot be read still counts as a failure.
+    local missing id position away=" " count="${A[folders.count]:-0}"
+    missing="$(sed -n 's/.*"unavailable_roots":\[\([^]]*\)\].*/\1/p' <<< "$1" | tr -d '" ' | tr ',' ' ')"
+    [[ -n "$missing" ]] || return 1
+    for ((position = 0; position < count; position++)); do
+        if [[ ! -d "$SYS${A[folders.$position.path]}" ]]; then away+="${A[folders.$position.id]} "; fi
+    done
+    for id in $missing; do
+        [[ "$away" == *" $id "* ]] || return 1
+    done
+    return 0
+}
+
 wait_for_service() {
     # health/ready answers only when the configured folders are really readable for the
     # service - which is what a folder under /home fails at, with a unit that looks "active".
@@ -498,16 +531,20 @@ wait_for_service() {
         emit "    (dry-run) curl --fail $url"
         return 0
     fi
-    deadline=$((SECONDS + 60))
+    deadline=$((SECONDS + ${TRYHACKX_SERVICE_WAIT:-60}))
     while true; do
         if curl --fail --silent --max-time 5 "$url" >/dev/null 2>&1; then
             ok log.service.ready "$url"
             return 0
         fi
+        body="$(curl --silent --max-time 5 "$url" 2>/dev/null)" || true
+        if only_away_folders "$body"; then
+            ok log.service.away "$url"
+            return 0
+        fi
         if [[ "$SECONDS" -ge "$deadline" ]]; then break; fi
         sleep 1
     done
-    body="$(curl --silent --max-time 5 "$url" 2>/dev/null)" || true
     if [[ -n "$body" ]]; then emit "      $body"; fi
     return 1
 }
@@ -520,6 +557,8 @@ step_roots() {
     arguments=("$VENV_PYTHON" -m media_server --config "$CONFIG" roots sync --disable-unconfigured)
     count="${A[folders.count]:-0}"
     for ((position = 0; position < count; position++)); do
+        # One folder that is not there would have the whole command refused.
+        [[ -d "$SYS${A[folders.$position.path]}" ]] || continue
         arguments+=(--kind "${A[folders.$position.id]}=${A[folders.$position.kind]}")
     done
     as_service "${arguments[@]}" || die_t error.roots
@@ -558,8 +597,11 @@ step_admin() {
     status=${PIPESTATUS[1]}
     set -e
     [[ "$status" -eq 0 ]] || die_t error.admin "$username"
-    ADMIN_CREATED_NOW="$username"
-    state_put admin "$username"
+    # The record names the first account; one added later must not take its place.
+    if [[ "$FLOW" == "install" ]]; then
+        ADMIN_CREATED_NOW="$username"
+        state_put admin "$username"
+    fi
     ok log.admin.created "$username"
 }
 
@@ -570,6 +612,7 @@ make_certificate() {
     # (EC P-256, ten years) from a request file of our own; see debian.certificate_config.
     local name="$1" alternative="$2" certificate="$3" key="$4"
     make_dir "$(dirname -- "$certificate")" 0700 root:root
+    remember_file "$certificate" "$key"
     backup_file "$certificate"
     backup_file "$key"
     req_new
@@ -686,13 +729,11 @@ apache_snapshot() {
     local site
     APACHE_WAS_ENABLED=()
     SITES_DISABLED_NOW=()
+    SITES_ENABLED_NOW=()
     APACHE_SNAPSHOT=1
-    mkdir -p "$WORK_DIR/apache-before"
+    remember_file "$SITES_AVAILABLE/$HTTP_SITE.conf" "$SITES_AVAILABLE/$HTTPS_SITE.conf" "$QUIET_CONF"
     for site in "$HTTP_SITE" "$HTTPS_SITE"; do
         if site_is_enabled "$site"; then APACHE_WAS_ENABLED+=("$site"); fi
-        if [[ -f "$SYS$SITES_AVAILABLE/$site.conf" ]]; then
-            cp -p "$SYS$SITES_AVAILABLE/$site.conf" "$WORK_DIR/apache-before/$site.conf"
-        fi
     done
     return 0
 }
@@ -701,13 +742,15 @@ apache_rollback() {
     # Apache is still running what it started with. Put our files back before anything reloads it.
     local site was
     if [[ "$DRY_RUN" -eq 1 || "$APACHE_SNAPSHOT" -eq 0 ]]; then return 0; fi
+    APACHE_SNAPSHOT=0
     emit "  [!]  $(t log.apache.rollback)"
+    restore_files "$SITES_AVAILABLE/$HTTP_SITE.conf" "$SITES_AVAILABLE/$HTTPS_SITE.conf" "$QUIET_CONF"
+    if [[ -f "$SYS$QUIET_CONF" ]]; then
+        a2enconf -q "$QUIET_CONF_NAME" >/dev/null 2>&1 || true
+    else
+        a2disconf -q "$QUIET_CONF_NAME" >/dev/null 2>&1 || true
+    fi
     for site in "$HTTP_SITE" "$HTTPS_SITE"; do
-        if [[ -f "$WORK_DIR/apache-before/$site.conf" ]]; then
-            cp -p "$WORK_DIR/apache-before/$site.conf" "$SYS$SITES_AVAILABLE/$site.conf" || true
-        else
-            rm -f "$SYS$SITES_AVAILABLE/$site.conf" || true
-        fi
         was=0
         if [[ " ${APACHE_WAS_ENABLED[*]:-} " == *" $site "* ]]; then was=1; fi
         if [[ "$was" -eq 1 ]]; then
@@ -719,7 +762,9 @@ apache_rollback() {
     for site in "${SITES_DISABLED_NOW[@]:-}"; do
         if [[ -n "$site" ]]; then a2ensite -q "$site" >/dev/null 2>&1 || true; fi
     done
+    for site in "${SITES_ENABLED_NOW[@]}"; do a2dissite -q "$site" >/dev/null 2>&1 || true; done
     SITES_DISABLED_NOW=()
+    SITES_ENABLED_NOW=()
     apache_back_up || warn log.apache.down
     return 0
 }
@@ -846,6 +891,7 @@ step_apache() {
         done
         if [[ "$keep" -eq 0 && -f "$SYS$SITES_AVAILABLE/$previous.conf" ]]; then
             run a2ensite -q "$previous" || true
+            SITES_ENABLED_NOW+=("$previous")
         fi
     done
     apache_quiet "$mode"
@@ -879,7 +925,6 @@ apache_quiet() {
 # ---------------------------------------------------------------- firewall
 
 step_firewall() {
-    local rule parts
     step step.firewall
     if [[ "${P[firewall.manage]:-0}" != "1" ]]; then
         # Not ours to set: nothing is added and nothing an earlier run added is taken away.
@@ -893,15 +938,12 @@ step_firewall() {
         return 0
     fi
     FIREWALL_CHANGED=1
-    remove_firewall_rules
     # Recorded before they are added, and the switch-on the moment it happens: a run that stops
     # later used to lose both, and a resume or an uninstall no longer knew them (audit P2-4).
+    record_firewall_rules P ST
+    add_firewall_rules P || die_t error.firewall "$FIREWALL_REFUSED"
+    drop_firewall_rules ST P
     record_firewall_rules P
-    while IFS= read -r rule; do
-        [[ -n "$rule" ]] || continue
-        read -r -a parts <<< "$rule"
-        run ufw "${parts[@]}" || die_t error.firewall "$rule"
-    done < <(list_items P firewall.rules)
     if [[ "${P[firewall.enable]:-0}" == "1" ]]; then
         run ufw --force enable || die_t error.firewall "enable"
         FIREWALL_ENABLED_NOW=1
@@ -911,42 +953,72 @@ step_firewall() {
     return 0
 }
 
+add_firewall_rules() {
+    # add_firewall_rules ARRAY - every rule held in ARRAY (P: planned, ST: recorded). New ones go in before
+    # old ones go out (drop_firewall_rules), so SSH is never without its rule in between.
+    local rule parts failed=0
+    while IFS= read -r rule; do
+        [[ -n "$rule" ]] || continue
+        read -r -a parts <<< "$rule"
+        run ufw "${parts[@]}" || { failed=1; FIREWALL_REFUSED="$rule"; }
+    done < <(list_items "$1" firewall.rules)
+    return "$failed"
+}
+
+rules_without() {
+    # rules_without FROM KEEP - the rules of FROM that KEEP does not have, one per line.
+    local rule keep
+    keep=$'\n'"$(list_items "$2" firewall.rules)"$'\n'
+    while IFS= read -r rule; do
+        if [[ -n "$rule" && "$keep" != *$'\n'"$rule"$'\n'* ]]; then printf '%s\n' "$rule"; fi
+    done < <(list_items "$1" firewall.rules)
+    return 0
+}
+
+drop_firewall_rules() {
+    # drop_firewall_rules FROM KEEP - see rules_without.
+    local rule parts
+    while IFS= read -r rule; do
+        read -r -a parts <<< "$rule"
+        run ufw delete "${parts[@]}" || true
+    done < <(rules_without "$1" "$2")
+    return 0
+}
+
 record_firewall_rules() {
-    # record_firewall_rules ARRAY - the rules held in ARRAY (P: planned, ST: recorded) into the state file now.
-    local -n _source="$1"
-    local count position pairs
-    count="${_source[firewall.rules.count]:-0}"
-    pairs=(firewall.managed 1 firewall.rules.count "$count")
-    for ((position = 0; position < count; position++)); do
-        pairs+=("firewall.rules.$position" "${_source[firewall.rules.$position]:-}")
+    # record_firewall_rules ARRAY... - the rules held in the arrays into the state file now, each once.
+    local source rule count=0 seen=$'\n' pairs=()
+    for source in "$@"; do
+        while IFS= read -r rule; do
+            if [[ -z "$rule" || "$seen" == *$'\n'"$rule"$'\n'* ]]; then continue; fi
+            seen+="$rule"$'\n'
+            pairs+=("firewall.rules.$count" "$rule")
+            count=$((count + 1))
+        done < <(list_items "$source" firewall.rules)
     done
-    state_put "${pairs[@]}"
+    state_put firewall.managed 1 firewall.rules.count "$count" "${pairs[@]}"
 }
 
 access_rollback() {
-    # A change of the access mode that did not stand: the configuration and the firewall
-    # go back to what the still-running Apache configuration expects. (Apache's own
-    # files were put back by apache_rollback before anything reloaded it.)
-    local rule parts
+    # A change of the access mode that did not stand - refused, or broken off with the connection:
+    # the configuration, the certificate, Apache's files and the firewall as they were before it.
     if [[ "$DRY_RUN" -eq 1 ]]; then return 0; fi
     emit "  [!]  $(t log.access.rollback)"
-    if [[ -f "$WORK_DIR/config-before.toml" ]]; then
-        cp -p "$WORK_DIR/config-before.toml" "$SYS$CONFIG" || true
-        refresh_migrate_config || true
-    fi
+    # First what apache_rollback does not restore itself: Apache is asked about all of it at once.
+    restore_files "$CONFIG" "$ORIGIN_CERT" "$ORIGIN_KEY" "$SELF_CERT" "$SELF_KEY" "$RENEW_HOOK"
+    refresh_migrate_config || true
+    apache_rollback
     if [[ "$FIREWALL_CHANGED" -eq 1 ]]; then
-        while IFS= read -r rule; do
-            [[ -n "$rule" ]] || continue
-            read -r -a parts <<< "$rule"
-            run ufw delete "${parts[@]}" || true
-        done < <(list_items P firewall.rules)
-        while IFS= read -r rule; do
-            [[ -n "$rule" ]] || continue
-            read -r -a parts <<< "$rule"
-            run ufw "${parts[@]}" || true
-        done < <(list_items ST firewall.rules)
+        if [[ "$FIREWALL_ENABLED_NOW" -eq 1 ]]; then
+            # It was off before this run. Left on, it would lose the rule for SSH next and shut its owner out.
+            run ufw disable || true
+        fi
+        add_firewall_rules ST || true
+        drop_firewall_rules P ST
         # The record follows the firewall back: it was written with the new rules a moment ago.
-        record_firewall_rules ST || true
+        record_firewall_rules ST
+        state_put firewall.managed "${ST[firewall.managed]:-0}" \
+            firewall.enabled_by_installer "${ST[firewall.enabled_by_installer]:-0}"
     fi
     return 0
 }
@@ -1003,11 +1075,23 @@ same_text() {
            <(grep -v -e '^# Wygenerowano: ' -e '^# Wygenerowane przez ' -e '^# Generated by ' "$2" 2>/dev/null)
 }
 
+refresh_file() {
+    # refresh_file STAGED TARGET MODE - the new version of a file of ours. One edited by hand stays,
+    # with the new version beside it.
+    if edited_by_hand "$2"; then
+        if [[ "$DRY_RUN" -eq 0 ]]; then install -m "$3" "$1" "$SYS$2.new"; fi
+        warn log.refresh.kept "$2" "$2.new"
+        return 1
+    fi
+    if [[ -z "${ST[sums.count]:-}" && "$DRY_RUN" -eq 0 ]]; then note log.refresh.copy "$2" "$BACKUP_ROOT/$STAMP$2"; fi
+    install_file "$1" "$2" "$3"
+}
+
 step_system_files_refresh() {
     # An update: the files this installer generated from the project follow the new version - a
     # route closed or a header changed in deploy/apache reached nothing on Debian before (audit P2-6).
-    # Only files that carry the installer's marker; one changed by hand is left alone.
-    local site replace=() name
+    # Only files that carry the installer's marker, and see refresh_file.
+    local site replace=() name changed=0
     step step.refresh
     make_plan
     render_sites
@@ -1019,10 +1103,14 @@ step_system_files_refresh() {
         ok log.refresh.sitesSame
     else
         apache_snapshot
-        for site in "${replace[@]}"; do install_file "$WORK_DIR/sites/$site.conf" "$SITES_AVAILABLE/$site.conf" 0644; done
-        apache_test || apache_refuse error.apache.syntax
-        apache_reload || apache_refuse error.apache.reload
-        achieved log.refresh.sites "${replace[*]}"
+        for site in "${replace[@]}"; do
+            if refresh_file "$WORK_DIR/sites/$site.conf" "$SITES_AVAILABLE/$site.conf" 0644; then changed=1; fi
+        done
+        if [[ "$changed" -eq 1 ]]; then
+            apache_test || apache_refuse error.apache.syntax
+            apache_reload || apache_refuse error.apache.reload
+            achieved log.refresh.sites "${replace[*]}"
+        fi
     fi
     if is_ours "$FAIL2BAN_JAIL"; then
         for name in filter jail; do
@@ -1035,17 +1123,18 @@ step_system_files_refresh() {
             req output "$WORK_DIR/fail2ban-$name.conf"
             ask_helper debian-mark
         done
-        if ! same_text "$WORK_DIR/fail2ban-filter.conf" "$SYS$FAIL2BAN_FILTER" || ! same_text "$WORK_DIR/fail2ban-jail.conf" "$SYS$FAIL2BAN_JAIL"; then
-            install_file "$WORK_DIR/fail2ban-filter.conf" "$FAIL2BAN_FILTER" 0644
-            install_file "$WORK_DIR/fail2ban-jail.conf" "$FAIL2BAN_JAIL" 0644
-            run systemctl reload fail2ban || warn log.fail2ban.inactive
-        fi
+        changed=0
+        if ! same_text "$WORK_DIR/fail2ban-filter.conf" "$SYS$FAIL2BAN_FILTER" \
+            && refresh_file "$WORK_DIR/fail2ban-filter.conf" "$FAIL2BAN_FILTER" 0644; then changed=1; fi
+        if ! same_text "$WORK_DIR/fail2ban-jail.conf" "$SYS$FAIL2BAN_JAIL" \
+            && refresh_file "$WORK_DIR/fail2ban-jail.conf" "$FAIL2BAN_JAIL" 0644; then changed=1; fi
+        if [[ "$changed" -eq 1 ]]; then run systemctl reload fail2ban || warn log.fail2ban.inactive; fi
     fi
     if is_ours "$RENEW_HOOK"; then
         req_new
         req output "$WORK_DIR/renew-hook.sh"
         ask_helper debian-renew-hook
-        same_text "$WORK_DIR/renew-hook.sh" "$SYS$RENEW_HOOK" || install_file "$WORK_DIR/renew-hook.sh" "$RENEW_HOOK" 0755
+        same_text "$WORK_DIR/renew-hook.sh" "$SYS$RENEW_HOOK" || refresh_file "$WORK_DIR/renew-hook.sh" "$RENEW_HOOK" 0755 || true
     fi
     return 0
 }
@@ -1354,6 +1443,16 @@ step_state() {
         done
         req update.apache.disabled_sites.count "$index"
         req update.firewall.managed "${P[firewall.manage]:-0}"
+        # What was answered, for the next change; "managed" is what this machine allowed.
+        req update.firewall.manage "${A[firewall.manage]:-1}"
+        req update.firewall.trust_lan "${A[firewall.trust_lan]:-1}"
+        for item in lan_subnets extra_ports; do
+            count="${A[firewall.$item.count]:-0}"
+            req "update.firewall.$item.count" "$count"
+            for ((position = 0; position < count; position++)); do
+                req "update.firewall.$item.$position" "${A[firewall.$item.$position]}"
+            done
+        done
         if [[ "$FIREWALL_ENABLED_NOW" -eq 1 || "${ST[firewall.enabled_by_installer]:-0}" == "1" ]]; then
             req update.firewall.enabled_by_installer 1
         else
@@ -1387,6 +1486,15 @@ step_state() {
     done
     req update.files.count "$index"
     index=0
+    for item in "${NEW_FILES[@]:-}"; do
+        if [[ -n "$item" && -f "$SYS$item" ]]; then
+            req "update.sums.$index.path" "$item"
+            req "update.sums.$index.sum" "$(file_sum "$item")"
+            index=$((index + 1))
+        fi
+    done
+    req update.sums.count "$index"
+    index=0
     for item in "${MODULES_ENABLED_NOW[@]:-}"; do
         if [[ -n "$item" ]]; then req "update.modules_enabled.$index" "$item"; index=$((index + 1)); fi
     done
@@ -1418,6 +1526,12 @@ http_status() {
     printf '%s' "${code:-000}"
 }
 
+page_is_ours() {
+    # page_is_ours CURL-ARG... - every page of the application names its base; Debian's default page
+    # answers 200 as well.
+    [[ "$(curl --silent --max-time 15 "$@" 2>/dev/null)" == *'name="media-app-base"'* ]]
+}
+
 step_verify() {
     local mode="${A[access.mode]}" host="${A[access.host_name]:-}" base arguments=() code
     step step.verify
@@ -1439,12 +1553,30 @@ step_verify() {
         return 0
     fi
     code="$(http_status "http://127.0.0.1:$(service_port)/health/ready")"
-    if [[ "$code" == "200" ]]; then ok log.verify.service; else warn log.verify.service.failed "$code"; fi
+    if [[ "$code" == "200" ]] || only_away_folders "$(curl --silent --max-time 5 "http://127.0.0.1:$(service_port)/health/ready" 2>/dev/null)"; then
+        ok log.verify.service
+    else
+        warn log.verify.service.failed "$code"
+    fi
     code="$(http_status "${arguments[@]}" "$base/")"
-    if [[ "$code" == "200" ]]; then ok log.verify.page "$base/"; else warn log.verify.page.failed "$base/" "$code"; fi
+    if [[ "$code" != "200" ]]; then
+        warn log.verify.page.failed "$base/" "$code"
+    elif page_is_ours "${arguments[@]}" "$base/"; then
+        ok log.verify.page "$base/"
+    else
+        warn log.verify.page.foreign "$base/"
+    fi
     code="$(http_status "${arguments[@]}" "$base/media-next-api?action=auth_state")"
     if [[ "$code" == "200" ]]; then ok log.verify.bridge; else warn log.verify.bridge.failed "$code"; fi
     code="$(http_status "${arguments[@]}" "$base/media-transfer/health/ready")"
-    if [[ "$code" == "403" ]]; then ok log.verify.internal; else warn log.verify.internal.failed "$code"; fi
+    if [[ "$code" == "403" ]]; then
+        ok log.verify.internal
+    elif [[ "$code" == "000" ]]; then
+        warn log.verify.internal.failed "$code"
+    else
+        # Open to whoever reaches the site.
+        BROKEN+=("$(t log.verify.internal.failed "$code")")
+        fail log.verify.internal.failed "$code"
+    fi
     return 0
 }

@@ -24,9 +24,7 @@ class ServerConfig:
 @dataclass(frozen=True, slots=True)
 class SecurityConfig:
     transfer_key: bytes
-    max_token_ttl_seconds: int = 900
     clock_skew_seconds: int = 30
-    max_token_bytes: int = 65536
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +32,6 @@ class TransferConfig:
     chunk_size: int = 512 * 1024
     max_concurrent_transfers: int = 8
     queue_timeout_seconds: float = 10.0
-    max_archive_entries: int = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +72,8 @@ class AppConfig:
     roots: Mapping[str, Path]
     thumbnails: ThumbnailConfig = ThumbnailConfig()
     stereo: StereoConfig = StereoConfig()
+    # Settings the file still names although nothing reads them, as ``[section] name``.
+    retired: tuple[str, ...] = ()
 
 
 _ROOT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -132,6 +131,13 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+# Settings that only ever broke something: the bridge has its own fixed numbers, and a smaller one here
+# refused part of what it had issued. Files written before still name them.
+_RETIRED_SETTINGS = (
+    ("security", "max_token_ttl_seconds"), ("security", "max_token_bytes"), ("transfer", "max_archive_entries"),
+)
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
     selected = Path(path or os.environ.get("MEDIA_SERVER_CONFIG", "config/config.local.toml"))
     selected = selected.expanduser().resolve()
@@ -158,23 +164,11 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
     encoded_key = os.environ.get("MEDIA_SERVER_TRANSFER_KEY", str(security_raw.get("transfer_key", "")))
     security = SecurityConfig(
         transfer_key=_decode_transfer_key(encoded_key),
-        max_token_ttl_seconds=_bounded_int(
-            security_raw.get("max_token_ttl_seconds", 900),
-            "security.max_token_ttl_seconds",
-            30,
-            86400,
-        ),
         clock_skew_seconds=_bounded_int(
             security_raw.get("clock_skew_seconds", 30),
             "security.clock_skew_seconds",
             0,
             300,
-        ),
-        max_token_bytes=_bounded_int(
-            security_raw.get("max_token_bytes", 65536),
-            "security.max_token_bytes",
-            1024,
-            262144,
         ),
     )
 
@@ -194,12 +188,6 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
             256,
         ),
         queue_timeout_seconds=float(transfer_raw.get("queue_timeout_seconds", 10)),
-        max_archive_entries=_bounded_int(
-            transfer_raw.get("max_archive_entries", 1000),
-            "transfer.max_archive_entries",
-            1,
-            10000,
-        ),
     )
     if not 0.1 <= transfer.queue_timeout_seconds <= 300:
         raise ConfigError("transfer.queue_timeout_seconds musi mieścić się w zakresie 0.1..300")
@@ -290,4 +278,5 @@ def load_config(path: str | os.PathLike[str] | None = None) -> AppConfig:
         roots=roots,
         thumbnails=thumbnails,
         stereo=stereo,
+        retired=tuple(f"[{section}] {name}" for section, name in _RETIRED_SETTINGS if name in _as_table(raw, section)),
     )

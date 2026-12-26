@@ -1,9 +1,13 @@
 import { t } from "../../i18n";
-import { presetDeck } from "../milkdrop";
+import { PresetChoice } from "../choice";
+import { failedPresets } from "../failed-presets";
+import { fetchJson, FILE_LIMIT_MS, Unavailable } from "../fetching";
+import { presetDeck } from "../random-next";
+import { readStored, writeStored } from "../storage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool } from "../types";
 import { ShaderAudio } from "./audio";
 import { CROSSFADE_SECONDS, CROSSFADE_VERTEX, type CompiledProgram, type FrameState, Gpu, Graph, limitSize, type Target, texturesAvailable } from "./runner";
-import { FAILED_KEY, shaderListing, shaderPresetGroups } from "./listing";
+import { shaderListing, shaderPresetGroups } from "./listing";
 import { TextureBank } from "./textures";
 import type { AudioName, CrossfadeShader, Program, ShaderBuildInfo, ShaderEntry, ShaderIndex } from "./types";
 
@@ -17,19 +21,16 @@ import type { AudioName, CrossfadeShader, Program, ShaderBuildInfo, ShaderEntry,
  * and music_visualizer's. An effect is shown over a visualization drawn at random from those that
  * follow the music and do not exclude that effect, fading in over it as Monkey Hi Hat fades one in.
  *
- * "Auto" deals the presets of the chosen source like a shuffled deck — the ones that follow the
- * music, or the listener's favourites — a new one every 30 seconds (twice that for those Monkey Hi
- * Hat plays twice as long). The next one compiles while the one on screen plays on, and comes in
- * through one of Volt's Laboratory's crossfades over two seconds, a plain fade without them. The
- * favourites, the lock and "next" work as in the other visualizers.
+ * "Auto" (choice.ts) deals the presets of the chosen source that follow the music, a new one every 30
+ * seconds (twice that for those Monkey Hi Hat plays twice as long). The next one compiles while the
+ * one on screen plays on, and comes in through one of Volt's Laboratory's crossfades over two
+ * seconds, a plain fade without them.
  *
  * The picture is drawn at the screen's pixels (up to twice the CSS size, 1440p at most), at each
  * shader's own resolution limit, and smaller when the device cannot keep up; 60 frames a second at
- * most, as Monkey Hi Hat draws them. A shader this browser will not compile is left out for good
- * (until the build changes it); one that cannot be fetched, for this visit.
+ * most, as Monkey Hi Hat draws them.
  */
 
-const AUTO = "auto";
 const AUTO_SECONDS = 30;
 const STORAGE_KEY = "media-visualizer-preset:shaders";
 const POOL_KEY = "media-visualizer-pack:shaders";
@@ -38,44 +39,19 @@ const MAX_PIXEL_RATIO = 2;
 const MAX_PIXELS = 2560 * 1440;
 /** Monkey Hi Hat's FrameRateLimit: feedback shaders move per frame, not per second. */
 const FRAME_MS = 1000 / 60;
-/** A preset still not ready after this is skipped for this visit. */
-const LOAD_TIMEOUT_MS = 20_000;
-/** Presets tried in a row after failures before Auto waits a while. */
-const MAX_ATTEMPTS = 6;
 /** How long the picture may stay black while music plays before Auto moves on. */
 const DARK_SECONDS = 6;
 /** The picture may get this much smaller, side by side, when frames come too slowly. */
 const MIN_SCALE = 0.35;
 
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-}
-
-async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${response.status} ${url}`);
-  return (await response.json()) as T;
-}
-
-/** Fetching failed, or the browser lacks something: not the preset's fault. */
-class Unavailable extends Error {}
+/** Visualizations tried under an effect when their files do not come. */
+const UNDER_TRIES = 3;
 
 interface Layer {
   entry: ShaderEntry;
   graph: Graph | null;
   /** An effect: the visualization it is drawn over. */
   under: ShaderEntry | null;
-  startedAt: number;
   /** When it was ready (0 while it loads). */
   readyAt: number;
 }
@@ -85,7 +61,7 @@ export async function createShaders(
   options: ExternalOptions = {},
   info: ShaderBuildInfo
 ): Promise<ExternalVisualizer> {
-  const index = await fetchJson<ShaderIndex>(info.index);
+  const index = await fetchJson(info.index) as ShaderIndex;
   const canvas = document.createElement("canvas");
   canvas.className = "visualizer-panel__canvas visualizer-panel__canvas--webgl";
   const created = canvas.getContext("webgl2", {
@@ -94,29 +70,20 @@ export async function createShaders(
   });
   if (!created) throw new Error("WebGL 2 is not available");
   const gl: WebGL2RenderingContext = created;
-  const crossfadeSources = index.crossfades
-    ? await fetchJson<CrossfadeShader[]>(index.crossfades).catch((error: unknown) => {
+  const crossfadeSources = (index.crossfades
+    ? await fetchJson(index.crossfades, FILE_LIMIT_MS).catch((error: unknown) => {
         console.warn("Shaders: crossfades unavailable", error);
-        return [] as CrossfadeShader[];
+        return [];
       })
-    : [];
+    : []) as CrossfadeShader[];
 
-  let gpu = new Gpu(gl);
-  let bank = new TextureBank(gl, { images: index.images });
-  let audio = new ShaderAudio(gl, analyser);
+  const gpu = new Gpu(gl);
+  const bank = new TextureBank(gl, { images: index.images });
+  const audio = new ShaderAudio(gl, analyser);
 
   // ---- the list (listing.ts, which the panel's search reads too)
   const { entries, ordered } = shaderListing(index);
-  const failed = new Set<string>(((): string[] => {
-    try {
-      const stored: unknown = JSON.parse(read(FAILED_KEY) ?? "[]");
-      return Array.isArray(stored) ? stored.filter((url): url is string => typeof url === "string") : [];
-    } catch {
-      return [];
-    }
-  })());
-  /** Could not be fetched or started on this visit: skipped, not remembered. */
-  const unavailable = new Set<string>();
+  const failed = failedPresets("shaders");
   const sources = [...new Set(ordered.map((entry) => entry.source))];
   const pools: PresetPool[] = sources.length > 1 ? [
     { id: ALL_POOL, label: t("Wszystkie źródła") },
@@ -124,45 +91,36 @@ export async function createShaders(
     { id: "mv", label: "music_visualizer" }
   ] : [];
   const persist = options.persist !== false;
-  let pool = persist ? read(POOL_KEY) ?? ALL_POOL : ALL_POOL;
-  if (!pools.some((candidate) => candidate.id === pool)) pool = ALL_POOL;
-  const working = (entry: ShaderEntry): boolean => !failed.has(entry.url) && !unavailable.has(entry.id);
-  const inPool = (entry: ShaderEntry): boolean => pool === ALL_POOL || entry.source === pool;
-  const offered = (id: string): boolean => {
-    const entry = entries.get(id);
-    return Boolean(entry && working(entry) && inPool(entry));
+  let pool = persist ? readStored(POOL_KEY) ?? ALL_POOL : ALL_POOL;
+  let members: string[] = [];
+  const setPool = (id: string): void => {
+    pool = pools.some((candidate) => candidate.id === id) ? id : ALL_POOL;
+    members = ordered.filter((entry) => pool === ALL_POOL || entry.source === pool).map((entry) => entry.id);
   };
-  const list = (): string[] => ordered.filter((entry) => working(entry) && inPool(entry)).map((entry) => entry.id);
-
-  let autoFilter: Set<string> | null = options.autoFilter?.length ? new Set(options.autoFilter) : null;
-  let deal = presetDeck(ordered.map((entry) => entry.id));
-  /** Auto deals what follows the music, or the favourites. */
-  const dealable = (id: string): boolean => {
-    if (!offered(id)) return false;
-    if (autoFilter) return autoFilter.has(id);
-    return entries.get(id)!.audio;
+  setPool(pool);
+  const remember = (): void => {
+    if (persist) writeStored(POOL_KEY, pool);
   };
-
-  // A favourite opens this visualizer on its preset; the saved choice otherwise.
   // One outside the source chosen (the panel's search found it there): every source, remembered as a
   // source chosen in the list would be.
-  if (options.preset !== undefined && entries.has(options.preset) && !inPool(entries.get(options.preset)!)) {
-    pool = ALL_POOL;
-    if (persist) write(POOL_KEY, pool);
-  }
-  let chosen = (options.preset !== undefined && offered(options.preset) ? options.preset : null) ?? read(STORAGE_KEY) ?? AUTO;
-  if (chosen !== AUTO && !offered(chosen)) chosen = AUTO;
+  const reach = (id: string | undefined): void => {
+    if (id === undefined || !entries.has(id) || members.includes(id)) return;
+    setPool(ALL_POOL);
+    remember();
+  };
+  reach(options.preset);
 
   // ---- what is on screen
-  let shown = "";
   let base: Layer | null = null;
   let incoming: Layer | null = null;
   let transition: { startedAt: number; program: CompiledProgram | null } | null = null;
   let listener: (() => void) | null = null;
-  let switchAt = 0;
-  let attempts = 0;
   let destroyed = false;
-  let lost = false;
+  const lost = (): boolean => destroyed || gl.isContextLost();
+  const choice = new PresetChoice({
+    visualizer: "shaders", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, lost,
+    members: () => members, dealt: (id) => entries.get(id)!.audio, changed: () => listener?.()
+  });
   let cssWidth = 0;
   let cssHeight = 0;
   let ratio = 1;
@@ -183,55 +141,44 @@ export async function createShaders(
   const fadeRandom = { random: Math.random(), random4: [Math.random(), Math.random(), Math.random(), Math.random()] };
   let transitionFrame = 0;
 
-  const notify = (): void => listener?.();
-
   const loadProgram = (url: string): Promise<Program> => {
     let pending = programs.get(url);
     if (!pending) {
-      pending = fetchJson<Program>(url).catch((error: unknown) => {
-        programs.delete(url);
-        throw new Unavailable(error instanceof Error ? error.message : String(error));
-      });
+      pending = fetchJson(url, FILE_LIMIT_MS) as Promise<Program>;
+      pending.catch(() => programs.delete(url));
       programs.set(url, pending);
     }
     return pending;
   };
 
-  const draw = (): string | undefined => {
-    const ids = list();
-    if (autoFilter && !ids.some(dealable)) autoFilter = null;
-    for (let attempt = 0; attempt < ordered.length * 2; attempt += 1) {
-      const id = deal();
-      if (dealable(id) && id !== shown) return id;
-    }
-    return ids.find(dealable) ?? ids.find((id) => id !== shown);
-  };
-
-  const wanted = (): string | undefined => (chosen !== AUTO && offered(chosen) ? chosen : draw());
-
-  /** Out of the list: for good when the browser would not compile it, for this visit otherwise. */
-  const fail = (entry: ShaderEntry, error: unknown): void => {
-    const forGood = !(error instanceof Unavailable);
-    console.warn(forGood ? "Shader visualization failed" : "Shader visualization unavailable", entry.id, error);
-    if (forGood) {
-      failed.add(entry.url);
-      write(FAILED_KEY, JSON.stringify([...failed].slice(-200)));
-    } else {
-      unavailable.add(entry.id);
-    }
-    if (chosen === entry.id) {
-      chosen = AUTO;
-      if (persist) write(STORAGE_KEY, chosen);
-    }
-    notify();
+  /** A preset that did not come in: tried again later when its files did not come, out of the list when it failed. */
+  const refuse = (entry: ShaderEntry, error: unknown): void => {
+    const missing = error instanceof Unavailable;
+    console.warn(missing ? "Shader visualization unavailable" : "Shader visualization failed", entry.id, error);
+    if (missing) choice.miss(entry.id);
+    else choice.fail(entry.id);
   };
 
   /** A visualization to put under an effect: one that follows the music and does not exclude it. */
   const underFor = (effect: ShaderEntry, avoid: ReadonlySet<string>): ShaderEntry | undefined => {
     const name = effect.file.toLowerCase();
     const candidates = ordered.filter((entry) => entry.source === "volts" && entry.kind === "viz" && entry.audio
-      && working(entry) && !avoid.has(entry.id) && !(entry.blacklist ?? []).includes(name));
+      && !failed.has(entry.id) && choice.reachable(entry.id) && !avoid.has(entry.id) && !(entry.blacklist ?? []).includes(name));
     return candidates[Math.floor(Math.random() * candidates.length)];
+  };
+
+  const loadUnder = async (effect: ShaderEntry): Promise<{ entry: ShaderEntry; program: Program }> => {
+    const tried = new Set<string>();
+    for (;;) {
+      const entry = tried.size < UNDER_TRIES ? underFor(effect, tried) : undefined;
+      if (!entry) throw new Unavailable("no visualization to draw the effect over");
+      tried.add(entry.id);
+      try {
+        return { entry, program: await loadProgram(entry.url) };
+      } catch (error) {
+        console.warn("Shader visualization unavailable", entry.id, error);
+      }
+    }
   };
 
   /** The sizes a layer draws at: the canvas's (made smaller by `scale`), within each shader's limit. */
@@ -251,30 +198,17 @@ export async function createShaders(
   const build = async (layer: Layer): Promise<void> => {
     const entry = layer.entry;
     const program = await loadProgram(entry.url);
-    if (!texturesAvailable(program, bank)) throw new Unavailable("textures this build does not have");
-    if (layer !== incoming || destroyed) return;
+    if (layer !== incoming) return;
+    if (!texturesAvailable(program, bank)) throw new Error("textures this build does not have");
     const graph = new Graph(gpu, program, bank);
-    if (entry.kind === "fx") {
-      const tried = new Set<string>();
-      let under = layer.under;
-      while (!under || tried.has(under.id)) {
-        under = underFor(entry, tried) ?? null;
-        if (!under) {
-          graph.destroy();
-          throw new Unavailable("no visualization to draw the effect over");
-        }
-      }
-      tried.add(under.id);
-      const underProgram = await loadProgram(under.url);
-      if (layer !== incoming || destroyed) {
-        graph.destroy();
-        return;
-      }
-      graph.primary = new Graph(gpu, underProgram, bank);
-      graph.setFxUniforms(underProgram.fxUniforms?.[entry.file.toLowerCase()]);
-      layer.under = under;
-    }
     layer.graph = graph;
+    if (entry.kind === "fx") {
+      const under = await loadUnder(entry);
+      if (layer !== incoming) return;
+      graph.primary = new Graph(gpu, under.program, bank);
+      graph.setFxUniforms(under.program.fxUniforms?.[entry.file.toLowerCase()]);
+      layer.under = under.entry;
+    }
     resizeLayer(layer);
   };
 
@@ -284,54 +218,36 @@ export async function createShaders(
   };
 
   /** Load a preset above the one on screen; it comes in once it has compiled. */
-  const show = (id: string, now: number): void => {
+  const show = (id: string): void => {
     const entry = entries.get(id);
-    if (!entry || destroyed || lost) return;
+    if (!entry || lost()) return;
     if (incoming) {
       // A change cut short: what already comes in stays, what still loads goes.
-      if (incoming.readyAt && transition) settle(now);
+      if (incoming.readyAt && transition) settle();
       else dropLayer(incoming);
       incoming = null;
     }
-    const layer: Layer = { entry, graph: null, under: null, startedAt: now, readyAt: 0 };
+    const layer: Layer = { entry, graph: null, under: null, readyAt: 0 };
     incoming = layer;
-    attempts += 1;
     scale = scales.get(id) ?? 1;
     void build(layer).catch((error: unknown) => {
       if (layer !== incoming) return;
       dropLayer(layer);
       incoming = null;
-      fail(entry, error);
-      recover(performance.now());
+      refuse(entry, error);
     });
   };
 
   /** The incoming preset takes the screen; the one under it goes. */
-  const settle = (now: number): void => {
+  const settle = (): void => {
     if (!incoming) return;
     if (base && base !== incoming) dropLayer(base);
     base = incoming;
     incoming = null;
     if (transition?.program) gpu.release(transition.program);
     transition = null;
-    shown = base.entry.id;
-    attempts = 0;
-    const hint = base.entry.switchHint?.toLowerCase();
-    switchAt = now + AUTO_SECONDS * 1000 * (hint === "double" ? 2 : 1);
     intervals.length = 0;
     prepareFade();
-  };
-
-  /** Something else after a failure: Auto deals on, and waits a while after many. */
-  const recover = (now: number): void => {
-    if (destroyed || incoming) return;
-    if (attempts >= MAX_ATTEMPTS) {
-      attempts = 0;
-      switchAt = now + 5000;
-      return;
-    }
-    const next = wanted();
-    if (next) show(next, now);
   };
 
   /** The next crossfade, compiling while the preset on screen plays; none this browser refused. */
@@ -350,7 +266,7 @@ export async function createShaders(
   /** One frame of a layer: the effect over its visualization, or the visualization. */
   const renderLayer = (layer: Layer, state: FrameState): Target | null => {
     const graph = layer.graph;
-    if (!graph) return null;
+    if (graph?.state !== "ready") return null;
     const under = graph.primary ? graph.primary.render(state, audio, null) : null;
     if (graph.primary && !under) return null;
     return graph.render(state, audio, under);
@@ -392,7 +308,7 @@ export async function createShaders(
 
   /** Black while music plays: Auto moves on rather than wait out the preset's turn. */
   const watchForDark = (now: number, picture: Target): void => {
-    if (chosen !== AUTO || now - probedAt < 1000) return;
+    if (!choice.auto || now - probedAt < 1000) return;
     probedAt = now;
     const brightest = gpu.brightness(picture);
     analyser.getByteTimeDomainData(samples.subarray(0, Math.min(samples.length, analyser.fftSize)));
@@ -402,134 +318,71 @@ export async function createShaders(
       darkSince ||= now;
       if (now - darkSince > DARK_SECONDS * 1000) {
         darkSince = 0;
-        switchAt = 0;
+        choice.hurry();
       }
     } else darkSince = 0;
   };
 
-  const restore = (): void => {
-    // A lost context took everything with it: start again from the preset that was on screen.
-    lost = false;
-    gpu = new Gpu(gl);
-    bank = new TextureBank(gl, { images: index.images });
-    audio.destroy();
-    audio = new ShaderAudio(gl, analyser);
-    nextFade = null;
-    const again = shown || (chosen !== AUTO ? chosen : "");
-    base = null;
-    incoming = null;
-    transition = null;
-    if (again) show(again, performance.now());
-  };
-  canvas.addEventListener("webglcontextlost", (event) => {
-    event.preventDefault();
-    lost = true;
-    for (const layer of [base, incoming]) if (layer) layer.graph = null;
-  });
-  canvas.addEventListener("webglcontextrestored", () => {
-    if (!destroyed) restore();
-  });
-
   return {
     canvas,
-    presets: list,
-    presetGroups: (): readonly PresetGroup[] => shaderPresetGroups(ordered, new Set(list())),
+    presets: () => choice.list(),
+    presetGroups: (): readonly PresetGroup[] => shaderPresetGroups(ordered, new Set(choice.list())),
     pools: () => pools,
     pool: () => pool,
     choosePool(id: string): void {
-      if (!pools.some((candidate) => candidate.id === id) || id === pool) return;
-      pool = id;
-      if (persist) write(POOL_KEY, pool);
-      deal = presetDeck(ordered.filter(inPool).map((entry) => entry.id));
-      if (chosen !== AUTO && !offered(chosen)) {
-        chosen = AUTO;
-        if (persist) write(STORAGE_KEY, chosen);
-      }
-      // A new source shows itself at once.
-      if (chosen === AUTO) switchAt = 0;
-      notify();
+      if (id === pool) return;
+      setPool(id);
+      remember();
+      choice.relist();
     },
-    chosen: () => chosen,
-    current: () => shown,
+    chosen: () => choice.chosen,
+    current: () => choice.current,
     setListener(next: (() => void) | null): void {
       listener = next;
     },
-    setAutoFilter(favourites: readonly string[] | null): void {
-      const filter = favourites ? new Set(favourites.filter((id) => entries.has(id))) : null;
-      autoFilter = filter && filter.size ? filter : null;
-      // Showing something outside the new choice: Auto moves on now.
-      if (chosen === AUTO && autoFilter && shown && !autoFilter.has(shown)) switchAt = 0;
-    },
+    setAutoFilter: (favourites) => choice.setFavorites(favourites),
     choose(id: string): void {
-      chosen = id === AUTO || offered(id) ? id : AUTO;
-      if (persist) write(STORAGE_KEY, chosen);
-      if (chosen === AUTO) switchAt = 0;
-      // Before the first frame there is no size yet: the first frame shows the choice.
-      else if (cssWidth && chosen !== shown && chosen !== incoming?.entry.id) show(chosen, performance.now());
+      reach(id);
+      choice.choose(id);
     },
-    next(): void {
-      if (chosen === AUTO) {
-        switchAt = 0;
-        return;
-      }
-      // Pinned: the next one in the list, still pinned.
-      const ids = list();
-      const following = ids[(ids.indexOf(chosen) + 1) % ids.length];
-      if (!following) return;
-      chosen = following;
-      if (persist) write(STORAGE_KEY, chosen);
-      if (cssWidth) show(chosen, performance.now());
-      notify();
-    },
+    next: () => choice.next(),
+    lost,
     announce: () => undefined,
     render(time: number): void {
-      if (destroyed || lost || !cssWidth) return;
+      if (lost() || !cssWidth) return;
       // At most 60 frames a second: a faster display shows each frame for two of its own.
       if (lastFrame && time - lastFrame < FRAME_MS - 2) return;
       adapt(time);
       lastFrame = time;
-      if (!base && !incoming) {
-        if (time >= switchAt) {
-          const first = wanted();
-          if (first) show(first, time);
-          else switchAt = time + 5000;
-        }
-      } else if (chosen === AUTO && !incoming && time >= switchAt) {
-        const next = draw();
-        if (next && next !== shown) show(next, time);
-        else switchAt = time + AUTO_SECONDS * 1000;
+      const next = choice.due(time);
+      if (incoming && !incoming.readyAt && !choice.wants(incoming.entry.id)) {
+        dropLayer(incoming);
+        incoming = null;
       }
-      // The incoming preset: compiled yet? Not after too long, and not if it failed.
+      if (next !== null) show(next);
+      // The incoming preset: compiled yet? Not if it failed.
       const coming = incoming;
-      if (coming?.graph) {
+      if (coming?.graph && (coming.entry.kind !== "fx" || coming.under)) {
         if (coming.graph.poll()) {
           if (!coming.readyAt) {
             coming.readyAt = time;
-            if (!base) settle(time);
+            choice.shown(coming.entry.id, coming.entry.switchHint?.toLowerCase() === "double" ? 2 : 1);
+            if (!base) settle();
             else {
               transition = { startedAt: time, program: nextFade && gpu.poll(nextFade) && nextFade.state === "ready" ? nextFade : null };
               if (transition.program) nextFade = null;
               transitionFrame = 0;
-              shown = coming.entry.id;
-              notify();
             }
           }
         } else if (coming.graph.state === "failed") {
-          const error = coming.graph.error;
+          const under = coming.graph.primary?.state === "failed" ? coming.under : null;
+          const { error } = coming.graph;
           dropLayer(coming);
           incoming = null;
-          // The visualization under an effect is what failed: that one goes, the effect is tried again.
-          if (error.startsWith("under the effect") && coming.under) fail(coming.under, new Error(error));
-          else fail(coming.entry, new Error(error));
-          recover(time);
+          refuse(under ?? coming.entry, error);
+          // Only the visualization under an effect failed: the effect comes in over another.
+          if (under && choice.wants(coming.entry.id)) show(coming.entry.id);
         }
-      }
-      if (incoming && !incoming.readyAt && time - incoming.startedAt > LOAD_TIMEOUT_MS) {
-        const late = incoming;
-        dropLayer(late);
-        incoming = null;
-        fail(late.entry, new Unavailable(`not ready in ${LOAD_TIMEOUT_MS} ms`));
-        recover(time);
       }
       if (nextFade && gpu.poll(nextFade) && nextFade.state === "failed") {
         // A crossfade this browser will not compile: the next one in the deck instead.
@@ -556,7 +409,7 @@ export async function createShaders(
           }
         } else if (newer) gpu.show(newer.texture, canvas.width, canvas.height);
         transitionFrame += 1;
-        if (level >= 1) settle(time);
+        if (level >= 1) settle();
         return;
       }
       if (older) {
@@ -579,6 +432,7 @@ export async function createShaders(
     destroy(): void {
       destroyed = true;
       listener = null;
+      choice.dispose();
       dropLayer(base);
       dropLayer(incoming);
       base = null;

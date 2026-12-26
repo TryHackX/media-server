@@ -45,6 +45,41 @@ copy_list() {
     return 0
 }
 
+recorded_ports() {
+    # The extra ports of a record from before it kept them: those among the rules that are not the site's own.
+    local rule pattern='^allow ([0-9]+/(tcp|udp)) comment tryhackx-media$'
+    while IFS= read -r rule; do
+        if [[ "$rule" =~ $pattern && "${BASH_REMATCH[1]}" != "80/tcp" && "${BASH_REMATCH[1]}" != "443/tcp" ]]; then
+            printf '%s\n' "${BASH_REMATCH[1]}"
+        fi
+    done < <(list_items ST firewall.rules)
+    return 0
+}
+
+load_firewall_answers() {
+    # What was decided about the firewall last time. A record of "this computer only" is no decision:
+    # neither a firewall nor fail2ban was offered there, nor is fail2ban in the shapes behind a proxy.
+    local was="${ST[access.mode]}" ports=()
+    A[options.fail2ban]=1
+    if [[ "$was" == "direct" ]]; then A[options.fail2ban]="${ST[fail2ban.installed]:-0}"; fi
+    if [[ "$was" == "local" ]]; then return 0; fi
+    A[firewall.manage]="${ST[firewall.manage]:-${ST[firewall.managed]:-1}}"
+    if [[ -n "${ST[firewall.trust_lan]:-}" ]]; then
+        A[firewall.trust_lan]="${ST[firewall.trust_lan]}"
+        copy_list ST firewall.lan_subnets A firewall.lan_subnets
+        copy_list ST firewall.extra_ports A firewall.extra_ports
+        return 0
+    fi
+    # A record from before these were kept: read off the rules it left.
+    if [[ "$was" != "direct" && "${ST[firewall.rules.count]:-0}" -gt 0 ]] \
+        && ! list_items ST firewall.rules | grep -q '^allow from .* comment tryhackx-media-reach$'; then
+        A[firewall.trust_lan]=0
+    fi
+    while IFS= read -r was; do ports+=("$was"); done < <(recorded_ports)
+    set_list A firewall.extra_ports "${ports[@]}"
+    return 0
+}
+
 load_installation() {
     # Fill the answers from the installation that is there. Reads only.
     local count position
@@ -73,7 +108,9 @@ load_installation() {
         A[access.host_name]="${ST[access.host_name]:-}"
         A[access.home_address]="${ST[access.home_address]:-}"
         A[access.allow_lan]="${ST[access.allow_lan]:-0}"
-        A[access.certificate]="${ST[access.certificate]:-letsencrypt}"
+        case "${ST[access.certificate]:-}" in
+            letsencrypt|selfsigned|files) A[access.certificate]="${ST[access.certificate]}" ;;
+        esac
         A[access.acme_email]="${ST[access.acme_email]:-}"
         A[access.acme_agree_tos]="${ST[access.acme_agree_tos]:-0}"
         if [[ "${A[access.certificate]}" == "files" ]]; then
@@ -81,8 +118,7 @@ load_installation() {
             A[access.key_file]="${ST[access.key_file]:-}"
         fi
         copy_list ST access.vps_addresses A access.vps_addresses
-        A[firewall.manage]="${ST[firewall.managed]:-1}"
-        A[options.fail2ban]="${ST[fail2ban.installed]:-0}"
+        load_firewall_answers
     else
         # Set up by hand: what its configuration implies. Nothing is claimed until a change is made.
         A[access.mode]="${R[access.mode]:-local}"
@@ -196,17 +232,21 @@ choose_service_port() {
 
 make_plan() {
     # The helper checks the answers once more and says what they mean on this machine.
-    local interactive=1 line
+    local interactive=1 line position count="${EXISTING_ROOTS[count]:-0}"
     if [[ "$UNATTENDED" -eq 1 ]]; then interactive=0; fi
     A[flow]="$FLOW"
     A[language]="$LANG_CODE"
     E[ufw_enabled_by_installer]="${ST[firewall.enabled_by_installer]:-0}"
-    choose_service_port
+    copy_list ST apache.disabled_sites E disabled_sites
+    # Afterwards it comes from the configuration: the running service holds the port that would be tried first.
+    if [[ "$FLOW" == "install" ]]; then choose_service_port; fi
     req_new
     req interactive "$interactive"
     req password_optional "$(password_settled)"
     req check_folders 1
     req sysroot "$SYS"
+    req existing.count "$count"
+    for ((position = 0; position < count; position++)); do req "existing.$position.path" "${EXISTING_ROOTS[$position.path]}"; done
     req_table answers A
     req_table env E
     ask_helper debian-plan
@@ -214,6 +254,7 @@ make_plan() {
     take plan P
     take problems PROBLEMS
     take warnings PLAN_WARNINGS
+    if [[ "$FLOW" != "install" && "$FLOW" != "access" ]]; then return 0; fi
     while IFS= read -r line; do
         if [[ -n "$line" ]]; then EXTRA_PROBLEMS+=("$line"); fi
     done < <(port_problems "${A[access.mode]}")
@@ -300,13 +341,18 @@ summary_lines() {
                 printf '\n'
             done
             for item in $(list_items P disable_sites); do
-                t summary.site.off "$item"
-                printf '\n'
+                if site_is_enabled "$item" || [[ "${E[apache_installed]:-0}" -ne 1 ]]; then t summary.site.off "$item"; printf '\n'; fi
             done
             if [[ "${P[firewall.manage]:-0}" == "1" ]]; then
                 while IFS= read -r item; do
                     if [[ -n "$item" ]]; then t summary.firewall.rule "$item"; printf '\n'; fi
                 done < <(list_items P firewall.rules)
+                while IFS= read -r item; do
+                    if [[ -n "$item" ]]; then t summary.firewall.already "$item"; printf '\n'; fi
+                done < <(list_items P firewall.already)
+                while IFS= read -r item; do
+                    if [[ -n "$item" ]]; then t summary.firewall.gone "$item"; printf '\n'; fi
+                done < <(rules_without ST P)
                 if [[ "${P[firewall.enable]:-0}" == "1" ]]; then t summary.firewall.enable; printf '\n'; fi
             elif [[ "$mode" != "local" && "${E[ufw_active]:-0}" != "1" && -n "${E[foreign_firewall]:-}" ]]; then
                 t summary.firewall.foreign "${E[foreign_firewall]}"
@@ -335,9 +381,20 @@ addresses_list() {
     return 0
 }
 
+warnings_text() {
+    # The plan's warnings for the top of the dialog that asks for consent: it scrolls, and what is
+    # below the first screen may never be read.
+    local count="${PLAN_WARNINGS[count]:-0}" position
+    if [[ "$count" -eq 0 ]]; then return 0; fi
+    t label.warning
+    printf ':\n'
+    for ((position = 0; position < count; position++)); do printf -- '- %s\n' "$(problem_text PLAN_WARNINGS "$position")"; done
+    printf '\n%s:\n' "$(t summary.title)"
+}
+
 confirm_summary() {
     # Show the plan; a person has to say yes, an unattended run has said it by giving the file.
-    local text line question
+    local text line question warnings
     text="$(summary_lines)"
     question="$(t summary.confirm)"
     if [[ "$DRY_RUN" -eq 1 ]]; then question="$(t summary.confirm.dry)"; fi
@@ -348,8 +405,9 @@ confirm_summary() {
         while IFS= read -r line; do
             if [[ -n "$line" ]]; then record "  * $line"; fi
         done <<< "$text"
+        warnings="$(warnings_text)"
         report_warnings
-        if ui_yesno "$(t summary.title)" "$text"$'\n\n'"$question" yes; then return 0; fi
+        if ui_yesno "$(t summary.title)" "${warnings:+$warnings$'\n'}$text"$'\n\n'"$question" yes; then return 0; fi
         return 1
     fi
     emit ""
@@ -412,6 +470,9 @@ finish() {
     emit ""
     if [[ "$DRY_RUN" -eq 1 ]]; then
         say finish.dry
+    elif [[ "${#BROKEN[@]}" -gt 0 ]]; then
+        say finish.broken
+        for item in "${BROKEN[@]}"; do fail label.plain "$item"; done
     else
         say "finish.$FLOW"
     fi
@@ -448,6 +509,7 @@ finish() {
         emit ""
         say finish.log "$LOG_FILE"
     fi
+    if [[ "${#BROKEN[@]}" -gt 0 ]]; then QUIET_EXIT=1; exit 1; fi
     return 0
 }
 
@@ -515,28 +577,51 @@ begin_maintenance() {
 }
 
 merge_file_answers() {
-    # Unattended: the sections the file gives replace what the installation says.
+    # Unattended: what the file really gives replaces what the installation says; the rest stays.
     # $1... - the top-level sections this flow takes from the file.
-    local section key
+    local name key given=() port="${A[options.service_port]:-}"
     declare -A file_answers=()
     req_new
     req path "$(native_path "$ANSWERS_FILE")"
     req password_optional "$(password_settled)"
     ask_helper debian-answers
+    while IFS= read -r name; do given+=("$name"); done < <(list_items R given)
     take answers file_answers
-    for section in "$@"; do
+    for name in "${given[@]}"; do
+        [[ " $* " == *" ${name%%.*} "* ]] || continue
+        if [[ -z "${file_answers[$name.count]:-}" ]]; then
+            A[$name]="${file_answers[$name]:-}"
+            continue
+        fi
         for key in "${!A[@]}"; do
-            if [[ "$key" == "$section."* ]]; then unset "A[$key]"; fi
+            if [[ "$key" == "$name."* ]]; then unset "A[$key]"; fi
         done
         for key in "${!file_answers[@]}"; do
-            if [[ "$key" == "$section."* ]]; then A[$key]="${file_answers[$key]}"; fi
+            if [[ "$key" == "$name."* ]]; then A[$key]="${file_answers[$key]}"; fi
         done
+    done
+    # The port is chosen once, at the installation: a change here would only move Apache away from the service.
+    if [[ -n "$port" && "${A[options.service_port]:-}" != "$port" ]]; then
+        EXTRA_PROBLEMS+=("$(t problem.port.fixed "$port" "${A[options.service_port]:-}")")
+        A[options.service_port]="$port"
+    fi
+    return 0
+}
+
+unreadable_folders() {
+    # A folder the service may not read would only show after the change, as a service that does not answer.
+    local position count="${A[folders.count]:-0}" path
+    for ((position = 0; position < count; position++)); do
+        path="${A[folders.$position.path]}"
+        if [[ -d "$SYS$path" ]] && ! folder_readable "$path"; then
+            EXTRA_PROBLEMS+=("$(t problem.folder.unreadable "$path" "$SERVICE_USER" "$path")")
+        fi
     done
     return 0
 }
 
 flow_folders() {
-    local steps
+    local steps after
     FLOW="folders"
     begin_maintenance
     load_installation
@@ -546,13 +631,19 @@ flow_folders() {
         wizard_folders || abort_unchanged
     fi
     make_plan
+    unreadable_folders
     report_problems || stop_for_problems
     assign_root_ids
     confirm_summary || abort_unchanged
     steps=(step_config_roots restart_service step_roots)
-    if [[ "${A[options.start_scan]:-1}" == "1" ]]; then steps+=(start_scan); fi
-    steps+=(step_state step_verify)
-    run_steps "${steps[@]}"
+    after=()
+    if [[ "${A[options.start_scan]:-1}" == "1" ]]; then after+=(start_scan); fi
+    after+=(step_state step_verify)
+    begin_steps $((${#steps[@]} + ${#after[@]}))
+    FAILURE_HOOK="folders_rollback"
+    do_steps "${steps[@]}"
+    FAILURE_HOOK=""
+    do_steps "${after[@]}"
     finish
 }
 
@@ -610,6 +701,7 @@ flow_admin() {
     fi
     make_plan
     report_problems || stop_for_problems
+    report_warnings
     run_steps step_admin
     finish
 }
@@ -638,16 +730,41 @@ step_units_refresh() {
     return 0
 }
 
+installed_version() {
+    # The release that runs says it itself; the record knows only what this installer put there.
+    local version=""
+    if [[ -r "$SYS$CURRENT/pyproject.toml" ]]; then
+        version="$(sed -n 's/^version = "\(.*\)".*/\1/p' "$SYS$CURRENT/pyproject.toml" | head -n 1)"
+    fi
+    printf '%s' "${version:-${ST[product_version]:-}}"
+}
+
+version_older() {
+    # version_older A B - whether A comes before B.
+    local first
+    IFS= read -r first < <(printf '%s\n%s\n' "$1" "$2" | sort -V)
+    [[ "$1" != "$2" && "$first" == "$1" ]]
+}
+
 flow_update() {
+    local installed
     FLOW="update"
     begin_maintenance
     load_installation
+    installed="$(installed_version)"
+    if [[ -n "$installed" && -n "${E[version]:-}" ]] && version_older "${E[version]}" "$installed"; then
+        # An older program does not know the newer database: going back is the release script's job.
+        emit ""
+        fail update.older "${E[version]}" "$installed" "$CURRENT/scripts/release-debian.sh --rollback"
+        QUIET_EXIT=1
+        exit 2
+    fi
     # From a clone the interface is built in the new release, every time (after `git pull` a build
     # left in the clone would be the old one); a release package brings it built.
     if [[ "${E[has_sources]:-0}" -ne 1 && "${E[has_build]}" -ne 1 ]]; then die_t problem.plan.no_build; fi
     if [[ "$UNATTENDED" -eq 0 ]]; then
         local text
-        text="$(t update.text "$THX_ROOT" "${E[version]:-?}")"
+        text="$(t update.text "${installed:-$(t label.unknown)}" "${E[version]:-?}" "$THX_ROOT")"
         if [[ "${E[has_sources]:-0}" -eq 1 ]]; then text="$(t update.build "$(frontend_packs_text)")"$'\n\n'"$text"; fi
         ui_yesno "$(t update.title)" "$text" yes || abort_unchanged
     fi
@@ -692,6 +809,7 @@ flow_vps() {
     fi
     make_plan
     report_problems || stop_for_problems
+    report_warnings
     run_steps step_bundle step_vps
     finish
 }
@@ -826,6 +944,7 @@ flow_rotate() {
     fi
     make_plan
     report_problems || stop_for_problems
+    report_warnings
     FAILURE_HOOK="rotate_rollback_bundle"
     run_steps step_rotate_new step_rotate_trust_both step_rotate_switch step_rotate_trust_new
     FAILURE_HOOK=""
@@ -847,7 +966,7 @@ remove_tree() {
     # Only the directories this installation owns, by name - never a path that was typed or computed.
     local path="$1"
     case "$path" in
-        "$PREFIX"|"$STATE_DIR"|"$LOG_DIR"|"$CONFIG_DIR"|"$ACME_WEBROOT"|"$BACKUP_ROOT") ;;
+        "$PREFIX"|"$STATE_DIR"|"$LOG_DIR"|"$CACHE_DIR"|"$CONFIG_DIR"|"$ACME_WEBROOT"|"$BACKUP_ROOT") ;;
         *) die "remove_tree: $path" ;;
     esac
     if [[ ! -e "$SYS$path" ]]; then return 0; fi
@@ -927,7 +1046,13 @@ step_remove_database() {
     fi
     [[ -n "$DB_CLIENT" ]] || die_t error.db.noClient
     req_new
-    req config "$SYS$CONFIG"
+    if [[ -f "$SYS$CONFIG" ]]; then
+        req config "$SYS$CONFIG"
+    else
+        req name "${A[database.name]}"
+        req user "${A[database.user]}"
+        req ddl_user "${ST[database.ddl_user]:-}"
+    fi
     req output "$WORK_DIR/drop.sql"
     req action drop
     ask_helper debian-sql
@@ -944,6 +1069,7 @@ step_remove_database() {
 step_remove_files() {
     step step.remove.files
     remove_tree "$PREFIX"
+    remove_tree "$CACHE_DIR"
     remove_tree "$ACME_WEBROOT"
     if [[ "${A[uninstall.remove_data]:-0}" == "1" ]]; then
         remove_tree "$STATE_DIR"
@@ -1024,9 +1150,13 @@ flow_uninstall() {
         exit 0
     else
         answers_defaults
+        # Without the configuration only the record of the installation knows what the database is called.
+        A[database.name]="${ST[database.name]:-}"
+        A[database.user]="${ST[database.user]:-}"
     fi
     if [[ "$UNATTENDED" -eq 1 ]]; then
         merge_file_answers uninstall
+        if [[ "${A[uninstall.drop_database]:-0}" == "1" && -z "${A[database.name]}" ]]; then stop_t error.uninstall.unknownDatabase; fi
     else
         wizard_uninstall || abort_unchanged
     fi
@@ -1070,7 +1200,7 @@ status_text() {
 }
 
 show_status() {
-    local line position count
+    local line position count away
     if [[ "${E[unreadable]:-0}" -eq 1 ]]; then stop_t status.needRoot "$CONFIG_DIR"; fi
     if [[ "${E[existing]}" -ne 1 ]]; then
         say status.none "$CONFIG"
@@ -1083,7 +1213,9 @@ show_status() {
     done < <(status_text)
     count="${A[folders.count]:-0}"
     for ((position = 0; position < count; position++)); do
-        emit "    ${A[folders.$position.id]}: ${A[folders.$position.path]}  [$(t "kind.${A[folders.$position.kind]}")]"
+        away=""
+        if [[ ! -d "$SYS${A[folders.$position.path]}" ]]; then away="  $(t status.away)"; fi
+        emit "    ${A[folders.$position.id]}: ${A[folders.$position.path]}  [$(t "kind.${A[folders.$position.kind]}")]$away"
     done
     if [[ "${E[has_state]}" -ne 1 ]]; then note status.byHand; fi
     return 0

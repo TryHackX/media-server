@@ -61,8 +61,15 @@ final class LibraryBrowser
                        COALESCE(ra.favorite_count, 0) AS favorite_count";
     /** Accepted listing orders; must match CatalogActions::LIBRARY_SORTS. */
     public const SORTS = [
-        'title_asc', 'title_desc', 'plays_desc', 'rating_desc', 'rating_count_desc',
+        'path_asc', 'title_asc', 'title_desc', 'plays_desc', 'rating_desc', 'rating_count_desc',
         'size_desc', 'duration_desc', 'duration_asc', 'random',
+    ];
+
+    public const SHUFFLE_MODES = ['off', 'current', 'all', 'folders', 'mixed'];
+
+    /** What a library view can be narrowed by, as its address and a remembered queue name it. */
+    public const FILTERS = [
+        'resolution', 'hdr', 'video_codec', 'audio_codec', 'genre', 'tag_genre', 'decade', 'format', 'quality', 'hires',
     ];
 
     /**
@@ -116,7 +123,7 @@ final class LibraryBrowser
             throw new BridgeRequestException('Invalid library sort.');
         }
         // "random" shuffles the folder order with a client-chosen seed, so paging
-        // through the same listing stays consistent; files keep their title order
+        // through the same listing stays consistent; files keep the folder's order
         // (an album is still an album). Any seed works but must be well formed.
         if ($sort === 'random' && preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $randomSeed) !== 1) {
             throw new BridgeRequestException('Invalid library seed.');
@@ -134,7 +141,7 @@ final class LibraryBrowser
         $remaining = max(0, $limit + 1 - count($directories));
         $itemOffset = max(0, $offset - $directoryCount);
         $items = $remaining > 0
-            ? $this->items($identity, $directory, $query, $itemOffset, $remaining, $sort === 'random' ? 'title_asc' : $sort, $filters)
+            ? $this->items($identity, $directory, $query, $itemOffset, $remaining, $sort, $filters)
             : [];
         $hasMore = count($directories) + count($items) > $limit;
         if ($hasMore) {
@@ -771,154 +778,152 @@ final class LibraryBrowser
         }
     }
 
-    /** @return array{items:array<int, array<string, mixed>>,next_cursor:int|null,has_more:bool} */
+    /**
+     * A window of a folder's tracks, in the order they play.
+     *
+     * Nothing shuffled, that is the order of the listing they were started from:
+     * the same search, filters and sort. In a plain folder the subfolders come
+     * first, file by file, and the folder's own files after them in the listing's
+     * order, as the page shows them. `$aroundItemId` asks for the window that
+     * track stands in, a third of the way down, and wins over `$offset` when the
+     * track is there at all.
+     *
+     * @param array<string, mixed> $filters
+     * @return array{items:array<int, array<string, mixed>>,has_more:bool,offset:int,total:int}
+     */
     public function queue(
         LegacyIdentity $identity,
         string $kind,
         int $directoryId,
-        int $cursorId = 0,
-        int $limit = 500,
-        string $direction = 'after',
+        int $offset = 0,
+        int $limit = 160,
+        ?int $aroundItemId = null,
         string $query = '',
+        array $filters = [],
+        string $sort = 'path_asc',
         string $shuffleMode = 'off',
-        string $shuffleSeed = '',
-        int $offset = 0
+        string $shuffleSeed = ''
     ): array {
         self::assertKind($kind);
-        $shuffleModes = ['off', 'current', 'all', 'folders', 'mixed'];
         if (
-            $kind !== 'music'
-            || $cursorId < 0
-            || $limit < 1
-            || $limit > 1000
-            || !in_array($direction, ['before', 'after'], true)
-            || !in_array($shuffleMode, $shuffleModes, true)
-            || $offset < 0
-            || $offset > 1000000
-            || ($shuffleMode === 'off' && $direction === 'before' && $cursorId === 0)
-            || ($shuffleMode !== 'off' && ($direction !== 'after'
-                || preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $shuffleSeed) !== 1))
+            $kind !== 'music' || $limit < 1 || $limit > 1000 || $offset < 0 || $offset > 1000000
+            || !in_array($sort, self::SORTS, true)
+            || !in_array($shuffleMode, self::SHUFFLE_MODES, true)
+            || ($shuffleMode !== 'off' && preg_match('/^[A-Za-z0-9_-]{8,64}$/D', $shuffleSeed) !== 1)
         ) {
             throw new BridgeRequestException('Nieprawidłowa kolejka.');
         }
-        $query = self::cleanQuery($query);
         $directory = $this->directory($kind, $directoryId);
-        $prefix = (string) $directory['relative_path'];
-        $allTracks = $shuffleMode === 'all';
-        $total = $this->queueTotal($directory, $query, $allTracks);
+        // The whole library, shuffled: whatever was searched for or filtered out.
+        $wholeLibrary = $shuffleMode === 'all';
+        $query = $wholeLibrary ? '' : self::cleanQuery($query);
+        $filters = $wholeLibrary ? [] : self::normalizeFilters($filters);
 
+        $orderBinds = [];
         if ($shuffleMode === 'off') {
-            $comparison = $direction === 'before' ? '<' : '>';
-            $order = $direction === 'before' ? 'DESC' : 'ASC';
-            $statement = $this->database->prepare(
-                self::itemSelect() .
-                " WHERE mi.root_id = :root_id
-                    AND mi.media_kind = 'audio'
-                    AND mi.id {$comparison} :cursor_id
-                    AND mi.deleted_at IS NULL
-                    AND mi.catalog_status = 'ready'
-                    AND " . self::subtreeSql() . "
-                    AND " . self::itemSearchCondition() . "
-                  ORDER BY mi.id {$order}
-                  LIMIT :row_limit"
-            );
-            self::bindIdentity($statement, $identity);
-            $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
-            $statement->bindValue(':cursor_id', $cursorId, PDO::PARAM_INT);
-            self::bindSubtree($statement, $prefix);
-            self::bindSearch($statement, $query);
-            $statement->bindValue(':row_limit', $limit + 1, PDO::PARAM_INT);
-            $statement->execute();
-            $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
-            $hasMore = count($rows) > $limit;
-            if ($hasMore) {
-                array_pop($rows);
+            $order = self::itemOrderSql($sort);
+            if ($query === '' && $filters === []) {
+                $order = 'mi.directory_hash = :own_folder,'
+                    . ' CASE WHEN mi.directory_hash = :own_folder_again THEN NULL ELSE mi.relative_path END, ' . $order;
+                $orderBinds = array_fill_keys([':own_folder', ':own_folder_again'], [(string) $directory['path_hash'], PDO::PARAM_LOB]);
             }
-            if ($direction === 'before') {
-                $rows = array_reverse($rows);
-            }
-            $items = array_map([self::class, 'publicItem'], $rows);
-            $cursor = $items === []
-                ? null
-                : (int) $items[$direction === 'before' ? 0 : array_key_last($items)]['id'];
-            return ['items' => $items, 'next_cursor' => $hasMore ? $cursor : null, 'has_more' => $hasMore, 'offset' => 0, 'total' => $total];
+        } else {
+            $order = $shuffleMode === 'folders'
+                ? "CRC32(CONCAT(:queue_seed, '-folder-', HEX(mi.directory_hash))), mi.relative_path, mi.id"
+                : "CRC32(CONCAT(:queue_seed, '-item-', mi.id)), mi.id";
+            $orderBinds = [':queue_seed' => [$shuffleSeed, PDO::PARAM_STR]];
         }
 
-        $scopeSql = $allTracks ? '1 = 1' : self::subtreeSql();
-        $searchSql = $allTracks
-            ? '1 = 1'
-            : self::itemSearchCondition();
-        $orderSql = match ($shuffleMode) {
-            'folders' => "CRC32(CONCAT(:seed_folder, '-folder-', HEX(mi.directory_hash))), mi.relative_path, mi.id",
-            'mixed' => "CRC32(CONCAT(:seed_item, '-item-', mi.id)), mi.id",
-            default => "CRC32(CONCAT(:seed_item, '-item-', mi.id)), mi.id",
+        $where = ['mi.root_id = :root_id', "mi.media_kind = 'audio'", 'mi.deleted_at IS NULL', "mi.catalog_status = 'ready'"];
+        if (!$wholeLibrary) {
+            $where[] = self::subtreeSql();
+        }
+        if ($query !== '') {
+            $where[] = self::itemSearchCondition();
+        }
+        array_push($where, ...self::filterConditions($filters));
+        $from = 'FROM media_items mi LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id'
+            . ($shuffleMode === 'off' ? self::itemOrderJoins($sort) : '')
+            . ' WHERE ' . implode(' AND ', $where);
+        $ask = function (string $sql, bool $ordered, array $numbers = []) use ($directory, $wholeLibrary, $query, $filters, $orderBinds): PDOStatement {
+            $statement = $this->database->prepare($sql);
+            $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
+            if (!$wholeLibrary) {
+                self::bindSubtree($statement, (string) $directory['relative_path']);
+            }
+            if ($query !== '') {
+                self::bindSearch($statement, $query);
+            }
+            self::bindFilters($statement, $filters);
+            foreach ($ordered ? $orderBinds : [] as $name => [$value, $type]) {
+                $statement->bindValue($name, $value, $type);
+            }
+            foreach ($numbers as $name => $value) {
+                $statement->bindValue($name, $value, PDO::PARAM_INT);
+            }
+            $statement->execute();
+            return $statement;
         };
-        $statement = $this->database->prepare(
-            self::itemSelect() .
-            " WHERE mi.root_id = :root_id
-                AND mi.media_kind = 'audio'
-                AND mi.deleted_at IS NULL
-                AND mi.catalog_status = 'ready'
-                AND {$scopeSql}
-                AND {$searchSql}
-              ORDER BY {$orderSql}
-              LIMIT :row_limit OFFSET :row_offset"
-        );
-        self::bindIdentity($statement, $identity);
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
-        if (!$allTracks) {
-            self::bindSubtree($statement, $prefix);
-            self::bindSearch($statement, $query);
+
+        $total = (int) $ask("SELECT COUNT(*) {$from}", false)->fetchColumn();
+        if ($aroundItemId !== null) {
+            $place = $ask(
+                "SELECT ranked.place
+                   FROM (SELECT mi.id, ROW_NUMBER() OVER (ORDER BY {$order}) AS place {$from}) ranked
+                  WHERE ranked.id = :around_id",
+                true,
+                [':around_id' => $aroundItemId]
+            )->fetchColumn();
+            if ($place !== false) {
+                $offset = max(0, min($total - $limit, (int) $place - 1 - intdiv($limit, 3)));
+            }
         }
-        if ($shuffleMode === 'folders') {
-            $statement->bindValue(':seed_folder', $shuffleSeed, PDO::PARAM_STR);
-        }
-        if (in_array($shuffleMode, ['current', 'all', 'mixed'], true)) {
-            $statement->bindValue(':seed_item', $shuffleSeed, PDO::PARAM_STR);
-        }
-        $statement->bindValue(':row_limit', $limit + 1, PDO::PARAM_INT);
-        $statement->bindValue(':row_offset', $offset, PDO::PARAM_INT);
-        $statement->execute();
-        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
-        $hasMore = count($rows) > $limit;
-        if ($hasMore) {
-            array_pop($rows);
-        }
-        $items = array_map([self::class, 'publicItem'], $rows);
+        $ids = array_map('intval', $ask(
+            "SELECT mi.id {$from} ORDER BY {$order} LIMIT :row_limit OFFSET :row_offset",
+            true,
+            [':row_limit' => $limit, ':row_offset' => $offset]
+        )->fetchAll(PDO::FETCH_COLUMN));
+        $cards = $ids === [] ? [] : $this->itemsById($identity, $ids);
         return [
-            'items' => $items,
-            'next_cursor' => $hasMore ? $offset + count($items) : null,
-            'has_more' => $hasMore,
+            'items' => array_values(array_map(
+                static fn (int $id): array => $cards[$id]['item'],
+                array_filter($ids, static fn (int $id): bool => isset($cards[$id]))
+            )),
+            'has_more' => $offset + count($ids) < $total,
             'offset' => $offset,
             'total' => $total,
         ];
     }
 
-    /** @param array<string, mixed> $directory */
-    private function queueTotal(array $directory, string $query, bool $allTracks): int
+    /** The order of the files in a listing, and of the queue started from it. The last key leaves no ties. */
+    private static function itemOrderSql(string $sort): string
     {
-        $prefix = (string) $directory['relative_path'];
-        $scopeSql = $allTracks ? '1 = 1' : self::subtreeSql();
-        $searchSql = $allTracks
-            ? '1 = 1'
-            : self::itemSearchCondition();
-        $statement = $this->database->prepare(
-            "SELECT COUNT(*) FROM media_items mi
-             LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
-             WHERE mi.root_id = :root_id
-               AND mi.media_kind = 'audio'
-               AND mi.deleted_at IS NULL
-               AND mi.catalog_status = 'ready'
-               AND {$scopeSql}
-               AND {$searchSql}"
-        );
-        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
-        if (!$allTracks) {
-            self::bindSubtree($statement, $prefix);
-            self::bindSearch($statement, $query);
-        }
-        $statement->execute();
-        return (int) $statement->fetchColumn();
+        $title = 'COALESCE(mo.title, mi.title)';
+        return match ($sort) {
+            'title_asc' => "{$title}, mi.relative_path, mi.id",
+            'title_desc' => "{$title} DESC, mi.relative_path DESC, mi.id DESC",
+            'plays_desc' => "COALESCE(mpt.play_count, 0) DESC, {$title}, mi.id",
+            'rating_desc' => "COALESCE(ra.avg_rating, 0) DESC, {$title}, mi.id",
+            'rating_count_desc' => "COALESCE(ra.rating_count, 0) DESC, {$title}, mi.id",
+            'size_desc' => "mi.size_bytes DESC, {$title}, mi.id",
+            // Files with no known length go last either way, so an unprobed film
+            // never claims to be the shortest in the library.
+            'duration_desc' => "mi.duration_ms IS NULL, mi.duration_ms DESC, {$title}, mi.id",
+            'duration_asc' => "mi.duration_ms IS NULL, mi.duration_ms ASC, {$title}, mi.id",
+            // As the files lie in the folder: an album in its own order. A shuffle of folders leaves files so too.
+            default => 'mi.relative_path, mi.id',
+        };
+    }
+
+    /** What {@see itemOrderSql()} reads beyond the file and its corrections. */
+    private static function itemOrderJoins(string $sort): string
+    {
+        return match ($sort) {
+            'plays_desc' => ' LEFT JOIN media_play_totals mpt ON mpt.media_item_id = mi.id',
+            'rating_desc', 'rating_count_desc' => ' LEFT JOIN (SELECT media_item_id, AVG(rating) AS avg_rating, COUNT(rating) AS rating_count'
+                . ' FROM user_ratings GROUP BY media_item_id) ra ON ra.media_item_id = mi.id',
+            default => '',
+        };
     }
 
     /**
@@ -1087,6 +1092,11 @@ final class LibraryBrowser
         }
         $wanted = $next === null ? $ids : array_merge([$next], $ids);
         $items = $wanted === [] ? [] : $this->itemsById($identity, $wanted);
+        // Each opens where this account left it, as from its card in the library.
+        $placed = self::withSavedPositions($this->database, $identity, array_map(static fn (array $entry): array => $entry['item'], $items));
+        foreach ($placed as $id => $item) {
+            $items[$id]['item'] = $item;
+        }
         return [
             'next' => $next === null ? null : ($items[$next] ?? null),
             'suggestions' => array_values(array_filter(array_map(
@@ -1581,19 +1591,29 @@ final class LibraryBrowser
         return $entries;
     }
 
-    /** @return array<int, int> */
+    /**
+     * What a searched or filtered listing holds, for a ZIP.
+     *
+     * @param array<string, mixed> $filters
+     * @return array<int, int>
+     */
     public function archiveSearchItemIds(
         string $kind,
         int $directoryId,
         string $query,
+        array $filters = [],
         int $maximum = 1000
     ): array {
         self::assertKind($kind);
         $query = self::cleanQuery($query);
-        if ($query === '' || $maximum < 1 || $maximum > 1000) {
+        $filters = self::normalizeFilters($filters);
+        if (($query === '' && $filters === []) || $maximum < 1 || $maximum > 1000) {
             throw new BridgeRequestException('Nieprawidłowe wyniki wyszukiwania.');
         }
         $directory = $this->directory($kind, $directoryId);
+        if ($filters !== []) {
+            return $this->filteredItemIds($directory, $query, $filters, $maximum);
+        }
         $rootId = (int) $directory['root_id'];
         $prefix = (string) $directory['relative_path'];
         $scope = $prefix === '' ? '%' : self::escapeLike($prefix) . '/%';
@@ -1692,6 +1712,42 @@ final class LibraryBrowser
             throw new BridgeRequestException('Wyniki są puste albo przekraczają limit 1000 plików na archiwum.');
         }
         sort($ids, SORT_NUMERIC);
+        return $ids;
+    }
+
+    /**
+     * The files of a filtered listing, which shows no folders: exactly those, wherever under the folder they lie.
+     *
+     * @param array<string, mixed> $directory
+     * @param array<string, string|int> $filters
+     * @return array<int, int>
+     */
+    private function filteredItemIds(array $directory, string $query, array $filters, int $maximum): array
+    {
+        [$where, $subtree] = self::itemScopeSql($query, $filters);
+        $statement = $this->database->prepare(
+            "SELECT mi.id
+             FROM media_items mi
+             LEFT JOIN media_metadata_overrides mo ON mo.media_item_id = mi.id
+             WHERE mi.root_id = :root_id
+               AND mi.deleted_at IS NULL
+               AND mi.catalog_status = 'ready'
+               AND {$where}" . self::mixedSourceSql($directory) . "
+             ORDER BY mi.relative_path
+             LIMIT :row_limit"
+        );
+        $statement->bindValue(':root_id', (int) $directory['root_id'], PDO::PARAM_INT);
+        self::bindItemScope($statement, $directory, $subtree);
+        if ($query !== '') {
+            self::bindSearch($statement, $query);
+        }
+        self::bindFilters($statement, $filters);
+        $statement->bindValue(':row_limit', $maximum + 1, PDO::PARAM_INT);
+        $statement->execute();
+        $ids = array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
+        if ($ids === [] || count($ids) > $maximum) {
+            throw new BridgeRequestException('Wyniki są puste albo przekraczają limit 1000 plików na archiwum.');
+        }
         return $ids;
     }
 
@@ -2112,18 +2168,7 @@ final class LibraryBrowser
         $kindOrder = self::effectiveKind($directory) === 'movies'
             ? "CASE mi.media_kind WHEN 'video' THEN 0 WHEN 'image' THEN 1 WHEN 'audio' THEN 2 ELSE 3 END"
             : "CASE mi.media_kind WHEN 'audio' THEN 0 WHEN 'video' THEN 1 WHEN 'image' THEN 2 ELSE 3 END";
-        $itemOrder = match ($sort) {
-            'title_desc' => 'COALESCE(mo.title, mi.title) DESC, mi.relative_path DESC',
-            'plays_desc' => 'COALESCE(mpt.play_count, 0) DESC, COALESCE(mo.title, mi.title)',
-            'rating_desc' => 'COALESCE(ra.avg_rating, 0) DESC, COALESCE(mo.title, mi.title)',
-            'rating_count_desc' => 'COALESCE(ra.rating_count, 0) DESC, COALESCE(mo.title, mi.title)',
-            'size_desc' => 'mi.size_bytes DESC, COALESCE(mo.title, mi.title)',
-            // Files with no known length go last either way, so an unprobed film
-            // never claims to be the shortest in the library.
-            'duration_desc' => 'mi.duration_ms IS NULL, mi.duration_ms DESC, COALESCE(mo.title, mi.title)',
-            'duration_asc' => 'mi.duration_ms IS NULL, mi.duration_ms ASC, COALESCE(mo.title, mi.title)',
-            default => 'COALESCE(mo.title, mi.title), mi.relative_path',
-        };
+        $itemOrder = self::itemOrderSql($sort);
         $statement = $this->database->prepare(
             self::itemSelect() .
             " WHERE mi.root_id = :root_id
@@ -2240,8 +2285,8 @@ final class LibraryBrowser
      * — absent, not null, so the card draws a line only where there is one.
      * One primary-key lookup for the page's films; a guest has no positions.
      *
-     * @param list<array<string, mixed>> $items items as publicItem() draws them
-     * @return list<array<string, mixed>>
+     * @param array<int, array<string, mixed>> $items items as publicItem() draws them
+     * @return array<int, array<string, mixed>>
      */
     public static function withSavedPositions(PDO $database, LegacyIdentity $identity, array $items): array
     {
@@ -2377,7 +2422,7 @@ final class LibraryBrowser
     private static function cleanQuery(string $query): string
     {
         $query = trim($query);
-        if (strlen($query) > 191 || preg_match('//u', $query) !== 1 || preg_match('/[\x00-\x1F\x7F]/u', $query) === 1) {
+        if (preg_match('//u', $query) !== 1 || mb_strlen($query, 'UTF-8') > 191 || preg_match('/[\x00-\x1F\x7F]/u', $query) === 1) {
             throw new BridgeRequestException('Nieprawidłowe wyszukiwanie.');
         }
         return $query;

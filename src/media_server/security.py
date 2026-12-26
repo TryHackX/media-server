@@ -33,7 +33,15 @@ _TOKEN_PREFIX = "v1."
 # A token that names no purpose is refused. (For as long as tokens sealed before
 # 08.11.2026 could still be alive — fifteen minutes — they were read by what the
 # bridge of that time could have meant by them; none of them exists any more.)
-PURPOSES = frozenset({"download", "play", "thumb", "compat"})
+#
+# The number is how long a grant for that purpose may live, in seconds, the same as in
+# TransferToken.php. A film and what belongs to it are read with one grant for as long as
+# the film is watched; everything else is asked for at once.
+MAX_TTL_SECONDS = {"download": 900, "play": 21600, "thumb": 900, "compat": 21600}
+PURPOSES = frozenset(MAX_TTL_SECONDS)
+# What the bridge ever issues; anything bigger was not sealed by it.
+MAX_TOKEN_BYTES = 65536
+MAX_ARCHIVE_ENTRIES = 1000
 
 
 class TokenError(ValueError):
@@ -203,15 +211,12 @@ def open_grant(
     token: str,
     *,
     key: bytes,
-    max_ttl_seconds: int,
     clock_skew_seconds: int,
-    max_token_bytes: int,
-    max_archive_entries: int,
     now: int | None = None,
 ) -> TransferGrant:
     if not isinstance(token, str) or not token.startswith(_TOKEN_PREFIX):
         raise TokenError("Niepoprawny token")
-    if len(token.encode("utf-8")) > max_token_bytes:
+    if len(token.encode("utf-8")) > MAX_TOKEN_BYTES:
         raise TokenError("Niepoprawny token")
     packed = _b64decode(token[len(_TOKEN_PREFIX) :])
     if len(packed) < 12 + 16:
@@ -238,14 +243,14 @@ def open_grant(
         raise TokenError("Niepoprawny token")
     if expires_at < current - clock_skew_seconds:
         raise TokenError("Token wygasł")
-    if expires_at <= issued_at or expires_at - issued_at > max_ttl_seconds:
-        raise TokenError("Niepoprawny token")
 
     disposition = raw.get("disposition", "attachment")
     if disposition not in {"attachment", "inline"}:
         raise TokenError("Niepoprawny token")
     purpose = raw.get("purpose")
     if not (isinstance(purpose, str) and purpose in PURPOSES and _purpose_fits(purpose, kind, disposition)):
+        raise TokenError("Niepoprawny token")
+    if not 0 < expires_at - issued_at <= MAX_TTL_SECONDS[purpose]:
         raise TokenError("Niepoprawny token")
     uses = frozenset({purpose})
     name = _clean_text(raw.get("name"), "name", 512)
@@ -270,10 +275,10 @@ def open_grant(
         # carries no items of its own (see manifest_items).
         if kind != "archive" or item_rows is not None:
             raise TokenError("Niepoprawny token")
-        manifest = _manifest_ref(manifest_raw, max_archive_entries)
+        manifest = _manifest_ref(manifest_raw)
         items: tuple[GrantItem, ...] = ()
     else:
-        items = _grant_items(item_rows, max_archive_entries)
+        items = _grant_items(item_rows)
         if kind == "file" and len(items) != 1:
             raise TokenError("Niepoprawny token")
 
@@ -292,9 +297,9 @@ def open_grant(
     )
 
 
-def _grant_items(rows: Any, max_archive_entries: int) -> tuple[GrantItem, ...]:
+def _grant_items(rows: Any) -> tuple[GrantItem, ...]:
     """Entries of a grant, inline or from a stored list, checked one rule for both."""
-    if not isinstance(rows, list) or not rows or len(rows) > max_archive_entries:
+    if not isinstance(rows, list) or not rows or len(rows) > MAX_ARCHIVE_ENTRIES:
         raise TokenError("Niepoprawny token")
     items: list[GrantItem] = []
     for row in rows:
@@ -308,7 +313,7 @@ def _grant_items(rows: Any, max_archive_entries: int) -> tuple[GrantItem, ...]:
     return tuple(items)
 
 
-def _manifest_ref(raw: Any, max_archive_entries: int) -> ManifestRef:
+def _manifest_ref(raw: Any) -> ManifestRef:
     if not isinstance(raw, dict):
         raise TokenError("Niepoprawny token")
     manifest_id = raw.get("id")
@@ -321,13 +326,13 @@ def _manifest_ref(raw: Any, max_archive_entries: int) -> ManifestRef:
         or not _MANIFEST_HEX.fullmatch(digest)
         or not isinstance(count, int)
         or isinstance(count, bool)
-        or not 1 <= count <= max_archive_entries
+        or not 1 <= count <= MAX_ARCHIVE_ENTRIES
     ):
         raise TokenError("Niepoprawny token")
     return ManifestRef(id=manifest_id, sha256=digest, count=count)
 
 
-def manifest_items(data: bytes, manifest: ManifestRef, *, max_archive_entries: int) -> tuple[GrantItem, ...]:
+def manifest_items(data: bytes, manifest: ManifestRef) -> tuple[GrantItem, ...]:
     """The entries of a stored archive list, if it is the list the token sealed.
 
     The digest covers the exact stored bytes and the count must agree too, so a
@@ -339,7 +344,7 @@ def manifest_items(data: bytes, manifest: ManifestRef, *, max_archive_entries: i
         rows = json.loads(data)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise TokenError("Niepoprawny token") from exc
-    items = _grant_items(rows, max_archive_entries)
+    items = _grant_items(rows)
     if len(items) != manifest.count:
         raise TokenError("Niepoprawny token")
     return items

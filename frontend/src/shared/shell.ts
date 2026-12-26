@@ -1,6 +1,6 @@
 import { ApiError, getSession, logout, saveUserPreferences } from "./api";
 import { applyIconPack, primeIconPack } from "./icon-pack";
-import { queueModeFallback, restoreQueueLoaders } from "./queue-loaders";
+import { restoreQueueWindows } from "./queue-loaders";
 import { AudioPlayer } from "./audio-player";
 import { appUrl } from "./config";
 import { el, requireRoot } from "./dom";
@@ -181,7 +181,7 @@ async function requireSession(): Promise<SessionResponse> {
 /** The whole page, when there is no session to draw it from: what happened and a way to try again. */
 function showUnreachable(error: unknown): void {
   const answered = error instanceof ApiError;
-  const reason = answered && error.fromServer ? error.message : "";
+  const reason = answered && error.fromServer ? t(error.message) : "";
   const retry = el("button", { className: "button button--primary", attrs: { type: "button" } }, icon("refresh"), t("Spróbuj ponownie"));
   retry.addEventListener("click", () => window.location.reload());
   requireRoot().replaceChildren(
@@ -266,17 +266,7 @@ export async function mountShell(
     persistentShell.title.focus({ preventScroll: true });
     persistentShell.result.player.setEditHandler(shellEditHandler(persistentShell.result.session));
     persistentShell.result.player.setCollectionHandler(null);
-    // The queue-mode handler closes over the previous page's directory/collection
-    // state; without this reset a Music page's handler survives navigation to
-    // Movies. It is replaced rather than dropped: the shuffle button is in the
-    // dock, which is on every page, so every page needs an answer to "rebuild
-    // the queue for this mode" — the library installs its own richer one when it
-    // mounts, right after this.
-    persistentShell.result.player.setQueueModeChangeHandler(queueModeFallback(persistentShell.result.player));
-    // The queue outlives every page, so whatever rebuilds its loaders has to
-    // run wherever the reader lands — not only on the music library, which is
-    // where this used to live and why shuffling quietly shrank to one window.
-    restoreQueueLoaders(persistentShell.result.player);
+    restoreQueueWindows(persistentShell.result.player);
     return persistentShell.result;
   }
   // Cache only a successful session. A transient failure (e.g. 500 from the bridge)
@@ -455,8 +445,7 @@ export async function mountShell(
   // ticket arrives in the background, after the page is drawn); its loaders were
   // functions and did not survive, so they are rebuilt here too — as is the
   // answer to "the reader pressed shuffle", for the same reason.
-  restoreQueueLoaders(player);
-  player.setQueueModeChangeHandler(queueModeFallback(player));
+  restoreQueueWindows(player);
 
   return persistentShell.result;
 }

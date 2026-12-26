@@ -30,7 +30,7 @@ from .observability import RuntimeMetrics, sanitize_route
 from .paths import PathAccessError, ResolvedItem, resolve_available, resolve_grant
 from .probe import ffprobe_for
 from .ranges import ByteRangeError, if_range_matches, make_etag, parse_single_range
-from .security import TokenError, TransferGrant, manifest_items, open_grant
+from .security import MAX_TOKEN_BYTES, TokenError, TransferGrant, manifest_items, open_grant
 from .stats import StatsSampler, summarise
 from .stereo import (
     AUDIO_PROFILE_NAMES,
@@ -320,10 +320,7 @@ def _open_token(token: str, config: AppConfig) -> TransferGrant:
         return open_grant(
             token,
             key=config.security.transfer_key,
-            max_ttl_seconds=config.security.max_token_ttl_seconds,
             clock_skew_seconds=config.security.clock_skew_seconds,
-            max_token_bytes=config.security.max_token_bytes,
-            max_archive_entries=config.transfer.max_archive_entries,
         )
     except TokenError as exc:
         raise HTTPException(status_code=403, detail="Nieprawidłowe lub wygasłe uprawnienie") from exc
@@ -341,7 +338,7 @@ def _require_use(grant: TransferGrant, kind: str, *uses: str, detail: str = "Inv
         raise HTTPException(status_code=403, detail=detail)
 
 
-async def _with_stored_manifest(app: FastAPI, grant: TransferGrant, config: AppConfig) -> TransferGrant:
+async def _with_stored_manifest(app: FastAPI, grant: TransferGrant) -> TransferGrant:
     """An archive grant with its entries, read from ``archive_manifests`` when the token names a list.
 
     The bridge keeps a large archive's file list in the database (a token holding
@@ -358,7 +355,7 @@ async def _with_stored_manifest(app: FastAPI, grant: TransferGrant, config: AppC
     if data is None:
         raise HTTPException(status_code=403, detail="Nieprawidłowe lub wygasłe uprawnienie")
     try:
-        items = manifest_items(data, grant.manifest, max_archive_entries=config.transfer.max_archive_entries)
+        items = manifest_items(data, grant.manifest)
     except TokenError as exc:
         raise HTTPException(status_code=403, detail="Nieprawidłowe lub wygasłe uprawnienie") from exc
     return dataclasses.replace(grant, items=items)
@@ -508,7 +505,7 @@ async def _watch_compatible_disconnect(
         message = await request.receive()
         if message["type"] == "http.disconnect":
             if stream_id and await process_registry.is_current(stream_id, stream_generation):
-                await process_registry.begin(stream_id)
+                await process_registry.retire(stream_id)
             return
 
 
@@ -538,15 +535,8 @@ async def _leased_compatible_body(
             outcome = "completed"
     except (asyncio.CancelledError, GeneratorExit):
         raise
-    except StereoTranscodeError:
-        outcome = "failed"
-        LOGGER.exception(
-            "compatible media stream ended after response start",
-            extra={"event": "transfer_failed", "transfer_kind": "compatible", "bytes_streamed": bytes_streamed},
-        )
-        if bytes_streamed == 0:
-            raise
     except BaseException:
+        # Raised on: the connection has to break off, or the player takes a dead FFmpeg for the end of the film.
         outcome = "failed"
         LOGGER.exception(
             "compatible media stream failed",
@@ -1326,7 +1316,7 @@ def create_app(config: AppConfig) -> FastAPI:
             headers={"Cache-Control": "private, max-age=3600, must-revalidate"},
         )
 
-    @app.api_route("/v1/stereo/{token}", methods=["GET", "HEAD", "DELETE"])
+    @app.api_route("/v1/stereo/{token}", methods=["GET", "DELETE"])
     async def compatible_stereo(token: str, request: Request) -> Response:
         grant = _open_token(token, config)
         _require_use(grant, "file", "compat")
@@ -1368,35 +1358,12 @@ def create_app(config: AppConfig) -> FastAPI:
         if request.method == "DELETE":
             if not stream_id:
                 raise HTTPException(status_code=422, detail="Stream identifier is required")
-            await app.state.compatible_processes.begin(stream_id)
+            await app.state.compatible_processes.retire(stream_id)
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
-        headers = {
-            "Cache-Control": "no-store",
-            "Content-Disposition": content_disposition("inline", f"{source.path.stem}.compatible.mp4"),
-            "X-Compatible-Requested-Seconds": f"{start_seconds:.3f}",
-            "X-Compatible-Audio-Track": str(audio_track),
-            "X-Compatible-Subtitle-Track": str(subtitle_track),
-            "X-Compatible-Audio-Profile": audio_profile,
-            "X-Compatible-Video-Profile": video_profile,
-        }
-        media_info = await probe_media_info(source, config.stereo)
-        if request.method == "HEAD":
-            duration = media_info["duration_seconds"]
-            if duration is not None:
-                headers["X-Media-Duration-Seconds"] = f"{duration:.3f}"
-            headers["X-Compatible-Start-Seconds"] = f"{start_seconds:.3f}"
-            return Response(status_code=200, headers=headers, media_type="video/mp4")
-        video_codec = media_info.get("video_codec")
         # ``start_seconds`` is the seek request itself and is passed to FFmpeg
         # untouched; the player already asked where it lands. Re-snapping here
         # would move the picture without the player's timeline following it.
-        landing = start_seconds
-        if start_seconds > 0 and copies_video(video_codec if isinstance(video_codec, str) else None, video_profile):
-            _, landing = await resolve_seek_plan(
-                source, config.stereo, start_seconds, media_info.get("duration_seconds")
-            )
-        headers["X-Compatible-Start-Seconds"] = f"{landing:.3f}"
-        headers["Access-Control-Expose-Headers"] = "X-Compatible-Start-Seconds, X-Compatible-Requested-Seconds"
+        video_codec = (await probe_media_info(source, config.stereo)).get("video_codec")
         stream_generation = await app.state.compatible_processes.begin(stream_id) if stream_id else 0
         # The per-group cap sealed into the token counts distinct player
         # sessions per account; a seek re-uses its stream_id and stays free.
@@ -1418,11 +1385,13 @@ def create_app(config: AppConfig) -> FastAPI:
             if enforce_subject_limit:
                 await app.state.subject_streams.release(grant.subject or "", stream_id, stream_generation)
             raise
-        if stream_id and not await app.state.compatible_processes.bind_lease(stream_id, stream_generation, lease):
-            await lease.release()
-            if enforce_subject_limit:
-                await app.state.subject_streams.release(grant.subject or "", stream_id, stream_generation)
-            raise HTTPException(status_code=409, detail="Compatibility stream was superseded")
+        subject_streams = app.state.subject_streams if enforce_subject_limit else None
+
+        async def release() -> None:
+            await _release_compatible_stream(
+                lease, app.state.compatible_processes, stream_id, stream_generation, subject_streams, grant.subject or "",
+            )
+
         raw_body = compatible_media_chunks(
             source,
             config.stereo,
@@ -1438,14 +1407,16 @@ def create_app(config: AppConfig) -> FastAPI:
             app.state.compatible_processes,
         )
         try:
+            if stream_id and not await app.state.compatible_processes.bind_lease(stream_id, stream_generation, lease):
+                raise HTTPException(status_code=409, detail="Compatibility stream was superseded")
             first_chunk = await anext(raw_body)
-        except (StopAsyncIteration, StereoTranscodeError) as exc:
-            await raw_body.aclose()
-            if stream_id:
-                await app.state.compatible_processes.discard_lease(stream_id, stream_generation, lease)
-            await lease.release()
-            if enforce_subject_limit:
-                await app.state.subject_streams.release(grant.subject or "", stream_id, stream_generation)
+        except BaseException as exc:
+            with anyio.CancelScope(shield=True):
+                with suppress(Exception):
+                    await raw_body.aclose()
+                await release()
+            if isinstance(exc, HTTPException) or not isinstance(exc, Exception):
+                raise
             LOGGER.exception(
                 "compatible media stream failed before response start",
                 extra={"event": "transfer_failed", "transfer_kind": "compatible", "bytes_streamed": 0},
@@ -1460,8 +1431,6 @@ def create_app(config: AppConfig) -> FastAPI:
             finally:
                 await raw_body.aclose()
 
-        subject_streams = app.state.subject_streams if enforce_subject_limit else None
-
         async def release_after_response() -> None:
             # The same net file transfers have. A viewer gone before the body was
             # ever iterated leaves a generator that never starts, so its cleanup
@@ -1469,10 +1438,7 @@ def create_app(config: AppConfig) -> FastAPI:
             # After a completed or cancelled body this finds nothing left to do.
             with suppress(RuntimeError):
                 await raw_body.aclose()
-            await _release_compatible_stream(
-                lease, app.state.compatible_processes, stream_id, stream_generation,
-                subject_streams, grant.subject or "",
-            )
+            await release()
 
         return StreamingResponse(
             _leased_compatible_body(
@@ -1486,15 +1452,17 @@ def create_app(config: AppConfig) -> FastAPI:
                 subject_streams,
                 grant.subject or "",
             ),
-            status_code=200,
-            headers=headers,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": content_disposition("inline", f"{source.path.stem}.compatible.mp4"),
+            },
             media_type="video/mp4",
             background=BackgroundTask(release_after_response),
         )
     async def archive_response(token: str, request: Request) -> Response:
         grant = _open_token(token, config)
         _require_use(grant, "archive", "download", detail="Nieprawidłowy rodzaj uprawnienia")
-        grant = await _with_stored_manifest(app, grant, config)
+        grant = await _with_stored_manifest(app, grant)
         entries, missing = await _resolve_archive(grant, config)
         headers = {
             "Accept-Ranges": "none",
@@ -1524,7 +1492,7 @@ def create_app(config: AppConfig) -> FastAPI:
 
     @app.post("/v1/archives")
     async def download_archive_form(request: Request) -> Response:
-        limit = config.security.max_token_bytes + 1024
+        limit = MAX_TOKEN_BYTES + 1024
         content_length = request.headers.get("content-length")
         if content_length:
             try:

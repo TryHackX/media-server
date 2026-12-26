@@ -41,6 +41,8 @@ const notice = el("div", { className: "notice hidden", attrs: { role: "status" }
 const card = el("div", { className: "login-card" });
 let authState: AuthState | null = null;
 let captcha: CaptchaWidget | null = null;
+/** Sent before the server said what the form needs: it goes out once that is known. */
+let sending: "too early" | "once ready" | "at once" = "too early";
 
 /**
  * Where to land after signing in.
@@ -159,6 +161,10 @@ function render(mode: Mode): void {
     const original = submit.textContent;
     submit.textContent = registering ? t("Zakładanie…") : t("Sprawdzanie…");
     clearNotice();
+    if (sending !== "at once") {
+      sending = "once ready";
+      return;
+    }
     try {
       // Asynchronous for every provider: v3 runs here, proof of work may still be searching.
       const token = captcha ? await captcha.token(registering ? "register" : "login") : "";
@@ -411,14 +417,14 @@ void (async () => {
     return;
   }
   authState = state;
-  if (state !== null) redrawKeepingInput();
+  redrawKeepingInput();
   await consumeActivation();
   await consumeEmailChange();
 })();
 
 /**
  * Draw the form again with what the server said it needs, without taking away
- * what was typed while the answer was on its way.
+ * what was typed while the answer was on its way — and send it, if it was sent.
  */
 function redrawKeepingInput(): void {
   const typed = new Map<string, string>();
@@ -436,4 +442,7 @@ function redrawKeepingInput(): void {
   notice.className = kept;
   notice.textContent = keptText;
   notice.setAttribute("role", keptRole);
+  const early = sending === "once ready";
+  sending = "at once";
+  if (early) card.querySelector("form")?.requestSubmit();
 }

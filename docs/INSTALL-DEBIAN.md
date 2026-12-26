@@ -149,8 +149,9 @@ W tej kolejności; każdy krok można powtórzyć.
    `/opt/tryhackx-media-server/releases/…`, `.venv` z locka z sumami kontrolnymi, `media-server
    check`, migracje kontem `…_ddl`, przełączenie `current`. Z klona: także `npm ci` i build
    interfejsu w wydaniu, a po nim usunięcie z wydania `frontend/node_modules` i `frontend/vendor`
-   (potrzebne tylko do budowania; w każdym z trzech trzymanych wydań ważyłyby kilka GB). Bez
-   budowania (paczka wydania) folder `frontend/` w ogóle nie trafia do wydania.
+   (potrzebne tylko do budowania; w każdym z trzech trzymanych wydań ważyłyby kilka GB).
+   Przerobione paczki wizualizacji zostają w `/var/cache/tryhackx-media-server/build`, więc
+   następne budowanie trwa krócej. Bez budowania (paczka wydania) folder `frontend/` w ogóle nie trafia do wydania.
 6. **Usługa** — pięć jednostek z `deploy/systemd/` w `/etc/systemd/system/`, start
    `tryhackx-media-transfer` i czekanie na `health/ready` (to tu wychodzi folder, którego usługa
    nie może czytać).
@@ -189,17 +190,20 @@ sprawy:
 
 - **reguły serwera** — porty danej wersji, tak wąsko, jak ona pozwala (tabela wyżej);
 - **reguły, dzięki którym komputer zostaje osiągalny**, gdy to instalator włącza zaporę: serwer
-  publiczny zachowuje SSH (na porcie, na którym naprawdę działa), serwer domowy — całą sieć
+  publiczny zachowuje SSH (na każdym porcie, na którym działa: z konfiguracji, z nasłuchu i z bieżącego
+  połączenia), serwer domowy — całą sieć
   domową (`ufw allow from 192.168.1.0/24`: udziały plików, SSH i reszta działają jak przedtem),
   a do tego adres, z którego przyszła bieżąca sesja SSH, jeśli leży poza tą siecią.
 
 Zapora, która **była już włączona**, jest czyjąś decyzją: instalator dopisuje do niej wyłącznie
-reguły serwera. **Inna zapora** — `firewalld` albo własny zestaw reguł nftables (tabele z regułami
-albo z polityką `drop`) — zostaje zupełnie nietknięta: instalator nie instaluje wtedy `ufw`, nie
+reguły serwera. Reguła, którą właściciel dodał już sam (na przykład `ufw allow 80/tcp`), zostaje
+jego: instalator jej nie powtarza, nie zapisuje jako swojej i nie kasuje przy odinstalowaniu.
+**Inna zapora** — `firewalld` albo własny zestaw reguł nftables, który coś odrzuca na wejściu — zostaje zupełnie nietknięta: instalator nie instaluje wtedy `ufw`, nie
 dodaje reguł i nie pyta o zaporę, a plan wypisuje porty, które trzeba w niej otworzyć. `ufw` na
 takiej zaporze byłby drugim „odrzuć resztę”, przez który musi przejść każdy pakiet, i przestałyby
 odpowiadać usługi, które tamta zapora wpuszcza. Za zaporę nie uchodzą: domyślny
-`/etc/nftables.conf` Debiana (puste łańcuchy, polityka `accept`) i tabela `f2b-table` fail2bana. Reguły serwera mają komentarz `tryhackx-media`, reguły dostępu
+`/etc/nftables.conf` Debiana, blokady fail2bana ani łańcuchy Dockera i libvirt. Porty, które
+wystawiają kontenery Dockera, omijają `ufw`; plan o tym ostrzega. Reguły serwera mają komentarz `tryhackx-media`, reguły dostępu
 `tryhackx-media-reach`; ich lista trafia do zapisu stanu **w chwili dodania** (przerwany przebieg
 też o nich wie). Odinstalowanie usuwa reguły serwera, a reguły dostępu tylko razem z zaporą:
 gdy instalator ją włączył, domyślnie proponuje ją wyłączyć; zostawiona zostaje z regułami
@@ -295,11 +299,15 @@ Uruchomiony ponownie (albo z `--zmien`) instalator pokazuje stan instalacji i me
   w `config.local.toml` — reszta pliku zostaje co do znaku, a przed zapisem powstaje prywatna
   kopia `config.backup-<data>.local.toml` — potem restartuje usługę, zapisuje rodzaje i uruchamia
   indeksowanie w tle. Folder zdjęty z listy zostaje w katalogu **wyłączony**, nie skasowany.
+  Gdy usługa nie wstanie z nową listą, wraca poprzednia. Folder, którego konto `www-data` nie może
+  czytać, jest odrzucany przed zmianą, razem z gotowym poleceniem `chmod`.
   **To jedyne miejsce, w którym zmienia się foldery**: w panelu w przeglądarce są tylko do
   odczytu, celowo — skradziona sesja administratora nie może wystawić całego dysku.
 - **`dostep`** — inna wersja, domena, adres VPS, certyfikat. Zmienia konfigurację, zaporę
-  i strony Apache jako całość: gdy Apache odrzuci nową konfigurację, **wracają wszystkie trzy** —
-  pół nowego kształtu jest gorsze od starego.
+  i strony Apache jako całość: gdy Apache odrzuci nową konfigurację albo Let's Encrypt odmówi
+  certyfikatu, **wracają wszystkie trzy**, a zapora włączona w tym przebiegu znowu jest wyłączona.
+  Tak samo po zerwanym połączeniu SSH. Dodatkowe porty, zaufanie do sieci domowej i odmowa zapory
+  albo fail2ban zostają z poprzednich ustawień, a plan wypisuje reguły, które znikną.
 - **`admin`** — kolejne konto administratora; także wyjście awaryjne po zapomnianym haśle.
 - **`aktualizacja`** — z katalogu nowej paczki albo z klona po `git pull` (wtedy także Node.js
   i npm z Debiana, jeśli ich brak, i interfejs zbudowany od nowa w nowym wydaniu): najpierw
@@ -308,10 +316,17 @@ Uruchomiony ponownie (albo z `--zmien`) instalator pokazuje stan instalacji i me
   `0600`, pięć najnowszych), potem nowe wydanie (`release-debian.sh --migrate`, z automatycznym
   powrotem, gdy usługa nie odpowie), odświeżenie jednostek, a także stron Apache, plików fail2ban
   i haka odnawiania — każdego tylko wtedy, gdy nowa wersja zapisałaby go inaczej, z `configtest`
-  i powrotem przy odmowie; pliki zmienione ręcznie (bez znacznika instalatora) zostają. W wersji P
+  i powrotem przy odmowie. Plik poprawiony ręcznie zostaje, a nowa wersja leży obok niego
+  z końcówką `.new`. Własne adresy dla fail2ban najlepiej wpisać w pliku, którego instalator nie
+  zna: `/etc/fail2ban/jail.d/tryhackx-media.local`. W wersji P
   paczka dla VPS-a powstaje od nowa i instalator mówi, czy to, co działa na VPS-ie, się zmieniło.
+  Paczka starsza niż działający serwer jest odrzucana; do poprzedniego wydania wraca `--rollback`.
 - **`migracje`** — kopia bazy jak wyżej, potem same migracje na bieżącym wydaniu.
 - **`vps`** — paczka dla VPS od nowa i wysłanie jej.
+
+Odłączony dysk z jedną biblioteką niczego tu nie zatrzymuje: folder zostaje na liście, instalator
+o nim przypomina, a `--status` pisze przy nim „niedostępny”. Zatrzymuje dopiero folder, który jest,
+ale którego usługa nie może czytać.
 
 Instalację zrobioną ręcznie (bez `installer.json`) instalator rozpoznaje po
 `/etc/tryhackx-media-server/config.local.toml`, a sposób dostępu odczytuje z niej. Niczego nie
@@ -323,7 +338,8 @@ Usuwa to, co instalator założył: jednostki systemd, własne strony Apache (st
 wyłączył, wracają), swoje reguły zapory, filtr i jail fail2ban oraz katalog programu
 `/opt/tryhackx-media-server`. Osobno pyta o:
 
-- **dane serwera** (`/var/lib/…`, `/var/log/…`, kopie w `/var/backups/…`),
+- **dane serwera** (`/var/lib/…`, `/var/log/…`, kopie w `/var/backups/…`); pamięć budowania
+  strony w `/var/cache/tryhackx-media-server` znika zawsze,
 - **konfigurację z kluczami** (`/etc/tryhackx-media-server` — także certyfikat domu),
 - **bazę** — tylko po wpisaniu jej nazwy.
 
@@ -360,10 +376,13 @@ czegokolwiek.
 - **Przerwana instalacja** (brak sieci przy `apt` albo `pip`, odmowa Let's Encrypt): uruchom
   instalator ponownie. Rozpoznaje niedokończoną instalację po zapisie stanu i ją kończy —
   konfiguracja z hasłem bazy zostaje ta sama, konto administratora nie jest zakładane drugi raz.
+  Tak samo zaczyna się wtedy każde `--zmien`: najpierw dokończenie, bo bez niego nie ruszyłyby
+  zadania nocne ani pierwsze indeksowanie.
 - **„Usługa nie odpowiada na porcie 8765”** — prawie zawsze folder, którego `www-data` nie może
   czytać. `curl http://127.0.0.1:8765/health/ready` wypisze, który.
 - **Let's Encrypt odmówił** — rekord DNS nie wskazuje jeszcze na ten serwer albo port 80 nie
-  dochodzi. Instalator proponuje certyfikat tymczasowy; po poprawce: `--zmien dostep`.
+  dochodzi. Instalator proponuje certyfikat tymczasowy; po poprawce: `--zmien dostep`. Kto go nie
+  przyjął, uruchamia po poprawce instalator jeszcze raz.
 - **„Apache odrzucił nową konfigurację”** — pliki wróciły do poprzedniej postaci; komunikat
   cytuje `apache2ctl configtest`.
 - **Port 80 albo 443 zajęty przez inny program** (nginx, inny serwer WWW) — instalator mówi
@@ -425,6 +444,7 @@ pierwszym przebiegiem, a nie „kiedyś".
 | `/etc/tryhackx-media-server/config.local.toml` | prywatna konfiguracja, `root:www-data`, tryb `0640` |
 | `/var/lib/tryhackx-media-server` | cache miniatur i napisów, cache Filmwebu, dziennik statystyk |
 | `/var/log/tryhackx-media-server` | `media-server.jsonl` i spool poczty |
+| `/var/cache/tryhackx-media-server` | przerobione paczki wizualizacji do następnego budowania z klona; można skasować |
 | `/srv/media/...` | biblioteki, montowane **tylko do odczytu** |
 
 **Biblioteki nie mogą leżeć w `/home` ani w `/root`.** Jednostka ma
@@ -433,7 +453,8 @@ jest mylący: `systemctl status` pokazuje „active (running)", a `/health/ready
 oddaje **503** z `{"unavailable_roots":["movies","music"]}` — i skrypt wydania
 słusznie cofa każde kolejne wydanie, bo smoke test nigdy nie przechodzi.
 Sprawdzone na żywo: `sudo -u www-data ls` widzi katalog w `/home`, a ten sam
-`ls` w namespace jednostki dostaje „Permission denied".
+`ls` w namespace jednostki dostaje „Permission denied". Dowiązanie z `/srv/media` do `/home`
+nic tu nie daje i instalator je odrzuca; działa dopiero montowanie (`mount --bind`).
 
 Wewnątrz każdego wydania `runtime/` i `logs/` są **dowiązaniami** do dwóch
 ostatnich katalogów. Nie jest to ozdoba: `media_server.config.PROJECT_ROOT`
@@ -815,7 +836,8 @@ zatrzymuje się i niczego nie zmienia), potem idą migracje —
 i dopiero wtedy `current` przełącza się jednym `rename()`, usługa restartuje,
 a skrypt czeka na `health/ready`. Gdy nowe wydanie nie odpowie w zadanym czasie
 (`--timeout`, domyślnie 60 s), skrypt **sam wraca na poprzednie**, restartuje je
-i kończy się błędem. Odrzucony katalog zostaje do wglądu.
+i kończy się błędem. Odrzucony katalog zostaje do wglądu do następnego udanego wydania.
+Brak folderu, którego w tej chwili w ogóle nie ma (odłączony dysk), nie jest błędem wydania.
 
 Na dysku zostaje tyle wydań, ile mówi `--keep` (domyślnie 3, minimum 2):
 aktywne, poprzednie i jedno zapasowe. `current` i `previous` liczą się do tej

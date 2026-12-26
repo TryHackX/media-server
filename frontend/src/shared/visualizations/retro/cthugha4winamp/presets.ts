@@ -1,4 +1,4 @@
-import type { RetroScene } from "../types";
+import type { ScenePreset } from "../types";
 import type { C4wSettings } from "./scene";
 
 /**
@@ -6,11 +6,11 @@ import type { C4wSettings } from "./scene";
  * translation always on, and in its four-way display. The names are the plug-in's own terms, so
  * the list keeps them as they are.
  */
-function c4w(id: string, name: string, settings: C4wSettings): { id: string; name: string; translate: boolean; create(): Promise<RetroScene> } {
-  return { id, name, translate: false, create: async () => (await import("./scene")).createCthugha4Winamp(settings) };
+function c4w(id: string, name: string, settings: C4wSettings): ScenePreset {
+  return { id, name, translate: false, load: () => import("./scene").then(({ createCthugha4Winamp }) => () => createCthugha4Winamp(settings)) };
 }
 
-export const C4W_PRESETS: readonly { id: string; name: string; translate: boolean; create(): Promise<RetroScene> }[] = [
+export const C4W_PRESETS: readonly ScenePreset[] = [
   c4w("c4w-auto", "Cthugha-4-Winamp", { wave: "any" }),
   c4w("c4w-scope", "Cthugha-4-Winamp · Scope", { wave: "scope" }),
   c4w("c4w-analyzer", "Cthugha-4-Winamp · Analyzer", { wave: "analyzer" }),

@@ -1,6 +1,9 @@
+import { el } from "../dom";
 import { t } from "../i18n";
-import { favoriteEntries, onFavoritesChange } from "./favorites";
-import { presetDeck } from "./milkdrop";
+import { PresetChoice } from "./choice";
+import { favoriteEntries, favoritesUnread, loadFavorites, onFavoritesChange } from "./favorites";
+import { Unavailable } from "./fetching";
+import { FadingStage, startedLayer, type StartedLayer } from "./stage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup, VisualizerPlugin } from "./types";
 
 /**
@@ -10,14 +13,12 @@ import type { ExternalOptions, ExternalVisualizer, PresetGroup, VisualizerPlugin
  * panel would — its own factory, its own renderer — on that preset, remembering nothing of it as
  * the visualizer's choice (ExternalOptions.preset and persist). The next favourite of the same
  * visualizer is that visualizer's own change (MilkDrop blends, AVS fades); one of another
- * visualizer loads above the one on screen, unseen, and fades in once it has drawn. A favourite
- * the visualizer no longer has (a pack taken away), or a visualizer that will not start, is
- * passed over for this visit.
+ * visualizer loads above the one on screen, unseen, and fades in once it has drawn (stage.ts). A
+ * favourite the visualizer no longer has (a pack taken away) is out of the list.
  */
 
-const AUTO = "auto";
 const AUTO_SECONDS = 30;
-/** The fade between two visualizers (panels.css, .favorites-stage__layer). */
+/** The fade between two visualizers. */
 const FADE_MS = 1000;
 /** Between the visualizer and the preset in an entry's id; neither may hold a control character. */
 const SEPARATOR = "\u001f";
@@ -30,31 +31,14 @@ interface Entry {
   label: string;
 }
 
-/** One visualizer playing favourites of its own. */
-interface Engine {
+/** A visualizer playing favourites of its own. The layer's id is the entry on screen, `wanted` the one it was last asked for. */
+interface Layer extends StartedLayer<ExternalVisualizer> {
   plugin: VisualizerPlugin;
-  layer: HTMLDivElement;
-  renderer: ExternalVisualizer | null;
-  /** The entry it was opened for, or last asked to play. */
-  entry: string;
-  /** It has drawn a frame since it was ready (a fade may start). */
-  drawn: boolean;
-  fadeAt: number;
+  wanted: Entry;
 }
 
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-}
+/** The visualizer inside lost the graphics card. */
+class CardLost extends Error {}
 
 export function entryId(visualizer: string, preset: string): string {
   return visualizer + SEPARATOR + preset;
@@ -62,162 +46,133 @@ export function entryId(visualizer: string, preset: string): string {
 
 export async function createFavorites(analyser: AnalyserNode, options: ExternalOptions = {}): Promise<ExternalVisualizer> {
   const sources = (options.sources ?? []).filter((plugin) => plugin.external);
-  const stage = document.createElement("div");
-  stage.className = "visualizer-panel__canvas visualizer-panel__canvas--webgl favorites-stage";
-  const empty = document.createElement("p");
-  empty.className = "favorites-stage__empty";
-  empty.textContent = t("Brak ulubionych presetów. Dodaj je gwiazdką w dowolnej wizualizacji — tutaj zagrają wszystkie po kolei.");
-  stage.append(empty);
-
-  /** Visualizers that would not start, and favourites they no longer have: passed over. */
-  const unavailable = new Set<string>();
   let entries: Entry[] = [];
   let byId = new Map<string, Entry>();
-  let deal = presetDeck([]);
   let stale = true;
   const refresh = (): void => {
     if (!stale) return;
     stale = false;
-    entries = sources.flatMap((plugin) => unavailable.has(plugin.id) ? [] : favoriteEntries(plugin.id)
-      .map((favorite) => ({
-        id: entryId(plugin.id, favorite.id), visualizer: plugin.id, preset: favorite.id,
-        label: favorite.label || favorite.id
-      }))
-      .filter((entry) => !unavailable.has(entry.id)));
+    entries = sources.flatMap((plugin) => favoriteEntries(plugin.id).map((favorite) => ({
+      id: entryId(plugin.id, favorite.id), visualizer: plugin.id, preset: favorite.id, label: favorite.label || favorite.id
+    })));
     byId = new Map(entries.map((entry) => [entry.id, entry]));
-    deal = presetDeck(entries.map((entry) => entry.id));
-    empty.hidden = entries.length > 0;
+  };
+  const members = (): readonly string[] => {
+    refresh();
+    return entries.map((entry) => entry.id);
   };
 
-  let chosen = read(STORAGE_KEY) ?? AUTO;
-  let shown = "";
-  let active: Engine | null = null;
-  let coming: Engine | null = null;
-  let switchAt = 0;
+  let listener: (() => void) | null = null;
   let width = 0;
   let height = 0;
   let announced = "";
   let destroyed = false;
-  let listener: (() => void) | null = null;
+  const choice = new PresetChoice({
+    visualizer: "favorites", key: STORAGE_KEY, options, seconds: AUTO_SECONDS, members, doubtful: true, changed: () => listener?.()
+  });
+  const stage = new FadingStage<Layer>("favorites-stage", FADE_MS, (id, error) => {
+    console.warn("Ulubione: favourite unavailable", id, error);
+    if (error instanceof CardLost) choice.gone([id]);
+    else if (error instanceof Unavailable) {
+      // The visualizer itself did not start: its other favourites would not either.
+      for (const entry of entries) if (entry.visualizer === byId.get(id)?.visualizer) choice.miss(entry.id);
+    } else choice.fail(id);
+  });
+
+  const emptyText = el("p");
+  const retry = el("button", { className: "button button--secondary", attrs: { type: "button" } }, t("Spróbuj ponownie"));
+  retry.addEventListener("click", () => void loadFavorites());
+  const empty = el("div", { className: "visualizer-panel__notice" }, emptyText, retry);
+  stage.element.append(empty);
+  const followList = (): void => {
+    const unread = favoritesUnread();
+    empty.classList.toggle("hidden", choice.list().length > 0);
+    retry.classList.toggle("hidden", !unread);
+    emptyText.textContent = unread
+      ? t("Nie udało się wczytać ulubionych.")
+      : t("Brak ulubionych presetów. Dodaj je gwiazdką w dowolnej wizualizacji, a tutaj zagrają po kolei.");
+  };
+  followList();
   const unsubscribe = onFavoritesChange(() => {
     stale = true;
+    followList();
     listener?.();
   });
 
-  const draw = (): Entry | undefined => {
-    refresh();
-    for (let attempt = 0; attempt < entries.length * 2; attempt += 1) {
-      const entry = byId.get(deal());
-      if (entry && entry.id !== shown) return entry;
-    }
-    return entries[0];
+  /** The visualizer gave up the favourite it was asked for: it failed there, or could not be fetched. */
+  const refused = ({ wanted }: Layer, renderer: ExternalVisualizer): boolean => {
+    if (renderer.chosen() === wanted.preset) return false;
+    if (renderer.presets().includes(wanted.preset)) choice.miss(wanted.id);
+    else choice.fail(wanted.id);
+    return true;
   };
 
-  const drop = (engine: Engine): void => {
-    try {
-      engine.renderer?.destroy();
-    } catch (error) {
-      console.warn("Ulubione: closing a visualizer failed", engine.plugin.id, error);
-    }
-    engine.layer.remove();
+  /** A change inside the visualizer on screen that nobody waits for any more. */
+  const callOff = (): void => {
+    const playing = stage.shown;
+    if (!playing?.made || playing.wanted.id === playing.id || choice.wants(playing.wanted.id)) return;
+    playing.wanted = byId.get(playing.id) ?? playing.wanted;
+    playing.made.choose(playing.wanted.preset);
   };
 
-  /** Passed over for this visit: a favourite that will not play, or a whole visualizer. */
-  const passOver = (key: string): void => {
-    unavailable.add(key);
-    stale = true;
-    if (chosen === key || chosen.startsWith(key + SEPARATOR)) chosen = AUTO;
-    switchAt = 0;
-    listener?.();
-  };
-
-  const settle = (engine: Engine, now: number): void => {
-    engine.layer.classList.add("is-visible");
-    if (active && active !== engine) drop(active);
-    active = engine;
-    coming = null;
-    shown = engine.entry;
-    switchAt = now + AUTO_SECONDS * 1000;
-  };
-
-  /** Play one favourite: the visualizer on screen changes preset, any other one is opened. */
-  const play = (entry: Entry, now: number): void => {
-    if (destroyed) return;
-    if (!coming && active?.renderer && active.plugin.id === entry.visualizer) {
-      active.renderer.choose(entry.preset);
-      active.entry = entry.id;
-      shown = entry.id;
-      switchAt = now + AUTO_SECONDS * 1000;
-      listener?.();
-      return;
-    }
-    if (coming) {
-      // A change cut short: what already fades in stays, what is still loading goes.
-      if (coming.fadeAt) settle(coming, now);
-      else drop(coming);
-      coming = null;
-    }
-    const plugin = sources.find((candidate) => candidate.id === entry.visualizer);
-    if (!plugin?.external) {
-      passOver(entry.visualizer);
-      return;
-    }
-    const layer = document.createElement("div");
-    layer.className = "favorites-stage__layer";
-    stage.append(layer);
-    const engine: Engine = { plugin, layer, renderer: null, entry: entry.id, drawn: false, fadeAt: 0 };
-    coming = engine;
-    plugin.external(analyser, {
-      preset: entry.preset, persist: false, autoFilter: null, ...(options.playback ? { playback: options.playback } : {})
-    }).then((renderer) => {
-      if (coming !== engine || destroyed) {
-        renderer.destroy();
+  const start = (id: string): void => {
+    const entry = byId.get(id)!;
+    const playing = stage.shown;
+    if (playing?.made && playing.plugin.id === entry.visualizer) {
+      if (!playing.made.presets().includes(entry.preset)) {
+        choice.fail(id);
         return;
       }
-      // Opened on its own choice instead: it does not have this favourite any more.
+      playing.wanted = entry;
+      playing.made.choose(entry.preset);
+      return;
+    }
+    const plugin = sources.find((candidate) => candidate.id === entry.visualizer)!;
+    const element = el("div");
+    const opened = plugin.external!(analyser, {
+      preset: entry.preset, persist: false, autoFilter: null, ...(options.playback ? { playback: options.playback } : {})
+    }).catch((error: unknown) => {
+      throw new Unavailable(String(error));
+    }).then((renderer) => {
       if (renderer.chosen() !== entry.preset) {
         renderer.destroy();
-        layer.remove();
-        coming = null;
-        passOver(entry.id);
-        return;
+        throw new Error("The visualizer does not have this favourite");
       }
-      engine.renderer = renderer;
-      layer.append(renderer.canvas);
-      // A favourite that failed in there falls back to that visualizer's own Auto: move on.
+      element.append(renderer.canvas);
       renderer.setListener(() => {
-        if (engine.renderer && engine.renderer.chosen() === AUTO) passOver(engine.entry);
-        else listener?.();
+        if (!refused(layer, renderer)) listener?.();
       });
       if (width) renderer.resize(width, height);
       if (announced) renderer.announce(announced);
-      if (!active) settle(engine, performance.now());
-    }, (error: unknown) => {
-      console.warn("Ulubione: visualizer unavailable", plugin.id, error);
-      if (coming !== engine) return;
-      layer.remove();
-      coming = null;
-      passOver(plugin.id);
+      return renderer;
     });
+    const layer: Layer = Object.assign(startedLayer(id, element, opened, {
+      paint(renderer: ExternalVisualizer, time: number): boolean {
+        renderer.render(time);
+        if (renderer.lost?.()) throw new CardLost(plugin.id);
+        if (renderer.current() !== layer.wanted.preset) return false;
+        layer.id = layer.wanted.id;
+        return true;
+      },
+      close: (renderer: ExternalVisualizer) => renderer.destroy()
+    }), { plugin, wanted: entry });
+    stage.enter(layer);
   };
 
   return {
-    canvas: stage,
-    presets: () => {
-      refresh();
-      return entries.map((entry) => entry.id);
-    },
+    canvas: stage.element,
+    presets: () => choice.list(),
     presetGroups: (): readonly PresetGroup[] => {
-      refresh();
+      const offered = new Set(choice.list());
       return sources
         .map((plugin) => ({
           label: plugin.label,
-          presets: entries.filter((entry) => entry.visualizer === plugin.id).map((entry) => ({ id: entry.id, label: entry.label }))
+          presets: entries.filter((entry) => entry.visualizer === plugin.id && offered.has(entry.id)).map(({ id, label }) => ({ id, label }))
         }))
         .filter((group) => group.presets.length > 0);
     },
-    chosen: () => chosen,
-    current: () => shown,
+    chosen: () => choice.chosen,
+    current: () => choice.current,
     setListener(next: (() => void) | null): void {
       listener = next;
     },
@@ -226,76 +181,35 @@ export async function createFavorites(analyser: AnalyserNode, options: ExternalO
       const entry = byId.get(id);
       return entry ? { visualizer: entry.visualizer, preset: entry.preset, label: entry.label } : null;
     },
-    choose(id: string): void {
-      refresh();
-      chosen = id === AUTO || byId.has(id) ? id : AUTO;
-      write(STORAGE_KEY, chosen);
-      if (chosen === AUTO) switchAt = 0;
-      else if (width && chosen !== shown && chosen !== coming?.entry) play(byId.get(chosen)!, performance.now());
-    },
-    next(): void {
-      refresh();
-      if (chosen === AUTO) {
-        switchAt = 0;
-        return;
-      }
-      const following = entries[(entries.findIndex((entry) => entry.id === chosen) + 1) % Math.max(1, entries.length)];
-      if (!following) return;
-      chosen = following.id;
-      write(STORAGE_KEY, chosen);
-      if (width) play(following, performance.now());
-      listener?.();
-    },
+    choose: (id) => choice.choose(id),
+    next: () => choice.next(),
     announce(text: string): void {
       announced = text;
-      active?.renderer?.announce(text);
-      coming?.renderer?.announce(text);
+      for (const { made } of stage.layers) made?.announce(text);
     },
     render(time: number): void {
       if (destroyed || !width) return;
-      refresh();
-      if (chosen !== AUTO && !byId.has(chosen)) chosen = AUTO;
-      if (!entries.length) return;
-      if (!active && !coming) {
-        const first = chosen !== AUTO ? byId.get(chosen) : draw();
-        if (first) play(first, time);
-      } else if (!coming && (chosen === AUTO ? time >= switchAt : chosen !== shown && Boolean(byId.get(chosen)))) {
-        const next = chosen === AUTO ? draw() : byId.get(chosen);
-        if (next && next.id !== shown) play(next, time);
-        else switchAt = time + AUTO_SECONDS * 1000;
+      if (choice.list().length) {
+        callOff();
+        stage.play(choice, time, start);
+        return;
       }
-      const incoming = coming as Engine | null;
-      if (incoming?.renderer && active !== incoming) {
-        if (!incoming.fadeAt && incoming.drawn) {
-          incoming.fadeAt = time;
-          incoming.layer.classList.add("is-visible");
-          shown = incoming.entry;
-          listener?.();
-        } else if (incoming.fadeAt && time - incoming.fadeAt >= FADE_MS) {
-          settle(incoming, time);
-        }
-      }
-      const current = active as Engine | null;
-      if (current?.renderer) current.renderer.render(time);
-      const next = coming as Engine | null;
-      if (next?.renderer && next !== current) {
-        next.renderer.render(time);
-        next.drawn = true;
-      }
+      if (!stage.layers.length) return;
+      stage.clear();
+      choice.reset();
     },
     resize(nextWidth: number, nextHeight: number): void {
       width = nextWidth;
       height = nextHeight;
-      for (const engine of [active, coming]) engine?.renderer?.resize(width, height);
+      for (const { made } of stage.layers) made?.resize(width, height);
     },
     destroy(): void {
       destroyed = true;
       listener = null;
       unsubscribe();
-      for (const engine of [active, coming]) if (engine) drop(engine);
-      active = null;
-      coming = null;
-      stage.remove();
+      choice.dispose();
+      stage.clear();
+      stage.element.remove();
     }
   };
 }

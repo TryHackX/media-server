@@ -8,12 +8,18 @@ export function cycleRepeat(mode: RepeatMode): RepeatMode {
   return "off";
 }
 
-export function cycleShuffle(mode: ShuffleMode): ShuffleMode {
-  if (mode === "off") return "current";
-  if (mode === "current") return "all";
-  if (mode === "all") return "folders";
-  if (mode === "folders") return "mixed";
-  return "off";
+/**
+ * The shuffles that mean something for what is being played. A playlist has no
+ * albums and is not the library; a queue made by hand is only what it holds.
+ */
+export function shuffleChoices(kind: "directory" | "collection" | null): readonly ShuffleMode[] {
+  if (kind === "directory") return ["off", "current", "mixed", "folders", "all"];
+  return kind === "collection" ? ["off", "current", "mixed"] : ["off", "current"];
+}
+
+/** The listener's choice as it applies to what is being played. */
+export function shuffleFor(kind: "directory" | "collection" | null, chosen: ShuffleMode): ShuffleMode {
+  return shuffleChoices(kind).includes(chosen) ? chosen : "current";
 }
 
 /** The next position in order: the track itself on repeat, a wrap on "all", -1 at the end. */
@@ -58,36 +64,6 @@ export function nextUnplayedIndex(
   if (fresh.length > 0) return { index: pick(fresh), restart: false };
   if (options.automatic && options.repeat !== "all") return { index: -1, restart: false };
   return positions.length > 0 ? { index: pick(positions), restart: true } : { index: current, restart: true };
-}
-
-/**
- * Page through an ordered listing until one track turns up.
- *
- * A playlist page holds a hundred rows, and the page on screen holds however
- * many were scrolled into view; the track that is playing can be anywhere after
- * them. Turning shuffle off used to look for it among the rows already loaded
- * only, miss it on a long list, and start the list over from its first row — a
- * different song, mid-listen. The search is bounded: a track further down than
- * `maxPages` pages is not worth a burst of requests, and the caller keeps it
- * playing at the head of the queue instead.
- */
-export async function findInPages<T extends { id: number }>(
-  id: number,
-  firstPage: number,
-  maxPages: number,
-  fetchPage: (page: number) => Promise<{ items: T[]; has_more: boolean }>
-): Promise<{ items: T[]; found: boolean; nextPage: number; hasMore: boolean }> {
-  const items: T[] = [];
-  let page = firstPage;
-  let hasMore = true;
-  for (let fetched = 0; fetched < maxPages && hasMore; fetched += 1) {
-    const data = await fetchPage(page);
-    page += 1;
-    hasMore = data.has_more;
-    items.push(...data.items);
-    if (data.items.some((item) => item.id === id)) return { items, found: true, nextPage: page, hasMore };
-  }
-  return { items, found: false, nextPage: page, hasMore };
 }
 
 /** Where a restored track picks up, and whether it was playing and already counted. */
@@ -181,19 +157,47 @@ export type QueueSourceKind = "smart" | "playlist" | "search" | "folder" | "libr
  * guessed to be the whole library.
  */
 export function queueSourceView(
-  source: { kind: "directory" | "collection"; id: number; query: string; label?: string; smart?: boolean } | null
+  source: { kind: "directory" | "collection"; id: number; query: string; label?: string; smart?: boolean; filters?: object; shuffleMode?: ShuffleMode } | null
 ): { kind: QueueSourceKind; name: string; path: string } | null {
   if (!source) return null;
+  if (source.kind === "directory" && source.shuffleMode === "all") return { kind: "library", name: "", path: "music/" };
   const name = (source.label ?? "").trim();
   if (source.kind === "collection") {
     return { kind: source.smart ? "smart" : "playlist", name, path: `music/?collection=${source.id}` };
   }
   const query = source.query.trim();
+  const narrowed = Object.entries(source.filters ?? {})
+    .map(([filter, value]) => `&${filter}=${encodeURIComponent(String(value))}`)
+    .join("");
   if (query) {
-    return { kind: "search", name: name || query, path: `music/?directory=${source.id}&q=${encodeURIComponent(query)}` };
+    return { kind: "search", name: name || query, path: `music/?directory=${source.id}&q=${encodeURIComponent(query)}${narrowed}` };
   }
-  if (name || source.label === undefined) return { kind: "folder", name, path: `music/?directory=${source.id}` };
+  if (name || narrowed || source.label === undefined) return { kind: "folder", name, path: `music/?directory=${source.id}${narrowed}` };
   return { kind: "library", name: "", path: "music/" };
+}
+
+interface Listing {
+  kind: string;
+  id: number;
+  query: string;
+  sort?: string;
+  collectionSort?: string;
+  shuffleMode: ShuffleMode;
+  shuffleSeed: string;
+  filters?: object;
+}
+
+/** Whether two sources are one listing in one order; a shuffle of it is the same shuffle until a new one is asked for. */
+export function sameListing(left: Listing | null, right: Listing): boolean {
+  const key = (source: Listing): string => JSON.stringify([
+    source.kind,
+    source.id,
+    source.query,
+    source.kind === "collection" ? source.collectionSort ?? "position" : source.sort ?? "path_asc",
+    source.shuffleMode === "off" && source.collectionSort === "random" ? source.shuffleSeed : source.shuffleMode,
+    Object.entries(source.filters ?? {}).sort()
+  ]);
+  return left !== null && key(left) === key(right);
 }
 
 /**

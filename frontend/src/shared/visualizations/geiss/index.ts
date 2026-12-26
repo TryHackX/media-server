@@ -3,6 +3,9 @@ import "./stage.css";
 import { t } from "../../i18n";
 import { decimate, rateFactor, scaledFftSize } from "../audio-rate";
 import { pcmTopByte, winampSpectrum } from "../avs/winamp-visdata";
+import { AUTO } from "../choice";
+import { amongFavorites, presetDeck } from "../random-next";
+import { readStored, writeStored } from "../storage";
 import type { ExternalOptions, ExternalVisualizer, PresetGroup, PresetPool } from "../types";
 import { PictureBudget } from "./budget";
 import { GEISS_MAPS, geissMap, geissMapId, mapRatings } from "./maps";
@@ -25,8 +28,8 @@ import { rasteriseTitle } from "./title-font";
  *
  * Presets are the 25 maps. "Auto" is Geiss's own choice: maps picked by its stars, the next one
  * built while the current one plays and put in on a beat. A pinned map keeps coming back with new
- * parameters, waveform and effects, as if every other map had no stars; favourites are the only
- * maps "Auto" picks. The colour depth is the panel's pack choice, named "Głębia koloru" here
+ * parameters, waveform and effects, as if every other map had no stars; with favourites, "Auto"
+ * picks among those, saved presets too. The colour depth is the panel's pack choice, named "Głębia koloru" here
  * (poolsLabel): 32 bits as Geiss 4.30 starts, 16 bits, or the 8-bit palette of the earlier
  * versions. The track title pops up and melts into the picture, as in Winamp. Winamp's sound
  * bytes are the AVS port's (avs/winamp-visdata.ts): the top byte of each 16-bit sample and
@@ -41,7 +44,6 @@ import { rasteriseTitle } from "./title-font";
  * Titles and messages are drawn as GDI drew them (title-font.ts).
  */
 
-const AUTO = "auto";
 const STORAGE_KEY = "media-visualizer-preset:geiss-classic";
 /** The colour depth, kept where MilkDrop keeps its pack. */
 const DEPTH_KEY = "media-visualizer-pack:geiss-classic";
@@ -65,20 +67,6 @@ const MAX_PIXELS_TOUCH = 800 * 450;
 const MIN_PIXELS = 400 * 300;
 /** The analysers' samples per channel; Winamp's 576 are the newest of them. */
 const TAP_SAMPLES = 1024;
-
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch { /* pamięć przeglądarki może być niedostępna */ }
-}
 
 /** The browser's storage, where it can be had (a private window may refuse it). */
 function storage(): Storage | null {
@@ -196,14 +184,25 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
   const allIds = (): string[] => [...ids, ...[...saved.keys()].map(presetId)];
   const mapName = presetMapName;
   const persist = options.persist !== false;
-  const stored = (options.preset !== undefined && listed(options.preset) ? options.preset : null) ?? read(STORAGE_KEY);
+  const stored = (options.preset !== undefined && listed(options.preset) ? options.preset : null) ?? readStored(STORAGE_KEY);
   let chosen = stored !== null && (stored === AUTO || listed(stored)) ? stored : AUTO;
-  let autoFilter: Set<string> | null = options.autoFilter?.length ? new Set(options.autoFilter) : null;
+  /** The favourites Auto deals from, maps and saved presets alike, when there are enough of them. */
+  let favourites: ReadonlySet<string> | null = null;
+  let deal: (() => string) | null = null;
+  const setFavourites = (ids: readonly string[] | null | undefined): void => {
+    const among = amongFavorites(allIds(), ids);
+    favourites = among && new Set(among);
+    deal = among && presetDeck(among);
+  };
+  setFavourites(options.autoFilter);
+  /** The saved preset Auto dealt, while it is on screen, and how many maps had come in by then. */
+  let dealt: string | null = null;
+  let applied = 0;
   /** The map a pinned map or preset keeps Auto's stars on (a preset is held by the lock anyway). */
   const pinnedMode = (): number | null => (chosen === AUTO ? null : geissMap(chosen)?.mode ?? savedPreset(chosen)?.mode ?? null);
-  const ratings = (): number[] => mapRatings(DEFAULT_MODE_RATINGS, pinnedMode(), chosen === AUTO ? autoFilter : null);
+  const ratings = (): number[] => mapRatings(DEFAULT_MODE_RATINGS, pinnedMode(), chosen === AUTO ? favourites : null);
   // The depth chosen before, also where nothing is remembered ("Ulubione" shows it as it is set).
-  let depth = DEPTHS.find((entry) => entry.id === read(DEPTH_KEY)) ?? DEPTHS[0]!;
+  let depth = DEPTHS.find((entry) => entry.id === readStored(DEPTH_KEY)) ?? DEPTHS[0]!;
 
   let sim: GeissSim | null = null;
   let image: ImageData | null = null;
@@ -256,14 +255,15 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
 
   const build = (): void => {
     const previous = sim;
-    // A pinned preset is loaded at the new size or depth as `[##` would load it there.
-    const preset = savedPreset(chosen);
+    // A preset on screen is loaded at the new size or depth as `[##` would load it there.
+    const preset = savedPreset(dealt ?? chosen);
     const next = new GeissSim(wanted.width, wanted.height, (Math.random() * 0x7fffffff) | 0, {
       titles: rasteriseTitle, ratings: ratings(), depth: depth.depth, ...(previous ? { from: previous } : {}), ...(preset ? { preset } : {})
     });
-    if (preset) next.locked = true;
+    if (preset && !dealt) next.locked = true;
     next.syncColorToSound = syncColour;
     if (!previous && title) next.announce(title);
+    if (previous) applied = next.mapsApplied;
     sim = next;
     budget.restart();
     canvas.width = next.width;
@@ -281,7 +281,22 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
   };
 
   const remember = (): void => {
-    if (persist) write(STORAGE_KEY, chosen);
+    if (persist) writeStored(STORAGE_KEY, chosen);
+  };
+
+  /** What is on screen: a saved preset, pinned or dealt by Auto, else the map. */
+  const current = (): string => (savedPreset(chosen) ? chosen : dealt ?? (sim ? geissMapId(sim.mode) : chosen === AUTO ? "" : chosen));
+
+  /**
+   * A map has come in. Geiss picks among maps only, so with saved presets among the favourites
+   * Auto deals here: a preset's turn, and it is loaded in place of the map, which has not drawn yet.
+   */
+  const takeTurn = (playing: GeissSim): void => {
+    if (playing.mapsApplied === applied) return;
+    const id = chosen === AUTO ? deal?.() : undefined;
+    const preset = id === undefined ? undefined : savedPreset(id);
+    dealt = preset && playing.loadPreset(preset) ? id! : null;
+    applied = playing.mapsApplied;
   };
 
   /**
@@ -290,6 +305,7 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
    */
   const show = (id: string): void => {
     if (!sim) return;
+    dealt = null;
     sim.setRatings(ratings());
     sim.locked = false;
     const preset = savedPreset(id);
@@ -329,6 +345,7 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
       const next = new Map(saved);
       next.delete(slot);
       if (!writePresets(storage(), next)) return;
+      if (dealt === presetId(slot)) dealt = null;
       // The preset on screen goes from the list; its map stays, pinned, as it is.
       if (chosen === presetId(slot)) {
         chosen = sim && sim.mode >= 1 ? geissMapId(sim.mode) : AUTO;
@@ -383,6 +400,7 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
     if (event.key !== null && event.key !== PRESETS_KEY) return;
     saved = readPresets(storage());
     revision += 1;
+    if (dealt && !savedPreset(dealt)) dealt = null;
     if (savedPreset(chosen) === undefined && presetSlot(chosen) !== null) {
       chosen = sim && sim.mode >= 1 ? geissMapId(sim.mode) : AUTO;
       if (sim) sim.locked = false;
@@ -403,34 +421,39 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
       const next = DEPTHS.find((entry) => entry.id === id);
       if (!next || next === depth) return;
       depth = next;
-      if (persist) write(DEPTH_KEY, depth.id);
+      if (persist) writeStored(DEPTH_KEY, depth.id);
       // Another depth is another video mode: the picture goes on in it from the next frame.
       if (sim) rebuildAt = performance.now();
       listener?.();
     },
     poolsLabel: () => t("Głębia koloru"),
     chosen: () => chosen,
-    // A pinned preset is what is on screen (the lock keeps it); otherwise the map.
-    current: () => (savedPreset(chosen) ? chosen : sim ? geissMapId(sim.mode) : chosen === AUTO ? "" : chosen),
+    current,
     setListener(next: (() => void) | null): void {
       listener = next;
     },
-    setAutoFilter(favourites: readonly string[] | null): void {
-      const filter = favourites ? new Set(favourites.filter((id) => geissMap(id))) : null;
-      const next = filter && filter.size ? filter : null;
+    setAutoFilter(ids: readonly string[] | null): void {
+      const before = favourites;
+      setFavourites(ids);
+      if (chosen !== AUTO || !sim) return;
       // Told on every change of the favourites: the map being prepared stays if Auto's choice does.
-      const unchanged = next === null ? autoFilter === null : autoFilter !== null && next.size === autoFilter.size && [...next].every((id) => autoFilter!.has(id));
-      autoFilter = next;
-      if (unchanged || chosen !== AUTO || !sim) return;
+      if (before === favourites || (before?.size === favourites?.size && [...before ?? []].every((id) => favourites!.has(id)))) return;
       sim.setRatings(ratings());
-      // Showing a map outside the new choice: Auto moves on now; otherwise the next one obeys it.
-      if (autoFilter && !autoFilter.has(geissMapId(sim.mode))) sim.rushRandom();
+      // Showing something outside the new choice: Auto moves on now; otherwise the next one obeys it.
+      if (favourites && !favourites.has(current())) sim.rushRandom();
       else sim.restartNext();
     },
     choose(id: string): void {
+      const kept = chosen === AUTO && sim !== null && id === current();
       chosen = id === AUTO || listed(id) ? id : AUTO;
       remember();
-      show(chosen);
+      if (kept) {
+        // The lock: the picture stays as it is, and only what comes after it changes.
+        sim!.setRatings(ratings());
+        sim!.restartNext();
+        sim!.locked = savedPreset(id) !== undefined;
+        dealt = null;
+      } else show(chosen);
       box.refresh();
     },
     next(): void {
@@ -456,31 +479,32 @@ export async function createGeiss(analyser: AnalyserNode, options: ExternalOptio
         rebuildAt = 0;
         build();
       }
-      const current = sim;
+      const playing = sim;
       const delta = time - lastRefresh;
       lastRefresh = time;
       if (delta > 2 && delta < 100) refresh += (delta - refresh) * 0.05;
       refreshes += 1;
-      if (!current || refreshes < Math.ceil(1000 / refresh / MAX_RATE)) return;
+      if (!playing || refreshes < Math.ceil(1000 / refresh / MAX_RATE)) return;
       refreshes = 0;
       if (clockStart < 0) clockStart = time;
       else if (time - lastStep > PAUSE_MS) clockStart += time - lastStep - 1000 / 60;
       lastStep = time;
+      takeTurn(playing);
       const started = performance.now();
       listen();
-      current.frame(Math.floor(time - clockStart), audio);
-      present(current);
+      playing.frame(Math.floor(time - clockStart), audio);
+      present(playing);
       // A machine that cannot keep up gets a smaller picture rather than a slideshow, and the
       // full one back once it can again.
       const width = panel.width || stage.clientWidth;
       const height = panel.height || stage.clientHeight;
-      const pixels = current.width * current.height;
+      const pixels = playing.width * playing.height;
       const full = width && height ? panelPixels(width, height) : pixels;
       if (budget.observe(performance.now() - started, time, pixels, full)) {
         const size = width && height ? pictureSize(width, height) : wanted;
         if (size.width !== wanted.width || size.height !== wanted.height) {
           wanted = size;
-          if (size.width !== current.width || size.height !== current.height) rebuildAt = time;
+          if (size.width !== playing.width || size.height !== playing.height) rebuildAt = time;
         }
       }
     },

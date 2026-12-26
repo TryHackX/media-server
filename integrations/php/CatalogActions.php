@@ -84,10 +84,7 @@ final class CatalogActions
     ];
 
     /** Library listing orders accepted as defaults and by the browser (mirrors LibraryBrowser). */
-    public const LIBRARY_SORTS = [
-        'title_asc', 'title_desc', 'plays_desc', 'rating_desc', 'rating_count_desc',
-        'size_desc', 'duration_desc', 'duration_asc', 'random',
-    ];
+    public const LIBRARY_SORTS = LibraryBrowser::SORTS;
 
     /**
      * Orders a playlist (collection) can be read in.
@@ -222,16 +219,17 @@ final class CatalogActions
         $storedPosition = $event === 'complete' ? 0 : $position;
         $this->database->beginTransaction();
         try {
-            // A 'start' clears an earlier dismissal: hiding a film from the shelf
-            // says "not now", and sitting down to watch it again answers that.
-            // Progress alone must not, or an accidental click would undo the choice.
+            // A 'start' counts a play and leaves the place alone: a zero with a play counted
+            // means "watched to the end" everywhere else. It also clears an earlier dismissal:
+            // hiding a film from the shelf says "not now", and sitting down to watch it again
+            // answers that. Progress alone must not, or an accidental click would undo the choice.
             $statement = $this->database->prepare(
                 'INSERT INTO playback_stats (user_id, media_item_id, play_count, last_position_ms, last_played_at)
                  VALUES (:user_id, :item_id, :increment, :position, CURRENT_TIMESTAMP(6))
                  ON DUPLICATE KEY UPDATE
                    play_count = play_count + VALUES(play_count),
-                   last_position_ms = VALUES(last_position_ms),
-                   last_played_at = IF(VALUES(play_count) > 0, CURRENT_TIMESTAMP(6), last_played_at),
+                   last_position_ms = IF(VALUES(play_count) > 0, last_position_ms, VALUES(last_position_ms)),
+                   last_played_at = CURRENT_TIMESTAMP(6),
                    continue_hidden_at = IF(VALUES(play_count) > 0, NULL, continue_hidden_at)'
             );
             $statement->execute([
@@ -466,7 +464,9 @@ final class CatalogActions
      * The answer is the whole handover mechanism: a playing device saves every
      * few seconds anyway, so it learns from its own next save that another
      * device claimed the queue, and pauses. Reading the mark clears it — one
-     * handover, one pause.
+     * handover, one pause. Only a save that says "playing" reads it: the tabs of
+     * one browser share a device, and a silent one used to take the mark from
+     * the one that played on. A mark older than two minutes is nobody's any more.
      *
      * The session saving the row is stored with it (`$sessionFingerprint`, the
      * hex SHA-256 user_sessions keys on), so the device list can tell a device
@@ -488,7 +488,7 @@ final class CatalogActions
         $row = [
             'user_id' => $identity->userId,
             'device_id' => $deviceId,
-            'device_label' => self::optionalText($payload['device_label'] ?? null, 64) ?? '',
+            'device_label' => self::clippedText($payload['device_label'] ?? null, 64),
             'source_json' => $source === null ? null : json_encode($source, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
             'queue_offset' => self::boundedNumber($payload['offset'] ?? 0, 0, 100000000, true),
             'queue_total' => self::boundedNumber($payload['total'] ?? 0, 0, 100000000, true),
@@ -496,7 +496,7 @@ final class CatalogActions
             'position_ms' => self::boundedNumber($payload['position_ms'] ?? 0, 0, 31536000000, true),
             'is_playing' => ($payload['is_playing'] ?? false) === true ? 1 : 0,
             'repeat_mode' => self::enumValue($payload['repeat'] ?? 'off', ['off', 'once', 'one', 'all']),
-            'context' => self::optionalText($payload['context'] ?? null, 191) ?? '',
+            'context' => self::clippedText($payload['context'] ?? null, 191),
         ];
         // A track that has since been removed from the catalogue must not take
         // the whole save down with a foreign key error — and one from a library
@@ -514,12 +514,13 @@ final class CatalogActions
         $this->database->beginTransaction();
         try {
             $claim = $this->database->prepare(
-                'SELECT yielded_to FROM playback_queues
+                'SELECT IF(yielded_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 120 SECOND), yielded_to, NULL)
+                   FROM playback_queues
                   WHERE user_id = :user_id AND device_id = :device_id FOR UPDATE'
             );
             $claim->execute(['user_id' => $identity->userId, 'device_id' => $deviceId]);
-            $stored = $claim->fetch(PDO::FETCH_ASSOC);
-            $yieldedTo = is_array($stored) && $stored['yielded_to'] !== null ? (string) $stored['yielded_to'] : null;
+            $mark = $claim->fetchColumn();
+            $yieldedTo = $row['is_playing'] === 1 && is_string($mark) ? $mark : null;
             $statement = $this->database->prepare(
                 'INSERT INTO playback_queues
                     (user_id, device_id, device_label, session_hash, source_json,
@@ -535,7 +536,7 @@ final class CatalogActions
                     queue_offset = VALUES(queue_offset), queue_total = VALUES(queue_total),
                     media_item_id = VALUES(media_item_id), position_ms = VALUES(position_ms),
                     is_playing = VALUES(is_playing), repeat_mode = VALUES(repeat_mode),
-                    context = VALUES(context), yielded_to = NULL'
+                    context = VALUES(context), yielded_to = IF(VALUES(is_playing) = 1, NULL, yielded_to)'
             );
             $statement->execute($row);
             $this->database->commit();
@@ -562,6 +563,10 @@ final class CatalogActions
      * is refused: a device cannot hand anything to itself, and letting it would
      * stamp a pause on the only player that is running.
      *
+     * Only a device that plays is marked. One that stood paused, or whose tab is
+     * closed, has nothing to stop, and the mark would wait for its next press of
+     * play and silence it — the next day if need be.
+     *
      * @param array<string, mixed> $payload
      * @return array<string, mixed>
      */
@@ -572,7 +577,7 @@ final class CatalogActions
         if ($identity->isGuest || $deviceId === $from) {
             throw new BridgeRequestException('Nie można przejąć własnej kolejki.');
         }
-        $label = self::optionalText($payload['device_label'] ?? null, 64) ?? '';
+        $label = self::clippedText($payload['device_label'] ?? null, 64);
         $this->database->beginTransaction();
         try {
             $statement = $this->database->prepare(
@@ -586,8 +591,11 @@ final class CatalogActions
             if (!is_array($row)) {
                 throw new CatalogItemNotFoundException('To urządzenie nie ma już kolejki.');
             }
+            // The assignments run left to right: is_playing is read before it is cleared.
             $mark = $this->database->prepare(
-                'UPDATE playback_queues SET yielded_to = :label, is_playing = 0
+                'UPDATE playback_queues
+                    SET yielded_to = IF(is_playing = 1 AND updated_at > DATE_SUB(CURRENT_TIMESTAMP(6), INTERVAL 120 SECOND), :label, NULL),
+                        yielded_at = CURRENT_TIMESTAMP(6), is_playing = 0
                   WHERE user_id = :user_id AND device_id = :device_id'
             );
             $mark->execute([
@@ -758,15 +766,23 @@ final class CatalogActions
         $source = [
             'kind' => $kind,
             'id' => self::positiveId($value['id'] ?? null),
-            'query' => self::optionalText($value['query'] ?? null, 200) ?? '',
-            'shuffleMode' => self::enumValue($value['shuffleMode'] ?? 'off', ['off', 'current', 'all', 'folders', 'mixed']),
+            'query' => self::clippedText($value['query'] ?? null, 191),
+            'shuffleMode' => self::enumValue($value['shuffleMode'] ?? 'off', LibraryBrowser::SHUFFLE_MODES),
             'shuffleSeed' => self::optionalText($value['shuffleSeed'] ?? null, 64) ?? '',
         ];
         // What the dock names as "playing from" on the device that takes the
         // queue over — display only, so it is clipped and never trusted.
-        $label = self::optionalText($value['label'] ?? null, 255);
-        if ($label !== null) {
+        $label = self::clippedText($value['label'] ?? null, 255);
+        if ($label !== '') {
             $source['label'] = $label;
+        }
+        if ($kind === 'directory') {
+            $source['sort'] = self::enumValue($value['sort'] ?? 'path_asc', self::LIBRARY_SORTS);
+            $filters = is_array($value['filters'] ?? null) ? array_intersect_key($value['filters'], array_flip(LibraryBrowser::FILTERS)) : [];
+            $filters = array_filter($filters, static fn (mixed $chosen): bool => is_string($chosen) && $chosen !== '' && mb_strlen($chosen) <= 64);
+            if ($filters !== []) {
+                $source['filters'] = $filters;
+            }
         }
         if ($kind === 'collection' && is_bool($value['smart'] ?? null)) {
             $source['smart'] = $value['smart'];
@@ -778,8 +794,8 @@ final class CatalogActions
             );
             $source['queueRating'] = self::queueRatingMode($value['queueRating'] ?? null);
             $source['queueFavorite'] = self::queueFavoriteMode($value['queueFavorite'] ?? null);
-            $owner = self::optionalText($value['ownerName'] ?? null, 191);
-            if ($owner !== null) {
+            $owner = self::clippedText($value['ownerName'] ?? null, 191);
+            if ($owner !== '') {
                 $source['ownerName'] = $owner;
             }
         }
@@ -1442,7 +1458,7 @@ final class CatalogActions
     {
         $this->assertPermission($identity, 'can_create_collections');
         $name = self::optionalText($payload['name'] ?? null, 191);
-        if ($name === null || strlen($name) < 2) {
+        if ($name === null || mb_strlen($name) < 2) {
             throw new BridgeRequestException('Nazwa kolekcji musi mieć co najmniej 2 znaki.');
         }
         $kind = $payload['media_kind'] ?? null;
@@ -1494,7 +1510,7 @@ final class CatalogActions
         $changes = [];
         if (array_key_exists('name', $payload)) {
             $name = self::optionalText($payload['name'], 191);
-            if ($name === null || strlen($name) < 2) {
+            if ($name === null || mb_strlen($name) < 2) {
                 throw new BridgeRequestException('Nazwa kolekcji musi mieć co najmniej 2 znaki.');
             }
             $this->assertCollectionNameFree($identity->userId, (string) $owned['media_kind'], $name, $id);
@@ -1858,7 +1874,8 @@ final class CatalogActions
         int $limit = 100,
         string $shuffleSeed = '',
         int $shuffleOffset = 0,
-        string $sort = 'position'
+        string $sort = 'position',
+        ?int $aroundItemId = null
     ): array {
         if (
             $page < 1 || $page > 10000 || $limit < 1 || $limit > 100
@@ -1884,6 +1901,23 @@ final class CatalogActions
         $ownerId = (int) $collection['user_id'];
         $withOwner = $queueRating === 'owner' || $queueFavorite === 'owner';
         $total = $this->collectionEntryCount($identity, $collection, $rules);
+        if ($aroundItemId !== null) {
+            $ranked = $this->database->prepare(
+                "SELECT ranked.place FROM (SELECT mi.id, ROW_NUMBER() OVER (ORDER BY {$order}) AS place"
+                . self::collectionItemFrom($join, false, $filter . $order) . $filter . ') ranked WHERE ranked.id = :around_id'
+            );
+            self::bindIdentity($ranked, $identity);
+            self::bindParams($ranked, $params);
+            if ($sort === 'random') {
+                $ranked->bindValue(':collection_shuffle_seed', $shuffleSeed, PDO::PARAM_STR);
+            }
+            $ranked->bindValue(':around_id', $aroundItemId, PDO::PARAM_INT);
+            $ranked->execute();
+            $place = $ranked->fetchColumn();
+            if ($place !== false) {
+                $offset = max(0, min($total - $limit, (int) $place - 1 - intdiv($limit, 3)));
+            }
+        }
         $statement = $this->database->prepare(
             self::collectionItemSelect($join, $withOwner, $filter . $order) . $filter .
             " ORDER BY {$order}
@@ -3691,7 +3725,7 @@ final class CatalogActions
     public function settingsSnapshot(bool $forOperator = false): array
     {
         $defaultVisualizerOrder = self::VISUALIZER_IDS;
-        $settings = ['music_sort' => 'title_asc', 'movies_sort' => 'title_asc', 'account_page_size' => 20,
+        $settings = ['music_sort' => 'path_asc', 'movies_sort' => 'title_asc', 'account_page_size' => 20,
             'compatibility_audio_profile' => 'stereo_standard', 'compatibility_video_profile' => 'native_copy',
             'playback_threshold_percent' => 15, 'video_buffer_seconds' => 60,
             'visualizer_order' => $defaultVisualizerOrder,
@@ -5197,19 +5231,32 @@ final class CatalogActions
         throw new BridgeRequestException('Nieprawidłowy identyfikator.');
     }
 
+    /** @param int $maximum in characters, as the form and the column count them */
     private static function optionalText(mixed $value, int $maximum): ?string
     {
         if ($value === null || $value === '') {
             return null;
         }
-        if (!is_string($value)) {
+        if (!is_string($value) || preg_match('//u', $value) !== 1) {
             throw new BridgeRequestException('Nieprawidłowe dane tekstowe.');
         }
         $value = trim($value);
-        if (strlen($value) > $maximum || preg_match('//u', $value) !== 1 || preg_match('/[\x00-\x1F\x7F]/u', $value) === 1) {
-            throw new BridgeRequestException('Nieprawidłowe dane tekstowe.');
+        if (preg_match('/[\x00-\x1F\x7F]/u', $value) === 1) {
+            throw new BridgeRequestException('Tekst zawiera niedozwolone znaki, na przykład nową linię.');
+        }
+        if (mb_strlen($value, 'UTF-8') > $maximum) {
+            throw new BridgeRequestException("Tekst jest za długi (najwyżej {$maximum} znaków).");
         }
         return $value === '' ? null : $value;
+    }
+
+    /** Text kept for display that nobody can be asked to shorten: cut to size instead of refused. */
+    private static function clippedText(mixed $value, int $maximum): string
+    {
+        if (!is_string($value) || preg_match('//u', $value) !== 1) {
+            return '';
+        }
+        return mb_substr(trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $value)), 0, $maximum, 'UTF-8');
     }
 
     /** Same rules as self-registration, so an operator cannot mint a name the sign-in form would reject. */

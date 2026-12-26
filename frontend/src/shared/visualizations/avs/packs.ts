@@ -14,21 +14,6 @@ import type { PresetPool } from "../types";
 
 /** Every pack together (milkdrop-packs.ts ALL_POOL). */
 export const ALL_POOL = "all";
-/**
- * Presets that would not build on this browser, remembered (index.ts) and left out of the list.
- * ":2" since the effect ports (07.11.2026): presets remembered as broken got another chance.
- */
-export const FAILED_KEY = "media-visualizer-failed-avs:2";
-
-/** The ids FAILED_KEY holds, from its stored text; nothing readable, none. */
-export function storedFailures(stored: string | null): string[] {
-  try {
-    const value: unknown = JSON.parse(stored ?? "[]");
-    return Array.isArray(value) ? value.filter((name): name is string => typeof name === "string") : [];
-  } catch {
-    return [];
-  }
-}
 const BUILTIN_POOL = "builtin";
 const POOL = /^pack:([^/]+)(?:\/(.+))?$/;
 

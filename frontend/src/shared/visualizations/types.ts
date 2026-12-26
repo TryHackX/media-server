@@ -63,9 +63,11 @@ export interface ExternalOptions {
    * Start on this preset, chosen, instead of the saved choice — "Ulubione" opens a visualizer on
    * one favourite, the panel's search across visualizers on the preset found. A preset the
    * visualizer does not have leaves it on its own choice; one outside the pack it plays from
-   * makes it start in a pack that has it (MilkDrop, AVS: the preset's own; Shadery: every source).
+   * makes it start in a pack that has it, as `choose` does.
    */
   preset?: string;
+  /** The preset Auto starts with: the one that was on screen when the visualizer had to start afresh. */
+  resume?: string;
   /**
    * False: nothing chosen in this instance is remembered as the visualizer's choice (its preset
    * or pack), so "Ulubione" playing a MilkDrop favourite leaves MilkDrop's own choice alone.
@@ -116,6 +118,10 @@ export interface ExternalVisualizer {
   chosen(): string;
   /** The preset on screen right now. */
   current(): string;
+  /**
+   * "auto", or a preset to pin. One outside the pack the list is on takes the list to a pack that
+   * has it (MilkDrop, AVS: the preset's own; Shadery: every source).
+   */
   choose(id: string): void;
   /** Move on now: auto deals the next preset, a pinned one steps to the next in the list. */
   next(): void;
@@ -123,6 +129,8 @@ export interface ExternalVisualizer {
   setListener(listener: (() => void) | null): void;
   /** The track title, shown the way MilkDrop shows it. */
   announce(text: string): void;
+  /** The graphics card was taken away and nothing more can be drawn: the engine starts the visualizer afresh. */
+  lost?(): boolean;
   /** The list under headings; absent or null, and the panel lists `presets()` as they are. */
   presetGroups?(): readonly PresetGroup[] | null;
   /** Packs to choose between; fewer than two, and the panel offers no choice. */
@@ -132,10 +140,7 @@ export interface ExternalVisualizer {
   choosePool?(id: string): void;
   /** The choice's name where it is not packs of presets (Geiss: its colour depth). */
   poolsLabel?(): string;
-  /**
-   * "Auto" deals only these presets (the listener's favourites); null or none of
-   * them available, and it deals from the whole list again.
-   */
+  /** "Auto" deals only these presets (the listener's favourites); null, or fewer than two of them in the list, and it deals from all of it. */
   setAutoFilter?(ids: readonly string[] | null): void;
   /**
    * "Ulubione" only: the visualizer and preset an entry of its list stands for — the star on it

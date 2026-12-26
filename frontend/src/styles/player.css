@@ -1200,6 +1200,12 @@
     white-space: nowrap;
   }
 
+  .queue-panel__notice {
+    margin: 0 0 0.25rem;
+    color: var(--color-warning);
+    font-size: 0.78rem;
+  }
+
   .queue-panel__meta {
     display: block;
     margin-top: var(--space-1);
@@ -1892,6 +1898,31 @@
     translate: 0 -0.5rem;
   }
 
+  /* Why nothing plays, over the empty picture. */
+  .visualizer-panel__notice {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    gap: var(--space-4);
+    padding: var(--space-6, 2rem);
+    color: var(--color-text-muted);
+    text-align: center;
+  }
+
+  .visualizer-panel__notice.hidden {
+    display: none;
+  }
+
+  .visualizer-panel__notice p {
+    max-width: 34rem;
+    margin: 0;
+    line-height: 1.5;
+    text-wrap: balance;
+  }
+
   /* A visualization's own controls over the picture (VoltViz's overlays, Geiss's presets) rest
      with the toolbar; a double click on them is not one on the picture (visualizer-panel.ts). */
   .visualizer-panel__overlay {
@@ -1904,69 +1935,35 @@
     translate: 0 0.5rem;
   }
 
-  /* Internal: each visualization on a canvas of its own; the next one fades in over the one
-     on screen (internal.ts, FADE_MS). */
-  .internal-stage {
+  /* Presets that each draw on an element of their own: the next one fades in over the one on
+     screen (shared/visualizations/stage.ts, which sets --fade) — also for who asks the system for
+     less motion, whom a cut from dark to bright would serve worse. */
+  .fading-stage {
     position: relative;
     overflow: hidden;
   }
 
-  .internal-stage__layer {
+  .fading-stage__layer {
     position: absolute;
     inset: 0;
     display: block;
     width: 100%;
     height: 100%;
     opacity: 0;
-    transition: opacity 1200ms ease;
+    transition: opacity var(--fade, 1s) ease;
   }
 
-  .internal-stage__layer.is-visible {
+  .fading-stage__layer.is-visible {
     opacity: 1;
   }
 
-  /* "Ulubione": the visualizer playing a favourite; one of another visualizer loads above it,
-     unseen, and fades in (favorites-visualizer.ts, FADE_MS). */
   .favorites-stage {
-    position: relative;
-    overflow: hidden;
     background: var(--color-black);
-  }
-
-  .favorites-stage__layer {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-    transition: opacity 1000ms ease;
-  }
-
-  .favorites-stage__layer.is-visible {
-    opacity: 1;
-  }
-
-  .favorites-stage__empty {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    margin: 0;
-    padding: var(--space-6, 2rem);
-    color: var(--color-text-muted);
-    font-size: 0.95rem;
-    line-height: 1.5;
-    text-align: center;
-    text-wrap: balance;
-  }
-
-  .favorites-stage__empty[hidden] {
-    display: none;
   }
 
   @media (prefers-reduced-motion: reduce) {
     .visualizer-panel__toolbar,
-    .visualizer-panel__overlay,
-    .internal-stage__layer,
-    .favorites-stage__layer {
+    .visualizer-panel__overlay {
       transition: none;
     }
   }

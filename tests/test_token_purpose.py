@@ -10,6 +10,8 @@ from __future__ import annotations
 import base64
 import json
 import secrets
+import shutil
+import subprocess
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -21,19 +23,11 @@ from fastapi.testclient import TestClient
 import media_server.app as app_module
 from media_server.app import create_app
 from media_server.config import AppConfig, StereoConfig
-from media_server.security import GrantItem, TokenError, open_grant, seal_grant
+from media_server.security import MAX_TTL_SECONDS, GrantItem, TokenError, open_grant, seal_grant
 
 
 def _open(token: str, key: bytes, now: int = 100):
-    return open_grant(
-        token,
-        key=key,
-        max_ttl_seconds=900,
-        clock_skew_seconds=5,
-        max_token_bytes=65536,
-        max_archive_entries=100,
-        now=now,
-    )
+    return open_grant(token, key=key, clock_skew_seconds=5, now=now)
 
 
 def _seal_raw(key: bytes, payload: dict) -> str:
@@ -133,6 +127,18 @@ def test_a_token_that_names_no_purpose_is_refused(transfer_key: bytes, kind: str
     assert _open(_seal_raw(transfer_key, payload), transfer_key).uses == {payload["purpose"]}
 
 
+def test_php_and_the_service_let_a_grant_live_equally_long(transfer_key: bytes) -> None:
+    php = shutil.which("php")
+    if php is None:
+        pytest.skip("PHP nie jest dostępne w PATH")
+    bridge = Path(__file__).resolve().parents[1] / "integrations" / "php" / "TransferToken.php"
+    told = subprocess.run(
+        [php, "-r", "require $argv[1]; echo json_encode(TryHackX\\Media\\Integration\\TransferToken::MAX_TTL_SECONDS);", str(bridge)],
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(told.stdout) == MAX_TTL_SECONDS
+
+
 # --- every route against every purpose -------------------------------------------------
 
 _COMPAT_ROUTES = (
@@ -142,7 +148,6 @@ _COMPAT_ROUTES = (
     ("GET", "/v1/subtitle-pictures/{token}?subtitle_track=0"),
     ("GET", "/v1/subtitle-picture/{token}?subtitle_track=0&frame=000001"),
     ("GET", "/v1/stereo/{token}?stream_id=viewer-123456"),
-    ("HEAD", "/v1/stereo/{token}"),
     ("DELETE", "/v1/stereo/{token}?stream_id=viewer-123456"),
 )
 

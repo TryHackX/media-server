@@ -8,7 +8,6 @@ import {
   createSearchArchive,
   getCollection,
   getCollections,
-  getQueuePage,
   moveCollectionItem as moveCollectionItemApi
 } from "../shared/api";
 import { appUrl } from "../shared/config";
@@ -17,13 +16,13 @@ import { formatBytes, formatCount } from "../shared/format";
 import { icon } from "../shared/icons";
 import { t, tn } from "../shared/i18n";
 import { MediaViewer } from "../shared/media-viewer";
-import { collectionQueueKey, positiveId } from "../shared/library-labels";
+import { positiveId } from "../shared/library-labels";
 import { can, canAccessLibrary, canEditMetadata } from "../shared/permissions";
-import { findInPages } from "../shared/player-state";
-import { queueModeFallback } from "../shared/queue-loaders";
+import { sameListing } from "../shared/player-state";
+import { playSource } from "../shared/queue-loaders";
 import { randomId } from "../shared/random-id";
 import { mountShell, openMetadataEditor } from "../shared/shell";
-import type { ArchiveTransfer, CollectionItemSort, CollectionPage, CollectionQueueFavorite, CollectionQueueRating, LibraryDirectory, LibraryKind, LibraryPage, LibrarySort, MediaItem, UserCollection } from "../shared/types";
+import type { ArchiveTransfer, CollectionItemSort, CollectionPage, LibraryDirectory, LibraryFilters, LibraryKind, LibraryPage, LibrarySort, MediaItem, QueueSourceState as QueueSource, UserCollection } from "../shared/types";
 import { folderCard, itemCard, playlistCard, type CardContext } from "./library/cards";
 import { createCollectionPicker } from "./library/collection-picker";
 import { createCoverDialog } from "./library/cover-dialog";
@@ -40,7 +39,7 @@ export interface PageOptions {
 }
 
 const LIBRARY_SORTS: LibrarySort[] =
-  ["title_asc", "title_desc", "plays_desc", "rating_desc", "rating_count_desc", "size_desc", "duration_desc", "duration_asc", "random"];
+  ["path_asc", "title_asc", "title_desc", "plays_desc", "rating_desc", "rating_count_desc", "size_desc", "duration_desc", "duration_asc", "random"];
 
 /**
  * Orders offered inside a playlist.
@@ -52,42 +51,9 @@ const LIBRARY_SORTS: LibrarySort[] =
 const COLLECTION_SORTS: CollectionItemSort[] =
   ["position", "title_asc", "title_desc", "own_rating_desc", "rating_desc", "plays_desc", "added_desc", "random"];
 
-/**
- * How many playlist pages (100 rows each) turning shuffle off reads to find the
- * track that is playing. Past that the track stays at the head of the queue.
- */
-const LOCATE_PAGES = 10;
-
 /** Seed for the random folder order: stable while paging, replaced by "shuffle again". */
 function freshRandomSeed(): string {
   return randomId();
-}
-
-/**
- * Everything building a playlist's queue needs, gathered in one value.
- *
- * Written out rather than read off the page state, because the queue can now be
- * built for a playlist that is not open: pressing "play" on a card starts the
- * list without walking into it, and at that moment the page is still showing a
- * folder. The display rules travel along for the same reason — they belong to
- * the list, and the dock has to keep obeying them after the page has moved on.
- */
-interface CollectionQueueContext {
-  id: number;
-  name: string;
-  /** Computed from rules rather than put together by hand — the dock says which. */
-  smart: boolean;
-  ownerName: string;
-  queueRating: CollectionQueueRating;
-  queueFavorite: CollectionQueueFavorite;
-  sort: CollectionItemSort;
-  seed: string;
-  items: MediaItem[];
-  offset: number;
-  total: number;
-  hasMore: boolean;
-  /** The page a sequential loader should ask for next; page 1 is already here. */
-  nextPage: number;
 }
 
 export async function mountLibraryPage(options: PageOptions): Promise<void> {
@@ -168,23 +134,13 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   let collectionSort: CollectionItemSort =
     storedCollectionSort && COLLECTION_SORTS.includes(storedCollectionSort) ? storedCollectionSort : "position";
   let collectionSeed = freshRandomSeed();
+  /** The open playlist as the server describes it; null until its first page has come. */
+  let collection: CollectionPage["collection"] | null = null;
   let collectionName = "";
-  let collectionOwnerName = "";
   let collectionSmart = false;
   let collectionOwned = false;
-  let collectionHasArtwork = false;
-  // Display rules of the open playlist; 'inherit' until the server says otherwise.
-  let collectionQueueRating: CollectionQueueRating = "inherit";
-  let collectionQueueFavorite: CollectionQueueFavorite = "inherit";
-  let collectionQueue: MediaItem[] = [];
-  let collectionOffset = 0;
+  let collectionItems: MediaItem[] = [];
   let collectionTotal = 0;
-  /**
-   * The playlist whose queue is playing, which is not always the playlist on
-   * screen: a card can start one without opening it. Kept so switching the
-   * shuffle mode rebuilds from that list rather than from the browsed folder.
-   */
-  let activeQueueCollection: CollectionQueueContext | null = null;
   // Reordering is offered only on the caller's own manual lists.
   let collectionReorderable = false;
   let reorderBusy = false;
@@ -199,27 +155,8 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
    * a filter): it gets placeholders while it loads and arrives with the stagger.
    */
   let newPlace = true;
-  /**
-   * Two tokens, because a queue build has two moments that can go stale.
-   *
-   * `queueRequest` is the latest build asked for: a build still waiting for its
-   * first page gives up when a newer one starts. `installedQueue` is the build
-   * whose queue the player holds, and its loaders stay good until another build
-   * *replaces* it. One token used to do both jobs, so starting a build killed the
-   * loaders of the queue that was still playing: if the new build then failed or
-   * found an empty folder, the old queue played out its loaded window and stopped,
-   * and even a build that succeeded left a gap in which the current track could
-   * not move on.
-   */
-  let queueRequest = 0;
-  let installedQueue = 0;
-  const queueIsLive = (request: number): boolean => request === installedQueue || request === queueRequest;
-  /** Builds under way. The play button waits for all of them, not for whichever started last. */
   let queueBuilds = 0;
   let loadRequest = 0;
-  let preparedQueueKey = "";
-  let activeQueueDirectoryId: number | null = null;
-  let activeQueueQuery = "";
   let currentBreadcrumbs: LibraryPage["breadcrumbs"] = [];
   const directorySnapshots = new Map<number, {
     directory: LibraryDirectory;
@@ -245,6 +182,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   const sortSelect = el(
     "select",
     { className: "input library-sort", attrs: { "aria-label": t("Sortowanie biblioteki") } },
+    el("option", { text: t("Po kolei"), attrs: { value: "path_asc" } }),
     el("option", { text: t("A–Z"), attrs: { value: "title_asc" } }),
     el("option", { text: t("Z–A"), attrs: { value: "title_desc" } }),
     el("option", { text: t("Najwięcej odtworzeń"), attrs: { value: "plays_desc" } }),
@@ -323,8 +261,6 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   });
   const loadMoreButton = el("button", { className: "button button--secondary", attrs: { type: "button" } }, t("Załaduj więcej"));
   const loadMore = el("div", { className: "load-more hidden" }, loadMoreButton);
-  // The label lives in its own span: querySelector("span") would find the icon
-  // wrapper first and paint the text on top of the real label.
   const playLabel = el("span", { className: "library-toolbar__play-label", text: t("Odtwórz folder") });
   const playFolderButton = el(
     "button",
@@ -335,18 +271,6 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     // button's name, for a screen reader, stays the phrase.
     el("span", { className: "library-toolbar__play-short", text: t("Odtwórz"), attrs: { "aria-hidden": "true" } })
   );
-  // Every build that disables the button gives it back in its own `finally`.
-  // Re-enabling it only when the finishing build was the latest left it disabled
-  // for good whenever a playlist build overtook a folder build: the playlist
-  // never touched the button, and the folder build was no longer the latest.
-  const queueBuildStarted = (): void => {
-    queueBuilds += 1;
-    playFolderButton.disabled = true;
-  };
-  const queueBuildEnded = (): void => {
-    queueBuilds = Math.max(0, queueBuilds - 1);
-    playFolderButton.disabled = queueBuilds > 0;
-  };
   const archiveLabel = el("span", { text: t("Pobierz folder") });
   const archiveButton = el(
     "button",
@@ -427,6 +351,8 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
    * controls: a playlist has no folder sorting, no library search and no folder
    * archive, and only its owner may give it a cover.
    */
+  /** The listing is part of the folder: what was searched for, or what the filters let through. */
+  const narrowed = (): boolean => searchText !== "" || Object.keys(filterBar.current()).length > 0;
   const syncToolbar = (): void => {
     const inCollection = collectionId !== null;
     searchField.classList.toggle("hidden", inCollection);
@@ -434,16 +360,15 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     collectionSortSelect.classList.toggle("hidden", !inCollection);
     reshuffleButton.classList.toggle("hidden", !randomOrderActive());
     playFolderButton.classList.toggle("hidden", options.kind !== "music");
-    playLabel.textContent = inCollection ? t("Odtwórz playlistę") : t("Odtwórz folder");
-    // Downloading the library root is its own right; inside a folder or a
-    // playlist the folder right decides.
-    archiveButton.classList.toggle(
-      "hidden",
-      !(inCollection || directory?.relative_path !== "" ? canDownloadFolder : canDownloadLibrary)
-    );
+    playLabel.textContent = inCollection ? t("Odtwórz playlistę") : narrowed() ? t("Odtwórz wyniki") : t("Odtwórz folder");
+    // Results are files picked by hand as far as rights go, and the library root is a right of its own.
+    const canDownload = inCollection
+      ? canDownloadFolder
+      : narrowed() ? canDownloadSelection : directory?.relative_path === "" ? canDownloadLibrary : canDownloadFolder;
+    archiveButton.classList.toggle("hidden", !canDownload);
     archiveLabel.textContent = inCollection
       ? t("Pobierz playlistę")
-      : searchText ? t("Pobierz wyniki") : t("Pobierz folder");
+      : narrowed() ? t("Pobierz wyniki") : t("Pobierz folder");
     coverButton.classList.toggle("hidden", !(inCollection && collectionOwned && canCreateCollections));
     // Exporting is reading a list you can already see, so it needs no download
     // right: the file carries identifiers and titles, never the media.
@@ -657,6 +582,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   const openCollection = (id: number, known: UserCollection | null, record: boolean): void => {
     rememberDirectory();
     collectionId = id;
+    collection = null;
     collectionName = known?.name ?? "";
     collectionSmart = known?.is_smart ?? false;
     collectionOwned = known?.is_owned ?? false;
@@ -683,7 +609,8 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     collectionName = "";
     collectionSmart = false;
     collectionOwned = false;
-    collectionQueue = [];
+    collection = null;
+    collectionItems = [];
     collectionTotal = 0;
     selected.clear();
     searchText = "";
@@ -734,153 +661,71 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
   // The pictures on the cards: lazy, falling back along their candidates, a folder's turning over.
   const previews = createPreviews();
 
-  const playDirectory = async (
-    targetDirectoryId: number,
-    startId?: number,
-    immediateItem?: MediaItem,
-    autoplay = true,
-    queueQuery = searchText,
-    directoryLabel?: string
-  ): Promise<void> => {
-    if (!player) return;
-    const request = ++queueRequest;
-    const shuffle = player.nextQueueShuffle();
-    let shuffledOffset = 0;
-    queueBuildStarted();
-    // What the dock names as the source: the query, the folder, or nothing for
-    // the library root (which it calls the whole library).
-    const sourceLabel = queueQuery || directoryLabel || (directory?.relative_path ? directory.name : "");
-    const context = queueQuery
-      ? t("Wyniki wyszukiwania: \u201e{query}\u201d", { query: queueQuery })
-      : sourceLabel
-        ? t("Folder: {name}", { name: sourceLabel })
-        : t("Wszystkie utwory");
-    const loader = async (direction: "before" | "after", cursor: number) => {
-      if (shuffle.mode === "off") {
-        const page = await getQueuePage(targetDirectoryId, cursor, 160, direction, queueQuery);
-        if (!queueIsLive(request)) throw new Error("stale queue request");
-        return page;
-      }
-      if (direction === "before") {
-        return { items: [], next_cursor: null, has_more: false, offset: 0, total: 0 };
-      }
-      const page = await getQueuePage(targetDirectoryId, 0, 160, "after", queueQuery, {
-        shuffleMode: shuffle.mode,
-        shuffleSeed: shuffle.seed,
-        offset: shuffledOffset
-      });
-      if (!queueIsLive(request)) throw new Error("stale queue request");
-      shuffledOffset = page.next_cursor ?? shuffledOffset + page.items.length;
-      return page;
-    };
-    const globalLoader = shuffle.mode !== "off"
-      ? async (offset: number) => {
-          const page = await getQueuePage(targetDirectoryId, 0, 160, "after", queueQuery, {
-            shuffleMode: shuffle.mode,
-            shuffleSeed: shuffle.seed,
-            offset
-          });
-          if (!queueIsLive(request)) throw new Error("stale global queue request");
-          return page;
-        }
-      : null;
+  /** Builds under way. The play button waits for all of them, not for whichever started last. */
+  const play = async (source: QueueSource, start: MediaItem | null = null): Promise<void> => {
+    const name = source.label ?? "";
+    const context = source.kind === "collection"
+      ? t(source.smart ? "Playlista inteligentna: {name}" : "Playlista: {name}", { name })
+      : source.query
+        ? t("Wyniki wyszukiwania: \u201e{query}\u201d", { query: source.query })
+        : name ? t("Folder: {name}", { name }) : t("Wszystkie utwory");
+    queueBuilds += 1;
+    playFolderButton.disabled = true;
     try {
-      if (immediateItem && shuffle.mode === "off") {
-        // The queue changes hands here, synchronously, inside setQueue: from now
-        // on this build's loaders are the live ones.
-        installedQueue = request;
-        await player.setQueue([immediateItem], immediateItem.id, autoplay, { offset: 0, total: 1, context });
-        if (installedQueue !== request) return;
-        player.setQueuePaging(loader, true, true);
-        player.setQueueSource({
-          kind: "directory",
-          id: targetDirectoryId,
-          query: queueQuery,
-          shuffleMode: "off",
-          shuffleSeed: "",
-          label: sourceLabel
-        });
-        void player.prefetchAfter();
-        preparedQueueKey = String(targetDirectoryId) + "|" + queueQuery;
-        clearMessage();
-        activeQueueDirectoryId = targetDirectoryId;
-        activeQueueQuery = queueQuery;
-        activeQueueCollection = null;
-        return;
+      const outcome = await playSource(player, source, { start, context });
+      if (outcome === "playing") clearMessage();
+      else if (outcome === "empty") {
+        showMessage(source.kind === "collection" ? t("Ta playlista jest pusta.") : t("Ten folder nie zawiera utworów."), true);
       }
-
-      const first = await loader("after", 0);
-      if (request !== queueRequest) return;
-      const items = immediateItem
-        ? [immediateItem, ...first.items.filter((item) => item.id !== immediateItem.id)]
-        : first.items;
-      if (items.length === 0) {
-        // Nothing replaced the queue that is playing, so its loaders stay live.
-        showMessage(t("Ten folder nie zawiera utworów."), true);
-        return;
-      }
-      installedQueue = request;
-      await player.setQueue(items, startId ?? immediateItem?.id, autoplay, { offset: first.offset, total: first.total, context });
-      // A newer build that is still fetching does not stop this one: the player
-      // holds this queue now, and a queue without its loaders and source is the
-      // narrowing this code exists to prevent. Only a queue installed after it does.
-      if (installedQueue !== request) return;
-      player.setGlobalQueueLoader(globalLoader);
-      if (!globalLoader) player.setQueuePaging(loader, false, first.has_more);
-      // Remembered so a page reload can rebuild these loaders; without it the
-      // restored session could only shuffle inside the window it had cached.
-      player.setQueueSource({
-        kind: "directory",
-        id: targetDirectoryId,
-        query: queueQuery,
-        shuffleMode: shuffle.mode,
-        shuffleSeed: shuffle.seed,
-        label: sourceLabel
-      });
-      preparedQueueKey = String(targetDirectoryId) + "|" + queueQuery;
-      // Remember which folder is actually playing so a later shuffle-mode change
-      // rebuilds the queue from it, not from whatever folder is being browsed.
-      activeQueueDirectoryId = targetDirectoryId;
-      activeQueueQuery = queueQuery;
-      activeQueueCollection = null;
-      clearMessage();
     } catch {
-      if (request === queueRequest) showMessage(t("Nie udało się pobrać playlisty."), true);
+      showMessage(source.kind === "collection" ? t("Nie udało się odtworzyć playlisty.") : t("Nie udało się pobrać kolejki."), true);
     } finally {
-      queueBuildEnded();
+      queueBuilds -= 1;
+      playFolderButton.disabled = queueBuilds > 0;
     }
   };
 
-  if (options.kind === "music") {
-    // Rebuilds what is *playing*, never just what is on screen. The open playlist
-    // used to win: browse list B while list A played, press shuffle — or let A
-    // reach its end — and B started. A queue this page did not build (it was
-    // restored after a reload, or started elsewhere) is rebuilt from the source
-    // the player remembers.
-    const rebuildFromSource = queueModeFallback(player);
-    player?.setQueueModeChangeHandler(async (preserveCurrent) => {
-      const resumeId = preserveCurrent ? player.currentItem()?.id : undefined;
-      const autoplay = preserveCurrent ? player.isPlaying() : true;
-      if (activeQueueCollection) {
-        await playCollectionQueue(activeQueueCollection, resumeId, autoplay);
-        return;
-      }
-      if (activeQueueDirectoryId !== null) {
-        const current = preserveCurrent ? player.currentItem() : null;
-        await playDirectory(activeQueueDirectoryId, current?.id, current ?? undefined, autoplay, activeQueueQuery);
-        return;
-      }
-      if (player.queueSourceInfo()) {
-        await rebuildFromSource(preserveCurrent);
-        return;
-      }
-      if (collectionId !== null) {
-        await playCollection(resumeId, autoplay);
-        return;
-      }
-      if (directory) await playDirectory(directory.id, undefined, undefined, autoplay, activeQueueQuery);
-    });
-  }
+  /** A folder as a queue, in the order this page lists it. */
+  const folderSource = (folder: LibraryDirectory, query = "", filters: LibraryFilters = {}): QueueSource => {
+    const { mode, seed } = player.nextQueueShuffle("directory");
+    return {
+      kind: "directory",
+      id: folder.id,
+      query,
+      filters,
+      sort: librarySort === "random" ? "path_asc" : librarySort,
+      shuffleMode: mode,
+      shuffleSeed: seed,
+      // What the dock names as the source: the query, the folder, or nothing for the whole library.
+      label: query || (folder.relative_path ? folder.name : "")
+    };
+  };
+  const playlistSource = (
+    list: Pick<UserCollection, "id" | "name" | "is_smart" | "owner_name" | "queue_rating" | "queue_favorite">,
+    sort: CollectionItemSort,
+    sortSeed = ""
+  ): QueueSource => {
+    const { mode, seed } = player.nextQueueShuffle("collection");
+    return {
+      kind: "collection",
+      id: list.id,
+      query: "",
+      shuffleMode: mode,
+      shuffleSeed: mode === "off" && sort === "random" ? sortSeed : seed,
+      collectionSort: sort,
+      // The list's display rules travel with the queue: the dock keeps to them after the page has moved on.
+      queueRating: list.queue_rating,
+      queueFavorite: list.queue_favorite,
+      ownerName: list.owner_name,
+      label: list.name,
+      smart: list.is_smart
+    };
+  };
+  /** What is on screen, as a queue: the open playlist, or the folder with its search and filters. */
+  const shownSource = (): QueueSource | null => {
+    if (collection !== null) return playlistSource(collection, collectionSort, collectionSeed);
+    return directory ? folderSource(directory, searchText, filterBar.current()) : null;
+  };
 
   /** What the cards (library/cards.ts) need of this page: its rights, its state and what a press means here. */
   const cards: CardContext = {
@@ -903,12 +748,12 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     showMessage: (text, error) => showMessage(text, error),
     reportArchive: (transfer) => reportArchive(transfer),
     openFolder: (folder) => void navigate(folder.id),
-    playFolder: (folder) => void playDirectory(folder.id, undefined, undefined, true, searchText, folder.name),
+    playFolder: (folder) => void play(folderSource(folder)),
     enterCollection: (collection) => enterCollection(collection),
-    playCollection: (collection) => playCollectionCard(collection),
+    playCollection: (list) => play(playlistSource(list, list.is_smart ? "title_asc" : "position")),
     openItem: (item) => {
-      if (item.media_kind === "audio" && collectionId !== null) void playCollection(item.id, true);
-      else if (item.media_kind === "audio" && directory) void playDirectory(directory.id, item.id, item);
+      const source = item.media_kind === "audio" ? shownSource() : null;
+      if (source) void play(source, item);
       else void viewer.open(item);
     },
     addToCollection: (item) => collectionPicker.open(item),
@@ -950,6 +795,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     directory = data.directory;
     directoryId = data.directory.id;
     hasMore = data.has_more;
+    syncToolbar();
     renderBreadcrumbs(data);
     const nextCards: HTMLElement[] = [];
     // "Wszystkie utwory" plays the whole folder, which contradicts a filtered view:
@@ -990,206 +836,8 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     arrive(grid);
   };
 
-  /** What the grid is showing, so the queue follows the order on screen. */
   const collectionSortOptions = (): { sort: CollectionItemSort; shuffleSeed?: string } =>
     collectionSort === "random" ? { sort: "random", shuffleSeed: collectionSeed } : { sort: collectionSort };
-
-  /**
-   * Build a playlist's queue and hand it to the dock.
-   *
-   * Takes everything it needs as an argument instead of reading the page, so the
-   * same code serves the open playlist and a card that was told to play without
-   * being opened.
-   */
-  const playCollectionQueue = async (
-    collection: CollectionQueueContext,
-    startId?: number,
-    autoplay = true
-  ): Promise<void> => {
-    if (!player || collection.items.length === 0) return;
-    const activeCollectionId = collection.id;
-    const shuffle = player.nextQueueShuffle();
-    const sortOptions: { sort: CollectionItemSort; shuffleSeed?: string } = collection.sort === "random"
-      ? { sort: "random", shuffleSeed: collection.seed }
-      : { sort: collection.sort };
-    let nextPage = collection.nextPage;
-    let shuffledOffset = 0;
-    const request = ++queueRequest;
-    const loader = async (direction: "before" | "after") => {
-      if (direction === "before") return { items: [], next_cursor: null, has_more: false, offset: 0, total: collection.total };
-      const data = shuffle.mode === "off"
-        ? await getCollection(activeCollectionId, nextPage, 100, sortOptions)
-        : await getCollection(activeCollectionId, 1, 100, { sort: "random", shuffleSeed: shuffle.seed, offset: shuffledOffset });
-      if (!queueIsLive(request)) throw new Error("stale collection queue request");
-      if (shuffle.mode === "off") nextPage += 1;
-      else shuffledOffset += data.items.length;
-      return {
-        items: data.items,
-        next_cursor: data.items.at(-1)?.id ?? null,
-        has_more: data.has_more,
-        offset: data.offset,
-        total: data.total
-      };
-    };
-    const collectionGlobalLoader = shuffle.mode !== "off"
-      ? async (offset: number) => {
-          const data = await getCollection(activeCollectionId, 1, 100, { sort: "random", shuffleSeed: shuffle.seed, offset });
-          if (!queueIsLive(request)) throw new Error("stale global collection queue request");
-          return {
-            items: data.items,
-            next_cursor: data.items.at(-1)?.id ?? null,
-            has_more: data.has_more,
-            offset: data.offset,
-            total: data.total
-          };
-        }
-      : null;
-    queueBuildStarted();
-    try {
-      const context = collection.smart
-        ? t("Playlista inteligentna: {name}", { name: collection.name })
-        : t("Playlista: {name}", { name: collection.name });
-      if (shuffle.mode === "off") {
-        let items = [...collection.items];
-        let hasMore = collection.hasMore;
-        let startAt = startId;
-        // The track to keep playing — shuffle switched off on track 150 of 300 —
-        // is usually past the rows this page has loaded. It used to be looked for
-        // among those only, missed, and the queue started over from row one: a
-        // different song, mid-listen. The list in its own order is read on until
-        // the track turns up, and the queue continues from where it stands.
-        if (startId !== undefined && !items.some((item) => item.id === startId)) {
-          const playing = player.currentItem();
-          const found = hasMore
-            ? await findInPages(startId, nextPage, LOCATE_PAGES, (page) => getCollection(activeCollectionId, page, 100, sortOptions))
-            : null;
-          if (request !== queueRequest) return;
-          if (found?.found) {
-            const known = new Set(items.map((item) => item.id));
-            items.push(...found.items.filter((item) => !known.has(item.id)));
-            nextPage = found.nextPage;
-            hasMore = found.hasMore;
-          } else if (playing?.id === startId) {
-            // Further down a very long list than is worth reading, or no longer on
-            // it: the track keeps playing at the head, the list in order after it.
-            items = [playing, ...items.filter((item) => item.id !== playing.id)];
-          } else {
-            startAt = undefined;
-          }
-        }
-        installedQueue = request;
-        await player.setQueue(items, startAt, autoplay, { offset: collection.offset, total: collection.total, context });
-        if (installedQueue !== request) return;
-        player.setQueuePaging(loader, false, hasMore);
-      } else {
-        const first = await loader("after");
-        if (request !== queueRequest) return;
-        // The track that keeps playing across a re-shuffle is usually past the
-        // hundred rows this page holds; the player still has it.
-        const playing = player.currentItem();
-        const current = startId
-          ? collection.items.find((item) => item.id === startId) ?? (playing?.id === startId ? playing : undefined)
-          : undefined;
-        const items = current
-          ? [current, ...first.items.filter((item) => item.id !== current.id)]
-          : first.items;
-        if (items.length === 0) return;
-        installedQueue = request;
-        await player.setQueue(items, current?.id, autoplay, { offset: first.offset, total: first.total, context });
-        if (installedQueue !== request) return;
-        player.setGlobalQueueLoader(collectionGlobalLoader);
-      }
-      // The source must be recorded even when the playlist was never opened:
-      // without it a reload cannot rebuild the loaders, and shuffling silently
-      // narrows to the one window the browser happens to be holding. It also
-      // carries the list's display rules, so the dock keeps showing what its
-      // author chose after the page has moved elsewhere.
-      player.setQueueSource({
-        kind: "collection",
-        id: activeCollectionId,
-        query: "",
-        shuffleMode: shuffle.mode,
-        shuffleSeed: shuffle.seed,
-        // The order the list was queued in, so paging past the first hundred
-        // tracks — here or on the device this queue is handed to — repeats it.
-        collectionSort: collection.sort,
-        queueRating: collection.queueRating,
-        queueFavorite: collection.queueFavorite,
-        ownerName: collection.ownerName,
-        label: collection.name,
-        smart: collection.smart
-      });
-      activeQueueCollection = collection;
-      preparedQueueKey = collectionQueueKey(activeCollectionId, collection.sort, collection.seed);
-    } catch {
-      if (request === queueRequest) showMessage(t("Nie udało się odtworzyć playlisty."), true);
-    } finally {
-      queueBuildEnded();
-    }
-  };
-
-  /** The open playlist, as the queue builder wants it. */
-  const openCollectionContext = (): CollectionQueueContext | null =>
-    collectionId === null
-      ? null
-      : {
-          id: collectionId,
-          name: collectionName,
-          smart: collectionSmart,
-          ownerName: collectionOwnerName,
-          queueRating: collectionQueueRating,
-          queueFavorite: collectionQueueFavorite,
-          sort: collectionSort,
-          seed: collectionSeed,
-          items: collectionQueue,
-          offset: collectionOffset,
-          total: collectionTotal,
-          hasMore,
-          nextPage: pageNumber + 1
-        };
-
-  const playCollection = async (startId?: number, autoplay = true): Promise<void> => {
-    const collection = openCollectionContext();
-    if (collection) await playCollectionQueue(collection, startId, autoplay);
-  };
-
-  /**
-   * "Play" on a playlist card: queue the list and start it, without going in.
-   *
-   * Opening a playlist and playing it are two different wishes, and the card had
-   * been treating them as one — pressing play walked into the list, which is
-   * fine once and irritating every time after. Entering is what the thumbnail is
-   * for. The first page has to be fetched here because the grid is showing a
-   * folder, not this list.
-   */
-  const playCollectionCard = async (collection: UserCollection): Promise<void> => {
-    if (!player) return;
-    try {
-      const sort: CollectionItemSort = collection.is_smart ? "title_asc" : "position";
-      const data = await getCollection(collection.id, 1, 100, { sort });
-      if (data.items.length === 0) {
-        showMessage(t("Ta playlista jest pusta."), true);
-        return;
-      }
-      await playCollectionQueue({
-        id: data.collection.id,
-        name: data.collection.name,
-        smart: data.collection.is_smart,
-        ownerName: data.collection.owner_name,
-        queueRating: data.collection.queue_rating,
-        queueFavorite: data.collection.queue_favorite,
-        sort: data.sort,
-        seed: "",
-        items: data.items,
-        offset: data.offset,
-        total: data.total,
-        hasMore: data.has_more,
-        nextPage: 2
-      }, undefined, true);
-    } catch {
-      showMessage(t("Nie udało się odtworzyć playlisty."), true);
-    }
-  };
 
   /**
    * Move one loaded item up or down. The server swaps it with its neighbour by
@@ -1198,13 +846,13 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
    */
   const moveCollectionItem = async (itemId: number, delta: -1 | 1): Promise<void> => {
     if (collectionId === null || reorderBusy) return;
-    const index = collectionQueue.findIndex((item) => item.id === itemId);
+    const index = collectionItems.findIndex((item) => item.id === itemId);
     const target = index + delta;
-    if (index < 0 || target < 0 || target >= collectionQueue.length) return;
+    if (index < 0 || target < 0 || target >= collectionItems.length) return;
     reorderBusy = true;
     try {
       await moveCollectionItemApi(collectionId, itemId, delta < 0 ? "up" : "down");
-      [collectionQueue[index], collectionQueue[target]] = [collectionQueue[target]!, collectionQueue[index]!];
+      [collectionItems[index], collectionItems[target]] = [collectionItems[target]!, collectionItems[index]!];
       const drawn = gridWindow.cards;
       [drawn[index], drawn[target]] = [drawn[target]!, drawn[index]!];
       gridWindow.draw();
@@ -1220,17 +868,13 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     if (data.collection.media_kind !== options.kind) throw new Error("collection kind mismatch");
     directory = null;
     directoryId = null;
+    collection = data.collection;
     collectionName = data.collection.name;
-    collectionOwnerName = data.collection.owner_name;
     collectionSmart = data.collection.is_smart;
     collectionOwned = data.collection.is_owned;
-    collectionHasArtwork = data.collection.has_artwork;
-    collectionQueueRating = data.collection.queue_rating;
-    collectionQueueFavorite = data.collection.queue_favorite;
     // Opened straight from a link, a rule-based list can arrive with the manual
     // order still selected; the server answers in title order, so say so.
     if (collectionSmart && collectionSort === "position") collectionSort = "title_asc";
-    collectionOffset = data.offset;
     collectionTotal = data.total;
     // Swapping neighbours only makes sense while the manual order is on screen.
     collectionReorderable = data.collection.is_owned && !data.collection.is_smart
@@ -1240,14 +884,14 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     const listCard = (item: MediaItem): HTMLElement =>
       markCard(itemCard(cards, item, { folderPreview: null, folderPreviewKind: null, reorder: collectionReorderable }), `item:${item.id}`);
     if (append) {
-      const known = new Set(collectionQueue.map((item) => item.id));
+      const known = new Set(collectionItems.map((item) => item.id));
       const added = data.items.filter((item) => !known.has(item.id));
-      collectionQueue.push(...added);
+      collectionItems.push(...added);
       const addedCards = added.map(listCard);
       markAppended(addedCards);
       gridWindow.cards.push(...addedCards);
     } else {
-      collectionQueue = [...data.items];
+      collectionItems = [...data.items];
       gridWindow.cards = data.items.map(listCard);
       gridWindow.start = 0;
       selected.clear();
@@ -1298,8 +942,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
         if (!append && !consumedSharedPlay) {
           consumedSharedPlay = true;
           const shared = Number.isSafeInteger(sharedPlayId) ? data.items.find((item) => item.id === sharedPlayId) : undefined;
-          if (shared && options.kind === "music") await playDirectory(data.directory.id, shared.id, shared, true, data.query);
-          else if (shared) void viewer.open(shared);
+          if (shared) cards.openItem(shared);
         }
       }
     } catch (error) {
@@ -1321,26 +964,21 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     }
   };
   playFolderButton.addEventListener("click", () => {
-    if (!player) return;
-    const key = collectionId !== null
-      ? collectionQueueKey(collectionId, collectionSort, collectionSeed)
-      : directory ? String(directory.id) + "|" + searchText : "";
-    if (key !== "" && preparedQueueKey === key && player.currentItem()) {
-      player.playPrepared();
-    } else if (collectionId !== null) {
-      void playCollection(undefined, true);
-    } else if (directory) {
-      void playDirectory(directory.id);
-    }
+    const source = shownSource();
+    if (!source) return;
+    // The queue is this very listing already: "play" means go on, not start over.
+    if (player.currentItem() && sameListing(player.queueSourceInfo(), source)) player.playPrepared();
+    else void play(source);
   });
   archiveButton.addEventListener("click", () => {
-    // One button, one label, one request — whichever of the two views is open.
+    const filters = filterBar.current();
+    // One button, one label, one request — whichever of the views is open.
     const archiveRequest = collectionId !== null
       ? createCollectionArchive(collectionId, collectionName + ".zip")
       : !directory
         ? null
-        : searchText
-          ? createSearchArchive(options.kind, directory.id, searchText, t("wyniki") + "-" + searchText + ".zip")
+        : narrowed()
+          ? createSearchArchive(options.kind, directory.id, searchText, filters, t("wyniki") + "-" + (searchText || directory.name) + ".zip")
           : createDirectoryArchive(options.kind, directory.id, directory.name + ".zip");
     if (!archiveRequest) return;
     archiveButton.disabled = true;
@@ -1353,7 +991,7 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
       .finally(() => { archiveButton.disabled = false; });
   });
   coverButton.addEventListener("click", () => {
-    if (collectionId !== null) coverDialog.open(collectionId, collectionHasArtwork);
+    if (collectionId !== null) coverDialog.open(collectionId, collection?.has_artwork === true);
   });
   selectedArchiveButton.addEventListener("click", () => {
     if (!selected.size) return;
@@ -1372,7 +1010,6 @@ export async function mountLibraryPage(options: PageOptions): Promise<void> {
     window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => {
       searchText = search.value.trim();
-      syncToolbar();
       pageNumber = 1;
       void load(false);
     }, 250);

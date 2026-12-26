@@ -4,10 +4,11 @@ import test from "node:test";
 import { supportsThumbnail } from "./library-state.ts";
 import {
   cycleRepeat,
-  cycleShuffle,
-  findInPages,
   nextTrackIndex,
   resumePoint,
+  sameListing,
+  shuffleChoices,
+  shuffleFor,
   nextUnplayedIndex,
   queueSourceView,
   storedLevel,
@@ -73,12 +74,14 @@ test("repeat modes form a stable Poweramp-style cycle", () => {
   assert.equal(cycleRepeat("all"), "off");
 });
 
-test("shuffle modes cover current scope, whole library and folders", () => {
-  assert.equal(cycleShuffle("off"), "current");
-  assert.equal(cycleShuffle("current"), "all");
-  assert.equal(cycleShuffle("all"), "folders");
-  assert.equal(cycleShuffle("folders"), "mixed");
-  assert.equal(cycleShuffle("mixed"), "off");
+test("a shuffle is offered only where it means something, and another choice falls back to the plain one", () => {
+  assert.deepEqual(shuffleChoices("directory"), ["off", "current", "mixed", "folders", "all"]);
+  assert.deepEqual(shuffleChoices("collection"), ["off", "current", "mixed"]);
+  assert.deepEqual(shuffleChoices(null), ["off", "current"]);
+  assert.equal(shuffleFor("collection", "folders"), "current");
+  assert.equal(shuffleFor("collection", "mixed"), "mixed");
+  assert.equal(shuffleFor("directory", "all"), "all");
+  assert.equal(shuffleFor(null, "off"), "off");
 });
 
 test("queue pages merge in both directions without duplicates", () => {
@@ -167,45 +170,26 @@ test("the dock names where the queue plays from", () => {
   assert.deepEqual(queueSourceView({ kind: "directory", id: 5, query: "" }), { kind: "folder", name: "", path: "music/?directory=5" });
 });
 
-/** A 300-track ordered listing served 100 rows a page, counting the requests. */
-function pagedListing(total: number, size = 100): { fetch: (page: number) => Promise<{ items: { id: number }[]; has_more: boolean }>; asked: number[] } {
-  const asked: number[] = [];
-  return {
-    asked,
-    fetch: async (page) => {
-      asked.push(page);
-      const start = (page - 1) * size;
-      const items = Array.from({ length: Math.max(0, Math.min(size, total - start)) }, (_, row) => ({ id: 1000 + start + row }));
-      return { items, has_more: start + size < total };
-    }
-  };
-}
-
-test("turning shuffle off finds track 150 of 300 past the loaded page", async () => {
-  const listing = pagedListing(300);
-  // Page 1 is already on screen; the track is the 150th, on page 2.
-  const found = await findInPages(1000 + 149, 2, 10, listing.fetch);
-  assert.equal(found.found, true);
-  assert.deepEqual(listing.asked, [2]);
-  assert.equal(found.items.length, 100);
-  assert.equal(found.items[0]!.id, 1100);
-  assert.equal(found.nextPage, 3);
-  assert.equal(found.hasMore, true);
+test("two views are one listing when they show the same tracks in the same order", () => {
+  const folder = { kind: "directory" as const, id: 3, query: "", sort: "path_asc", shuffleMode: "off" as const, shuffleSeed: "", filters: {} };
+  assert.equal(sameListing(folder, { ...folder, filters: undefined, sort: undefined }), true);
+  assert.equal(sameListing(folder, { ...folder, sort: "rating_desc" }), false);
+  assert.equal(sameListing(folder, { ...folder, filters: { format: "flac" } }), false);
+  assert.equal(sameListing(folder, { ...folder, query: "a" }), false);
+  assert.equal(sameListing(null, folder), false);
+  // A fresh seed is dealt for every question; it is the queue's own shuffle that goes on.
+  const shuffled = { ...folder, shuffleMode: "current" as const, shuffleSeed: "one" };
+  assert.equal(sameListing(shuffled, { ...shuffled, shuffleSeed: "two" }), true);
+  const list = { kind: "collection" as const, id: 3, query: "", collectionSort: "random", shuffleMode: "off" as const, shuffleSeed: "one" };
+  assert.equal(sameListing(list, { ...list, shuffleSeed: "two" }), false);
 });
 
-test("the search stops at the end of the list and at its page budget", async () => {
-  const short = pagedListing(250);
-  const missing = await findInPages(5, 2, 10, short.fetch);
-  assert.equal(missing.found, false);
-  assert.deepEqual(short.asked, [2, 3]);
-  assert.equal(missing.hasMore, false);
-
-  const long = pagedListing(5000);
-  const far = await findInPages(1000 + 4999, 2, 3, long.fetch);
-  assert.equal(far.found, false);
-  assert.deepEqual(long.asked, [2, 3, 4]);
-  assert.equal(far.nextPage, 5);
-  assert.equal(far.hasMore, true);
+test("a filtered folder is linked with its filters, and a shuffled library is the library", () => {
+  assert.equal(
+    queueSourceView({ kind: "directory", id: 4, query: "", label: "Rock", filters: { format: "flac", tag_genre: "Hip Hop" } })?.path,
+    "music/?directory=4&format=flac&tag_genre=Hip%20Hop"
+  );
+  assert.equal(queueSourceView({ kind: "directory", id: 4, query: "", label: "Rock", shuffleMode: "all" })?.kind, "library");
 });
 
 test("a restored track resumes from the newer record of the same track", () => {

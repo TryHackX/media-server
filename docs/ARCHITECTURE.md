@@ -160,7 +160,11 @@ Wszystko egzekwuje most; strona tylko pokazuje wyzwanie. Pliki: `CaptchaGuard.ph
 
 ## Tokeny transferowe
 
-- AES-256-GCM, prefiks `v1.`, AAD `tryhackx-media-transfer:v1`, TTL ≤ 900 s;
+- AES-256-GCM, prefiks `v1.`, AAD `tryhackx-media-transfer:v1`;
+- token żyje tyle, ile pozwala jego cel: film (`play` dla wideo i `compat`) 6 godzin, bo jeden token
+  służy przez cały seans, utwór i podgląd 15 minut, pobranie 5 minut (trwające pobranie idzie dalej).
+  Najdłuższe czasy są stałe i jednakowe w `security.py` i `TransferToken.php`; ustawienia
+  z pliku konfiguracji ich nie zmieniają. Odtwarzacz bierze nowy token sam, gdy stary wygaśnie;
 - claimy: `kind` (file/archive), `items` (źródło + ścieżka względna), `name`, `disposition`,
   `purpose`, `sub` (id konta) oraz opcjonalnie `max_streams` (limit równoczesnych strumieni trybu
   zgodnego, tylko w `compat`) i `max_downloads` (limit równoczesnych pobrań — tylko dla
@@ -175,8 +179,7 @@ Wszystko egzekwuje most; strona tylko pokazuje wyzwanie. Pliki: `CaptchaGuard.ph
 - `purpose` mówi, po co token wydano, a każda trasa usługi obsługuje tylko swój cel:
   `download` (załącznik: `/v1/files`, `/v1/archives`), `play` (plik inline: `/v1/files`),
   `thumb` (`/v1/thumbnails`), `compat` (`/v1/stereo*`, `/v1/subtitles`,
-  `/v1/subtitle-picture(s)`). Token bez `purpose` jest odrzucany (od 11.11.2026; reguła
-  przejściowa dla tokenów sprzed 08.11 obowiązywała, dopóki mogły żyć — kwadrans);
+  `/v1/subtitle-picture(s)`). Token bez `purpose` jest odrzucany;
 - Python odrzuca ścieżki wychodzące poza skonfigurowane źródło: ścieżka jest rozwiązywana
   (`resolve`) i po rozwiązaniu musi leżeć w źródle, więc dowiązanie albo junction wskazujące
   **poza** źródło to odmowa, a wskazujące do jego środka — zwykły plik. Skaner dowiązań
@@ -498,8 +501,11 @@ przeczyta powód.
   zabicie wymagałoby trzymania identyfikatorów sesji, a tych celowo się nie przechowuje —
   w bazie jest tylko ich skrót. Własne ciasteczko (`TRYHACKXSESSID`, od 17.08.2026) to inna
   nazwa, a nie inny magazyn sesji, więc tego nie zmieniło.
-- **Przejęcie kolejki nie budzi urządzenia, które nie gra** — znacznik czeka na jego najbliższy
-  zapis, a zapisuje ono w trakcie odtwarzania. Skoro nic nie gra, nie ma czego przerywać.
+- **Przejęcie kolejki zatrzymuje tylko urządzenie, które gra** — znacznik dostaje wiersz z zapisem
+  „gra” młodszym niż 2 minuty, odczytuje go i kasuje jego najbliższy zapis „gra”, a po 2 minutach
+  znacznik już nic nie znaczy. Urządzenie włączone następnego dnia gra dalej.
+- **Kolejka i lista to jedno zapytanie w jednej kolejności** (`itemOrderSql`), czytane po numerze
+  pozycji; `around=ID` podaje okno, w którym stoi utwór.
 - **Historia statystyk ma dziurę po każdym restarcie usługi**, bo dziennik pisze proces
   transferowy. Próbki są rysowane takie, jakie są, bez interpolacji: zmyślona minuta wyglądałaby
   dokładnie tak samo jak prawdziwa. Pierwsza próbka po restarcie niesie `restarted: true`

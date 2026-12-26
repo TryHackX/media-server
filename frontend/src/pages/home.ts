@@ -1,4 +1,4 @@
-import { dismissContinue, dismissHomeCard, failureText, getHome, getQueuePage, isAborted, previewUrl, restoreHomeCards } from "../shared/api";
+import { dismissContinue, dismissHomeCard, failureText, getHome, isAborted, previewUrl, restoreHomeCards } from "../shared/api";
 import { appUrl } from "../shared/config";
 import { arrive, el } from "../shared/dom";
 import { formatCount, formatDuration } from "../shared/format";
@@ -12,6 +12,7 @@ import { resolutionBadge } from "../shared/library-labels";
 import { MediaViewer } from "../shared/media-viewer";
 import { removeFromList, viewTransition } from "../shared/motion";
 import { canAccessLibrary } from "../shared/permissions";
+import { playSource } from "../shared/queue-loaders";
 import { randomId } from "../shared/random-id";
 import { mountShell } from "../shared/shell";
 import { showToast } from "../shared/toast";
@@ -209,7 +210,8 @@ function libraryAddress(card: HomeCard): string | null {
 export async function mount(): Promise<void> {
   const shell = await mountShell("home", "Twoje media", "Panel główny");
   const { content, session, player } = shell;
-  const viewer = new MediaViewer(session, () => player.pause());
+  // What was just watched is first on "continue" now, or gone from it.
+  const viewer = new MediaViewer(session, () => player.pause(), () => void refresh());
   const leaving = new AbortController();
   document.addEventListener("media:route-will-change", () => {
     leaving.abort();
@@ -231,9 +233,8 @@ export async function mount(): Promise<void> {
   /**
    * Start what a card stands for.
    *
-   * A film opens in the viewer, where it was left if it was. A track starts as a
-   * queue of one so that playback begins at once, and the folder it sits in is
-   * paged in around it, exactly as the library does when a card is pressed. On
+   * A film opens in the viewer, where it was left if it was. A track plays in
+   * the folder it sits in, exactly as when its card is pressed in the library. On
    * the shelf of random tracks the shelf itself is the queue: the track pressed
    * and everything after it.
    */
@@ -250,14 +251,21 @@ export async function mount(): Promise<void> {
       await player.setQueue(tracks, item.id, true, { offset: 0, total: tracks.length, context });
       return;
     }
-    await player.setQueue([item], item.id, true, { offset: 0, total: 1, context, resumeSeconds: positionMs / 1000 });
-    const directoryId = card.directory_id;
-    if (directoryId === null) return;
-    player.setQueuePaging((direction, cursor) => getQueuePage(directoryId, cursor, 160, direction), true, true);
-    // The folder's own name, so the dock can say what is playing.
-    const folder = card.folder?.name ?? item.relative_path.split("/").slice(0, -1).at(-1) ?? "";
-    player.setQueueSource({ kind: "directory", id: directoryId, query: "", shuffleMode: "off", shuffleSeed: "", label: folder });
-    void player.prefetchAfter();
+    const resumeSeconds = positionMs / 1000;
+    if (card.directory_id === null) {
+      await player.setQueue([item], item.id, true, { offset: 0, total: 1, context, resumeSeconds });
+      return;
+    }
+    const { mode, seed } = player.nextQueueShuffle("directory");
+    await playSource(player, {
+      kind: "directory",
+      id: card.directory_id,
+      query: "",
+      shuffleMode: mode,
+      shuffleSeed: seed,
+      // The folder's own name, so the dock can say what is playing.
+      label: card.folder?.name ?? item.relative_path.split("/").slice(0, -1).at(-1) ?? ""
+    }, { start: item, resumeSeconds, context });
   };
   /** A card that was pressed and did nothing is the worst answer there is: a failure is said. */
   const play = (card: HomeCard, shelf: VisibleShelf | null): void => {

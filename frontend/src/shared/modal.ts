@@ -62,6 +62,8 @@ export function openModal(dialog: HTMLElement, options: ModalOptions = {}): () =
   const isTopmost = (): boolean => Array.from(openDialogs.keys()).pop() === dialog;
   const keydown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape" || !isTopmost()) return;
+    // A menu opened over the dialog closes first, and answers for itself (action-menu.ts).
+    if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
     event.preventDefault();
     event.stopPropagation();
     // First Escape leaves fullscreen (the browser may swallow it there anyway); the

@@ -2,17 +2,14 @@ from __future__ import annotations
 
 import pytest
 
-from media_server.security import GrantItem, TokenError, open_grant, seal_grant
+from media_server.security import MAX_TTL_SECONDS, GrantItem, TokenError, open_grant, seal_grant
 
 
 def _open(token: str, key: bytes, now: int = 100) -> object:
     return open_grant(
         token,
         key=key,
-        max_ttl_seconds=900,
         clock_skew_seconds=0,
-        max_token_bytes=65536,
-        max_archive_entries=100,
         now=now,
     )
 
@@ -122,12 +119,15 @@ def test_tampered_token_is_rejected(transfer_key: bytes) -> None:
         _open(token[:-1] + replacement, transfer_key)
 
 
-def test_expired_and_excessive_ttl_are_rejected(transfer_key: bytes) -> None:
+@pytest.mark.parametrize("purpose", sorted(MAX_TTL_SECONDS))
+def test_expired_and_excessive_ttl_are_rejected(transfer_key: bytes, purpose: str) -> None:
     expired = seal_grant(
         key=transfer_key,
         kind="file",
         items=[GrantItem(root="music", path="song.mp3")],
         download_name="song.mp3",
+        disposition="attachment" if purpose == "download" else "inline",
+        purpose=purpose,
         ttl_seconds=10,
         now=100,
     )
@@ -139,7 +139,9 @@ def test_expired_and_excessive_ttl_are_rejected(transfer_key: bytes) -> None:
         kind="file",
         items=[GrantItem(root="music", path="song.mp3")],
         download_name="song.mp3",
-        ttl_seconds=901,
+        disposition="attachment" if purpose == "download" else "inline",
+        purpose=purpose,
+        ttl_seconds=MAX_TTL_SECONDS[purpose] + 1,
         now=100,
     )
     with pytest.raises(TokenError):

@@ -40,8 +40,8 @@ ENTRY = PROJECT_ROOT / "zainstaluj-debian.sh"
 COMMANDS = (
     "apt-get", "dpkg-query", "systemctl", "a2query", "a2enmod", "a2ensite", "a2dissite", "apache2ctl", "ufw",
     "mariadb", "certbot", "runuser", "curl", "ss", "ip", "df", "getent", "sshd", "who", "php", "ssh-keyscan",
-    "ssh-keygen", "ssh", "scp", "chown", "chgrp", "fail2ban-client", "sleep", "hostname", "mariadb-dump",
-    "a2enconf", "a2disconf", "nft",
+    "ssh-keygen", "ssh", "scp", "chown", "chgrp", "fail2ban-client", "sleep", "hostname", "mariadb-dump", "php8.4",
+    "a2enconf", "a2disconf", "nft", "flock",
 )
 # Calls that change a machine. A dry run must make none of them.
 MUTATING = (

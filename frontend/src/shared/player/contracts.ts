@@ -38,8 +38,7 @@ export interface DockHandlers {
   next(): void;
   /** A place on the timeline, 0–1. */
   seek(fraction: number): void;
-  cycleShuffle(): void;
-  toggleShuffleWithinQueue(): void;
+  setShuffle(mode: ShuffleMode): void;
   cycleRepeat(): void;
   /** 0–1. */
   setVolume(level: number): void;
@@ -73,7 +72,6 @@ export interface QueueModel {
   loadPage(direction: QueueDirection): Promise<number>;
   /** Continue here what another device was playing; false when it could not be done. */
   takeOver(device: PlaybackQueueDevice): Promise<boolean>;
-  shuffleWithinQueue(): boolean;
   toggleShuffleWithinQueue(): void;
   surfaces(): HTMLElement[];
 }

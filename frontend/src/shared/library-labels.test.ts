@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectionQueueKey, decadeLabel, itemIconName, positiveId, resolutionLabel } from "./library-labels.ts";
+import { decadeLabel, itemIconName, positiveId, resolutionLabel } from "./library-labels.ts";
 
 test("an id from an address is a positive whole number or nothing", () => {
   assert.equal(positiveId("42"), 42);
@@ -20,12 +20,6 @@ test("a decade is its years, in every language", () => {
   assert.equal(decadeLabel("2010"), "2010–2019");
   assert.equal(decadeLabel("nieznana"), "nieznana");
   assert.equal(decadeLabel(""), "");
-});
-
-test("a playlist queue is told apart by its order, and a shuffled one by its seed too", () => {
-  assert.equal(collectionQueueKey(7, "title_asc", "abc"), "collection:7|title_asc");
-  assert.equal(collectionQueueKey(7, "random", "abc"), "collection:7|random:abc");
-  assert.notEqual(collectionQueueKey(7, "random", "abc"), collectionQueueKey(7, "random", "abd"));
 });
 
 test("the width names the picture, the height only breaks ties", () => {

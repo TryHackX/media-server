@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -32,6 +33,7 @@ _HEADER = re.compile(r"^\s*\[\s*([A-Za-z0-9_.\-]+)\s*\]\s*(?:#.*)?$")
 _ARRAY_HEADER = re.compile(r"^\s*\[\[")
 _KEY = re.compile(r"^\s*([A-Za-z0-9_\-]+)\s*=")
 _ROOT_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+KEPT_BACKUPS = 5
 
 # What gets written above a table this module creates, so a person opening the
 # file later sees why the section is there. Existing tables keep their own comments.
@@ -356,8 +358,36 @@ def apply_edit(
         counter += 1
         backup = config_path.with_name(f"config.backup-{stamp}-{counter}.local.toml")
     write_private(backup, before)
-    # Rewritten in place, not replaced: the file keeps the permissions it was created with.
-    with open(config_path, "w", encoding="utf-8", newline="") as handle:
-        handle.write(after)
+    _replace(config_path, after)
+    # Each copy holds the password of the database and the key of the transfers.
+    copies = sorted(config_path.parent.glob("config.backup-*.local.toml"), key=lambda copy: (copy.stat().st_mtime, copy.name))
+    for old in copies[:-KEPT_BACKUPS]:
+        old.unlink(missing_ok=True)
     report["backup"] = str(backup)
     return report
+
+
+def _replace(path: Path, text: str) -> None:
+    """The bridge reads the configuration on every request, so on Linux it never meets half a file."""
+    if os.name == "nt":
+        # Rewritten in place: a file put in its stead would come with the permissions of the folder.
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        return
+    # A link (a configuration kept somewhere else) stays a link.
+    path = path.resolve()
+    owner = path.stat()
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with open(descriptor, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.geteuid() == 0:
+            os.chown(temporary, owner.st_uid, owner.st_gid)
+        os.chmod(temporary, owner.st_mode & 0o7777)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise

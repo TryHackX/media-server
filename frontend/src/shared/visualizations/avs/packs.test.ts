@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ALL_POOL as MILKDROP_ALL, BUILTIN_POOL, packPool, parsePool, poolGroups, type PackInfo } from "../milkdrop-packs.ts";
-import { ALL_POOL, avsPackPresets, avsPool, avsPoolOptions, FAILED_KEY, presetId, storedFailures } from "./packs.ts";
+import { ALL_POOL, avsPackPresets, avsPool, avsPoolOptions, presetId } from "./packs.ts";
 
 const pack = (id: string, name: string, count: number, categories: string[] = []): PackInfo => ({
   id,
@@ -119,9 +119,3 @@ test("a preset found by the search in another pack is reachable from its own pac
   }
 });
 
-test("the presets remembered as broken are read back as ids, anything else as none", () => {
-  assert.equal(FAILED_KEY, "media-visualizer-failed-avs:2");
-  assert.deepEqual(storedFailures('["Sun — Anthology", 1]'), ["Sun — Anthology"]);
-  assert.deepEqual(storedFailures(null), []);
-  assert.deepEqual(storedFailures("]"), []);
-});

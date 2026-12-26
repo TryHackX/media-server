@@ -1,4 +1,4 @@
-import type { RetroScene } from "../types";
+import type { ScenePreset } from "../types";
 import type { VsgEffectId } from "./effects";
 
 /**
@@ -7,11 +7,11 @@ import type { VsgEffectId } from "./effects";
  * its own in EGA colours. The effects' names describe them rather than name them, so the list
  * shows them in the interface's language (Polish source text for t()); "VSG+" stays as it is.
  */
-function vsg(id: string, name: string, effect: VsgEffectId | "auto", translate = true): { id: string; name: string; translate: boolean; create(): Promise<RetroScene> } {
-  return { id, name, translate, create: async () => (await import("./vsg")).createVsg(effect) };
+function vsg(id: string, name: string, effect: VsgEffectId | "auto", translate = true): ScenePreset {
+  return { id, name, translate, load: () => import("./vsg").then(({ createVsg }) => () => createVsg(effect)) };
 }
 
-export const VSG_PRESETS: readonly { id: string; name: string; translate: boolean; create(): Promise<RetroScene> }[] = [
+export const VSG_PRESETS: readonly ScenePreset[] = [
   vsg("vsg-auto", "VSG+", "auto", false),
   vsg("vsg-two-circles", "Dwa okręgi", "two-circles"),
   vsg("vsg-bars", "Słupki", "bars"),

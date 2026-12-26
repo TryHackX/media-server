@@ -13,18 +13,9 @@
     isolation: isolate;
   }
 
-  /* One visualization: the "empty, absolutely-filled container" voltviz mounts into. A new
-     one warms up unseen above the one on screen, then fades in over it. */
-  .voltviz-stage__layer {
-    position: absolute;
-    inset: 0;
+  /* One visualization: the "empty, absolutely-filled container" voltviz mounts into. */
+  .voltviz-stage > .fading-stage__layer {
     overflow: hidden;
-    opacity: 0;
-    transition: opacity 500ms ease;
-  }
-
-  .voltviz-stage__layer.is-visible {
-    opacity: 1;
   }
 
   .voltviz-stage .block { display: block; }

@@ -129,12 +129,12 @@ def test_stored_paths_obey_the_same_rules_as_inline_ones(app_config: AppConfig) 
     ref_for = lambda data, count: ManifestRef(id=MANIFEST_ID, sha256=hashlib.sha256(data).hexdigest(), count=count)  # noqa: E731
     bad = _stored_list([{"root": "music", "path": "a\nb.txt"}])
     with pytest.raises(TokenError):
-        manifest_items(bad, ref_for(bad, 1), max_archive_entries=100)
-    too_many = _stored_list([{"root": "music", "path": f"{i}.txt"} for i in range(101)])
+        manifest_items(bad, ref_for(bad, 1))
+    too_many = _stored_list([{"root": "music", "path": f"{i}.txt"} for i in range(1001)])
     with pytest.raises(TokenError):
-        manifest_items(too_many, ref_for(too_many, 101), max_archive_entries=100)
+        manifest_items(too_many, ref_for(too_many, 1001))
     good = _stored_list([{"root": "music", "path": "a.txt", "archive_name": "music/a.txt"}])
-    assert manifest_items(good, ref_for(good, 1), max_archive_entries=100) == (
+    assert manifest_items(good, ref_for(good, 1)) == (
         GrantItem(root="music", path="a.txt", archive_name="music/a.txt"),
     )
 
@@ -196,16 +196,13 @@ def test_php_seals_a_manifest_python_opens_and_verifies(transfer_key: bytes) -> 
     grant = open_grant(
         token,
         key=transfer_key,
-        max_ttl_seconds=900,
         clock_skew_seconds=5,
-        max_token_bytes=65536,
-        max_archive_entries=1000,
         now=int(time.time()),
     )
     assert grant.kind == "archive" and grant.uses == {"download"}
     assert grant.items == () and grant.manifest is not None
     assert grant.subject == "7" and grant.max_downloads == 2
-    items = manifest_items(stored, grant.manifest, max_archive_entries=1000)
+    items = manifest_items(stored, grant.manifest)
     assert len(items) == 1000
     assert items[0].path.startswith("Zespół 0/Płyta")
     assert items[999].archive_name == "music/" + items[999].path

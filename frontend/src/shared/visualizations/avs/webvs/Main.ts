@@ -174,8 +174,6 @@ export default class Main extends Model implements IMain {
      * (loadPreset with carryFrame; the root EffectList draws it and lets it go).
      */
     public avsCarried: WebGLTexture | null = null;
-    private contextLostHander: (event: any) => void;
-    private contextRestoredHander: (event: any) => void;
 
     /**
      * Constructs a Webvs Main object that can load and render visualization presets
@@ -203,7 +201,6 @@ export default class Main extends Model implements IMain {
         this.buffers = {};
         this._initComponentRegistry();
         this._initResourceManager();
-        this._registerContextEvents();
         this._initGl();
         this._setupRoot({id: "root"});
     }
@@ -299,19 +296,6 @@ export default class Main extends Model implements IMain {
     }
 
     /**
-     * Resets and reinitializes all the components and canvas.
-     */
-    public resetCanvas() {
-        const preset = this.rootComponent.toJSON();
-        this.rootComponent.destroy();
-        // Fork: a restored context has none of the old textures.
-        this.avsCarried = null;
-        this.tempTSM.destroy();
-        this._initGl();
-        this._setupRoot(preset);
-    }
-
-    /**
      * This function should be called if the canvas element's
      * width or height attribute has changed. This allows Webvs
      * to update and resize all the buffers.
@@ -393,8 +377,6 @@ export default class Main extends Model implements IMain {
         }
         this.rsrcMan = null;
         this.stopListening();
-        this.canvas.removeEventListener("webglcontextlost", this.contextLostHander);
-        this.canvas.removeEventListener("webglcontextrestored", this.contextRestoredHander);
     }
 
     /** Fork: lets go of the picture kept for the next preset (drawn, refused or out of date). */
@@ -515,19 +497,6 @@ export default class Main extends Model implements IMain {
         this.rsrcMan = new ResourceManager(builtinResourcePack);
         this.listenTo(this.rsrcMan, "wait", () => this.handleRsrcWait());
         this.listenTo(this.rsrcMan, "ready", () => this.handleRsrcReady());
-    }
-
-    private _registerContextEvents() {
-        this.contextLostHander = (event) => {
-            event.preventDefault();
-            this.stop();
-        };
-        this.canvas.addEventListener("webglcontextlost", this.contextLostHander);
-
-        this.contextRestoredHander = (event) => {
-            this.resetCanvas();
-        };
-        this.canvas.addEventListener("webglcontextrestored", this.contextRestoredHander);
     }
 
     private _initGl() {

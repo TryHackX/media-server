@@ -22,18 +22,25 @@ def test_frontend_build_uses_lockfile_and_npm_ci(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(install, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(install.shutil, "which", lambda name: "C:/node/npm.cmd" if name == "npm.cmd" else None)
 
-    def record(command: list[str], *, cwd: Path, check: bool) -> subprocess.CompletedProcess[str]:
+    environments = []
+
+    def record(
+        command: list[str], *, cwd: Path, check: bool, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         assert check is True
         calls.append((command, cwd))
+        environments.append(env or {})
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(install.subprocess, "run", record)
+    monkeypatch.delenv("MEDIA_BUILD_STRICT", raising=False)
     install._build_frontend()
 
     assert calls == [
         (["C:/node/npm.cmd", "ci", "--no-audit", "--no-fund"], frontend),
         (["C:/node/npm.cmd", "run", "build"], frontend),
     ]
+    assert environments[1]["MEDIA_BUILD_STRICT"] == "1" and set(os.environ) <= set(environments[1])
 
 
 def test_frontend_build_requires_lockfile(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
