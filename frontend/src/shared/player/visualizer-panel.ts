@@ -455,11 +455,10 @@ export class VisualizerPanel {
   private async ensureEngine(): Promise<boolean> {
     if (!this.analyser) {
       const context = new AudioContext();
-      const source = context.createMediaElementSource(this.host.audio);
       this.analyser = context.createAnalyser();
       this.analyser.fftSize = 256;
       const gain = context.createGain();
-      source.connect(this.analyser);
+      for (const element of this.host.elements) context.createMediaElementSource(element).connect(this.analyser);
       this.analyser.connect(gain);
       gain.connect(context.destination);
       this.host.adoptGraph(context, gain);
@@ -489,10 +488,7 @@ export class VisualizerPanel {
       this.engine.onPresets((state) => this.renderPresetChoice(state));
       // AVS presets read the track's position and length (Winamp gave them); a paused track
       // keeps its position, which is how some of them notice a pause.
-      const audio = this.host.audio;
-      this.engine.setPlayer({
-        playback: () => ({ position: audio.currentTime, duration: audio.duration }), track: () => this.track
-      });
+      this.engine.setPlayer({ playback: () => this.host.playhead(), track: () => this.track });
     }
     return this.isOpen();
   }

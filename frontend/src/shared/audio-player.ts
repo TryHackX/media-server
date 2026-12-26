@@ -1,10 +1,12 @@
 import { PlayCounter } from "./play-counter";
 import { ApiError, createFileTransfer, failureText, previewUrl, recordPlayback, updateRating } from "./api";
 import { convertedUrl, isForeign } from "./audio-kinds";
+import { within } from "./deadline";
 import { saveFile } from "./download";
 import { formatRating } from "./format";
 import { t } from "./i18n";
 import { SystemMedia } from "./media-session";
+import { MusicReserve, loadedAhead, loadedSeconds, loadedToEnd, network, reserveMinutes, runsLow } from "./music-reserve";
 import { can } from "./permissions";
 import { QUEUE_RENDER_LIMIT, type QueueDirection } from "./player/contracts";
 import { PlayerDock } from "./player/dock";
@@ -88,6 +90,21 @@ const QUEUE_MEMORY_LIMIT = QUEUE_RENDER_LIMIT * 5;
 const RETRY_AFTER = [2000, 5000, 15000, 30000];
 /** For how long the player waits before it takes the silence for an answer. */
 const RETRY_FOR = 600_000;
+const HASTY_MS = 500;
+const SETTLED_MS = 350;
+const NEXT_FROM_SECONDS = 60;
+const NEXT_UNSEEN_SECONDS = 30;
+const NEXT_AGAIN_MS = 10_000;
+const TICKET_MS = 10_000;
+const LOST_MS = 6000;
+const LOST_OPENING_MS = 30_000;
+const LOOK_MS = 500;
+
+interface Deck {
+  readonly audio: HTMLAudioElement;
+  readonly reserve: MusicReserve;
+}
+
 /** A pause shorter than this between a press and the sound needs no explaining. */
 const BUSY_AFTER = 300;
 
@@ -115,7 +132,22 @@ const ANSWERS_SPACE = "input, textarea, select, button, summary, a[href], video,
  * the tab (shared/shell.ts) and outlives every page.
  */
 export class AudioPlayer {
-  private readonly audio = new Audio();
+  private readonly decks = [this.newDeck(), this.newDeck()] as const;
+  private deck: Deck = this.decks[0];
+  private waiting: { item: MediaItem; given: boolean } | null = null;
+  private askNextAt = -Infinity;
+  private unfit = -1;
+  private fromWaiting = false;
+  private goal: number | null = null;
+  private goalTimer = 0;
+  private wishedAt = -Infinity;
+  private fedAt = 0;
+  private loaded = 0;
+  private losses = 0;
+  private lookTimer = 0;
+  private lookedAt = -1;
+  private lost: number | null = null;
+  private drawn: { from: number; id: number; restart: boolean; repeat: RepeatMode } | null = null;
   private readonly elementVolume = elementVolumeSettable();
   private readonly dock: PlayerDock;
   private readonly queuePanel: QueuePanel;
@@ -133,9 +165,7 @@ export class AudioPlayer {
     next: () => this.advance("pressed"),
     seekTo: (seconds, fast) => {
       if (!this.streamReady() || !Number.isFinite(this.audio.duration)) return;
-      const target = Math.min(this.audio.duration, Math.max(0, seconds));
-      if (fast && typeof this.audio.fastSeek === "function") this.audio.fastSeek(target);
-      else this.audio.currentTime = target;
+      this.jumpTo(seconds, fast);
       this.reportPosition();
     }
   });
@@ -222,7 +252,6 @@ export class AudioPlayer {
         this.queueSync?.hush();
       }
     });
-    this.audio.preload = "metadata";
     this.plays = new PlayCounter(session.settings.playback_threshold_percent);
     this.volumeLevel = storedLevel(localStorage.getItem("media-volume"), 0.8);
 
@@ -233,7 +262,7 @@ export class AudioPlayer {
       next: () => this.advance("pressed"),
       seek: (fraction) => {
         if (!this.streamReady()) this.startAt = fraction * Math.max(0, (this.current()?.duration_ms ?? 0) / 1000);
-        else if (Number.isFinite(this.audio.duration)) this.audio.currentTime = fraction * this.audio.duration;
+        else if (Number.isFinite(this.audio.duration)) this.jumpTo(fraction * this.audio.duration);
       },
       setShuffle: (mode) => {
         this.shuffleMode = mode;
@@ -294,12 +323,14 @@ export class AudioPlayer {
         this.shuffleWithinQueue = !this.shuffleWithinQueue;
         localStorage.setItem("media-shuffle-within-queue", String(this.shuffleWithinQueue));
         this.showShuffle();
+        this.keepNext();
       },
       surfaces
     }, this.queueSync);
     this.visualizer = new VisualizerPanel({
       session,
-      audio: this.audio,
+      elements: this.decks.map((deck) => deck.audio),
+      playhead: () => ({ position: this.audio.currentTime, duration: this.audio.duration }),
       adoptGraph: (context, gain) => {
         this.audioContext = context;
         this.volumeGain = gain;
@@ -324,6 +355,27 @@ export class AudioPlayer {
     this.restoration = this.restoreState();
   }
 
+  private get audio(): HTMLAudioElement {
+    return this.deck.audio;
+  }
+
+  private get reserve(): MusicReserve {
+    return this.deck.reserve;
+  }
+
+  private get spare(): Deck {
+    return this.deck === this.decks[0] ? this.decks[1] : this.decks[0];
+  }
+
+  private newDeck(): Deck {
+    const audio = new Audio();
+    return { audio, reserve: new MusicReserve(audio, () => reserveMinutes(this.session.preferences)) };
+  }
+
+  private hear(name: string, handler: () => void): void {
+    for (const deck of this.decks) deck.audio.addEventListener(name, () => { if (deck === this.deck) handler(); });
+  }
+
   /** What the queue rows show, resolved for the queue that is actually loaded. */
   private queueColumns(): QueueDisplay {
     const account = { ...defaultUserPreferences.queue, ...(this.session.preferences?.queue ?? {}) };
@@ -338,6 +390,11 @@ export class AudioPlayer {
   public preferencesChanged(): void {
     this.queuePanel.render(false);
     this.applyVolume();
+    this.tellReserves();
+  }
+
+  private tellReserves(): void {
+    for (const deck of this.decks) deck.reserve.tell();
   }
 
   /** What was stored is in place; its track is still on its way. */
@@ -500,7 +557,41 @@ export class AudioPlayer {
 
   /** Where the current track is, in seconds — for rebuilding a queue in place. */
   public playbackPosition(): number {
-    return this.streamReady() && Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : this.startAt;
+    return this.streamReady() && Number.isFinite(this.audio.currentTime) ? this.goal ?? this.audio.currentTime : this.startAt;
+  }
+
+  private jumpTo(seconds: number, fast = false): void {
+    const target = Math.min(this.audio.duration, Math.max(0, seconds));
+    const now = performance.now();
+    const hasty = now - this.wishedAt < HASTY_MS;
+    this.wishedAt = now;
+    this.forgetGoal();
+    if (this.audio.seeking || hasty) {
+      this.goal = target;
+      this.goalTimer = window.setTimeout(() => {
+        this.goalTimer = 0;
+        this.reachGoal();
+      }, SETTLED_MS);
+    } else if (fast && typeof this.audio.fastSeek === "function") this.audio.fastSeek(target);
+    else this.audio.currentTime = target;
+  }
+
+  private reachGoal(): void {
+    const { goal } = this;
+    if (goal === null || this.goalTimer !== 0 || this.audio.seeking) return;
+    this.goal = null;
+    this.audio.currentTime = goal;
+  }
+
+  private forgetGoal(): void {
+    window.clearTimeout(this.goalTimer);
+    this.goalTimer = 0;
+    this.goal = null;
+  }
+
+  private landed(): void {
+    if (this.goal === null) this.reserve.jumped();
+    else this.reachGoal();
   }
 
   /** The element knows the current track; until then its clock and its length are another track's. */
@@ -578,10 +669,109 @@ export class AudioPlayer {
   }
 
   private startElement(): void {
-    void this.audio.play().catch((error: unknown) => {
+    const { deck } = this;
+    void deck.audio.play().catch((error: unknown) => {
       // A page just opened may not make a sound before the first press; a source that failed says so itself.
-      if (error instanceof DOMException && error.name === "NotAllowedError") this.dropIntent();
+      if (!(error instanceof DOMException) || error.name !== "NotAllowedError" || deck !== this.deck) return;
+      const item = this.current();
+      if (this.fromWaiting && item) {
+        this.changeDeck();
+        void this.attachStream(item, 0);
+        return;
+      }
+      this.dropIntent();
+      this.reserve.tell();
     });
+  }
+
+  private changeDeck(): void {
+    const left = this.deck;
+    this.deck = this.spare;
+    this.empty(left);
+    this.applyVolume();
+  }
+
+  private empty(deck: Deck): void {
+    deck.reserve.close();
+    deck.audio.removeAttribute("src");
+    deck.audio.load();
+  }
+
+  private upNext(): MediaItem | null {
+    const item = this.current();
+    if (!item || this.sleep.choice === "track") return null;
+    if (this.repeat === "once" || this.repeat === "one") return item;
+    const rewound = this.playbackFuture.at(-1);
+    if (rewound) return this.queue.find((entry) => entry.id === rewound.id) ?? rewound.item ?? null;
+    if (this.index < 0) return null;
+    if (this.mixesWindow()) return this.queue[this.draw(true, this.repeat).index] ?? null;
+    let position = this.index;
+    for (let skipped = 0; ; skipped += 1) {
+      if (position >= this.queue.length - 1 && (this.hasMore("after") || this.dealsAgain(true))) return null;
+      const next = nextTrackIndex(this.queue.length, position, { automatic: true, repeat: this.repeat });
+      const candidate = this.queue[next];
+      if (this.shuffle() === "off" || !candidate || next === position || skipped >= 50 || !this.shufflePlayed.has(candidate.id)) return candidate ?? null;
+      position = next;
+    }
+  }
+
+  private bringNext(): void {
+    const { audio } = this;
+    const left = audio.duration - audio.currentTime;
+    if (this.waiting || audio.paused || !(left <= NEXT_FROM_SECONDS) || performance.now() < this.askNextAt) return;
+    if (!loadedToEnd(audio) && (loadedAhead(audio) !== null || left > NEXT_UNSEEN_SECONDS)) return;
+    if (this.sleep.minutes !== null && this.sleep.minutes * 60 <= left) return;
+    const item = this.upNext();
+    if (!item || item.id === this.unfit) return;
+    if (item.id !== this.current()?.id || (audio.buffered.length > 0 && audio.buffered.start(0) > 1)) void this.load(item);
+  }
+
+  private async load(item: MediaItem): Promise<void> {
+    const waiting = { item, given: false };
+    this.waiting = waiting;
+    const url = await createFileTransfer(item.id, true, within(TICKET_MS)).then((transfer) => transfer.url, () => null);
+    if (waiting !== this.waiting) return;
+    if (url === null || !this.desiredPlaying) {
+      this.forgetNext(url === null ? NEXT_AGAIN_MS : 0);
+      return;
+    }
+    waiting.given = true;
+    const { audio, reserve } = this.spare;
+    audio.preload = "auto";
+    audio.src = reserve.open(this.isForeign(item) ? convertedUrl(url) : url, item, false);
+    audio.load();
+  }
+
+  private forgetNext(pause = 0): void {
+    if (!this.waiting) return;
+    const { given } = this.waiting;
+    this.waiting = null;
+    this.askNextAt = performance.now() + pause;
+    if (given) this.empty(this.spare);
+  }
+
+  private keepNext(): void {
+    if (this.waiting && this.waiting.item.id !== this.upNext()?.id) this.forgetNext();
+  }
+
+  private takeNext(item: MediaItem): boolean {
+    if (this.waiting?.item.id !== item.id || !this.waiting.given || this.spare.audio.error !== null) {
+      this.forgetNext();
+      return false;
+    }
+    this.waiting = null;
+    this.loadRevision += 1;
+    this.forgetGoal();
+    this.changeDeck();
+    this.fed();
+    this.reserve.hold(false);
+    this.fromWaiting = true;
+    this.changingTrack = false;
+    this.ticketPending = false;
+    this.sounding = false;
+    this.streamItemId = item.id;
+    this.startAt = 0;
+    return true;
   }
 
   /** Nobody waits for sound any more: whatever was still being tried for it stops. */
@@ -589,6 +779,7 @@ export class AudioPlayer {
     const waited = this.retryTimer !== 0;
     this.stopRetrying();
     this.desiredPlaying = false;
+    if (this.waiting) this.spare.reserve.hold(true);
     if (waited) this.dock.setStatus(null);
     this.updatePlayState();
   }
@@ -610,6 +801,7 @@ export class AudioPlayer {
   private setSleep(choice: SleepChoice | null): void {
     this.sleep.set(choice);
     this.keepSleep();
+    this.keepNext();
   }
 
   private showSleep(): void {
@@ -632,13 +824,15 @@ export class AudioPlayer {
   }
 
   private bindEvents(): void {
-    this.audio.addEventListener("play", () => {
+    this.hear("play", () => {
       // A time that passed in a pause is nobody's wish any more.
       if (this.sleep.due) this.setSleep(null);
       this.desiredPlaying = true;
       if (!this.tabs.leads()) this.tabs.play();
       this.queuePanel.setNotice(null);
       this.resumeAudioContext();
+      this.reserve.tell();
+      if (this.waiting) this.spare.reserve.hold(false);
       this.updatePlayState();
       this.persistProgress();
       const entry = this.currentHistoryEntry();
@@ -648,24 +842,33 @@ export class AudioPlayer {
       }
       this.plays.go();
     });
-    this.audio.addEventListener("pause", () => {
+    this.hear("pause", () => {
       this.sounding = false;
       this.plays.hold();
       // The element also stops at a track's end and over a stream that died.
       // Neither is a decision to stop listening, and nor is a change of track.
-      if (this.audio.error === null && !this.changingTrack && !this.audio.ended) this.dropIntent();
-      else this.updatePlayState();
+      if (this.audio.error === null && !this.changingTrack && !this.audio.ended) {
+        this.reserve.tell();
+        this.dropIntent();
+      } else this.updatePlayState();
       this.changingTrack = false;
       this.persistProgress();
       this.saveProgress(5);
     });
-    this.audio.addEventListener("error", () => this.handleStreamError());
-    this.audio.addEventListener("playing", () => {
-      this.sounding = true;
-      this.plays.go();
-      this.unplayableInARow = 0;
-      this.resumeAudioContext();
-      this.showBusy();
+    this.hear("error", () => this.handleStreamError());
+    for (const deck of this.decks) {
+      deck.audio.addEventListener("error", () => {
+        if (deck === this.deck || !this.waiting) return;
+        if (deck.audio.error?.code !== MediaError.MEDIA_ERR_NETWORK) this.unfit = this.waiting.item.id;
+        this.forgetNext(NEXT_AGAIN_MS);
+      });
+    }
+    for (const gesture of ["click", "keydown"]) {
+      document.addEventListener(gesture, () => { if (!this.waiting) this.spare.audio.load(); }, { capture: true, once: true });
+    }
+    for (const name of ["play", "seeking", "loadedmetadata"]) this.hear(name, () => this.fed());
+    this.hear("playing", () => {
+      if (this.streamReady() || this.revived()) this.sounds();
     });
     // Back on the network: the wait for the current track ends now, not at its next turn.
     window.addEventListener("online", () => {
@@ -677,25 +880,30 @@ export class AudioPlayer {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && !this.audio.paused) this.resumeAudioContext();
     });
-    this.audio.addEventListener("waiting", () => {
-      this.sounding = false;
+    this.hear("waiting", () => this.fallsSilent());
+    this.hear("seeking", () => {
       this.plays.hold();
-      this.showBusy();
+      this.reserve.jumps();
     });
-    this.audio.addEventListener("seeking", () => this.plays.hold());
-    this.audio.addEventListener("loadedmetadata", () => this.streamOpened());
+    this.hear("seeked", () => this.landed());
+    network()?.addEventListener?.("change", () => this.tellReserves());
+    this.hear("loadedmetadata", () => this.streamOpened());
     for (const name of ["loadedmetadata", "durationchange", "seeked", "ratechange"]) {
-      this.audio.addEventListener(name, () => this.reportPosition());
+      this.hear(name, () => this.reportPosition());
     }
-    this.audio.addEventListener("timeupdate", () => {
+    this.hear("timeupdate", () => {
       if (!this.streamReady()) return;
+      this.feeds();
       this.countPlay();
+      this.reserve.keep();
+      this.bringNext();
       this.keepSleep();
-      this.dock.setProgress(this.audio.currentTime, this.audio.duration || 0);
+      this.dock.setProgress(this.goal ?? this.audio.currentTime, this.audio.duration || 0);
       this.saveProgress(PROGRESS_SECONDS);
       if (performance.now() - this.stateWriteAt >= 2500) this.persistProgress();
     });
-    this.audio.addEventListener("ended", () => {
+    this.hear("ended", () => {
+      if (!this.streamReady()) return;
       const item = this.current();
       if (item) {
         this.countPlay();
@@ -766,10 +974,13 @@ export class AudioPlayer {
     }
     this.shufflePlayed.add(item.id);
     this.stopRetrying();
+    this.lost = null;
+    this.losses = 0;
     this.desiredPlaying = autoplay;
     if (autoplay) this.tabs.play();
     this.changingTrack = !this.audio.paused;
     this.audio.pause();
+    const ready = resumeSeconds === 0 && this.takeNext(item);
     if (this.listeningItemId !== item.id) {
       this.listeningItemId = item.id;
       this.plays.restart();
@@ -788,7 +999,8 @@ export class AudioPlayer {
     }
     this.dock.setProgress(resumeSeconds, Math.max(0, (item.duration_ms ?? 0) / 1000));
     this.updatePlayState();
-    if (!await this.attachStream(item, resumeSeconds)) return;
+    if (ready) this.goOn();
+    else if (!await this.attachStream(item, resumeSeconds)) return;
     this.describeToSystem(item);
     this.persistState();
     if (this.index >= this.queue.length - 3) void this.loadPage("after");
@@ -801,6 +1013,8 @@ export class AudioPlayer {
    */
   private async attachStream(item: MediaItem, position: number): Promise<boolean> {
     const revision = ++this.loadRevision;
+    this.fromWaiting = false;
+    this.forgetGoal();
     window.clearTimeout(this.retryTimer);
     this.retryTimer = 0;
     this.startAt = Math.max(0, position);
@@ -810,7 +1024,7 @@ export class AudioPlayer {
     this.showBusy();
     let url: string;
     try {
-      url = (await createFileTransfer(item.id, true)).url;
+      url = (await createFileTransfer(item.id, true, within(TICKET_MS))).url;
     } catch (error) {
       if (revision !== this.loadRevision) return false;
       this.ticketPending = false;
@@ -828,8 +1042,93 @@ export class AudioPlayer {
     this.ticketPending = false;
     // load() also drops a `pause` that has not been told yet.
     this.changingTrack = false;
-    this.audio.src = this.isForeign(item) ? convertedUrl(url) : url;
+    this.lost = null;
+    this.fed();
+    this.audio.preload = "metadata";
+    this.audio.src = this.reserve.open(this.isForeign(item) ? convertedUrl(url) : url, item, this.desiredPlaying);
     this.audio.load();
+    return true;
+  }
+
+  private fed(): void {
+    this.fedAt = performance.now();
+  }
+
+  private feeds(): void {
+    const { audio } = this;
+    const loaded = loadedSeconds(audio);
+    if (audio.buffered.length > 0) {
+      if (runsLow(audio) && Math.abs(loaded - this.loaded) < 0.05) return;
+      this.losses = 0;
+    }
+    this.loaded = loaded;
+    this.fed();
+  }
+
+  private fallsSilent(): void {
+    this.reserve.ranDry();
+    this.sounding = false;
+    this.plays.hold();
+    this.showBusy();
+    this.lookIn(LOOK_MS);
+  }
+
+  private sounds(): void {
+    this.sounding = true;
+    this.fromWaiting = false;
+    this.reserve.sounds();
+    this.plays.go();
+    this.unplayableInARow = 0;
+    this.resumeAudioContext();
+    this.showBusy();
+  }
+
+  private lookIn(ms: number): void {
+    window.clearTimeout(this.lookTimer);
+    this.lookedAt = this.audio.currentTime;
+    this.lookTimer = window.setTimeout(() => this.look(), ms);
+  }
+
+  private look(): void {
+    this.lookTimer = 0;
+    const item = this.current();
+    if (!item || !this.desiredPlaying) return;
+    const { audio } = this;
+    const opened = audio.readyState >= HTMLMediaElement.HAVE_METADATA;
+    const runs = opened && !audio.paused && !audio.ended;
+    const stands = audio.currentTime === this.lookedAt;
+    const moves = runs && !stands && !audio.seeking;
+    const dry = runs && stands && (audio.buffered.length === 0 || runsLow(audio));
+    if (moves) this.losses = 0;
+    if (moves && this.revived()) this.sounds();
+    if (opened ? runs && this.streamReady() : this.streamOpens(item)) {
+      if (audio.buffered.length > 0) this.feeds();
+      if (moves && !this.sounding) this.sounds();
+      if (dry && this.sounding) this.fallsSilent();
+      const patience = (opened || this.fromWaiting ? LOST_MS : LOST_OPENING_MS) * 2 ** Math.min(this.losses, 5);
+      if (stands && performance.now() - this.fedAt > patience) {
+        this.losses += 1;
+        void this.attachStream(item, this.playbackPosition());
+        this.lost = opened ? item.id : null;
+      }
+    }
+    this.lookIn(LOOK_MS);
+  }
+
+  private streamOpens(item: MediaItem): boolean {
+    return !this.ticketPending && this.retryTimer === 0 && this.streamItemId === item.id && this.audio.error === null && !this.isForeign(item);
+  }
+
+  private revived(): boolean {
+    const item = this.current();
+    if (!item || this.lost !== item.id) return false;
+    this.loadRevision += 1;
+    this.stopRetrying();
+    this.dock.setStatus(null);
+    this.lost = null;
+    this.ticketPending = false;
+    this.streamItemId = item.id;
+    this.startAt = 0;
     return true;
   }
 
@@ -844,6 +1143,11 @@ export class AudioPlayer {
     this.prepared = item.id;
     const { url } = await createFileTransfer(item.id, true);
     await fetch(convertedUrl(url), { method: "HEAD", credentials: "same-origin" });
+  }
+
+  private goOn(): void {
+    if (this.audio.readyState >= HTMLMediaElement.HAVE_METADATA) this.streamOpened();
+    else if (this.desiredPlaying) this.startElement();
   }
 
   /** The element knows the track it was given: to the second it is to start from, and on. */
@@ -868,7 +1172,13 @@ export class AudioPlayer {
     const item = this.current();
     if (!item || this.ticketPending || this.streamItemId !== item.id) return;
     this.sounding = false;
-    const position = this.startAt > 0 ? this.startAt : this.audio.currentTime;
+    const position = this.startAt > 0 ? this.startAt : this.goal ?? this.audio.currentTime;
+    this.forgetGoal();
+    if (!this.desiredPlaying) {
+      this.startAt = position;
+      this.streamItemId = -1;
+      return;
+    }
     const now = performance.now();
     if (this.lastStreamRetry.itemId !== item.id || now - this.lastStreamRetry.at >= 60_000) {
       this.lastStreamRetry = { itemId: item.id, at: now };
@@ -952,6 +1262,7 @@ export class AudioPlayer {
   /** The dock's sign that a track is on its way, once the wait is long enough to notice. */
   private showBusy(): void {
     const busy = this.desiredPlaying && !this.sounding;
+    if (this.desiredPlaying && this.lookTimer === 0) this.lookIn(LOOK_MS);
     if (busy === (this.busyTimer !== 0)) return;
     window.clearTimeout(this.busyTimer);
     this.busyTimer = busy ? window.setTimeout(() => this.dock.setBusy(true), BUSY_AFTER) : 0;
@@ -971,6 +1282,7 @@ export class AudioPlayer {
    * queue, a new track, a mode, a page of tracks), never on the clock; the clock writes `persistProgress`.
    */
   private persistState(): void {
+    this.keepNext();
     const item = this.current();
     if (!item || !this.tabs.leads()) return;
     const limit = 400;
@@ -1188,8 +1500,8 @@ export class AudioPlayer {
    * the trail and land on an unrelated neighbour.
    */
   private async previous(): Promise<void> {
-    if (this.streamReady() && this.audio.currentTime > 5) {
-      this.audio.currentTime = 0;
+    if (this.streamReady() && this.playbackPosition() > 5) {
+      this.jumpTo(0);
       return;
     }
     if (!this.queue.length) return;
@@ -1230,7 +1542,7 @@ export class AudioPlayer {
     // tracks rather than a folder or a playlist the server shuffles. A track that cannot play is passed even while
     // it is the one to repeat.
     const repeatBefore: RepeatMode = reason === "unplayable" && this.repeat !== "all" ? "off" : this.repeat;
-    if (!repeatsTrack && this.shuffleWithinQueue && this.shuffle() !== "off" && !this.queueSource) {
+    if (!repeatsTrack && this.mixesWindow()) {
       await this.nextWithinWindow(automatic, repeatBefore);
       return;
     }
@@ -1276,17 +1588,38 @@ export class AudioPlayer {
 
   /** The same track from its beginning, counted as a listening of its own. */
   private restartCurrent(): void {
-    this.listeningItemId = this.current()?.id ?? -1;
+    const item = this.current();
+    this.listeningItemId = item?.id ?? -1;
     this.plays.restart();
     this.lastProgressSent = 0;
-    if (this.streamReady()) this.audio.currentTime = 0;
+    if (this.waiting === null || !item || !this.takeNext(item)) {
+      this.forgetGoal();
+      if (this.streamReady()) this.audio.currentTime = 0;
+    }
     this.requestPlay();
+  }
+
+  private mixesWindow(): boolean {
+    return this.shuffleWithinQueue && this.shuffle() !== "off" && !this.queueSource;
+  }
+
+  private draw(automatic: boolean, repeat: RepeatMode): { index: number; restart: boolean } {
+    const ids = this.queue.map((item) => item.id);
+    const from = ids[this.index] ?? -1;
+    const kept = this.drawn;
+    if (kept && kept.from === from && kept.repeat === repeat && ids.includes(kept.id) && (kept.restart || !this.shufflePlayed.has(kept.id))) {
+      return { index: ids.indexOf(kept.id), restart: kept.restart };
+    }
+    const choice = nextUnplayedIndex(ids, this.index, this.shufflePlayed, { automatic, repeat });
+    const id = ids[choice.index];
+    this.drawn = id === undefined || id === from ? null : { from, id, restart: choice.restart, repeat };
+    return choice;
   }
 
   /** Random order inside the loaded window, without dealing a track twice. */
   private async nextWithinWindow(automatic: boolean, repeat: RepeatMode): Promise<void> {
     const ids = this.queue.map((item) => item.id);
-    const choice = nextUnplayedIndex(ids, this.index, this.shufflePlayed, { automatic, repeat });
+    const choice = this.draw(automatic, repeat);
     if (choice.restart) this.shufflePlayed = new Set(this.index >= 0 && ids[this.index] !== undefined ? [ids[this.index]!] : []);
     if (choice.index < 0) {
       this.pause();
@@ -1306,13 +1639,16 @@ export class AudioPlayer {
    * wrap inside a list that is loaded whole.
    */
   private async startNextPass(automatic: boolean): Promise<boolean> {
-    if (!this.queueSource) return false;
-    const shuffled = this.shuffle() !== "off";
-    const endless = ["folders", "mixed"].includes(this.shuffle());
-    if (automatic && this.repeat !== "all" && !endless) return false;
-    if (!shuffled && !this.hasMore("before")) return false;
+    if (!this.dealsAgain(automatic)) return false;
     await this.redeal(false);
     return true;
+  }
+
+  private dealsAgain(automatic: boolean): boolean {
+    if (!this.queueSource) return false;
+    const endless = ["folders", "mixed"].includes(this.shuffle());
+    if (automatic && this.repeat !== "all" && !endless) return false;
+    return this.shuffle() !== "off" || this.hasMore("before");
   }
 
   /** Another window of the same listing: the one a track stands in, or the one around a place. */

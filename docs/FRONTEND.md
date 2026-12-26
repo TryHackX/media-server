@@ -161,6 +161,21 @@ fields. A successful save and a refresh of the list are two separate things.
   2.5 s). When it is brought back, the newer one wins.
 - Of several tabs of one browser one plays and saves the state (`player-tabs.ts`).
 - Shuffling goes after the track that plays, and switching it off plays on from that track's place on the list.
+- **The reserve** (`music-reserve.ts`) is how many minutes of a track are loaded ahead: the account's choice, and one minute when the browser
+  says that the network is mobile or that data are to be saved. The service keeps to it (`ARCHITECTURE.md`), so it does not depend on the
+  browser, and the player tells the service what it cannot know: that it paused, where it jumped, and that the music stands although it should
+  play. How much is loaded comes from `buffered`; a browser that leaves it empty tells how far it jumped.
+- **A lost connection** (`look()`): twice a second the player compares the track's clock with the last look. When the clock stands and nothing more
+  has been loaded for 6 seconds (30 for a track that has not opened yet, twice as long after every try that brought nothing), it asks for a new
+  ticket and goes on from the same second. Errors and `waiting` are not enough: Firefox sends neither when a connection dies in silence. An old
+  stream that comes back in the meantime plays on (`revived()`). The requests the player waits for have a time limit, because a dead connection
+  would hold them for minutes.
+- **Quick jumps** count as two, the first and the last (`jumpTo()`), and the bar waits 0.2 s for the finger that drags it. Firefox goes through
+  every jump it was asked for, about 5 MB each in a mix of three hours.
+- **The next track** (`bringNext()`): there are two audio elements. When the track that plays is loaded to its end and has a minute left, the other
+  element gets the beginning of the next one, as long as it is known which that is (`upNext()`). At the end they change places, and nothing is
+  fetched again. A pause stops the loading where it is, a change of what follows empties the element, and a jump back leaves it alone. A
+  phone that lets only the first element sound gets the track there.
 - The visualizers' `AudioContext` is resumed at every start and when the tab comes back to the front, because a phone suspends it after a call and the music would
   “play” in silence.
 - The volume slider goes away where a page cannot set it (iPhone).

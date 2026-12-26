@@ -4,6 +4,15 @@ A dozen lines or so for each release: what a user will notice, and what has to b
 
 ## Unreleased
 
+## 1.9.0 (27.12.2026)
+
+**Music on a phone**
+- A long mix no longer eats up a data plan. The player loads a few minutes ahead of what you hear and no more: 3 unless you choose 1, 10 or no limit (*My account → Settings → Music loaded ahead*), and never more than 50 MB. On a mobile network, or with data saving on, it is one minute, if the browser can tell. Before, some browsers took a whole mix of three hours at once, over 400 MB, and in the others dragging the position bar through it took 150 MB.
+- The beginning of the next track is loaded before the current one ends, so the music goes on when the network goes away between two tracks.
+- After a jump the music loads by itself from the new place. A jump made without a network is remembered: when the network is back, the music goes on from there.
+- A connection that dies without a word, as when a phone loses its signal for a while, is noticed: the player takes a new one and goes on from the same second. Some browsers report nothing then, and the music stood still until somebody pressed play.
+- The address of a long recording lasts as long as the recording, so a jump after a quarter of an hour is as quick as one at the beginning.
+
 ## 1.8.0 (26.12.2026)
 
 - The commands `media-server …`, the scripts for copies and for installing by hand, and the release script on Debian speak Polish on a Polish system and English on any other, as the installers do; reports in JSON stay as they were. When a copy asked for in the panel fails, the panel says why in the language of the account.

@@ -42,8 +42,8 @@ The browser gives the number of an item. The bridge checks the rights and issues
 its group.
 
 - **The purpose** opens only its own routes: `download`, `play`, `thumb` or `compat`. A ticket without one is refused.
-- **Lifetime** depends on the purpose: a film 6 hours, because one ticket lasts the whole showing, a track and a preview 15 minutes, a
-  download 5 minutes. The longest times are fixed, and the same in `security.py` and `TransferToken.php`.
+- **Lifetime** depends on the purpose: a film 6 hours, because one ticket lasts the whole showing, a track twice its length and 15 minutes
+  more (6 hours at most), a download 5 minutes. The longest times are fixed, and the same in `security.py` and `TransferToken.php`.
 - **A large archive** has only the number of a list kept in the database, its digest and the count of items. This is the only read of the
   database while sending.
 - **The path** is resolved and has to lie inside the source. A link that leads outside is refused. The scanner does not follow links at all.
@@ -62,6 +62,12 @@ its group.
   takes every place, downloads leave two for those who watch, and guests of all links count as one account.
 - **The speed of downloads** (`pace.py`) is limited only when the panel says so. The bridge seals the limit into the ticket, because the service sees
   neither the settings nor where the visitor is; at home there is none. While anybody watches or listens, limited downloads keep to a half.
+- **Music goes out at the pace it is heard** (`reserve.py`). The player says how many seconds it wants ahead and how long the recording is
+  (`?reserve=180&length=10801&playing=1`), and `POST /v1/reserve/<ticket>` tells the service when it pauses, jumps or runs dry. The answer
+  covers the whole file, like any other, but at first only the reserve is sent (50 MB at most, a cover in front of the music not counted), and
+  then a portion at a time as the music plays. Between the portions the answer gives its place back. Without `reserve` a file goes out at once.
+  Answers cut to a few megabytes would be simpler, but WebKit on Linux takes the end of such an answer for the end of the recording, and
+  WebKit on Windows asks for the next one only when the music has stopped.
 - **Compatibility mode** (`compatible_stream.py`) is FFmpeg sending a film in pieces, in a format the browser knows. A separate observer clears away a
   stream that was left.
 - **Music the browser does not know** (`audio.py`) is converted once to AAC and kept up to the size set. A download is always the original.

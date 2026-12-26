@@ -5,7 +5,6 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Callable
 from contextlib import suppress
 from typing import Any
 
@@ -24,7 +23,7 @@ from .compatible_stream import (
 from .config import AppConfig
 from .disks import on_disk
 from .ffmpeg_process import StereoTranscodeError
-from .grants import granted_file, open_token, require_use
+from .grants import WEEK_SECONDS, granted_file, number, open_token, require_use
 from .media_info import copies_video, probe_media_info
 from .observability import RuntimeMetrics, accounted
 from .paths import ResolvedItem
@@ -46,18 +45,6 @@ LOGGER = logging.getLogger("media_server.transfer")
 # again. One that turned out empty stays empty for as long as the film is what it was, which its key says.
 _PICTURE_RETRY_SECONDS = 15 * 60
 _PICTURE_FAILURES_KEPT = 2000
-_WEEK = 604800
-
-
-def _number(request: Request, name: str, default: str, kind: Callable[[str], Any], low: float, high: float) -> Any:
-    """A number out of the address, within its limits: "nan" and "inf" are within none."""
-    try:
-        value = kind(request.query_params.get(name, default))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid {name}") from exc
-    if not low <= value <= high:
-        raise HTTPException(status_code=422, detail=f"Invalid {name}")
-    return value
 
 
 def _choice(request: Request, name: str, default: str, known: Any) -> str:
@@ -157,7 +144,7 @@ def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         """Where a copied picture can really start: the player asks here first, and then for that very place."""
         _grant, source = await opened(token)
         video_profile = _choice(request, "video_profile", "native_copy", VIDEO_PROFILE_NAMES)
-        start_seconds = _number(request, "start_seconds", "0", float, 0, _WEEK)
+        start_seconds = number(request, "start_seconds", "0", float, 0, WEEK_SECONDS)
         media_info = await probe_media_info(source, config.stereo)
         seek_seconds = resolved = start_seconds
         if start_seconds > 0 and copies_video(media_info.get("video_codec"), video_profile, media_info.get("video_pixel_format")):
@@ -172,7 +159,7 @@ def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
     async def compatible_subtitle_pictures(token: str, request: Request) -> Response:
         """When each picture of a subtitle track appears. Drawing a whole track takes a while: until it is done the answer is 202."""
         _grant, source = await opened(token)
-        subtitle_track = _number(request, "subtitle_track", "-1", int, 0, 63)
+        subtitle_track = number(request, "subtitle_track", "-1", int, 0, 63)
         media_info = await probe_media_info(source, config.stereo)
         track = _picture_track(media_info, subtitle_track)
         if track is None:
@@ -227,7 +214,7 @@ def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
     async def compatible_subtitle_picture(token: str, request: Request) -> Response:
         """One picture, by the name the list above gave it."""
         _grant, source = await opened(token)
-        subtitle_track = _number(request, "subtitle_track", "-1", int, 0, 63)
+        subtitle_track = number(request, "subtitle_track", "-1", int, 0, 63)
         frame = request.query_params.get("frame", "")
         if re.fullmatch(r"\d{6}", frame) is None:
             raise HTTPException(status_code=422, detail="Invalid subtitle picture")
@@ -246,8 +233,8 @@ def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
     @router.get("/v1/subtitles/{token}")
     async def compatible_subtitles(token: str, request: Request) -> Response:
         grant, source = await opened(token, "subs")
-        subtitle_track = _number(request, "subtitle_track", "-1", int, 0, 63)
-        start_seconds = _number(request, "start_seconds", "0", float, 0, _WEEK)
+        subtitle_track = number(request, "subtitle_track", "-1", int, 0, 63)
+        start_seconds = number(request, "start_seconds", "0", float, 0, WEEK_SECONDS)
         media_info = await probe_media_info(source, config.stereo)
         offered = beside if grant.uses == {"subs"} else lambda track: bool(track.get("supported"))
         if subtitle_track not in {int(track["index"]) for track in media_info.get("subtitle_tracks", []) if offered(track)}:
@@ -281,8 +268,8 @@ def compat_routes(app: FastAPI, config: AppConfig) -> APIRouter:
             await processes.retire(stream_id)
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
-        start_seconds = _number(request, "start_seconds", "0", float, 0, _WEEK)
-        audio_track = _number(request, "audio_track", "0", int, 0, 31)
+        start_seconds = number(request, "start_seconds", "0", float, 0, WEEK_SECONDS)
+        audio_track = number(request, "audio_track", "0", int, 0, 31)
         audio_profile = _choice(request, "audio_profile", "stereo_standard", AUDIO_PROFILE_NAMES)
         video_profile = _choice(request, "video_profile", "native_copy", VIDEO_PROFILE_NAMES)
         media_info = await probe_media_info(source, config.stereo)

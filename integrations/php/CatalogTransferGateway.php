@@ -94,10 +94,13 @@ final class CatalogTransferGateway
         }
 
         $name = self::fileName($item['relative_path']);
-        // A film is watched for hours, with jumps and pauses that each read the file anew; a track is over in minutes.
+        // A film is watched for hours, with jumps and pauses that each read the file anew; a track for twice its length, with those.
         $ttlSeconds = match (true) {
             $purpose === TransferToken::PURPOSE_DOWNLOAD => self::DOWNLOAD_TTL_SECONDS,
-            $purpose === TransferToken::PURPOSE_PLAY && $item['media_kind'] !== 'video' => self::SHORT_TTL_SECONDS,
+            $purpose === TransferToken::PURPOSE_PLAY && $item['media_kind'] !== 'video' => min(
+                TransferToken::MAX_TTL_SECONDS[$purpose],
+                self::SHORT_TTL_SECONDS + intdiv(2 * $item['duration_ms'], 1000)
+            ),
             default => TransferToken::MAX_TTL_SECONDS[$purpose],
         };
         try {
@@ -428,11 +431,11 @@ final class CatalogTransferGateway
         return $this->groups ??= new PermissionGroups($this->database);
     }
 
-    /** @return array{root_slug:string,root_kind:string,relative_path:string,media_kind:string,file_extension:?string} */
+    /** @return array{root_slug:string,root_kind:string,relative_path:string,media_kind:string,file_extension:?string,duration_ms:int} */
     private function findOne(int $id): array
     {
         $statement = $this->database->prepare(
-            "SELECT mr.slug AS root_slug, mr.media_kind AS root_kind, mi.relative_path, mi.media_kind, mi.file_extension
+            "SELECT mr.slug AS root_slug, mr.media_kind AS root_kind, mi.relative_path, mi.media_kind, mi.file_extension, mi.duration_ms
              FROM media_items mi
              INNER JOIN media_roots mr ON mr.id = mi.root_id
              WHERE mi.id = :id
@@ -451,7 +454,7 @@ final class CatalogTransferGateway
 
     /**
      * @param array<int, int> $ids
-     * @return array<int, array{root_slug:string,root_kind:string,relative_path:string,media_kind:string,file_extension:?string}>
+     * @return array<int, array{root_slug:string,root_kind:string,relative_path:string,media_kind:string,file_extension:?string,duration_ms:int}>
      */
     private function findMany(array $ids): array
     {
@@ -478,7 +481,7 @@ final class CatalogTransferGateway
     }
 
     /** @param array<string, mixed> $row
-     * @return array{root_slug:string,root_kind:string,relative_path:string,media_kind:string,file_extension:?string}
+     * @return array{root_slug:string,root_kind:string,relative_path:string,media_kind:string,file_extension:?string,duration_ms:int}
      */
     private static function catalogRow(array $row): array
     {
@@ -495,6 +498,7 @@ final class CatalogTransferGateway
             'relative_path' => $path,
             'media_kind' => $kind,
             'file_extension' => is_string($row['file_extension'] ?? null) ? $row['file_extension'] : null,
+            'duration_ms' => (int) ($row['duration_ms'] ?? 0),
         ];
     }
 

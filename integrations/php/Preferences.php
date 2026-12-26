@@ -42,6 +42,7 @@ final class Preferences
             'uncounted' => is_array($stored) && ($stored['uncounted'] ?? false) === true,
             'hide_rude_presets' => is_array($stored) && ($stored['hide_rude_presets'] ?? false) === true,
             'level_loudness' => !is_array($stored) || ($stored['level_loudness'] ?? true) === true,
+            'music_reserve' => is_array($stored) && in_array($stored['music_reserve'] ?? null, [0, 1, 10], true) ? $stored['music_reserve'] : 3,
             'still_watching' => !is_array($stored) || ($stored['still_watching'] ?? true) === true,
             'tracks' => ['audio' => $spoken($tracks['audio'] ?? null), 'subtitles' => $spoken($tracks['subtitles'] ?? null)],
         ];

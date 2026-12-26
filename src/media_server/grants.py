@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import Executor
+from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from .config import AppConfig
 from .disks import on_disk
 from .paths import PathAccessError, ResolvedItem, resolve_grant
 from .security import TokenError, TransferGrant, open_grant
+
+WEEK_SECONDS = 604800
 
 
 def open_token(token: str, config: AppConfig, *, resuming: bool = False) -> TransferGrant:
@@ -39,3 +42,14 @@ async def granted_file(grant: TransferGrant, config: AppConfig, disks: Mapping[s
     except PathAccessError as exc:
         raise HTTPException(status_code=404, detail="Plik jest niedostępny") from exc
     return dataclasses.replace(item, disk=disk)
+
+
+def number(request: Request, name: str, default: str, kind: Callable[[str], Any], low: float, high: float) -> Any:
+    """A number out of the address, within its limits: "nan" and "inf" are within none."""
+    try:
+        value = kind(request.query_params.get(name, default))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid {name}") from exc
+    if not low <= value <= high:
+        raise HTTPException(status_code=422, detail=f"Invalid {name}")
+    return value

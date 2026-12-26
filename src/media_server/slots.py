@@ -72,12 +72,12 @@ class TransferLease:
     def __init__(self, semaphore: asyncio.Semaphore, on_release: Callable[[], None] | None = None) -> None:
         self._semaphore = semaphore
         self._on_release = on_release
-        self._released = False
+        self.released = False
 
     def give_back(self) -> None:
-        if self._released:
+        if self.released:
             return
-        self._released = True
+        self.released = True
         self._semaphore.release()
         if self._on_release is not None:
             self._on_release()
@@ -86,7 +86,7 @@ class TransferLease:
         self.give_back()
 
 
-async def take_lease(semaphore: asyncio.Semaphore, timeout: float, on_release: Callable[[], None] | None = None) -> TransferLease:
+async def take_lease(semaphore: asyncio.Semaphore, timeout: float | None, on_release: Callable[[], None] | None = None) -> TransferLease:
     try:
         await asyncio.wait_for(semaphore.acquire(), timeout=timeout)
     except BaseException as exc:

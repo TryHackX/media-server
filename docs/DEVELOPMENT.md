@@ -44,7 +44,8 @@ with a real library.** Two runs at once need two names.
 
 ### Tests that have to be switched on
 
-- `--browser` runs the tests in a real Chrome, on the built page. Needed before a change of looks or of the visualizers.
+- `--browser` runs the tests in a real Chrome, on the built page. Needed before a change of looks or of the visualizers. The tests of the
+  music's reserve count bytes in Firefox and WebKit too, if they are there: `python -m playwright install firefox webkit`.
 - The tests of the Debian installer run on an imagined system: `tests/debian_stubs/system-command.sh` stands in for `apt-get`, `systemctl`
   and the like. Whether a real Debian agrees, only an installation on one can tell.
 - The tests of the Windows wizard replace services, the Task Scheduler, Apache and the firewall with stand-ins. None of them changes the

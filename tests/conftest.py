@@ -191,18 +191,39 @@ def _site_session(_bridge_database_session, _bridge_runner_session, _bridge_serv
 def site(bridge_http, _site_session):
     """The whole installation behind one address, with an empty database."""
     _site_session.requests.clear()
+    _site_session.flows.clear()
     _site_session.unreachable = False
+    _site_session.reserve = None
     return _site_session
 
 
 @pytest.fixture(scope="session")
-def _browser_session():
+def _playwright_session():
     playwright = pytest.importorskip("playwright.sync_api", reason="potrzebny playwright (python -m pip install playwright)")
     with playwright.sync_playwright() as started:
-        browser = started.chromium.launch(channel=os.environ.get("MEDIA_SERVER_TEST_BROWSER", "chrome"),
-                                          args=["--autoplay-policy=no-user-gesture-required"])
-        yield browser
-        browser.close()
+        yield started
+
+
+@pytest.fixture(scope="session")
+def _browser_session(_playwright_session):
+    browser = _playwright_session.chromium.launch(channel=os.environ.get("MEDIA_SERVER_TEST_BROWSER", "chrome"),
+                                                  args=["--autoplay-policy=no-user-gesture-required"])
+    yield browser
+    browser.close()
+
+
+@pytest.fixture(scope="session")
+def _engine_session(request: pytest.FixtureRequest):
+    name = request.param
+    if name == "chrome":
+        yield request.getfixturevalue("_browser_session")
+        return
+    engine = getattr(request.getfixturevalue("_playwright_session"), name)
+    if not Path(engine.executable_path).exists():
+        pytest.skip(f"brak przeglądarki (python -m playwright install {name})")
+    browser = engine.launch(**({"firefox_user_prefs": {"media.volume_scale": "0.0", "media.autoplay.default": 0}} if name == "firefox" else {}))
+    yield browser
+    browser.close()
 
 
 @pytest.fixture

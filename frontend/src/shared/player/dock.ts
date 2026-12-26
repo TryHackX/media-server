@@ -31,6 +31,7 @@ function shuffleName(mode: ShuffleMode): { label: string; hint?: string } {
   return { label: t("Cała biblioteka losowo") };
 }
 
+const SEEK_AFTER_MS = 200;
 const SLEEP_CHOICES = [null, 15, 30, 60, "track"] as const;
 
 function sleepName(choice: SleepChoice | null): string {
@@ -72,6 +73,8 @@ export class PlayerDock {
   private readonly progress: HTMLInputElement;
   private position = 0;
   private duration = 0;
+  private held: number | null = null;
+  private holdTimer = 0;
   private readonly elapsed: HTMLElement;
   private readonly total: HTMLElement;
   /** The mini-player's line of progress. */
@@ -126,8 +129,12 @@ export class PlayerDock {
     });
     this.progress.addEventListener("input", () => {
       paintRange(this.progress);
-      this.handlers.seek(Number(this.progress.value) / 1000);
+      this.held = Number(this.progress.value) / 1000;
+      this.elapsed.textContent = formatClock(this.held * this.duration);
+      window.clearTimeout(this.holdTimer);
+      this.holdTimer = window.setTimeout(() => this.letGo(), SEEK_AFTER_MS);
     });
+    this.progress.addEventListener("change", () => this.letGo());
     this.progress.addEventListener("keydown", (event) => {
       const target = seekByKey(event.key, this.position, this.duration, 5, 30);
       if (target === null || this.duration <= 0) return;
@@ -370,9 +377,18 @@ export class PlayerDock {
     this.root.classList.toggle("is-playing", playing);
   }
 
+  private letGo(): void {
+    window.clearTimeout(this.holdTimer);
+    if (this.held === null) return;
+    const fraction = this.held;
+    this.held = null;
+    this.handlers.seek(fraction);
+  }
+
   public setProgress(current: number, duration: number): void {
-    this.position = current;
     this.duration = duration;
+    if (this.held !== null) return;
+    this.position = current;
     const fraction = duration > 0 ? Math.min(1, Math.max(0, current / duration)) : 0;
     this.progress.value = String(Math.round(fraction * 1000));
     paintRange(this.progress);

@@ -472,11 +472,11 @@ async function post<T>(action: string, payload: unknown, sending: Sending = {}):
   }, sending);
 }
 
-export async function createFileTransfer(mediaItemId: number, inline: boolean): Promise<FileTransfer> {
+export async function createFileTransfer(mediaItemId: number, inline: boolean, signal?: AbortSignal): Promise<FileTransfer> {
   const response = await post<{ transfer: FileTransfer }>("file", {
     media_item_id: mediaItemId,
     inline
-  });
+  }, { signal });
   return response.transfer;
 }
 

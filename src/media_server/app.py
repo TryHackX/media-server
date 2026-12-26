@@ -24,6 +24,7 @@ from .library_watch import LibraryWatch
 from .observability import RuntimeMetrics, sanitize_route
 from .pace import Line
 from .refusals import refusal_page
+from .reserve import Listeners
 from .routes_compat import compat_routes
 from .routes_files import file_routes
 from .routes_jobs import NO_SUBTITLE_JOB, job_routes
@@ -164,6 +165,7 @@ def create_app(config: AppConfig) -> FastAPI:
     app.state.subject_streams = SubjectStreams()
     app.state.subject_downloads = SubjectTransfers()
     app.state.subject_inline = SubjectTransfers()
+    app.state.listeners = Listeners()
     app.state.line = Line(watched=lambda: bool(app.state.subject_inline) or bool(app.state.compatible_processes))
     app.state.archive_manifest_loader = lambda manifest_id: load_archive_manifest(config.database, manifest_id)
     app.state.metrics = RuntimeMetrics()

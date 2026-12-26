@@ -68,8 +68,8 @@ export interface QueueModel {
 /** What the visualizer panel needs of the player. */
 export interface VisualizerHost {
   readonly session: SessionResponse;
-  /** The element that plays: the panel routes it through Web Audio once, on its first opening. */
-  readonly audio: HTMLAudioElement;
+  readonly elements: readonly HTMLAudioElement[];
+  playhead(): { position: number; duration: number };
   /** The graph exists: from now on the volume belongs on this gain, after the analyser. */
   adoptGraph(context: AudioContext, gain: GainNode): void;
   /** The context changed state (an interruption on iOS): the player decides whether to wake it. */

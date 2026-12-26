@@ -2,9 +2,10 @@ import { failureText, saveUserPreferences } from "../../shared/api";
 import { deviceName, ownDeviceLabel, setDeviceLabel } from "../../shared/device-label";
 import { el } from "../../shared/dom";
 import { checkbox, choice, field, toggle } from "../../shared/fields";
-import { LANGUAGES, t, type Language } from "../../shared/i18n";
+import { LANGUAGES, t, tn, type Language } from "../../shared/i18n";
 import { icon } from "../../shared/icons";
 import { viewTransition } from "../../shared/motion";
+import { MOST_RESERVE_MB, RESERVE_MINUTES, chosenReserve, reserveMegabytes, type ReserveMinutes } from "../../shared/music-reserve";
 import { defaultDeviceLabel } from "../../shared/queue-sync";
 import { THEMES, applyTheme, currentTheme, rememberTheme, type Theme } from "../../shared/theme";
 import { defaultUserPreferences, type SessionResponse, type UserPreferences } from "../../shared/types";
@@ -208,19 +209,35 @@ export function visualizerPanel(session: SessionResponse): HTMLElement {
 export function queuePanel(session: SessionResponse, onSaved: () => void): HTMLElement {
   const current = { ...defaultUserPreferences.queue, ...session.preferences?.queue };
   const level = checkbox(session.preferences?.level_loudness !== false);
+  const reserve = choice(RESERVE_MINUTES.map((minutes) => [
+    String(minutes),
+    minutes === 0 ? t("Bez limitu") : tn(minutes, { one: "{count} minuta", few: "{count} minuty", many: "{count} minut" })
+  ] as const), String(chosenReserve(session.preferences)));
+  const size = el("span", { className: "field__hint", attrs: { role: "status" } });
+  const showSize = (): void => {
+    const minutes = Number(reserve.value) as ReserveMinutes;
+    const { mp3, flac } = reserveMegabytes(minutes);
+    size.textContent = `${minutes === 0
+      ? t("Przeglądarka może od razu pobrać cały utwór, a trzygodzinny mix w MP3 to ponad 400 MB.")
+      : t("Tyle muzyki przeglądarka może mieć pobrane naprzód: około {mp3} MB przy MP3 i {flac} MB przy FLAC, nigdy więcej niż {most} MB.", { mp3, flac, most: MOST_RESERVE_MB })
+    } ${t("W sieci komórkowej i przy oszczędzaniu danych to zawsze minuta, jeśli przeglądarka je rozpozna.")}`;
+  };
+  reserve.addEventListener("change", showSize);
+  showSize();
   const index = checkbox(current.index);
   const favorite = checkbox(current.favorite);
   const rating = choice([["own", t("Moja ocena")], ["average", t("Średnia ocena")], ["none", t("Bez oceny")]], current.rating);
   return settingsPanel(
     t("Muzyka i kolejka"),
     t("Głośniejsze nagrania grają ciszej, żeby nie sięgać po głośność przy każdym utworze. Na iPhonie głośnością rządzi system. Poniżej wybierz, co lista kolejki pokazuje obok tytułu."),
-    [toggle(level, t("Wyrównuj głośność utworów")), toggle(index, t("Numer pozycji")), toggle(favorite, t("Znacznik ulubionych")), field(t("Ocena"), rating)],
+    [toggle(level, t("Wyrównuj głośność utworów")), el("div", { className: "account-preferences__wide" }, field(t("Zapas muzyki"), reserve), size), toggle(index, t("Numer pozycji")), toggle(favorite, t("Znacznik ulubionych")), field(t("Ocena"), rating)],
     async () => {
       session.preferences = await saveUserPreferences({
         level_loudness: level.checked,
+        music_reserve: Number(reserve.value),
         queue: { index: index.checked, favorite: favorite.checked, rating: rating.value as UserPreferences["queue"]["rating"] }
       });
       onSaved();
-      return t("Zapisano. Obowiązuje od razu.");
+      return t("Zapisano. Obowiązuje od razu, a zapas od następnego utworu.");
     });
 }

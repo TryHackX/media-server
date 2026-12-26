@@ -716,6 +716,18 @@
     gap: var(--space-3) var(--space-4);
   }
 
+  .account-preferences__wide {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: inherit;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .account-preferences__wide > .field__hint {
+    grid-column: 1 / -1;
+    max-width: 46rem;
+  }
+
   /* Account forms: the options, then the button — with room between them. The form had no layout at all, so
      "Zapisz" sat glued to the select above it. */
   .account-preferences {

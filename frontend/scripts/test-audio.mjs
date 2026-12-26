@@ -6,10 +6,11 @@
  */
 export class FakeAudio extends EventTarget {
   static HAVE_METADATA = 1;
-  /** What an address leads to: `{ duration }`, or `{ error: code }`. */
+  /** What an address leads to: `{ duration }`, or `{ error: code }`; with `stands` nothing of it can be heard. */
   static files = new Map();
   /** The kinds of file this browser says it does not know. */
   static foreign = new Set();
+  static clock = null;
 
   #tasks = [];
   #flushing = false;
@@ -25,19 +26,59 @@ export class FakeAudio extends EventTarget {
   volume = 1;
   muted = false;
   currentSrc = "";
+  address = "";
+  loaded = [];
+  jumps = [];
+  slow = false;
   #time = 0;
+  #since = 0;
+  #stands = false;
 
-  get currentTime() { return this.#time; }
+  get currentTime() {
+    const runs = FakeAudio.clock !== null && !this.paused && !this.ended && !this.seeking && !this.#stands && this.readyState >= 3;
+    return runs ? Math.min(this.duration, this.#time + (FakeAudio.clock() - this.#since) / 1000) : this.#time;
+  }
   set currentTime(value) {
-    this.#time = value;
+    this.#at(value);
     this.ended = false;
-    this.#queue("seeking", "timeupdate", "seeked");
+    this.jumps.push(value);
+    this.seeking = this.slow;
+    if (this.slow) this.#queue("seeking");
+    else this.#queue("seeking", "timeupdate", "seeked");
+  }
+
+  #at(second) {
+    this.#time = second;
+    this.#since = FakeAudio.clock?.() ?? 0;
+  }
+
+  stand() {
+    this.#at(this.currentTime);
+    this.#stands = true;
+  }
+
+  go() {
+    this.#at(this.#time);
+    this.#stands = false;
+  }
+
+  land() {
+    this.#at(this.#time);
+    this.seeking = false;
+    this.#queue("timeupdate", "seeked");
   }
 
   canPlayType(kind) { return FakeAudio.foreign.has(kind) ? "" : "maybe"; }
 
   get src() { return this.currentSrc; }
-  set src(value) { this.currentSrc = value; }
+  set src(value) {
+    this.address = value;
+    this.currentSrc = value.split("?")[0];
+  }
+
+  get buffered() { return { length: this.loaded.length, start: (at) => this.loaded[at][0], end: (at) => this.loaded[at][1] }; }
+
+  removeAttribute() { this.src = ""; }
 
   load() {
     this.#tasks = [];
@@ -47,8 +88,11 @@ export class FakeAudio extends EventTarget {
     this.error = null;
     this.readyState = 0;
     this.duration = NaN;
-    this.#time = 0;
+    this.#at(0);
+    this.loaded = [];
     const file = FakeAudio.files.get(this.currentSrc);
+    this.#stands = file?.stands === true;
+    if (this.currentSrc === "") return;
     this.#queue("emptied", "loadstart", () => {
       if (!file || file.error) {
         this.#fail(file?.error ?? 4);
@@ -63,10 +107,11 @@ export class FakeAudio extends EventTarget {
   play() {
     if (this.error?.code === 4) return Promise.reject(new DOMException("no supported source", "NotSupportedError"));
     if (this.blocked) return Promise.reject(new DOMException("play() needs a gesture", "NotAllowedError"));
-    if (this.ended) this.#time = 0;
+    if (this.ended) this.#at(0);
     this.ended = false;
     const promise = new Promise((resolve, reject) => this.#pending.push({ resolve, reject }));
     if (this.paused) {
+      this.#at(this.#time);
       this.paused = false;
       this.#queue("play", this.readyState >= 3 ? "playing" : "waiting");
     }
@@ -76,6 +121,7 @@ export class FakeAudio extends EventTarget {
 
   pause() {
     if (this.paused) return;
+    this.#at(this.currentTime);
     this.paused = true;
     this.#queue("timeupdate", "pause");
     this.#settle(new DOMException("The play() request was interrupted by a call to pause().", "AbortError"));
@@ -83,13 +129,13 @@ export class FakeAudio extends EventTarget {
 
   /** Playback reaches this second. */
   playTo(seconds) {
-    this.#time = seconds;
+    this.#at(seconds);
     this.#queue("timeupdate");
   }
 
   /** The track is over. */
   finish() {
-    this.#time = this.duration;
+    this.#at(this.duration);
     this.ended = true;
     this.paused = true;
     this.#queue("timeupdate", "pause", "ended");
@@ -99,6 +145,7 @@ export class FakeAudio extends EventTarget {
   breakOff(code) {
     this.#fail(code);
     if (!this.paused) {
+      this.#at(this.currentTime);
       this.paused = true;
       this.#queue("pause");
     }

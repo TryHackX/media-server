@@ -29,6 +29,13 @@ const settled = async (): Promise<void> => {
 };
 
 const storage = new Map<string, string>();
+const told: string[] = [];
+let serverAway = false;
+globalThis.fetch = (async (url: string, options: RequestInit) => {
+  told.push(`${options.method} ${url}`);
+  if (serverAway) throw new TypeError("Failed to fetch");
+  return new Response();
+}) as typeof fetch;
 const page = Object.assign(new EventTarget(), {
   setTimeout: (run: () => void, ms = 0) => { clock.timers.set(clock.next, { at: clock.now + ms, run }); return clock.next++; },
   clearTimeout: (id: number) => { clock.timers.delete(id); },
@@ -39,7 +46,7 @@ Object.assign(globalThis, {
   window: page,
   Audio: FakeAudio,
   HTMLElement: class {},
-  HTMLMediaElement: { HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2 },
+  HTMLMediaElement: { HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 },
   MediaError: { MEDIA_ERR_NETWORK: 2 },
   localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
   document: Object.assign(new EventTarget(), {
@@ -52,6 +59,7 @@ Object.assign(globalThis, {
 setMaxListeners(0, page, document);
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 performance.now = () => clock.now;
+FakeAudio.clock = () => clock.now;
 
 /** The channel the tabs of one browser talk through, without the thread Node's own would keep open. */
 class Channel extends EventTarget {
@@ -166,23 +174,23 @@ const session = {
 } as never;
 
 /** A fresh player holding tracks 1…count, and the element inside it. */
-async function playing(t: TestContext, count: number, start = 1): Promise<{ player: Player; audio: FakeAudio }> {
+async function playing(t: TestContext, count: number, start = 1, made: FakeAudio[] = []): Promise<{ player: Player; audio: FakeAudio }> {
   storage.clear();
   refusals.clear();
   heldTickets = null;
   FakeAudio.files.clear();
   Channel.all.clear();
   for (let id = 1; id <= count; id += 1) FakeAudio.files.set(`/stream/${id}`, { duration: 200 });
-  let audio!: FakeAudio;
   const Real = FakeAudio;
-  (globalThis as { Audio?: unknown }).Audio = class extends Real { constructor() { super(); audio = this as never; } };
+  (globalThis as { Audio?: unknown }).Audio = class extends Real { constructor() { super(); made.push(this as never); } };
   const player = new AudioPlayer(session);
   await player.ready();
-  tickets.length = plays.length = favorites.length = 0;
+  tickets.length = plays.length = favorites.length = told.length = 0;
+  serverAway = false;
   t.after(() => { player.pause(); clock.timers.clear(); });
   await player.setQueue(Array.from({ length: count }, (_, index) => track(index + 1)), start);
   await settled();
-  return { player, audio };
+  return { player, audio: made[0]! };
 }
 
 test("a file this browser cannot play is passed over, and the music goes on", async (t) => {
@@ -287,7 +295,7 @@ test("a queue dealt anew while the track waits for the network keeps its second"
   page.dispatchEvent(new Event("online"));
   await clock.pass(5_000);
   assert.equal(audio.paused, false);
-  assert.equal(audio.currentTime, 73);
+  assert.ok(audio.currentTime >= 73 && audio.currentTime < 79);
 });
 
 test("a pause ends the waiting, and play starts it again from the same second", async (t) => {
@@ -355,8 +363,8 @@ test("a track on its way shows as such, and the button takes the wish back", asy
 const source = (kind: "directory" | "collection" = "directory", shuffleMode = "off") =>
   ({ kind, id: 9, query: "", sort: "path_asc", shuffleMode, shuffleSeed: "seed", label: "Lista" }) as never;
 /** Track `start` of a listing of `size`, playing in its window. */
-async function playingFrom(t: TestContext, size: number, start: number, from = source()): Promise<{ player: Player; audio: FakeAudio }> {
-  const held = await playing(t, 1);
+async function playingFrom(t: TestContext, size: number, start: number, from = source(), made: FakeAudio[] = []): Promise<{ player: Player; audio: FakeAudio }> {
+  const held = await playing(t, 1, 1, made);
   press.setShuffle!((from as { shuffleMode: string }).shuffleMode as never);
   folder.size = size;
   folder.broken = false;
@@ -516,7 +524,7 @@ test("a queue stored by an older version finds its place in the folder's order",
     source: { kind: "directory", id: 9, query: "", shuffleMode: "off", shuffleSeed: "", label: "Lista" }
   }));
   let audio!: FakeAudio;
-  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio = this as never; } };
+  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio ??= this as never; } };
   const player = new AudioPlayer(session);
   t.after(() => player.pause());
   await player.ready();
@@ -538,7 +546,7 @@ test("of the tabs of one browser one sounds, and only that one writes", async (t
   const stored = () => JSON.parse(storage.get("media-player-state-v1:1")!).queue.length;
   assert.equal(stored(), 3);
   let audio!: FakeAudio;
-  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio = this as never; } };
+  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio ??= this as never; } };
   const second = new AudioPlayer(session);
   t.after(() => second.pause());
   await second.ready();
@@ -581,7 +589,7 @@ test("a tab opened after the one that played was closed carries on by itself", a
   await playing(t, 3);
   Channel.all.clear();
   let audio!: FakeAudio;
-  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio = this as never; } };
+  (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio ??= this as never; } };
   const next = new AudioPlayer(session);
   t.after(() => next.pause());
   await next.ready();
@@ -607,13 +615,11 @@ test("a track repeated three times was listened to three times", async (t) => {
 });
 
 test("a track this browser does not know comes converted, and the one after it is asked for in advance", async (t) => {
-  const asked: string[] = [];
-  const real = globalThis.fetch;
-  globalThis.fetch = (async (url: string, options: RequestInit) => { asked.push(`${options.method} ${url}`); return new Response(); }) as typeof fetch;
+  const asked = (): string[] => told.filter((word) => word.startsWith("HEAD"));
   ticketPath = "/v1/files/";
   FakeAudio.foreign.add("audio/x-ms-wma");
   const settings = (session as { settings: { audio_cache_gb?: number } }).settings;
-  t.after(() => { globalThis.fetch = real; ticketPath = "/stream/"; FakeAudio.foreign.clear(); delete settings.audio_cache_gb; });
+  t.after(() => { ticketPath = "/stream/"; FakeAudio.foreign.clear(); delete settings.audio_cache_gb; });
   const wma = (id: number) => ({ ...(track(id) as object), mime_type: "audio/x-ms-wma" }) as never;
 
   const { player, audio } = await playing(t, 1);
@@ -626,10 +632,9 @@ test("a track this browser does not know comes converted, and the one after it i
   await player.setQueue([wma(2), wma(3), track(4)]);
   await settled(6);
   assert.equal(audio.src, "/v1/audio/2");
-  assert.deepEqual(asked, ["HEAD /v1/audio/3"]);
+  assert.deepEqual(asked(), ["HEAD /v1/audio/3"]);
 
   // The browser took it for a kind it knows, and could not play it after all.
-  asked.length = 0;
   await player.setQueue([track(4)]);
   await settled(12);
   assert.equal(audio.src, "/v1/audio/4");
@@ -667,13 +672,13 @@ test("music left running yesterday waits for a press today; a page reloaded a mi
       shuffleMode: "off", repeat: "off", playbackHistory: [], savedAt: Date.now() - hours * 3_600_000
     }));
     let audio!: FakeAudio;
-    (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio = this as never; } };
+    (globalThis as { Audio?: unknown }).Audio = class extends FakeAudio { constructor() { super(); audio ??= this as never; } };
     const player = new AudioPlayer(session);
     t.after(() => player.pause());
     await player.ready();
     await clock.pass(200);
     assert.equal(audio.paused, !plays);
-    assert.equal(audio.currentTime, 50);
+    assert.equal(Math.floor(audio.currentTime), 50);
     assert.equal(dock.playing, plays);
   }
 });
@@ -762,4 +767,526 @@ test("a loud recording is played quieter, a quiet one as it is, unless the accou
   t.after(() => { delete preferences.level_loudness; });
   await player.setQueue([loud] as never, 1);
   assert.equal(audio.volume, 0.8);
+});
+
+async function evening(t: TestContext, count: number, start = 1) {
+  const made: FakeAudio[] = [];
+  const { player } = await playing(t, count, start, made);
+  press.setShuffle!("off" as never);
+  await settled();
+  told.length = 0;
+  const heard = (): FakeAudio => made.find((element) => !element.paused) ?? made[0]!;
+  const other = (): FakeAudio => made.find((element) => element !== heard())!;
+  const reach = async (second: number, loaded: [number, number][] = [[0, 200]]): Promise<void> => {
+    heard().loaded = loaded;
+    heard().playTo(second);
+    await settled();
+  };
+  const end = async (): Promise<void> => { heard().finish(); await settled(); };
+  return { player, made, heard, other, reach, end };
+}
+
+const words = (): string[] => told.splice(0).map((word) => word.replace("POST /stream/", ""));
+
+test("a track is asked for with the reserve of the account, and the server hears what becomes of it", async (t) => {
+  const { player, audio } = await playing(t, 3);
+  assert.equal(audio.address, "/stream/1?reserve=180&length=200.0&playing=1");
+  assert.deepEqual(words(), ["1?reserve=180&playing=1"]);
+
+  audio.loaded = [[0, 90]];
+  audio.playTo(20);
+  await settled();
+  assert.deepEqual(words(), []);
+  press.playPause!();
+  await settled();
+  assert.deepEqual(words(), ["1?reserve=180&playing=0&ahead=70.0"]);
+
+  audio.loaded.push([150, 152.5]);
+  press.seek!(0.75 as never);
+  press.seek!(0.6 as never);
+  press.seek!(0.75 as never);
+  await settled();
+  await clock.pass(700);
+  assert.deepEqual(words(), Array.from({ length: 2 }, () => "1?reserve=180&playing=0&ahead=2.5"));
+  press.playPause!();
+  await settled();
+  assert.deepEqual(words(), ["1?reserve=180&playing=1&ahead=2.5"]);
+
+  const preferences = (session as unknown as { preferences: { music_reserve?: number } }).preferences;
+  t.after(() => { delete preferences.music_reserve; });
+  preferences.music_reserve = 10;
+  player.preferencesChanged();
+  assert.deepEqual(words(), ["1?reserve=600&playing=1&ahead=2.5"]);
+  press.next!();
+  await settled();
+  assert.equal(audio.address, "/stream/2?reserve=600&length=200.0&playing=1");
+  preferences.music_reserve = 0;
+  press.next!();
+  await settled();
+  assert.equal(audio.address, "/stream/3");
+  words();
+  press.playPause!();
+  await settled();
+  assert.deepEqual(words(), []);
+});
+
+test("a listener who runs dry, or has far too much, says so again after a while", async (t) => {
+  const { audio } = await playing(t, 1);
+  words();
+  audio.loaded = [[0, 26]];
+  for (const [second, passes, ahead] of [[10, 5_000, null], [15, 6_000, "11.0"], [16, 3_000, null], [20, 8_000, "6.0"]] as const) {
+    await clock.pass(passes);
+    audio.playTo(second);
+    await settled();
+    assert.deepEqual(words(), ahead === null ? [] : [`1?reserve=180&playing=1&ahead=${ahead}`]);
+  }
+  audio.stand();
+  audio.dispatchEvent(new Event("waiting"));
+  await clock.pass(250);
+  assert.deepEqual(words(), []);
+  audio.loaded = [[0, 20]];
+  await clock.pass(1200);
+  assert.deepEqual(words(), Array.from({ length: 2 }, () => "1?reserve=180&playing=1&ahead=0.0&dry=1"));
+  audio.loaded = [[0, 26]];
+  audio.go();
+  audio.dispatchEvent(new Event("playing"));
+  await clock.pass(5000);
+  assert.deepEqual(words(), ["1?reserve=180&playing=1&ahead=5.8"]);
+  audio.dispatchEvent(new Event("waiting"));
+  audio.playTo(20.4);
+  await settled();
+  await clock.pass(3000);
+  assert.deepEqual(words(), ["1?reserve=180&playing=1&ahead=5.3"]);
+  audio.duration = 9000;
+  audio.loaded = [[0, 500]];
+  await clock.pass(11_000);
+  audio.playTo(30);
+  await settled();
+  assert.deepEqual(words(), ["1?reserve=180&playing=1&ahead=470.0"]);
+  audio.duration = 500;
+  await clock.pass(11_000);
+  audio.playTo(31);
+  await settled();
+  assert.deepEqual(words(), []);
+});
+
+test("a word that did not reach the server is said again until it does, and only about the track that plays", async (t) => {
+  const { audio } = await playing(t, 3);
+  words();
+  serverAway = true;
+  press.playPause!();
+  await settled();
+  await clock.pass(7_000);
+  assert.deepEqual(new Set(words()), new Set(["1?reserve=180&playing=0"]));
+  serverAway = false;
+  await clock.pass(3_000);
+  assert.equal(words().length, 1);
+  await clock.pass(60_000);
+  assert.deepEqual(words(), []);
+  serverAway = true;
+  press.playPause!();
+  await settled();
+  press.next!();
+  await settled();
+  words();
+  serverAway = false;
+  await clock.pass(60_000);
+  assert.deepEqual(words().filter((word) => word.startsWith("1")), []);
+  assert.equal(audio.currentSrc, "/stream/2");
+});
+
+test("a browser that does not say what it has tells how far it jumped instead", async (t) => {
+  const { audio } = await playing(t, 1);
+  audio.playTo(40);
+  await settled();
+  words();
+  for (const [fraction, moved] of [[0.1, "-19.5"], [0.4, "60.0"]] as const) {
+    press.seek!(fraction as never);
+    await settled();
+    audio.playTo(audio.currentTime + 0.2);
+    await clock.pass(1000);
+    assert.deepEqual(words(), [`1?reserve=180&playing=1&moved=${moved}`]);
+  }
+});
+
+test("of many quick jumps the browser makes the first and the last, and the bar shows the last", async (t) => {
+  const { player, audio } = await playing(t, 1);
+  audio.slow = true;
+  for (const fraction of [0.1, 0.2, 0.9, 0.5, 0.75]) press.seek!(fraction as never);
+  await clock.pass(400);
+  assert.deepEqual([audio.jumps, player.playbackPosition()], [[20], 150]);
+  audio.land();
+  await settled();
+  audio.land();
+  await settled();
+  assert.deepEqual([audio.jumps, audio.currentTime, player.playbackPosition()], [[20, 150], 150, 150]);
+  audio.slow = false;
+  for (let turn = 0; turn < 8; turn += 1) {
+    await clock.pass(250);
+    press.seek!((0.1 * (turn + 1)) as never);
+    await settled();
+  }
+  assert.deepEqual(audio.jumps, [20, 150, 20]);
+  await clock.pass(400);
+  assert.deepEqual(audio.jumps, [20, 150, 20, 160]);
+  await clock.pass(600);
+  audio.slow = true;
+
+  refusals.set(1, [new TypeError("Failed to fetch"), new TypeError("Failed to fetch")]);
+  press.seek!(0.1 as never);
+  press.seek!(0.4 as never);
+  audio.breakOff(2);
+  await settled();
+  assert.match(dock.status ?? "", /Brak sieci/);
+  page.dispatchEvent(new Event("online"));
+  await settled();
+  press.seek!(0.3 as never);
+  audio.slow = false;
+  page.dispatchEvent(new Event("online"));
+  await settled();
+  assert.deepEqual([audio.paused, audio.currentTime], [false, 60]);
+});
+
+test("a browser that takes a jump without a network for the end of the track does not end it", async (t) => {
+  const { player, audio } = await playing(t, 3);
+  refusals.set(1, Array.from({ length: 3 }, () => new TypeError("Failed to fetch")));
+  audio.slow = true;
+  press.seek!(0.4 as never);
+  await settled();
+  audio.breakOff(2);
+  await settled();
+  audio.finish();
+  await settled();
+  assert.deepEqual([player.currentItem()?.id, player.playbackPosition(), dock.playing], [1, 80, true]);
+  assert.match(dock.status ?? "", /Brak sieci/);
+  audio.slow = false;
+  await clock.pass(40_000);
+  assert.deepEqual([audio.paused, Math.floor(audio.currentTime / 40), audio.currentSrc], [false, 2, "/stream/1"]);
+  assert.deepEqual(plays.filter((event) => event.startsWith("complete")), []);
+});
+
+test("a paused track whose ticket ran out waits for a press, and goes on from its second", async (t) => {
+  const { audio } = await playing(t, 3);
+  audio.playTo(73);
+  await settled();
+  press.playPause!();
+  await settled();
+  audio.breakOff(2);
+  await clock.pass(120_000);
+  assert.deepEqual(tickets, [1]);
+  press.seek!(0.5 as never);
+  press.playPause!();
+  await settled();
+  assert.deepEqual(tickets, [1, 1]);
+  assert.deepEqual([audio.paused, audio.currentTime], [false, 100]);
+});
+
+test("the beginning of the next track is there before this one ends, and it plays from what is there", async (t) => {
+  const { player, made, heard, other, reach, end } = await evening(t, 3);
+  await reach(139);
+  assert.deepEqual([tickets, other().src], [[1], ""]);
+  await reach(141, [[0, 180]]);
+  assert.deepEqual(tickets, [1]);
+  await reach(142);
+  assert.deepEqual(tickets, [1, 2]);
+  assert.equal(other().address, "/stream/2?reserve=180&length=200.0&playing=0");
+  assert.deepEqual([other().preload, other().paused, player.currentItem()?.id], ["auto", true, 1]);
+  await reach(150);
+  assert.deepEqual(tickets, [1, 2]);
+
+  words();
+  const next = other();
+  refusals.set(2, [new TypeError("Failed to fetch")]);
+  await end();
+  assert.deepEqual([player.currentItem()?.id, heard() === next, dock.title, dock.playing, dock.busy], [2, true, "Utwór 2", true, false]);
+  assert.deepEqual([tickets, made[0]!.src, next.currentTime], [[1, 2], "", 0]);
+  assert.deepEqual(words(), ["2?reserve=180&playing=1"]);
+  assert.deepEqual(plays.filter((event) => !event.startsWith("progress")), ["complete 1"]);
+  await reach(150);
+  assert.equal(made[0]!.address, "/stream/3?reserve=180&length=200.0&playing=0");
+  await end();
+  assert.deepEqual([player.currentItem()?.id, heard() === made[0], tickets], [3, true, [1, 2, 3]]);
+  await reach(199);
+  await end();
+  assert.deepEqual([tickets, dock.playing], [[1, 2, 3], false]);
+});
+
+test("a browser that does not say what it has loaded is given the next track in the last half a minute", async (t) => {
+  const { other, reach } = await evening(t, 2);
+  await reach(165, []);
+  assert.equal(other().src, "");
+  await reach(171, []);
+  assert.equal(other().src, "/stream/2");
+});
+
+test("whatever the order, the track that waits is the one that follows", async (t) => {
+  const run = async (hands: Awaited<ReturnType<typeof evening>>, passes: number): Promise<number[]> => {
+    const order: number[] = [];
+    for (let turn = 0; turn < passes && dock.playing; turn += 1) {
+      order.push(hands.player.currentItem()!.id);
+      await hands.reach(150);
+      const waits = hands.other().src;
+      const asked = tickets.length;
+      await hands.end();
+      if (dock.playing && waits !== "") assert.deepEqual([hands.heard().src, tickets.length], [waits, asked]);
+      if (dock.playing && turn < passes - 1) assert.notEqual(waits, "");
+    }
+    return order;
+  };
+
+  const inOrder = await evening(t, 5);
+  assert.deepEqual(await run(inOrder, 9), [1, 2, 3, 4, 5]);
+  const round = await evening(t, 3);
+  for (let turn = 0; turn < 3; turn += 1) press.cycleRepeat!();
+  assert.deepEqual(await run(round, 7), [1, 2, 3, 1, 2, 3, 1]);
+
+  const back = await evening(t, 5);
+  await run(back, 3);
+  for (let turn = 0; turn < 2; turn += 1) {
+    press.previous!();
+    await settled();
+  }
+  assert.equal(back.player.currentItem()?.id, 2);
+  assert.deepEqual(await run(back, 9), [2, 3, 4, 5]);
+
+  const mixed = await evening(t, 8);
+  storage.set("media-shuffle-within-queue", "true");
+  press.setShuffle!("current" as never);
+  (queueRow as unknown as { toggleShuffleWithinQueue(): void }).toggleShuffleWithinQueue();
+  const dealt = await run(mixed, 20);
+  assert.deepEqual([dealt.length, new Set(dealt).size], [8, 8]);
+
+  for (const mode of ["off", "current"]) {
+    const made: FakeAudio[] = [];
+    const listing = await playingFrom(t, 330, 5, source("directory", mode), made);
+    const heard = (): FakeAudio => made.find((element) => !element.paused) ?? made[0]!;
+    const hands = {
+      player: listing.player, made, heard, other: () => made.find((element) => element !== heard())!,
+      reach: async (second: number) => { heard().loaded = [[0, 200]]; heard().playTo(second); await settled(); },
+      end: async () => { heard().finish(); await settled(); }
+    };
+    const order = await run(hands, 400);
+    assert.equal(new Set(order).size, mode === "off" ? 326 : 330, mode);
+    assert.equal(tickets.length, new Set(order).size + 1, mode);
+  }
+});
+
+test("a change of what follows, or a wish to stop, takes the waiting track away", async (t) => {
+  const { player, heard, other, reach, end } = await evening(t, 4);
+  await reach(150);
+  assert.equal(other().src, "/stream/2");
+  press.cycleRepeat!();
+  assert.equal(other().src, "");
+  await reach(151);
+  assert.equal(other().src, "");
+  for (let turn = 0; turn < 3; turn += 1) press.cycleRepeat!();
+  await reach(152);
+  assert.equal(other().src, "/stream/2");
+  press.setSleep!("track" as never);
+  assert.equal(other().src, "");
+  press.setSleep!(1 as never);
+  await reach(100);
+  await reach(155);
+  assert.equal(other().src, "/stream/2");
+  press.setSleep!(null as never);
+  await player.setQueue([track(1), track(3), track(4)], 1);
+  assert.equal(other().src, "");
+  await reach(156);
+  assert.equal(other().src, "/stream/3");
+  queueRow.playAt(2);
+  await settled();
+  assert.deepEqual([heard().src, other().src], ["/stream/4", ""]);
+  queueRow.playAt(0);
+  await settled();
+  await reach(157);
+  queueRow.playAt(1);
+  await settled();
+  assert.deepEqual([heard().src, other().src, tickets.at(-1)], ["/stream/3", "", 3]);
+  await end();
+  assert.equal(player.currentItem()?.id, 4);
+});
+
+test("a pause stops the waiting track where it is, and playing lets it go on", async (t) => {
+  const { other, reach } = await evening(t, 3);
+  await reach(150);
+  words();
+  press.playPause!();
+  await settled();
+  assert.deepEqual(words().sort(), ["1?reserve=180&playing=0&ahead=50.0", "2?reserve=1&playing=0"]);
+  assert.equal(other().src, "/stream/2");
+  press.playPause!();
+  await settled();
+  assert.deepEqual(words().sort(), ["1?reserve=180&playing=1&ahead=50.0", "2?reserve=180&playing=0"]);
+
+  press.playPause!();
+  await settled();
+  words();
+  press.next!();
+  await settled();
+  assert.deepEqual([words(), dock.playing], [["2?reserve=180&playing=0", "2?reserve=180&playing=1"], true]);
+
+  const held = await evening(t, 3);
+  heldTickets = [];
+  await held.reach(150);
+  press.playPause!();
+  heldTickets.splice(0).forEach((arrive) => arrive());
+  heldTickets = null;
+  await settled();
+  assert.equal(held.other().src, "");
+  press.playPause!();
+  await settled();
+  await held.reach(151);
+  assert.equal(held.other().src, "/stream/2");
+});
+
+test("a jump back leaves the beginning of the next track where it is", async (t) => {
+  const { player, other, reach, end } = await evening(t, 3);
+  await reach(150);
+  press.seek!(0.1 as never);
+  await settled();
+  await reach(30);
+  await reach(150);
+  assert.deepEqual([other().src, tickets], ["/stream/2", [1, 2]]);
+  await end();
+  assert.deepEqual([player.currentItem()?.id, tickets], [2, [1, 2]]);
+});
+
+test("a next track that will not come or play is no loss to the one that plays", async (t) => {
+  const { player, heard, other, reach, end } = await evening(t, 4);
+  refusals.set(2, [new TypeError("Failed to fetch")]);
+  await reach(150);
+  await reach(151);
+  assert.deepEqual([tickets, other().src, dock.status], [[1, 2], "", null]);
+  await clock.pass(10_000);
+  await reach(152);
+  assert.deepEqual([tickets, other().src], [[1, 2, 2], "/stream/2"]);
+  other().breakOff(2);
+  await settled();
+  assert.equal(other().src, "");
+  FakeAudio.files.set("/stream/2", { error: 4 });
+  await clock.pass(10_000);
+  await reach(153);
+  await clock.pass(20_000);
+  await reach(154);
+  assert.deepEqual([tickets, heard().src, dock.playing], [[1, 2, 2, 2], "/stream/1", true]);
+  await end();
+  assert.equal(player.currentItem()?.id, 3);
+});
+
+test("a phone that lets only the first element sound gets the next track there", async (t) => {
+  const { player, made, heard, other, reach, end } = await evening(t, 3);
+  await reach(150);
+  (other() as unknown as { blocked: boolean }).blocked = true;
+  await end();
+  assert.deepEqual([player.currentItem()?.id, heard() === made[0], made[0]!.src, made[1]!.src, dock.playing], [2, true, "/stream/2", "", true]);
+  assert.deepEqual(tickets, [1, 2, 2]);
+});
+
+test("each track has its own loudness, whichever element it plays from", async (t) => {
+  const { player, heard, reach, end } = await evening(t, 1);
+  FakeAudio.files.set("/stream/2", { duration: 200 });
+  await player.setQueue([{ ...(track(1) as object), gain: -8 }, { ...(track(2) as object), gain: 3 }] as never, 1);
+  press.setVolume!(0.8 as never);
+  assert.equal(heard().volume.toFixed(3), "0.401");
+  await reach(150);
+  await end();
+  assert.deepEqual([player.currentItem()?.id, heard().volume], [2, 0.8]);
+});
+
+test("a long track that repeats has its beginning waiting only when the browser has let go of it", async (t) => {
+  const { player, made, heard, other, reach, end } = await evening(t, 2);
+  press.cycleRepeat!();
+  press.cycleRepeat!();
+  await reach(150);
+  assert.equal(other().src, "");
+  await reach(151, [[90, 200]]);
+  assert.equal(other().src, "/stream/1");
+  await end();
+  assert.deepEqual([player.currentItem()?.id, heard() === made[1], heard().currentTime, tickets], [1, true, 0, [1, 1]]);
+  await reach(150);
+  await end();
+  assert.deepEqual([heard() === made[1], tickets], [true, [1, 1]]);
+});
+
+test("a stream that goes quiet without a word is taken up again from the same second", async (t) => {
+  const { audio } = await playing(t, 2);
+  tickets.length = 0;
+  audio.loaded = [[0, 80]];
+  audio.playTo(60);
+  await settled();
+  await clock.pass(20_000);
+  audio.stand();
+  assert.deepEqual(tickets, []);
+  await clock.pass(1000);
+  assert.deepEqual(tickets, [1]);
+  assert.equal(Math.floor(audio.currentTime), 80);
+  assert.equal(audio.paused, false);
+});
+
+test("a slow network is not a dead one, and a connection that brings nothing gets more time with every try", async (t) => {
+  const { audio } = await playing(t, 2);
+  audio.playTo(40);
+  await settled();
+  tickets.length = 0;
+  audio.stand();
+  for (let step = 0; step < 10; step += 1) {
+    audio.loaded = [[0, 40 + step / 10]];
+    await clock.pass(2000);
+  }
+  await clock.pass(3000);
+  assert.deepEqual(tickets, []);
+  FakeAudio.files.set("/stream/1", { duration: 200, stands: true });
+  await clock.pass(2000);
+  assert.deepEqual(tickets, [1]);
+  for (const patience of [12_000, 24_000]) {
+    tickets.length = 0;
+    await clock.pass(patience - 2000);
+    assert.deepEqual(tickets, []);
+    await clock.pass(3000);
+    assert.deepEqual(tickets, [1]);
+  }
+  assert.equal(audio.currentTime, 40);
+});
+
+test("a stream that comes back to life while a new one is asked for plays on where it is", async (t) => {
+  const { audio } = await playing(t, 2);
+  audio.loaded = [[0, 40]];
+  audio.playTo(40);
+  await settled();
+  refusals.set(1, Array.from({ length: 6 }, () => new TypeError("Failed to fetch")));
+  audio.stand();
+  await clock.pass(9000);
+  assert.match(dock.status ?? "", /Brak sieci/);
+  audio.loaded = [[0, 100]];
+  audio.go();
+  await clock.pass(1000);
+  assert.equal(dock.status, null);
+  refusals.clear();
+  tickets.length = 0;
+  await clock.pass(20_000);
+  assert.deepEqual(tickets, []);
+  assert.equal(Math.floor(audio.currentTime), 61);
+});
+
+test("a track that does not even open is asked for again after half a minute", async (t) => {
+  const { audio } = await playing(t, 2);
+  tickets.length = 0;
+  audio.readyState = 0;
+  audio.dispatchEvent(new Event("play"));
+  await clock.pass(29_000);
+  assert.deepEqual(tickets, []);
+  await clock.pass(3000);
+  assert.deepEqual(tickets, [1]);
+});
+
+test("a clock that stands over plenty of music is no reason to ask for more", async (t) => {
+  const { audio } = await playing(t, 2);
+  audio.loaded = [[0, 100]];
+  audio.playTo(40);
+  await clock.pass(1000);
+  tickets.length = 0;
+  words();
+  audio.stand();
+  await clock.pass(60_000);
+  assert.deepEqual([tickets, words(), dock.busy], [[], [], false]);
 });

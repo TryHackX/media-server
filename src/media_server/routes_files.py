@@ -18,11 +18,12 @@ from starlette.concurrency import run_in_threadpool
 from .audio import AudioError, playable_audio
 from .config import AppConfig
 from .disks import on_disk
-from .grants import granted_file, open_token, require_use
+from .grants import WEEK_SECONDS, granted_file, number, open_token, require_use
 from .mediatypes import AUDIO_EXTENSIONS, mime_type_for
 from .observability import RuntimeMetrics, accounted
 from .paths import PathAccessError, ResolvedItem, resolve_available
 from .ranges import ByteRangeError, if_range_matches, make_etag, parse_single_range
+from .reserve import SMALL_BYTES, Hearing, Listener, sound_starts
 from .security import MAX_TOKEN_BYTES, TokenError, TransferGrant, manifest_items
 from .slots import TransferLease, download_slot, inline_slot, subject_ceiling, take_lease
 from .streaming import content_disposition, file_chunks, last_modified
@@ -135,6 +136,15 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         place = await take_lease(app.state.download_semaphore, timeout, claimed(grant))
         return await take_lease(app.state.transfer_semaphore, timeout, place.give_back)
 
+    async def listener_of(token: str, request: Request, item: ResolvedItem) -> Listener | None:
+        if "reserve" not in request.query_params or item.size == 0:
+            return None
+        reserve = number(request, "reserve", "", float, 1, WEEK_SECONDS)
+        length = number(request, "length", "", float, 0.1, WEEK_SECONDS)
+        playing = number(request, "playing", "1", int, 0, 1) == 1
+        head = 0 if app.state.listeners.known(token) else await on_disk(item.disk, sound_starts, item.path, item.size)
+        return app.state.listeners.listener(token, item.size, length, head, reserve, playing)
+
     async def file_response(
         item: ResolvedItem,
         request: Request,
@@ -144,6 +154,7 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         cache_control: str = "private, max-age=0, must-revalidate",
         grant: TransferGrant | None = None,
         semaphore: asyncio.Semaphore | None = None,
+        listener: Listener | None = None,
     ) -> Response:
         etag = await on_disk(item.disk, make_etag, item.path, item.size, item.mtime_ns)
         if grant is not None and grant.expired and not _goes_on(request, etag, item.size):
@@ -183,6 +194,10 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         else:
             slot = None if grant is None else inline_slot(app.state.subject_inline, grant, ceiling)
             lease = await take_lease(semaphore or app.state.transfer_semaphore, timeout, slot)
+        if listener is not None and end - start >= SMALL_BYTES:
+            hearing = Hearing(listener, item, start, end, config.transfer.chunk_size, lease,
+                              lambda: take_lease(app.state.transfer_semaphore, None), app.state.metrics)
+            return StreamingResponse(hearing.body(), status_code=status, headers=headers, media_type=media_type, background=BackgroundTask(hearing.release))
         return StreamingResponse(
             leased_file_body(
                 item, start, end, config.transfer.chunk_size, lease, app.state.metrics,
@@ -200,7 +215,8 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         grant = open_token(token, config, resuming=True)
         require_use(grant, "file", "download", "play")
         item = await granted_file(grant, config, app.state.disks)
-        return await file_response(item, request, disposition=grant.disposition, download_name=grant.download_name, grant=grant)
+        listener = await listener_of(token, request, item) if grant.allows("play") else None
+        return await file_response(item, request, disposition=grant.disposition, download_name=grant.download_name, grant=grant, listener=listener)
 
     @router.api_route("/v1/audio/{token}", methods=["GET", "HEAD"])
     async def play_converted_audio(token: str, request: Request) -> Response:
@@ -215,7 +231,19 @@ def file_routes(app: FastAPI, config: AppConfig) -> APIRouter:
         except AudioError as exc:
             LOGGER.warning("a track was not converted", extra={"event": "audio_not_converted", "path": source.archive_name, "reason": str(exc)})
             raise HTTPException(status_code=415, detail="The track could not be converted") from exc
-        return await file_response(item, request, disposition="inline", download_name=f"{Path(grant.download_name).stem}.m4a", grant=grant)
+        listener = await listener_of(token, request, item)
+        return await file_response(item, request, disposition="inline", download_name=f"{Path(grant.download_name).stem}.m4a", grant=grant, listener=listener)
+
+    @router.post("/v1/reserve/{token}")
+    async def hear_the_listener(token: str, request: Request) -> Response:
+        listener = app.state.listeners.known(token)
+        if listener is None:
+            raise HTTPException(status_code=404, detail="Nobody listens with this ticket")
+        ahead = number(request, "ahead", "", float, 0, WEEK_SECONDS) if "ahead" in request.query_params else None
+        moved = number(request, "moved", "0", float, -WEEK_SECONDS, WEEK_SECONDS)
+        playing, dry = number(request, "playing", "", int, 0, 1) == 1, number(request, "dry", "0", int, 0, 1) == 1
+        listener.tell(number(request, "reserve", "", float, 1, WEEK_SECONDS), playing, ahead, moved, dry)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.api_route("/v1/thumbnails/{token}", methods=["GET", "HEAD"])
     async def download_thumbnail(token: str, request: Request, size: str = "") -> Response:

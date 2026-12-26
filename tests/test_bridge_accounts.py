@@ -800,11 +800,11 @@ def test_interface_preferences_are_kept_with_the_account(bridge_http, bridge_db)
     assert client.sign_in("listener").status == 200
     # An account that never chose anything: the original in every respect.
     untouched = {"language": "pl", "theme": "emerald", "queue": {"index": True, "favorite": True, "rating": "own"}, "uncounted": False,
-                 "hide_rude_presets": False, "level_loudness": True, "still_watching": True, "tracks": {"audio": "", "subtitles": ""}}
+                 "hide_rude_presets": False, "level_loudness": True, "music_reserve": 3, "still_watching": True, "tracks": {"audio": "", "subtitles": ""}}
     assert client.get("session").json["preferences"] == untouched
 
     chosen = {"language": "en", "theme": "blue", "queue": {"index": False, "favorite": True, "rating": "average"}, "uncounted": True,
-              "hide_rude_presets": True, "level_loudness": False, "still_watching": False, "tracks": {"audio": "pol", "subtitles": ""}}
+              "hide_rude_presets": True, "level_loudness": False, "music_reserve": 10, "still_watching": False, "tracks": {"audio": "pol", "subtitles": ""}}
     saved = client.post("account_preferences", {"preferences": chosen})
     assert saved.status == 200 and saved.json == {"success": True, "preferences": chosen}
     assert json.loads(bridge_db.value("SELECT preferences_json FROM users WHERE username = 'listener'")) == chosen
@@ -822,6 +822,10 @@ def test_interface_preferences_are_kept_with_the_account(bridge_http, bridge_db)
     for unknown in ("pink", "BLUE", 7, None, ["blue"], {"name": "blue"}, True):
         answer = client.post("account_preferences", {"preferences": {**chosen, "theme": unknown, "wallpaper": "x"}})
         assert answer.status == 200 and answer.json["preferences"] == {**chosen, "theme": "emerald"}, unknown
+    for minutes, kept in ((0, 0), (1, 1), (3, 3), (10, 10), (7, 3), ("10", 3), (True, 3), (None, 3), (-1, 3)):
+        answer = client.post("account_preferences", {"preferences": {**chosen, "music_reserve": minutes}})
+        assert answer.json["preferences"] == {**chosen, "music_reserve": kept}, minutes
+    client.post("account_preferences", {"preferences": {**chosen, "theme": "pink"}})
     # Leaving the key out is "never chose", and the other keys stay what was sent.
     without = client.post("account_preferences", {"preferences": {"language": "en", "queue": chosen["queue"]}})
     assert without.json["preferences"] == {**chosen, "theme": "emerald"}

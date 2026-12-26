@@ -65,6 +65,7 @@ export interface UserPreferences {
   still_watching?: boolean;
   /** Loud recordings are played quieter, so all of them sound alike; on unless switched off. */
   level_loudness?: boolean;
+  music_reserve?: number;
 }
 
 export const defaultUserPreferences: UserPreferences = {

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterable
@@ -139,6 +140,16 @@ def _headers_set(block: str) -> dict[str, str]:
     return dict(re.findall(r'^\s*Header always set (\S+) "([^"]*)"', block, re.M))
 
 
+@dataclass
+class Flow:
+    path: str
+    query: str
+    asked: str
+    began: float
+    sent: int = 0
+    over: bool = False
+
+
 class _Handler(BaseHTTPRequestHandler):
     """The part Apache plays: files of the build, the bridge and the transfer service under one address."""
 
@@ -157,6 +168,8 @@ class _Handler(BaseHTTPRequestHandler):
         site = self.server.site
         url = urlsplit(self.path)
         try:
+            if site.silent:
+                self._lie_dead()
             if site.unreachable:
                 self.connection.shutdown(socket.SHUT_RDWR)
             elif url.path == "/media-next-api":
@@ -168,8 +181,18 @@ class _Handler(BaseHTTPRequestHandler):
         except (ConnectionError, OSError, http.client.HTTPException):
             self.close_connection = True
 
+    def _lie_dead(self) -> None:
+        site = self.server.site
+        with site.lock:
+            site.dead.add(self)
+        while self in site.dead:
+            time.sleep(0.05)
+        raise ConnectionResetError
+
     def _transfer(self, path: str, query: str) -> None:
         site = self.server.site
+        if site.reserve is not None:
+            query = re.sub(r"\breserve=180\b", f"reserve={site.reserve}", query)
         token = path.rsplit("/", 1)[-1]
         with site.lock:
             expired = token in site.expired
@@ -190,8 +213,11 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             upstream.request(self.command, path, body, headers)
             answer = upstream.getresponse()
+            flow = Flow(path, noted[1] if noted else "", self.headers.get("Range", ""), time.monotonic())
             if noted is not None:
                 site.note(self.command, *noted, answer.status)
+                if self.command == "GET":
+                    site.flows.append(flow)
             self.send_response(answer.status)
             for name, value in answer.getheaders():
                 if name.lower() not in {"connection", "transfer-encoding", "server", "date"}:
@@ -201,9 +227,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
             while self.command != "HEAD" and (chunk := answer.read1(65536)):
+                if self in site.dead:
+                    self._lie_dead()
                 self.wfile.write(chunk if sized else b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                flow.sent += len(chunk)
             if not sized:
                 self.wfile.write(b"0\r\n\r\n")
+            flow.over = True
         finally:
             with site.lock:
                 site.open.discard(self)
@@ -258,7 +288,11 @@ class Site:
         self.tokens: set[str] = set()
         self.expired: set[str] = set()
         self.unreachable = False
+        self.silent = False
+        self.dead: set[_Handler] = set()
+        self.reserve: int | None = None
         self.requests: list[tuple[str, str, str, int]] = []
+        self.flows: list[Flow] = []
         example = APACHE_EXAMPLE.read_text(encoding="utf-8")
         self.page_headers = _headers_set(example.split("<FilesMatch", 1)[0])
         # The sign-in page alone may load a provider's script.
@@ -347,6 +381,9 @@ class Site:
         """The compatibility streams asked for so far."""
         return [request for request in self.requests if request[0] == "GET" and "/v1/stereo/" in request[1]]
 
+    def music_sent(self, since: int = 0) -> int:
+        return sum(flow.sent for flow in self.flows[since:] if "/v1/files/" in flow.path or "/v1/audio/" in flow.path)
+
     def cut(self) -> int:
         """Break every connection that is carrying something right now."""
         with self.lock:
@@ -357,6 +394,16 @@ class Site:
             except OSError:
                 pass
         return len(broken)
+
+    def hush(self) -> None:
+        with self.lock:
+            self.dead |= self.open
+            self.silent = True
+
+    def bury(self) -> None:
+        with self.lock:
+            self.silent = False
+            self.dead.clear()
 
     def settle(self) -> None:
         """Until what a closed page still had to say is answered: after the next test empties the database it would be that test's error."""

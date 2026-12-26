@@ -40,7 +40,8 @@ source before you send.
 ## What it does
 
 - **Music**: a queue that survives closing the browser and can be taken over on another device,
-  shuffle across folders or the whole library, ratings, favourites and collections.
+  shuffle across folders or the whole library, ratings, favourites and collections. Only a few
+  minutes are loaded ahead, so a long mix does not eat up a phone's data plan.
 
   ![A playlist playing in the music library, with its queue open](docs/images/music.webp)
 
