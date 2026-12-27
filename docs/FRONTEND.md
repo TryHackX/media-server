@@ -165,7 +165,7 @@ fields. A successful save and a refresh of the list are two separate things.
   says that the network is mobile or that data are to be saved. The service keeps to it (`ARCHITECTURE.md`), so it does not depend on the
   browser, and the player tells the service what it cannot know: that it paused, where it jumped, and that the music stands although it should
   play. How much is loaded comes from `buffered`; a browser that leaves it empty tells how far it jumped.
-- **A lost connection** (`look()`): twice a second the player compares the track's clock with the last look. When the clock stands and nothing more
+- **A lost connection** (`stream-watch.ts`): twice a second the player compares the track's clock with the last look. When the clock stands and nothing more
   has been loaded for 6 seconds (30 for a track that has not opened yet, twice as long after every try that brought nothing), it asks for a new
   ticket and goes on from the same second. Errors and `waiting` are not enough: Firefox sends neither when a connection dies in silence. An old
   stream that comes back in the meantime plays on (`revived()`). The requests the player waits for have a time limit, because a dead connection
@@ -192,6 +192,12 @@ fields. A successful save and a refresh of the list are two separate things.
   (`video_buffer_seconds`, 60 s). Seeking inside the reserve does not start a new stream.
 - **A broken stream is not the end of a film** (`stream-recovery.ts`): the next one is asked for when 5 s are left. Three in a row that break in the same place stop the
   film with a reason and a button.
+- **A film whose connection died without a word** is noticed the same way as a track (`stream-watch.ts`): a file played as it is gets a new address
+  (`renewed-source.ts`, also on the page of a shared link), a stream in compatibility mode is asked for anew. With the page's own buffer the reader
+  itself notices, after 15 seconds without a byte while there is room for more, and the next stream comes before the loaded part ends
+  (`stream-buffer.ts`). Chrome gives a stream without a length the length of what it has, so the end of what is loaded is never taken for the end of the film.
+- **The cursor** (`resting-cursor.ts`) goes away 2.8 seconds after the last move over a film, as the controls do in full screen. Only a real move of a
+  mouse counts: keys and changes of the page under a cursor that stands do not bring it back.
 - **The original file** gets a new address when the old one runs out (`renewed-source.ts`). A browser passes over a picture in an unknown codec without an error, so the
   page checks `videoWidth` and moves to compatibility mode.
 - **The place in a film** (`saved-place.ts`) is saved every 20 s, at a pause and when the page disappears.

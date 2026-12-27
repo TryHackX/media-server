@@ -1,4 +1,5 @@
 import { within } from "./deadline";
+import { loadedAhead, loadedToEnd, runsLow } from "./loaded";
 import type { MediaItem, UserPreferences } from "./types";
 
 export const RESERVE_MINUTES = [1, 3, 10, 0] as const;
@@ -12,7 +13,6 @@ const FLAC_BYTES_A_MINUTE = 6_750_000;
 const NO_LIMIT_SECONDS = 604_800;
 const WAITING_MINUTES = 10;
 
-const LOW_SECONDS = 15;
 const TOO_MUCH = 1.3;
 const WORD_AGAIN_MS = 10_000;
 const WORD_MS = 5000;
@@ -43,31 +43,6 @@ export function reserveMegabytes(minutes: ReserveMinutes): { mp3: number; flac: 
 function lengthOf(item: Pick<MediaItem, "duration_ms" | "size_bytes" | "bitrate">): number {
   if (item.duration_ms) return item.duration_ms / 1000;
   return (item.size_bytes ?? 0) / (item.bitrate ? item.bitrate / 8 : MP3_BYTES_A_MINUTE / 60);
-}
-
-export function loadedAhead(media: Pick<HTMLMediaElement, "buffered" | "currentTime" | "duration">): number | null {
-  const { buffered, currentTime } = media;
-  if (!buffered?.length) return null;
-  for (let index = 0; index < buffered.length; index += 1) {
-    if (buffered.start(index) <= currentTime + 0.5 && buffered.end(index) >= currentTime) return buffered.end(index) - currentTime;
-  }
-  return 0;
-}
-
-export function runsLow(media: Pick<HTMLMediaElement, "buffered" | "currentTime" | "duration">): boolean {
-  const ahead = loadedAhead(media);
-  return ahead !== null && ahead < LOW_SECONDS && !loadedToEnd(media);
-}
-
-export function loadedSeconds({ buffered }: Pick<HTMLMediaElement, "buffered">): number {
-  let seconds = 0;
-  for (let index = 0; index < buffered.length; index += 1) seconds += buffered.end(index) - buffered.start(index);
-  return seconds;
-}
-
-export function loadedToEnd(media: Pick<HTMLMediaElement, "buffered" | "currentTime" | "duration">): boolean {
-  const ahead = loadedAhead(media);
-  return ahead !== null && media.currentTime + ahead >= media.duration - 1;
 }
 
 export class MusicReserve {

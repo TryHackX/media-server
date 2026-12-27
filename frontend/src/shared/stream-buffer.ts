@@ -17,6 +17,7 @@ const APPEND_BYTES = 512 * 1024;
 const IDLE_MS = 1000;
 /** A network silent for this long: what has come so far is appended, however little it is. */
 const QUIET_MS = 1000;
+const LOST_MS = 15_000;
 /** Playing time without room for one append after which the stream is given up. */
 const NO_ROOM_MS = 60_000;
 
@@ -47,6 +48,7 @@ export class StreamBuffer {
       && typeof ReadableStream !== "undefined";
   }
 
+  public answered = false;
   private readonly abort = new AbortController();
   private readonly source = new MediaSource();
   private sourceBuffer: SourceBuffer | null = null;
@@ -211,6 +213,7 @@ export class StreamBuffer {
     let headerEnd = -1;
     try {
       const response = await fetch(this.url, { credentials: "same-origin", cache: "no-store", signal: this.abort.signal });
+      this.answered = true;
       if (!response.ok || !response.body) {
         this.refuse(response.status);
         return;
@@ -243,16 +246,21 @@ export class StreamBuffer {
       // Then the rest, as far ahead as the target.
       let pending: Bytes[] = [];
       let pendingBytes = 0;
+      let heardAt = performance.now();
       const flush = async (): Promise<void> => {
         if (pendingBytes === 0) return;
         const bytes = concat(pending);
         pending = [];
         pendingBytes = 0;
         await this.append(bytes);
+        heardAt = performance.now();
       };
       let next: Promise<Chunk> | null = null;
       for (;;) {
-        while (!this.destroyed && this.ahead() >= this.target) await this.idle();
+        while (!this.destroyed && this.ahead() >= this.target) {
+          await this.idle();
+          heardAt = performance.now();
+        }
         // A decoder that refused what it was given closes the source; the element reports it.
         if (this.destroyed || this.source.readyState !== "open") {
           this.abort.abort();
@@ -271,12 +279,20 @@ export class StreamBuffer {
           return;
         }
         if (this.destroyed) return;
-        if (chunk) next = null;
+        if (chunk) {
+          next = null;
+          heardAt = performance.now();
+        }
         if (chunk?.value) {
           pending.push(chunk.value);
           pendingBytes += chunk.value.length;
         }
         if (!chunk || chunk.done || pendingBytes >= APPEND_BYTES) await flush();
+        if (!chunk && performance.now() - heardAt > LOST_MS) {
+          this.abort.abort();
+          this.interrupt();
+          return;
+        }
         if (chunk?.done) break;
       }
       await this.settled();

@@ -81,9 +81,6 @@ const AurumLeaf: VisualizerFactory = async ({ container, width: w, height: h, dp
   const camera = new THREE.PerspectiveCamera(60, w / h, 0.1, 100);
   camera.position.set(0, 0, 25);
 
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
-  scene.add(ambientLight);
-
   const masterGroup = new THREE.Group();
   scene.add(masterGroup);
 

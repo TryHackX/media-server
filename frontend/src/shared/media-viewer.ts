@@ -1,8 +1,10 @@
 import { PlayCounter } from "./play-counter";
 import { ApiError, createFileTransfer, createOriginalFilm, createStereoTransfer, failureText, getUpNext, previewUrl, recordPlayback, rememberShift, rememberTracks } from "./api";
+import { within } from "./deadline";
 import { isTelevision } from "./device-label";
 import { el } from "./dom";
 import { saveFile } from "./download";
+import { isAborted } from "./failure";
 import { listenForFilmKeys, type FilmAction, type FilmControls } from "./film-keys";
 import { formatBytes, formatClock } from "./format";
 import { enterFullscreen } from "./fullscreen";
@@ -19,6 +21,7 @@ import { RenewedSource } from "./renewed-source";
 import { announcePlace, PROGRESS_SECONDS } from "./saved-place";
 import { StreamBuffer } from "./stream-buffer";
 import { StreamRecovery } from "./stream-recovery";
+import { LOOK_MS, StreamWatch } from "./stream-watch";
 import { decodeText } from "./text-encoding";
 import { showToast } from "./toast";
 import type { MediaItem, SessionResponse } from "./types";
@@ -26,6 +29,7 @@ import { compatibleCancelUrl, compatibleInfoUrl, compatibleKeyframeUrl, compatib
 import { FILM_BUTTON, filmControls, SEEK_FAILED_EVENT, type SteeredFilm } from "./viewer/controls";
 import { PlaybackState } from "./viewer/playback-state";
 import { ratingRow } from "./viewer/rating-row";
+import { restCursor } from "./viewer/resting-cursor";
 import { FilmSubtitles } from "./viewer/subtitles";
 import { technicalDetails } from "./viewer/technical-details";
 import { addSubtitlesBeside, type OriginalFilm } from "./viewer/beside";
@@ -42,6 +46,7 @@ type VideoMode = "original" | "compatible";
 const ENDING_SECONDS = 5;
 /** What is left to play of an interrupted stream when the next one is asked for, in seconds. */
 const REFILL_SECONDS = 5;
+const TICKET_MS = 10_000;
 /** Watched from the beginning for this long, a resumed film gives up the place it was resumed from. */
 const PLACE_KEPT_SECONDS = 120;
 /** A film resumed from its first seconds says nothing about it. */
@@ -116,6 +121,7 @@ export class MediaViewer {
   private readonly recovery = new StreamRecovery();
   /** The stream broke off; what is loaded still plays (followInterruptedStream). */
   private streamInterrupted = false;
+  private watched: HTMLVideoElement | null = null;
   /** A stream is taking over from one that ran out: the last picture stands for a moment, with no spinner over it. */
   private quietSwap = false;
   /** The element was paused to wait for its next stream, not by anybody's wish. */
@@ -397,7 +403,7 @@ export class MediaViewer {
       );
     } else {
       this.originalSource = new RenewedSource(video, {
-        address: () => createFileTransfer(item.id, true).then((transfer) => transfer.url),
+        address: (signal) => createFileTransfer(item.id, true, signal).then((transfer) => transfer.url),
         unplayable: () => this.originalUnplayable(item, video),
         // A file that was read and has no picture is only heard anywhere.
         pictureless: () => { if (!item.probe || item.video_codec) this.originalUnplayable(item, video); },
@@ -546,6 +552,7 @@ export class MediaViewer {
     const leaving = (): void => {
       if (document.visibilityState === "hidden") this.saveProgress(item, video, 5, true);
     };
+    restCursor(stage, this.stageAbort.signal);
     listenForFilmKeys(this.root, (action) => {
       this.act(action);
       stage.dispatchEvent(new Event("pointermove"));
@@ -739,7 +746,7 @@ export class MediaViewer {
     if (targetSeconds <= 0) return { seek: 0, start: 0 };
     try {
       const response = await fetch(compatibleKeyframeUrl(source, targetSeconds, this.activeVideoProfile()), {
-        credentials: "same-origin"
+        credentials: "same-origin", signal: within(TICKET_MS)
       });
       if (!response.ok) return fallback;
       const payload = (await response.json()) as { seek_seconds?: number; start_seconds?: number };
@@ -823,7 +830,7 @@ export class MediaViewer {
    * `goal` is the second the film was to go on from, null when that is wherever it is by then.
    */
   private streamFailed(item: MediaItem, video: HTMLVideoElement, goal: number | null, error: unknown): void {
-    const status = error instanceof StreamRefused || error instanceof ApiError ? error.status : error instanceof TypeError ? null : 0;
+    const status = error instanceof StreamRefused || error instanceof ApiError ? error.status : error instanceof TypeError || isAborted(error) ? null : 0;
     // 502 and 504 are the web server speaking for a service that does not answer (a restart).
     if (status === null || status === 502 || status === 504) {
       this.scheduleCompatibleRestart(item, goal, { fresh: true, quiet: true, delay: this.recovery.reconnectDelay() * 1000 });
@@ -925,7 +932,7 @@ export class MediaViewer {
     this.desiredVideoPlaying = this.desiredVideoPlaying || !video.paused;
     let goal = request.targetSeconds;
     try {
-      const { transfer } = await createStereoTransfer(request.item.id);
+      const { transfer } = await createStereoTransfer(request.item.id, within(TICKET_MS));
       if (revision !== this.videoRevision || this.activeVideo !== video) return;
       this.recovery.answered();
       const latest = this.pendingRestart ?? request;
@@ -960,7 +967,10 @@ export class MediaViewer {
         };
         const ready = (): void => finish();
         const failed = (): void => finish(new Error("compatible stream failed"));
-        const timeout = window.setTimeout(() => finish(new Error("compatible stream timeout")), 20000);
+        const timeout = window.setTimeout(() => {
+          const silent = this.streamBuffer ? !this.streamBuffer.answered : video.readyState === 0;
+          finish(silent ? new StreamRefused(null) : new Error("compatible stream timeout"));
+        }, 20000);
         video.addEventListener("canplay", ready, { once: true });
         video.addEventListener("error", failed, { once: true });
         this.attachCompatibleStream(
@@ -1234,7 +1244,7 @@ export class MediaViewer {
     video.defaultPlaybackRate = video.playbackRate;
     const ahead = this.session.settings.video_buffer_seconds ?? 60;
     if (ahead <= 0 || this.streamBufferRefused || !StreamBuffer.supported()) {
-      video.src = url;
+      this.playPlain(item, video, url);
       return;
     }
     const buffer = new StreamBuffer(video, url, {
@@ -1244,7 +1254,7 @@ export class MediaViewer {
         buffer.destroy();
         this.streamBuffer = null;
         this.streamBufferRefused = true;
-        video.src = url;
+        this.playPlain(item, video, url);
       },
       onRefused: (status) => {
         if (this.streamBuffer === buffer && this.activeVideo === video) failed(new StreamRefused(status));
@@ -1257,6 +1267,28 @@ export class MediaViewer {
     });
     this.streamBuffer = buffer;
     buffer.attach();
+  }
+
+  private playPlain(item: MediaItem, video: HTMLVideoElement, url: string): void {
+    video.src = url;
+    if (this.watched === video) return;
+    this.watched = video;
+    const watch = new StreamWatch(() => video);
+    for (const name of ["play", "seeking", "loadedmetadata"]) video.addEventListener(name, () => watch.fed());
+    video.addEventListener("timeupdate", () => watch.feeds());
+    const look = (): void => {
+      if (this.activeVideo !== video) return;
+      if (this.desiredVideoPlaying && !this.restartInFlight && !this.pendingRestart && !video.paused && !video.ended && video.error === null) {
+        if (!watch.stands) watch.reset();
+        if (video.buffered.length > 0) watch.feeds();
+        if (watch.lost()) this.streamBroke(item, video, this.globalVideoTime(video));
+      } else {
+        watch.fed();
+      }
+      watch.remember();
+      window.setTimeout(look, LOOK_MS);
+    };
+    window.setTimeout(look, LOOK_MS);
   }
 
   private async cancelCompatibleStream(source = this.compatibleSource, streamId = this.compatibleStreamId): Promise<void> {

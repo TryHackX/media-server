@@ -539,6 +539,12 @@
     background: var(--color-video-black);
   }
 
+  .viewer__video-stage.is-cursor-resting .viewer__video-frame,
+  .viewer__video-stage.is-cursor-resting:fullscreen:not(.is-tracks-open),
+  .viewer__video-stage.is-cursor-resting:fullscreen:not(.is-tracks-open) * {
+    cursor: none;
+  }
+
   .viewer__video-stage:fullscreen .viewer__video {
     width: 100vw;
     height: 100dvh;

@@ -53,6 +53,10 @@
     background: var(--color-video-black);
   }
 
+  .guest-player.is-cursor-resting video {
+    cursor: none;
+  }
+
   .guest-list {
     display: grid;
     gap: var(--space-2);

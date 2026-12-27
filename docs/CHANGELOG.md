@@ -4,6 +4,18 @@ A dozen lines or so for each release: what a user will notice, and what has to b
 
 ## Unreleased
 
+## 1.9.1 (27.12.2026)
+
+**Films**
+- A film whose connection dies without a word, as when a phone loses its signal for a while, goes on by itself from the same second: played as it is, in compatibility mode and on the page of a shared link. Until now it stood still until somebody jumped or opened it again.
+- Compatibility mode keeps asking a server that does not answer, and says so, instead of giving up after 20 seconds.
+- The speed you chose stays after a break in the network and after a long pause.
+- A cursor that rests over a film for three seconds goes away, in full screen and in the window. It comes back when you move it, and a key does not bring it back.
+
+**Under the hood**
+- The newest libraries: FastAPI, python-dotenv, three.js and eel-wasm. With the last one a MilkDrop preset that takes the remainder of a very large number no longer stops with an error.
+- Tested with FFmpeg 9.1 and Node 26 too.
+
 ## 1.9.0 (27.12.2026)
 
 **Music on a phone**

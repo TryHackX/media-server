@@ -1,13 +1,17 @@
+import { within } from "./deadline";
+import { isAborted } from "./failure";
 import { StreamRecovery } from "./stream-recovery";
+import { LOOK_MS, StreamWatch } from "./stream-watch";
 
 /** A failure this soon after a new address is not the address's. */
 const SAME_FAULT_MS = 60_000;
 /** MediaError.MEDIA_ERR_NETWORK: the connection broke, which says nothing about the file. */
 const NETWORK = 2;
+const ADDRESS_MS = 10_000;
 
 interface RenewedSourceOptions {
   /** A new address of the file being played. */
-  address(): Promise<string>;
+  address(signal: AbortSignal): Promise<string>;
   /** It fails with a new address too: this browser cannot play it. */
   unplayable(): void;
   /** A video element that plays has no picture: for a codec it does not know the browser plays the sound and reports nothing. */
@@ -36,14 +40,25 @@ export class RenewedSource {
   private wanted = false;
   /** Where the file goes on once the element knows it. */
   private goal = 0;
+  private renewing = false;
+  private lookTimer = 0;
 
+  private readonly watch: StreamWatch;
   private readonly media: HTMLMediaElement;
   private readonly options: RenewedSourceOptions;
 
   public constructor(media: HTMLMediaElement, options: RenewedSourceOptions) {
     this.media = media;
     this.options = options;
-    media.addEventListener("play", () => { this.wanted = true; });
+    this.watch = new StreamWatch(() => media);
+    media.addEventListener("play", () => {
+      this.wanted = true;
+      this.watch.fed();
+      this.lookOn();
+    });
+    for (const name of ["seeking", "loadedmetadata"]) media.addEventListener(name, () => this.watch.fed());
+    media.addEventListener("progress", () => { if (media.readyState < HTMLMediaElement.HAVE_METADATA) this.watch.fed(); });
+    media.addEventListener("timeupdate", () => this.watch.feeds());
     // The browser pauses a file that broke by itself; that is nobody's wish.
     media.addEventListener("pause", () => { if (media.error === null) this.wanted = false; });
     media.addEventListener("loadedmetadata", () => {
@@ -53,7 +68,7 @@ export class RenewedSource {
     media.addEventListener("loadeddata", () => {
       if (this.active && (media as Partial<HTMLVideoElement>).videoWidth === 0) this.options.pictureless?.();
     });
-    media.addEventListener("error", () => { if (this.active) void this.renew(); });
+    media.addEventListener("error", () => { if (this.active && !this.renewing) void this.renew(); });
   }
 
   /** Where the file stands, also while the element has nothing of it. */
@@ -66,7 +81,11 @@ export class RenewedSource {
     this.active = true;
     this.recovery = new StreamRecovery();
     this.renewedAt = -Infinity;
+    this.renewing = false;
     this.goal = second;
+    this.watch.reset();
+    this.watch.fed();
+    this.media.defaultPlaybackRate = 1;
     this.media.src = url;
   }
 
@@ -75,11 +94,42 @@ export class RenewedSource {
     this.active = false;
   }
 
-  private async renew(): Promise<void> {
+  private lookOn(): void {
+    if (this.lookTimer !== 0 || !this.active || !this.wanted) return;
+    this.watch.remember();
+    this.lookTimer = window.setTimeout(() => {
+      this.lookTimer = 0;
+      this.look();
+      this.lookOn();
+    }, LOOK_MS);
+  }
+
+  private look(): void {
+    const { media, watch } = this;
+    if (!this.active || media.paused || media.ended || media.error !== null) return;
+    if (!watch.stands && !media.seeking) {
+      watch.reset();
+      if (this.renewing) this.revive();
+    } else if (!this.renewing) {
+      if (media.buffered.length > 0) watch.feeds();
+      if (watch.lost()) void this.renew(true);
+    }
+  }
+
+  private revive(): void {
+    this.file += 1;
+    this.renewing = false;
+    this.goal = 0;
+    this.options.resumed();
+  }
+
+  private async renew(lost = false): Promise<void> {
     const { file } = this;
+    this.renewing = true;
     this.goal = this.second;
-    if (performance.now() - this.renewedAt < SAME_FAULT_MS) {
+    if (!lost && performance.now() - this.renewedAt < SAME_FAULT_MS) {
       if (this.media.error?.code !== NETWORK || !this.recovery.brokeAt(this.goal)) {
+        this.renewing = false;
         this.options.unplayable();
         return;
       }
@@ -92,10 +142,11 @@ export class RenewedSource {
     while (url === null) {
       if (file !== this.file) return;
       try {
-        url = await this.options.address();
+        url = await this.options.address(within(ADDRESS_MS));
       } catch (error) {
         if (file !== this.file) return;
-        if (!(error instanceof TypeError)) {
+        if (!(error instanceof TypeError) && !isAborted(error)) {
+          this.renewing = false;
           this.options.refused(error);
           return;
         }
@@ -105,7 +156,10 @@ export class RenewedSource {
     }
     if (file !== this.file) return;
     this.recovery.answered();
+    this.renewing = false;
     this.renewedAt = performance.now();
+    this.watch.fed();
+    this.media.defaultPlaybackRate = this.media.playbackRate;
     this.media.src = url;
     this.options.resumed();
     if (this.wanted) await this.media.play().catch(() => undefined);

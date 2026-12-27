@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { MOST_RESERVE_MB, MusicReserve, RESERVE_MINUTES, chosenReserve, loadedAhead, loadedToEnd, reserveMegabytes, reserveMinutes } from "./music-reserve.ts";
+import { loadedAhead, loadedToEnd } from "./loaded.ts";
+import { MOST_RESERVE_MB, MusicReserve, RESERVE_MINUTES, chosenReserve, reserveMegabytes, reserveMinutes } from "./music-reserve.ts";
 
 Object.assign(globalThis, { window: globalThis });
 

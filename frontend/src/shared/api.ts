@@ -486,8 +486,8 @@ export function createOriginalFilm(mediaItemId: number): Promise<{ transfer: Fil
 }
 
 /** A film's ticket for compatibility mode, and the tracks this account watches the film's folder with. */
-export function createStereoTransfer(mediaItemId: number): Promise<{ transfer: FileTransfer; tracks: RememberedTracks; shifts?: SubtitleShift[] }> {
-  return post("stereo", { media_item_id: mediaItemId });
+export function createStereoTransfer(mediaItemId: number, signal?: AbortSignal): Promise<{ transfer: FileTransfer; tracks: RememberedTracks; shifts?: SubtitleShift[] }> {
+  return post("stereo", { media_item_id: mediaItemId }, { signal });
 }
 
 /** Subtitles made for another release of this film come this much later (or earlier) for this account from now on. */

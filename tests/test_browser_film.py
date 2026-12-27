@@ -210,6 +210,44 @@ def test_a_short_break_in_the_network_does_not_stop_the_film(household: Viewer) 
     household.assert_in_step()
 
 
+@pytest.mark.parametrize("ahead", ["60", "0"])
+def test_a_silent_break_does_not_end_a_film_in_compatibility_mode(household: Viewer, ahead: str) -> None:
+    household.site.database.setting("video_buffer_seconds", ahead)
+    household.open_film(LONG)
+    household.page.wait_for_timeout(4000)
+    start = household.clock()
+    household.site.hush()
+    household.page.wait_for_timeout(6000)
+    household.site.silent = False
+    household.hurry()
+    household.wait(lambda: household.clock() > start + 100, "film nie wrócił po cichej przerwie", 100)
+    household.assert_in_step()
+
+
+def test_a_long_silent_break_is_named_and_ends_by_itself(household: Viewer) -> None:
+    household.open_film(LONG)
+    household.page.wait_for_timeout(1500)
+    household.site.hush()
+    household.seek_blindly(130)
+    household.wait(lambda: "Brak połączenia z serwerem" in note(household), "nie ma słowa o braku połączenia", 30)
+    household.site.silent = False
+    household.wait(lambda: household.clock() > 131 and not note(household), "film nie wrócił sam", 60)
+    household.assert_in_step()
+
+
+def test_a_film_played_as_it_is_outlives_a_silent_break(household: Viewer) -> None:
+    household.open_film(PLAIN)
+    household.page.wait_for_timeout(3000)
+    start = household.clock()
+    household.site.hush()
+    household.page.wait_for_timeout(5000)
+    household.site.silent = False
+    household.hurry()
+    household.wait(lambda: household.clock() > start + 90, "film nie wrócił po cichej przerwie", 60)
+    household.assert_in_step()
+    assert not any("/v1/stereo/" in path for _method, path, _query, _status in household.site.requests), "film był przerabiany"
+
+
 def test_an_episode_ends_and_the_next_one_is_offered(household: Viewer) -> None:
     household.open_film("Serial/Serial.S01E01.mkv")
     household.hurry(8)
@@ -377,6 +415,36 @@ def test_a_film_in_full_screen_answers_the_keyboard(household: Viewer, name: str
     household.wait(lambda: video("muted") and before - 0.06 < video("volume") < before - 0.04, "głośność albo wyciszenie nie działa")
     page.keyboard.press("f")
     household.wait(lambda: not page.evaluate(FULL), "F nie zamknęło pełnego ekranu")
+
+
+@pytest.mark.parametrize("name", [LONG, PLAIN])
+def test_a_cursor_that_rests_over_a_film_is_out_of_the_way(household: Viewer, name: str) -> None:
+    page = household.page
+
+    def cursor(x: float, y: float) -> str:
+        return page.evaluate("([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor", [x, y])
+
+    household.open_film(name)
+    box = page.locator("video.viewer__video").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 3
+    page.mouse.move(x - 40, y)
+    page.mouse.move(x, y)
+    page.wait_for_timeout(1500)
+    assert cursor(x, y) != "none"
+    household.wait(lambda: cursor(x, y) == "none", "kursor nie znika w oknie", 4)
+    page.mouse.move(x + 5, y)
+    assert cursor(x + 5, y) != "none"
+    page.keyboard.press("f")
+    household.wait(lambda: page.evaluate(FULL), "nie ma pełnego ekranu")
+    page.mouse.move(600, 300)
+    page.mouse.move(610, 300)
+    assert cursor(610, 300) != "none"
+    household.wait(lambda: cursor(610, 300) == "none", "kursor nie znika na pełnym ekranie", 5)
+    page.keyboard.press("ArrowRight")
+    page.wait_for_timeout(300)
+    assert cursor(610, 300) == "none", "klawisz pokazał kursor"
+    page.mouse.move(700, 400)
+    assert cursor(700, 400) != "none"
 
 
 def test_headphones_reach_the_film_and_after_it_the_music(_songs_session: None, household: Viewer) -> None:

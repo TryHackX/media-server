@@ -241,6 +241,28 @@ test("a silent network does not keep the last little piece from the viewer", asy
   assert.ok(Math.abs(film.source().buffer!.end - 3.5) < 0.01, "what came after the silence follows it");
 });
 
+test("a connection silent for a quarter of a minute is over, and a slow one is not", async () => {
+  const film = await play(60);
+  film.send(4);
+  for (let bit = 0; bit < 4; bit += 1) {
+    await clock.pass(12, film.video);
+    assert.deepEqual(film.said, []);
+    film.send(1);
+  }
+  await clock.pass(18, film.video);
+  assert.deepEqual(film.said, ["interrupted"]);
+  assert.equal(film.source().ended, null);
+});
+
+test("nobody listens for the network while there is enough of the film", async () => {
+  const film = await play(4);
+  film.send(5);
+  await clock.pass(0.5);
+  film.video.paused = true;
+  await clock.pass(60, film.video);
+  assert.deepEqual(film.said, []);
+});
+
 test("a long pause with the browser's memory full is not an error either", async () => {
   quota = 34;
   const film = await play(60);

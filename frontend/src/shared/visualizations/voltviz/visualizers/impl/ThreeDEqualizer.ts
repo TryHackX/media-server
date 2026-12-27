@@ -16,7 +16,7 @@ const ThreeDEqualizer: VisualizerFactory = async ({ container, width: w, height:
   renderer.domElement.style.background = '#050014'; // container was bg-[#050014]
 
   // Lighting
-  const ambientLight = new THREE.AmbientLight(0xffffff, 0.2);
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.05);
   scene.add(ambientLight);
 
   const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);

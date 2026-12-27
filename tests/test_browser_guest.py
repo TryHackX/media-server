@@ -149,6 +149,18 @@ def test_a_shared_film_outlives_its_ticket(shared: None, site: Site, viewer: Vie
     assert _media(viewer)["said"] == ""
 
 
+def test_a_shared_film_outlives_a_silent_break(shared: None, site: Site, viewer: Viewer) -> None:
+    _open(site, viewer, "Dla gościa", "movies")
+    _press(viewer, "Film")
+    viewer.wait_until(lambda: _media(viewer)["running"] and _media(viewer)["time"] > 1, "film nie ruszył")
+    site.hush()
+    viewer.page.evaluate("(selector) => { document.querySelector(selector).currentTime = 120; }", MEDIA)
+    viewer.page.wait_for_timeout(3000)
+    site.silent = False
+    viewer.wait_until(lambda: _media(viewer)["time"] > 122 and _media(viewer)["running"], "film nie gra dalej od wybranego miejsca", 40)
+    assert _media(viewer)["said"] == ""
+
+
 def test_a_file_no_browser_plays_is_named_and_the_next_one_plays(shared: None, site: Site, viewer: Viewer) -> None:
     _open(site, viewer, "Dla gościa", "movies")
     _press(viewer, "Obcy")

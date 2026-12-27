@@ -194,6 +194,7 @@ def site(bridge_http, _site_session):
     _site_session.flows.clear()
     _site_session.unreachable = False
     _site_session.reserve = None
+    _site_session.bury()
     return _site_session
 
 
@@ -237,6 +238,7 @@ def viewer(site, _browser_session, request: pytest.FixtureRequest):
     page.on("pageerror", lambda error: faults.append(str(error)))
     yield Viewer(page, site)
     context.close()
+    site.bury()
     site.settle()
     assert faults == [], "błędy na stronie"
 

@@ -6,13 +6,15 @@ import { saveFile } from "./download";
 import { formatRating } from "./format";
 import { t } from "./i18n";
 import { SystemMedia } from "./media-session";
-import { MusicReserve, loadedAhead, loadedSeconds, loadedToEnd, network, reserveMinutes, runsLow } from "./music-reserve";
+import { loadedAhead, loadedToEnd, runsLow } from "./loaded";
+import { MusicReserve, network, reserveMinutes } from "./music-reserve";
 import { can } from "./permissions";
 import { QUEUE_RENDER_LIMIT, type QueueDirection } from "./player/contracts";
 import { PlayerDock } from "./player/dock";
 import { QueuePanel } from "./player/queue-panel";
 import { SleepTimer, type SleepChoice } from "./player/sleep-timer";
 import { VisualizerPanel } from "./player/visualizer-panel";
+import { LOOK_MS, StreamWatch } from "./stream-watch";
 import { cycleRepeat, evenLoudness, mergeQueueItems, nextTrackIndex, nextUnplayedIndex, resolveQueueDisplay, resumePoint, shuffleFor, storedLevel, trimQueueItems, type PlaybackPoint, type RepeatMode, type ShuffleMode } from "./player-state";
 import { PlayerTabs } from "./player-tabs";
 import { playSource, type QueueWindow } from "./queue-loaders";
@@ -96,9 +98,6 @@ const NEXT_FROM_SECONDS = 60;
 const NEXT_UNSEEN_SECONDS = 30;
 const NEXT_AGAIN_MS = 10_000;
 const TICKET_MS = 10_000;
-const LOST_MS = 6000;
-const LOST_OPENING_MS = 30_000;
-const LOOK_MS = 500;
 
 interface Deck {
   readonly audio: HTMLAudioElement;
@@ -141,11 +140,8 @@ export class AudioPlayer {
   private goal: number | null = null;
   private goalTimer = 0;
   private wishedAt = -Infinity;
-  private fedAt = 0;
-  private loaded = 0;
-  private losses = 0;
+  private readonly watch = new StreamWatch(() => this.audio);
   private lookTimer = 0;
-  private lookedAt = -1;
   private lost: number | null = null;
   private drawn: { from: number; id: number; restart: boolean; repeat: RepeatMode } | null = null;
   private readonly elementVolume = elementVolumeSettable();
@@ -763,7 +759,7 @@ export class AudioPlayer {
     this.loadRevision += 1;
     this.forgetGoal();
     this.changeDeck();
-    this.fed();
+    this.watch.fed();
     this.reserve.hold(false);
     this.fromWaiting = true;
     this.changingTrack = false;
@@ -866,7 +862,7 @@ export class AudioPlayer {
     for (const gesture of ["click", "keydown"]) {
       document.addEventListener(gesture, () => { if (!this.waiting) this.spare.audio.load(); }, { capture: true, once: true });
     }
-    for (const name of ["play", "seeking", "loadedmetadata"]) this.hear(name, () => this.fed());
+    for (const name of ["play", "seeking", "loadedmetadata"]) this.hear(name, () => this.watch.fed());
     this.hear("playing", () => {
       if (this.streamReady() || this.revived()) this.sounds();
     });
@@ -893,7 +889,7 @@ export class AudioPlayer {
     }
     this.hear("timeupdate", () => {
       if (!this.streamReady()) return;
-      this.feeds();
+      this.watch.feeds();
       this.countPlay();
       this.reserve.keep();
       this.bringNext();
@@ -975,7 +971,7 @@ export class AudioPlayer {
     this.shufflePlayed.add(item.id);
     this.stopRetrying();
     this.lost = null;
-    this.losses = 0;
+    this.watch.reset();
     this.desiredPlaying = autoplay;
     if (autoplay) this.tabs.play();
     this.changingTrack = !this.audio.paused;
@@ -1043,26 +1039,11 @@ export class AudioPlayer {
     // load() also drops a `pause` that has not been told yet.
     this.changingTrack = false;
     this.lost = null;
-    this.fed();
+    this.watch.fed();
     this.audio.preload = "metadata";
     this.audio.src = this.reserve.open(this.isForeign(item) ? convertedUrl(url) : url, item, this.desiredPlaying);
     this.audio.load();
     return true;
-  }
-
-  private fed(): void {
-    this.fedAt = performance.now();
-  }
-
-  private feeds(): void {
-    const { audio } = this;
-    const loaded = loadedSeconds(audio);
-    if (audio.buffered.length > 0) {
-      if (runsLow(audio) && Math.abs(loaded - this.loaded) < 0.05) return;
-      this.losses = 0;
-    }
-    this.loaded = loaded;
-    this.fed();
   }
 
   private fallsSilent(): void {
@@ -1085,7 +1066,7 @@ export class AudioPlayer {
 
   private lookIn(ms: number): void {
     window.clearTimeout(this.lookTimer);
-    this.lookedAt = this.audio.currentTime;
+    this.watch.remember();
     this.lookTimer = window.setTimeout(() => this.look(), ms);
   }
 
@@ -1093,21 +1074,19 @@ export class AudioPlayer {
     this.lookTimer = 0;
     const item = this.current();
     if (!item || !this.desiredPlaying) return;
-    const { audio } = this;
+    const { audio, watch } = this;
     const opened = audio.readyState >= HTMLMediaElement.HAVE_METADATA;
     const runs = opened && !audio.paused && !audio.ended;
-    const stands = audio.currentTime === this.lookedAt;
+    const { stands } = watch;
     const moves = runs && !stands && !audio.seeking;
     const dry = runs && stands && (audio.buffered.length === 0 || runsLow(audio));
-    if (moves) this.losses = 0;
+    if (moves) watch.reset();
     if (moves && this.revived()) this.sounds();
     if (opened ? runs && this.streamReady() : this.streamOpens(item)) {
-      if (audio.buffered.length > 0) this.feeds();
+      if (audio.buffered.length > 0) watch.feeds();
       if (moves && !this.sounding) this.sounds();
       if (dry && this.sounding) this.fallsSilent();
-      const patience = (opened || this.fromWaiting ? LOST_MS : LOST_OPENING_MS) * 2 ** Math.min(this.losses, 5);
-      if (stands && performance.now() - this.fedAt > patience) {
-        this.losses += 1;
+      if (watch.lost(this.fromWaiting)) {
         void this.attachStream(item, this.playbackPosition());
         this.lost = opened ? item.id : null;
       }

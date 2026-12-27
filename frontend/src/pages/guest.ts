@@ -12,6 +12,7 @@ import { loadLanguage, t, tn, visitorLanguage } from "../shared/i18n";
 import { RenewedSource } from "../shared/renewed-source";
 import { walkWithArrows } from "../shared/spatial-nav";
 import type { GuestTarget } from "../shared/types";
+import { restCursor } from "../shared/viewer/resting-cursor";
 
 // A visitor has no account to read a language from, so this page follows the browser, exactly as the sign-in page does.
 primeIconFont();
@@ -64,9 +65,10 @@ const token = takeKey();
 
 let pass: string | undefined;
 
-async function ask<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
+async function ask<T>(action: string, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
   const response = await reach(`${apiBase}?action=${action}`, {
     method: "POST",
+    ...(signal ? { signal } : {}),
     credentials: "omit",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({ token, pass, ...payload })
@@ -78,8 +80,8 @@ async function ask<T>(action: string, payload: Record<string, unknown> = {}): Pr
   return adoptIsoTimes((await response.json()) as T);
 }
 
-function transfer(itemId: number, inline: boolean): Promise<{ transfer: GuestTransfer }> {
-  return ask<{ transfer: GuestTransfer }>("guest_file", { media_item_id: itemId, inline });
+function transfer(itemId: number, inline: boolean, signal?: AbortSignal): Promise<{ transfer: GuestTransfer }> {
+  return ask<{ transfer: GuestTransfer }>("guest_file", { media_item_id: itemId, inline }, signal);
 }
 
 /** Asks for the password of the link until one is right. */
@@ -137,6 +139,7 @@ export async function mount(): Promise<void> {
 
   const status = el("p", { className: "form-status", attrs: { role: "status" } });
   const stage = el("div", { className: "guest-player" });
+  restCursor(stage);
   const playingNow = el("p", { className: "guest-player__title" });
   /** The film or track of a link that opens just one: the page itself is about it, so it needs no list. */
   const only = view.target_kind === "item" ? view.items[0] : undefined;
@@ -169,7 +172,7 @@ export async function mount(): Promise<void> {
   const player = (kind: "audio" | "video"): { media: HTMLMediaElement; source: RenewedSource } => {
     const media = el(kind, { className: "guest-player__media", attrs: { controls: true, playsinline: true } });
     const source = new RenewedSource(media, {
-      address: () => transfer(playing!.id, true).then((answer) => playableUrl(playing!, answer.transfer.url)),
+      address: (signal) => transfer(playing!.id, true, signal).then((answer) => playableUrl(playing!, answer.transfer.url)),
       unplayable: () => {
         if (kind === "audio" && !foreign.has(playing!.id)) {
           foreign.add(playing!.id);

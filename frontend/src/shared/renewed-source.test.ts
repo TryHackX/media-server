@@ -13,6 +13,12 @@ class Media extends EventTarget {
   duration = 3600;
   paused = true;
   error: { code: number } | null = null;
+  ended = false;
+  seeking = false;
+  readyState = 4;
+  playbackRate = 1;
+  defaultPlaybackRate = 1;
+  ranges: [number, number][] = [];
   readonly loaded: string[] = [];
   /** Addresses that fail as soon as they are given. */
   broken = new Map<string, number>();
@@ -22,11 +28,17 @@ class Media extends EventTarget {
     this.error = null;
     this.currentTime = 0;
     this.paused = true;
+    this.playbackRate = this.defaultPlaybackRate;
+    this.ranges = [];
     queueMicrotask(() => {
       const fault = this.broken.get(url);
       if (fault === undefined) this.dispatchEvent(new Event("loadedmetadata"));
       else this.fail(fault);
     });
+  }
+
+  get buffered(): TimeRanges {
+    return { length: this.ranges.length, start: (at) => this.ranges[at]![0], end: (at) => this.ranges[at]![1] };
   }
 
   async play(): Promise<void> {
@@ -52,6 +64,7 @@ let clock = 0;
 let timers: (() => void)[] = [];
 before(() => {
   Object.assign(globalThis, {
+    HTMLMediaElement: { HAVE_METADATA: 1 },
     window: Object.assign(new EventTarget(), {
       setTimeout: (run: () => void) => timers.push(run),
       clearTimeout: () => undefined
@@ -67,6 +80,14 @@ async function elapse(): Promise<void> {
   timers = [];
   for (const run of due) run();
   await settle();
+}
+
+async function pass(seconds: number, media?: Media): Promise<void> {
+  for (let half = 0; half < seconds * 2; half += 1) {
+    clock += 500;
+    if (media) media.currentTime += 0.5;
+    await elapse();
+  }
 }
 
 function player(address: () => Promise<string>): { media: Media; source: InstanceType<typeof RenewedSource>; said: string[] } {
@@ -216,4 +237,97 @@ test("another file started meanwhile is left alone, and so is an element let go 
   await settle();
   assert.deepEqual(media.loaded, ["/one", "/two"]);
   assert.deepEqual(said, []);
+});
+
+test("a film whose connection died without a word goes on from the same second with a new address", async () => {
+  const addresses = ["/2", "/3"];
+  const { media, source, said } = player(async () => addresses.shift()!);
+  source.start("/1");
+  await settle();
+  await media.play();
+  media.playbackRate = 1.5;
+  media.ranges = [[0, 40]];
+  media.dispatchEvent(new Event("timeupdate"));
+  await pass(20, media);
+  media.currentTime = 40;
+  await pass(1);
+  assert.deepEqual(media.loaded, ["/1", "/2"], "nothing came for the last fifteen seconds, so it does not wait any longer");
+  assert.equal(media.currentTime, 40);
+  assert.equal(media.paused, false);
+  assert.equal(media.playbackRate, 1.5);
+  await pass(10);
+  assert.deepEqual(media.loaded, ["/1", "/2"], "a try that brought nothing is given twice the time");
+  await pass(4);
+  assert.deepEqual(media.loaded, ["/1", "/2", "/3"]);
+  assert.deepEqual(said, ["resumed", "resumed"]);
+  source.stop();
+});
+
+test("a film that stands a moment before its end is not over", async () => {
+  const { media, source } = player(async () => "/2");
+  source.start("/1");
+  await settle();
+  await media.play();
+  media.duration = 100;
+  media.ranges = [[0, 99.5]];
+  media.currentTime = 90;
+  await pass(20);
+  assert.deepEqual(media.loaded, ["/1"], "the rest is there, so it only waits for the player");
+  media.currentTime = 99.4;
+  await pass(8);
+  assert.deepEqual(media.loaded, ["/1", "/2"]);
+  source.stop();
+});
+
+test("a film that a slow network feeds, or that is paused, is left alone", async () => {
+  const { media, source } = player(async () => "/2");
+  source.start("/1");
+  await settle();
+  await media.play();
+  for (let bit = 1; bit <= 20; bit += 1) {
+    media.ranges = [[0, bit / 5]];
+    await pass(4);
+  }
+  media.pause();
+  await pass(60);
+  assert.deepEqual(media.loaded, ["/1"]);
+  source.stop();
+});
+
+test("a film that comes back by itself before its new address plays on where it is", async () => {
+  let give: (url: string) => void = () => undefined;
+  const { media, source, said } = player(() => new Promise((resolve) => { give = resolve; }));
+  source.start("/1");
+  await settle();
+  await media.play();
+  media.currentTime = 40;
+  await pass(8);
+  assert.equal(source.second, 40);
+  await pass(2, media);
+  give("/2");
+  await settle();
+  assert.deepEqual(media.loaded, ["/1"]);
+  assert.deepEqual(said, ["resumed"]);
+  assert.equal(source.second, 42);
+  source.stop();
+});
+
+test("an address that did not come in time is asked for again", async () => {
+  let asked = 0;
+  const { media, source, said } = player(async () => {
+    asked += 1;
+    if (asked < 3) throw new DOMException("signal is aborted", "AbortError");
+    return "/2";
+  });
+  source.start("/1");
+  await settle();
+  await media.play();
+  media.currentTime = 40;
+  media.fail();
+  await settle();
+  await elapse();
+  await elapse();
+  assert.deepEqual(media.loaded, ["/1", "/2"]);
+  assert.deepEqual(said, ["unreachable", "unreachable", "resumed"]);
+  source.stop();
 });
