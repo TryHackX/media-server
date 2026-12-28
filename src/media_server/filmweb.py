@@ -182,6 +182,41 @@ def _similarity(left: str, right: str) -> float:
     return ratio
 
 
+_BETWEEN_TITLES = re.compile(r"\s+[-‐‑‒–—―]\s+")
+
+
+def _pairs_of_titles(name: str) -> list[tuple[str, str]]:
+    return [(name[: dash.start()], name[dash.end() :]) for dash in _BETWEEN_TITLES.finditer(name)]
+
+
+def _titles_in(name: str) -> list[str]:
+    pairs = _pairs_of_titles(name)
+    middle = pairs[max(0, len(pairs) - 1) // 2 : len(pairs) // 2 + 1]
+    return list(dict.fromkeys(title for pair in middle for title in pair))
+
+
+def _both_titles(name: str, candidate: Candidate) -> float:
+    titles = (candidate.title, candidate.original_title)
+    return max(
+        (
+            min(_similarity(left, one), _similarity(right, other))
+            for left, right in _pairs_of_titles(name)
+            for one, other in (titles, titles[::-1])
+        ),
+        default=0.0,
+    )
+
+
+def _name_agreement(name: str, candidate: Candidate) -> float:
+    return max(_similarity(name, candidate.title), _similarity(name, candidate.original_title), _both_titles(name, candidate))
+
+
+def _likest(title: str, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    near = [hit for hit in hits if _similarity(title, hit["title"]) >= _PREVIEW_THRESHOLD]
+    # The likest first, whatever order the page has them in: the film itself may stand behind all its sequels.
+    return sorted(near, key=lambda hit: _similarity(title, hit["title"]), reverse=True)
+
+
 class FilmwebClient:
     """A polite, cached, blocking reader of the two endpoints above."""
 
@@ -328,12 +363,21 @@ class FilmwebClient:
     def lookup(self, subject: SearchSubject, *, duration_ms: int | None = None) -> Match:
         """One subject, start to finish: search, read the plausible hits, decide."""
         hits = self.search(subject.title)
-        near = [hit for hit in hits if _similarity(subject.title, hit["title"]) >= _PREVIEW_THRESHOLD]
-        # The likest first, whatever order the page has them in: the film itself may stand behind all its sequels.
-        near.sort(key=lambda hit: _similarity(subject.title, hit["title"]), reverse=True)
+        candidates = self._read(_likest(subject.title, hits) or hits)
+        match = best_match(subject, candidates, duration_ms=duration_ms)
+        for title in _titles_in(subject.title):
+            if match.accepted:
+                break
+            known = {candidate.filmweb_id for candidate in candidates}
+            others = [hit for hit in _likest(title, self.search(title)) if hit["id"] not in known]
+            candidates += [found for found in self._read(others) if _both_titles(subject.title, found) >= _PREVIEW_THRESHOLD]
+            match = best_match(subject, candidates, duration_ms=duration_ms)
+        return match
+
+    def _read(self, hits: list[dict[str, Any]]) -> list[Candidate]:
         candidates = []
         unread: FilmwebError | None = None
-        for hit in (near or hits)[:_MAX_PREVIEWS]:
+        for hit in hits[:_MAX_PREVIEWS]:
             try:
                 candidate = self.preview(hit["id"], hit["entity"])
             except FilmwebUnavailable:
@@ -347,7 +391,7 @@ class FilmwebClient:
                 candidates.append(candidate)
         if unread is not None and not candidates:
             raise unread
-        return best_match(subject, candidates, duration_ms=duration_ms)
+        return candidates
 
     def preview(self, filmweb_id: int, entity: str) -> Candidate | None:
         """One title's year, runtime, genres and both spellings of its name."""
@@ -387,10 +431,7 @@ def score_candidate(
     """How far a candidate agrees with what is already known, from 0 to 100."""
     reasons: list[str] = []
 
-    name = max(
-        _similarity(subject.title, candidate.title),
-        _similarity(subject.title, candidate.original_title),
-    )
+    name = _name_agreement(subject.title, candidate)
     score = name * 60.0
     reasons.append(f"title {name:.0%}")
     if name <= 0.5 and (
@@ -444,7 +485,7 @@ def _sole_exact(subject: SearchSubject, candidate: Candidate, runner_up: int, du
         return False
     if not subject.year or candidate.year != subject.year:
         return False
-    if max(_similarity(subject.title, candidate.title), _similarity(subject.title, candidate.original_title)) < 1.0:
+    if _name_agreement(subject.title, candidate) < 1.0:
         return False
     if duration_ms and candidate.duration_minutes:
         return abs(duration_ms / 60000.0 - candidate.duration_minutes) <= SOLE_MATCH_RUNTIME_SLACK

@@ -193,3 +193,15 @@ def test_a_decision_for_a_folder_reaches_the_copy_in_another_one(films, bridge_d
     answer = bridge_php.run(OPERATOR + f"out($actions->decideTitleLookupFolder($boss, ['folder' => 'Nowe', 'status' => 'review', 'genres' => [{horror}]]));")
     assert (answer["works"], answer["files"]) == (1, 2)
     assert [_facts(bridge_db, path)[2] for path in ("Nowe/Lampart.mkv", "Archiwum/Lampart.mkv", "Archiwum/Inny.mkv")] == [{"horror"}, {"horror"}, set()]
+
+
+def test_the_genre_of_a_folder_agrees_to_no_title(films, bridge_db, bridge_php) -> None:
+    """The guess each film was waiting with became its title on the start page."""
+    films("Nowe/Lampart.mkv", "Nowe/Inny.mkv")
+    bridge_db.user("boss", role="super_admin")
+    title_worker.enqueue_only(bridge_db.config, "movies")
+    bridge_db.execute("UPDATE media_title_lookups SET status = 'review', confidence = 2, external_id = '5', external_url = 'https://x', matched_title = 'Coś innego', matched_year = 1999")
+    horror = bridge_db.value("SELECT id FROM media_genres WHERE slug = 'horror'")
+    bridge_php.run(OPERATOR + f"out($actions->decideTitleLookupFolder($boss, ['folder' => 'Nowe', 'status' => 'review', 'genres' => [{horror}]]));")
+    settled = bridge_db.rows("SELECT DISTINCT status, source, external_id, external_url, matched_title, matched_year FROM media_title_lookups")
+    assert settled == [{"status": "matched", "source": "manual", "external_id": None, "external_url": None, "matched_title": None, "matched_year": None}]

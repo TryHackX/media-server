@@ -125,6 +125,50 @@ def test_an_upgrade_keeps_what_people_have(scratch: _Scratch, tmp_path: Path) ->
     assert scratch.run("SELECT id, name FROM user_collections") == [{"id": playlist, "name": "Na drogę"}]
 
 
+def test_titles_nobody_agreed_to_go_and_chosen_ones_stay(scratch: _Scratch, tmp_path: Path) -> None:
+    older = tmp_path / "older"
+    older.mkdir()
+    for path in MIGRATIONS.glob("*.sql"):
+        if int(path.name[:3]) <= 101:
+            shutil.copy(path, older)
+    apply_migrations(scratch.config, older)
+    root = scratch.insert("media_roots", slug="movies", media_kind="movies", display_name="Movies", filesystem_path="/f")
+    folder, alone = "2026-08-17 00:28:03.541014", "2026-08-17 00:28:03.541015"
+    for number, (source, status, decided) in enumerate([
+        ("manual", "matched", folder), ("manual", "matched", folder), ("manual", "matched", alone),
+        ("filmweb", "matched", None), ("filmweb", "matched", None), ("filmweb", "review", None),
+    ]):
+        scratch.insert("media_title_lookups", root_id=root, subject_hash=bytes([number]) * 32, subject_key=str(number), query_title=str(number),
+                       status=status, source=source, decided_at=decided, external_id="5", external_url="https://x", matched_title="Lampart", matched_year=1963)
+
+    apply_migrations(scratch.config, MIGRATIONS)
+
+    rows = scratch.run("SELECT external_id, external_url, matched_title, matched_year, status FROM media_title_lookups ORDER BY query_title")
+    assert [set(list(row.values())[:4]) == {None} for row in rows] == [True, True, False, False, False, False]
+    assert [row["matched_title"] for row in rows[2:]] == ["Lampart"] * 4 and [row["status"] for row in rows] == ["matched"] * 5 + ["review"]
+
+
+def test_names_made_of_two_titles_are_asked_about_again(scratch: _Scratch, tmp_path: Path) -> None:
+    older = tmp_path / "older"
+    older.mkdir()
+    for path in MIGRATIONS.glob("*.sql"):
+        if int(path.name[:3]) <= 101:
+            shutil.copy(path, older)
+    apply_migrations(scratch.config, older)
+    root = scratch.insert("media_roots", slug="movies", media_kind="movies", display_name="Movies", filesystem_path="/f")
+    works = [
+        ("Zorza - Aurora", "none", "filmweb", "pending"), ("Zorza – Aurora", "review", "filmweb", "pending"), ("Zorza-Aurora", "none", "filmweb", "none"),
+        ("Zorza", "review", "filmweb", "review"), ("Zorza - Aurora 2", "matched", "filmweb", "matched"), ("Zorza - Aurora 3", "skipped", "manual", "skipped"),
+    ]
+    for number, (title, status, source, _after) in enumerate(works):
+        scratch.insert("media_title_lookups", root_id=root, subject_hash=bytes([number]) * 32, subject_key=title, query_title=title, status=status,
+                       source=source, decided_at="2026-08-17 00:28:03" if source == "manual" else None)
+
+    apply_migrations(scratch.config, MIGRATIONS)
+
+    assert [row["status"] for row in scratch.run("SELECT status FROM media_title_lookups ORDER BY id")] == [after for *_, after in works]
+
+
 def test_no_expiry_date_moves_by_itself(scratch: _Scratch) -> None:
     """MariaDB before 10.10 dates a column whose default is not written out, again with every change of its row."""
     apply_migrations(scratch.config, MIGRATIONS)

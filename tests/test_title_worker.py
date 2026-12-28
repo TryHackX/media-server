@@ -252,6 +252,36 @@ def test_the_film_itself_is_read_though_it_stands_behind_its_sequels(tmp_path: P
     assert match.accepted and match.candidate.filmweb_id == 5
 
 
+def test_a_name_made_of_two_titles_is_asked_about_by_each_of_them(tmp_path: Path) -> None:
+    from media_server.naming import SearchSubject
+
+    client, _ = _client(tmp_path, [
+        {"searchHits": [{"id": 9, "type": "serial", "matchedTitle": "Coś innego"}]},
+        {"title": {"title": "Coś innego"}, "year": 2011, "entityName": "serial", "genres": []},
+        {"searchHits": [{"id": 4, "type": "film", "matchedTitle": "Srebrny pociąg"}, {"id": 5, "type": "film", "matchedTitle": "Zorza"}]},
+        {"title": {"title": "Srebrny pociąg"}, "year": 1950, "entityName": "film", "genres": []},
+        {"searchHits": [{"id": 3, "type": "serial", "matchedTitle": "The Silver Train"}]},
+        {"title": {"title": "Srebrny pociąg"}, "originalTitle": {"title": "The Silver Train"}, "year": 2004, "entityName": "serial", "genres": [{"id": 13}]},
+    ])
+    match = client.lookup(SearchSubject(title="Srebrny pociąg - The Silver Train", year=2004, is_episode=True, group_key="x"))
+    assert match.accepted and match.candidate.filmweb_id == 3 and match.alternatives == []
+    assert client.requests_made == 6
+
+
+def test_half_of_a_name_is_no_reason_to_offer_a_film(tmp_path: Path) -> None:
+    from media_server.naming import SearchSubject
+
+    client, _ = _client(tmp_path, [
+        {"searchHits": []},
+        {"searchHits": [{"id": 3, "type": "film", "matchedTitle": "Srebrny pociąg"}]},
+        {"title": {"title": "Srebrny pociąg"}, "originalTitle": {"title": "The Silver Train"}, "year": 2004, "entityName": "film", "genres": []},
+        {"searchHits": [{"id": 6, "type": "film", "matchedTitle": "Nocna zmiana"}]},
+        {"title": {"title": "Nocna zmiana"}, "year": 1982, "entityName": "film", "genres": []},
+    ])
+    match = client.lookup(SearchSubject(title="Srebrny pociąg - Nocna zmiana", year=None, is_episode=False, group_key="x"))
+    assert match.candidate is None and client.requests_made == 5
+
+
 def test_titles_in_other_alphabets_are_questions_of_their_own(tmp_path: Path) -> None:
     """Their key was empty: the second one read the answer of the first."""
     titles = ["Сталкер", "七人の侍", "기생충"]

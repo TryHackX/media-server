@@ -4,6 +4,12 @@ A dozen lines or so for each release: what a user will notice, and what has to b
 
 ## Unreleased
 
+## 1.9.2 (28.12.2026)
+
+**Titles of films and series**
+- Setting the genre of a whole folder no longer gives the films and series in it a title nobody chose. The program used to keep the guess that waited for review, however bad, and the start page showed it as the title. The update removes the titles that came this way; genres and years stay, and so does every title somebody confirmed.
+- A folder named with both titles, such as "Polish title - Original title (2004)", is now recognised by itself: the program asks Filmweb about each of the two and takes the film or series that has both. Until now it waited for review or was not found; the works left like that are asked about again.
+
 ## 1.9.1 (27.12.2026)
 
 **Films**

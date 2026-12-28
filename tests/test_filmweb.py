@@ -89,6 +89,25 @@ def test_the_sequel_is_still_found_for_the_sequel() -> None:
     assert match.candidate == SCARY_MOVIE_2
 
 
+@pytest.mark.parametrize(("name", "year", "settled"), [
+    ("Srebrny pociąg - The Silver Train", 2004, True), ("The Silver Train - Srebrny pociąg", 2004, True), ("Srebrny pociąg – The Silver Train", 2004, True),
+    ("Srebrny pociąg - The Silver Train", 2005, False), ("Srebrny pociąg - Za kulisami", 2004, False), ("Prolog - The Silver Train", 2004, False),
+    ("Srebrny pociąg - The Silver Train 2", 2004, False),
+])
+def test_a_folder_named_with_both_titles_is_the_series_that_has_them(name: str, year: int, settled: bool) -> None:
+    series = Candidate(filmweb_id=1, entity="serial", title="Srebrny pociąg", original_title="The Silver Train", year=2004, duration_minutes=45, genre_ids=(13,))
+    match = best_match(SearchSubject(title=name, year=year, is_episode=True, group_key=name), [series])
+    assert match.accepted is settled
+
+
+def test_a_title_with_dashes_of_its_own_is_split_in_the_middle() -> None:
+    from media_server.filmweb import _titles_in
+
+    assert _titles_in("Srebrny pociąg") == [] and _titles_in("Spider-Man") == []
+    assert _titles_in("Pociąg - Powrót - The Train - The Return") == ["Pociąg - Powrót", "The Train - The Return"]
+    assert _titles_in("Pociąg - Powrót - Return") == ["Pociąg", "Powrót - Return", "Pociąg - Powrót", "Return"]
+
+
 def test_two_films_with_one_name_still_go_to_review() -> None:
     # Nothing but the name to go on: the guard against coin tosses stays.
     match = best_match(

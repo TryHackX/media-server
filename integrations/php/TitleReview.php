@@ -229,6 +229,7 @@ final class TitleReview
                 $this->database
                     ->prepare("UPDATE media_title_lookups
                                SET status = 'matched', source = 'manual', confidence = 100,
+                                   external_id = NULL, external_url = NULL, matched_title = NULL, matched_year = NULL,
                                    decided_by = ?, decided_at = CURRENT_TIMESTAMP(6)
                                WHERE id IN ({$placeholders})")
                     ->execute([$identity->userId, ...$chunk]);
